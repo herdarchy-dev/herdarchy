@@ -22,13 +22,8 @@ Agents do not read or send mail themselves: the hooks under 'mail hook'
 deliver it and file the last message of each turn.`
 
 func newMailCmd(env Env) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "mail",
-		Short: "Send mail between roles and run the mail hooks",
-		Long:  mailLong,
-		Args:  cobra.NoArgs,
-	}
-	cmd.AddCommand(newMailSendCmd(env), newMailHookCmd(env))
+	cmd := newParent("mail", "Send mail between roles and run the mail hooks", newMailSendCmd(env), newMailHookCmd(env))
+	cmd.Long = mailLong
 	return cmd
 }
 

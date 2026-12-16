@@ -114,16 +114,11 @@ var hookSteps = []hookStep{
 }
 
 func newMailHookCmd(env Env) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "hook",
-		Short: "Run a mail step from a Claude Code hook",
-		Long:  mailHookLong,
-		Args:  cobra.NoArgs,
-	}
+	cmd := newParent("hook", "Run a mail step from a Claude Code hook", newHookWaitCmd(env))
+	cmd.Long = mailHookLong
 	for _, step := range hookSteps {
 		cmd.AddCommand(newHookStepCmd(env, step))
 	}
-	cmd.AddCommand(newHookWaitCmd(env))
 	return cmd
 }
 

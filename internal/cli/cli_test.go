@@ -252,6 +252,8 @@ func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
 		{[]string{"patrol", "extra"}, "herdarchy patrol --help"},
 		{[]string{"patrol", "--json=maybe"}, "herdarchy patrol --help"},
 		{[]string{"store", "bogus"}, "herdarchy store --help"},
+		{[]string{"mail", "bogus"}, "herdarchy mail --help"},
+		{[]string{"mail", "hook", "bogus"}, "herdarchy mail hook --help"},
 	}
 	for _, tc := range cases {
 		args, hint := tc.args, tc.hint
