@@ -566,6 +566,42 @@ func TestAWokenTurnHasAPromptOfItsOwn(t *testing.T) {
 	}
 }
 
+// Shape 12: the ask that a turn holds is no longer open when the turn
+// ends: its asker closed it, or the agent answered it with mail send --re.
+// The turn's last message goes to the asker in a note on the ask that
+// wakes nobody. a13bb88 filed it nowhere.
+func TestALastMessageOnAnAskThatLeftGoesToTheAsker(t *testing.T) {
+	cases := map[string]struct {
+		leave func(h *harness, a map[string]any)
+		state string
+	}{
+		"closed by the asker": {func(h *harness, a map[string]any) {
+			storetest.Exec(h.t, h.storeRoot(), fmt.Sprintf(`UPDATE messages SET state = 'closed' WHERE message_id = '%s'`, a["id"]))
+		}, "closed"},
+		"answered with mail send": {func(h *harness, a map[string]any) {
+			h.send(workerPane, "--re", a["id"].(string), "Deleted.")
+		}, "answered"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			events := recordedShape(t, "2")
+			h := newMailHarness(t)
+			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Delete the release branch.")
+			h.replay(workerPane, events[0], nil)
+			assertBlock(t, h.replay(workerPane, events[1], saying("OK.")).stdout, filedOnAsk(a, "meta"))
+			tc.leave(h, a)
+			assertBlock(t, h.replay(workerPane, events[2], saying("DONE: deleted the release branch.")).stdout, "")
+			got := h.rows(`SELECT recipient, kind, wakes, re, body FROM messages WHERE sender = 'w1' AND kind = 'note'`)
+			want := []string{"meta|note|0|" + a["id"].(string) + "|w1's turn on your ask " + a["id"].(string) +
+				" ended after the ask was " + tc.state + ": DONE: deleted the release branch."}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("notes %q, want %q", got, want)
+			}
+			h.assertHeld("after the turn", nil)
+		})
+	}
+}
+
 // Stop, StopFailure and Interrupt input names the turn with prompt_id in
 // Claude Code 2.1.347. Input without one is a fault, and changes nothing.
 // a13bb88 did not read prompt_id.

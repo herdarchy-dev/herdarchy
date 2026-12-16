@@ -113,7 +113,7 @@ Mail goes between roles in the local store. A role is the herdr agent name of a 
 | --- | --- | --- |
 | ask | `mail send --ask`; the Stop hook, on BLOCKED or QUESTION, to the asker of the ask the turn was shown. It needs an answer by its due time | yes |
 | reply | the Stop hook, on DONE; `mail send --re` on an open ask. It answers the ask | yes |
-| note | `mail send --note`; `mail send --re` on an open reply, which it closes; the Stop hook, on other text; the StopFailure and Interrupt hooks; the hooks that show an ask again | when sent after a StopFailure |
+| note | `mail send --note`; `mail send --re` on an open reply, which it closes; the Stop hook, on other text or on an ask that was answered or closed during the turn; the StopFailure and Interrupt hooks; the hooks that show an ask again | when sent after a StopFailure |
 
 ### `herdarchy mail send`
 
@@ -145,7 +145,7 @@ An ask is answered only by the end of the turn it was shown to. Only the Stop ho
 
 The store keeps each role's Claude Code session, whether a turn of it runs, the ask that turn was shown, and the `prompt_id` and the number of Stops of the turn of the last Stop. `prompt` and `wait` record that a turn runs. `UserPromptSubmit` does not mark where a turn starts: Claude Code also runs it inside a running turn, with that turn's `prompt_id`, for a message that the user types while the turn runs and for a task notification or a wake that the turn takes in. A message typed during a continuation can even run later as a turn of its own, with no `UserPromptSubmit`. So `prompt` changes no ask. A message that the user types while a turn holds an ask is taken into that turn, and the turn's last message, filed on the ask, may answer the typed message as well. A Stop that blocks records the turn as still running, with the ask the block showed. A Stop that does not block, `stopfailure`, `interrupt` and `start` record that no turn runs. `wait` wakes only a session of its own that has no turn running.
 
-A Stop, StopFailure or Interrupt with another `prompt_id` than the turn that holds an ask means that turn ended without filing an answer: the ask goes back to unread, and its asker gets a note that wakes nobody. A Stop then shows it again.
+A Stop, StopFailure or Interrupt with another `prompt_id` than the turn that holds an ask means that turn ended without filing an answer: the ask goes back to unread, and its asker gets a note that wakes nobody. A Stop then shows it again. When the ask a turn holds is no longer open at that turn's Stop, because the agent answered it with `mail send --re` or its asker closed it, the last message goes to the asker in a note on the ask that wakes nobody.
 
 Claude Code follows a Stop block after at most 8 continuations in a row that call no tool, and ends the turn at the next block with no hook event; a tool call resets that count. Each continuation follows a Stop that some Stop hook blocked, so the Stop hook counts every Stop of a turn, also one that only another Stop hook blocked, and blocks only at the first 8. At a later Stop it files the last message on the ask the turn holds and blocks no more: the turn ends, or goes on only for another hook, and `wait` wakes the session for the mail left, in a turn with a new `prompt_id`. Claude Code therefore follows every block of this hook. When `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is set below 8, the hook blocks only at that many Stops; Claude Code reads that variable for its cap, and lower values are not tested.
 

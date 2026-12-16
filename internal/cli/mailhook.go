@@ -61,7 +61,9 @@ for the mail left.
                aside. A filed ask, and a reply to an ask from mail send
                or a forward, is due 15 minutes after the turn ends. The
                answer to a filed ask makes the ask it was filed on unread
-               again, unless a running turn holds it.
+               again, unless a running turn holds it. When the ask was
+               answered or closed during the turn, the last message goes
+               to its asker in a note that wakes nobody.
                Then, when the turn holds no ask, block with unread replies
                and notes and one ask: the oldest unread one, or one set
                aside, unless this turn set one aside without DONE.
@@ -583,15 +585,18 @@ func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string)
 // the turn was shown. It reports whether the turn is to go on with the same
 // ask, to give a verdict: the first time a turn ends without one on the
 // ask, as the store records, when canBlock allows a block. It also reports
-// whether the ask is answered.
+// whether the ask is answered. When the ask was answered or closed during
+// the turn, last goes to the asker in a note that wakes nobody.
 func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again, answered bool, err error) {
-	if ask.State != store.StateDelivered {
-		return false, false, nil
-	}
-	verdict := verdictOf(last)
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
+	if ask.State != store.StateDelivered {
+		body := fmt.Sprintf("%s's turn on your ask %s ended after the ask was %s: %s", role, ask.ID, ask.State, last)
+		_, err := tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
+		return false, false, err
+	}
+	verdict := verdictOf(last)
 	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil || verdict != "" || !canBlock {
 		return false, verdict == store.VerdictDone, err
 	}
