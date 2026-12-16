@@ -1,0 +1,200 @@
+// Package store keeps the SQLite store of one owning machine.
+//
+// The store is FileName in an owner-only state root. Init creates and seeds
+// it; Read opens a consistent read-only snapshot. Both refuse a state root or
+// file that other users could reach, and report every refusal as an *Error
+// with a stable code.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/database"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+// FileName is the database file in the state root.
+const FileName = "state.sqlite3"
+
+// SchemaVersion is the schema this build reads and writes: the version of
+// the last migration in migrations/.
+const SchemaVersion = 1
+
+// BusyTimeout bounds how long one invocation waits for a lock.
+const BusyTimeout = time.Second
+
+// Stable error codes.
+const (
+	CodeMissing            = "store_missing"
+	CodeUnenrolled         = "store_unenrolled"
+	CodeEnrollmentMismatch = "store_enrollment_mismatch"
+	CodeSchemaUnsupported  = "schema_unsupported"
+	CodeCorrupt            = "store_corrupt"
+	CodeBusy               = "store_busy"
+	CodeUnsafePath         = "store_unsafe_path"
+	CodeAccessDenied       = "store_access_denied"
+)
+
+// Error is a refusal with a stable code.
+type Error struct {
+	Code string
+	Err  error
+}
+
+func (e *Error) Error() string { return e.Err.Error() }
+func (e *Error) Unwrap() error { return e.Err }
+
+func newError(code string, format string, args ...any) *Error {
+	return &Error{Code: code, Err: fmt.Errorf(format, args...)}
+}
+
+// Seed is the enrollment that Init records.
+type Seed struct {
+	Target    string
+	MachineID string
+	Routes    []Route
+}
+
+// Route is an expected peer route.
+type Route struct {
+	ID        string
+	MachineID string
+	StoreID   string
+	// Kinds are the covered evidence kinds, in the order of Kinds.
+	Kinds []string
+}
+
+// Kinds are the evidence kinds a route can cover, in display order.
+var Kinds = []string{"inventory", "reports", "observations"}
+
+// Identity is the persisted enrollment.
+type Identity struct {
+	StoreID        string
+	MachineID      string
+	Target         string
+	TargetRevision int64
+	// Routes are ordered by ID.
+	Routes []Route
+}
+
+// Matches reports whether the identity records the enrollment in seed.
+func (id Identity) Matches(seed Seed) bool {
+	routes := normalize(seed.Routes)
+	return id.MachineID == seed.MachineID && id.Target == seed.Target &&
+		slices.EqualFunc(id.Routes, routes, func(a, b Route) bool {
+			return a.ID == b.ID && a.MachineID == b.MachineID && a.StoreID == b.StoreID && slices.Equal(a.Kinds, b.Kinds)
+		})
+}
+
+// normalize orders routes by ID and kinds by Kinds.
+func normalize(routes []Route) []Route {
+	out := make([]Route, len(routes))
+	for i, r := range routes {
+		r.Kinds = slices.Clone(r.Kinds)
+		slices.SortFunc(r.Kinds, func(a, b string) int { return slices.Index(Kinds, a) - slices.Index(Kinds, b) })
+		out[i] = r
+	}
+	slices.SortFunc(out, func(a, b Route) int {
+		switch {
+		case a.ID < b.ID:
+			return -1
+		case a.ID > b.ID:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	fsys, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return err
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, fsys, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return err
+	}
+	_, err = p.Up(ctx)
+	return err
+}
+
+// dsn returns the data source name of the database at path. A read-only
+// connection cannot write or create the file.
+func dsn(path string, readOnly bool) string {
+	q := url.Values{}
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", BusyTimeout.Milliseconds()))
+	if readOnly {
+		q.Set("mode", "ro")
+	} else {
+		q.Set("mode", "rw")
+		q.Add("_pragma", "journal_mode(WAL)")
+		q.Add("_pragma", "synchronous(FULL)")
+	}
+	q.Add("_pragma", "foreign_keys(1)")
+	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
+}
+
+// checkVersion returns schema_unsupported unless the database is at
+// SchemaVersion.
+func checkVersion(ctx context.Context, tx *sql.Tx) error {
+	var tables int
+	err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = ?`, goose.DefaultTablename).Scan(&tables)
+	if err != nil {
+		return err
+	}
+	if tables == 0 {
+		return newError(CodeSchemaUnsupported, "the database has no schema version record")
+	}
+	versions, err := database.NewStore(goose.DialectSQLite3, goose.DefaultTablename)
+	if err != nil {
+		return err
+	}
+	v, err := versions.GetLatestVersion(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if v != SchemaVersion {
+		return newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d", v, SchemaVersion)
+	}
+	return nil
+}
+
+// classify gives err a stable code. An error without a better code means the
+// store does not hold what its schema promises.
+func classify(err error) error {
+	var e *Error
+	if err == nil || errors.As(err, &e) {
+		return err
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return &Error{Code: CodeAccessDenied, Err: err}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &Error{Code: CodeBusy, Err: err}
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		switch se.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return &Error{Code: CodeBusy, Err: err}
+		case sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY:
+			return &Error{Code: CodeAccessDenied, Err: err}
+		}
+	}
+	return &Error{Code: CodeCorrupt, Err: err}
+}

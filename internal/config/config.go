@@ -2,17 +2,23 @@
 //
 // Settings come from herdarchy.toml, then private.toml in the same directory.
 // A key set in private.toml replaces the same key from herdarchy.toml.
-// Either file may be missing.
+// Either file may be missing. The deployment tables (deployment, targets and
+// peer_routes) are accepted only in private.toml.
 package config
 
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
 
 // File names read from the config directory, in override order.
@@ -25,6 +31,11 @@ const (
 type Config struct {
 	Patrol Patrol `toml:"patrol"`
 	Notify Notify `toml:"notify"`
+
+	// Deployment, Targets and PeerRoutes describe this host's enrollment.
+	Deployment *Deployment          `toml:"deployment"`
+	Targets    map[string]Target    `toml:"targets"`
+	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
 }
 
 // Patrol configures `herdarchy patrol`.
@@ -62,38 +73,116 @@ func Default() Config {
 
 // Load reads the config files in dir over the defaults and validates the result.
 func Load(dir string) (Config, error) {
-	cfg := Default()
-	for _, name := range []string{PublicFile, PrivateFile} {
-		if err := decodeFile(filepath.Join(dir, name), &cfg); err != nil {
-			return Config{}, err
-		}
-	}
-	if err := cfg.validate(); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	cfg, _, err := load(dir, os.ReadFile)
+	return cfg, err
 }
 
-func decodeFile(path string, cfg *Config) error {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// LoadProtected is Load for commands that need the deployment tables.
+// private.toml must exist and be protected: no symbolic link on its path, a
+// directory owned by the current user that others cannot write, and a file
+// owned by the current user that others cannot access. A protection failure
+// is a *ProtectionError; a missing private.toml wraps ErrNoPrivateFile.
+func LoadProtected(dir string) (Config, error) {
+	cfg, found, err := load(dir, readProtected)
+	if err == nil && !found {
+		err = fmt.Errorf("%s: %w", filepath.Join(dir, PrivateFile), ErrNoPrivateFile)
+	}
+	return cfg, err
+}
+
+// ProtectionError reports a config file that is not protected or that the
+// operating system refused to read.
+type ProtectionError struct{ Err error }
+
+func (e *ProtectionError) Error() string { return e.Err.Error() }
+func (e *ProtectionError) Unwrap() error { return e.Err }
+
+func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, error) {
+	cfg := Default()
+	public := filepath.Join(dir, PublicFile)
+	md, _, err := decodeFile(public, os.ReadFile, &cfg)
+	if err != nil {
+		return Config{}, false, err
+	}
+	for _, key := range deploymentKeys {
+		if md.IsDefined(key) {
+			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
+		}
+	}
+	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
+	if err != nil {
+		return Config{}, false, err
+	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, false, err
+	}
+	return cfg, found, nil
+}
+
+// decodeFile decodes the file at path into cfg and reports whether it
+// exists. A missing file decodes nothing.
+func decodeFile(path string, read func(string) ([]byte, error), cfg *Config) (toml.MetaData, bool, error) {
+	data, err := read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return toml.MetaData{}, false, nil
 	}
 	if err != nil {
-		return err
+		if errors.Is(err, fs.ErrPermission) {
+			return toml.MetaData{}, true, &ProtectionError{Err: err}
+		}
+		return toml.MetaData{}, true, err
 	}
 	md, err := toml.Decode(string(data), cfg)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return md, true, fmt.Errorf("%s: %w", path, err)
 	}
 	if extra := md.Undecoded(); len(extra) > 0 {
 		keys := make([]string, len(extra))
 		for i, k := range extra {
 			keys[i] = k.String()
 		}
-		return fmt.Errorf("%s: unknown keys: %s", path, strings.Join(keys, ", "))
+		return md, true, fmt.Errorf("%s: unknown keys: %s", path, strings.Join(keys, ", "))
 	}
-	return nil
+	return md, true, nil
+}
+
+// readProtected reads path after checking its protection, through one open
+// that does not follow a symbolic link.
+func readProtected(path string) ([]byte, error) {
+	if err := safefs.NoSymlinks(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		return nil, &ProtectionError{Err: err}
+	}
+	dir := filepath.Dir(path)
+	fi, err := os.Lstat(dir)
+	if err == nil {
+		err = safefs.Owned(dir, fi, true, 0o022)
+	}
+	if err != nil {
+		return nil, &ProtectionError{Err: err}
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		return nil, &ProtectionError{Err: err}
+	}
+	defer f.Close()
+	fi, err = f.Stat()
+	if err == nil {
+		err = safefs.Owned(path, fi, false, 0o077)
+	}
+	if err != nil {
+		return nil, &ProtectionError{Err: err}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, &ProtectionError{Err: err}
+	}
+	return data, nil
 }
 
 func (c Config) validate() error {
@@ -112,5 +201,5 @@ func (c Config) validate() error {
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
 	}
-	return nil
+	return c.validateDeployment()
 }
