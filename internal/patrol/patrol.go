@@ -58,6 +58,7 @@ var ErrDelivery = errors.New("notification delivery failed")
 // Outcome of an episode in a pass.
 const (
 	Pending        = "pending"         // seen, but not on enough passes in a row yet
+	WouldNotify    = "would_notify"    // a notification is due; Plan's answer before delivery
 	Notified       = "notified"        // notification delivered in this pass
 	NotifiedBefore = "notified_before" // notification delivered in an earlier pass
 	Failed         = "failed"          // notification due but not delivered
@@ -70,7 +71,7 @@ type EpisodeReport struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// Report is the result of one pass.
+// Report is the result of one pass, or of Plan.
 type Report struct {
 	Result
 	// Episodes and Closed are nil when the report comes from Evaluate alone.
@@ -87,61 +88,88 @@ type Patrol struct {
 	Notifier Notifier
 }
 
-// Pass reads the agents once, updates the episodes and notifies each episode
-// once, after Config.ConfirmPasses passes in a row for a stalled Lead and on
-// the first pass for any other kind.
-//
-// If the agents cannot be read, the error wraps herdr.ErrUnavailable and the
-// stored episodes are left unchanged. If a notification fails, the pass still
-// stores the episodes and returns its report with an error wrapping ErrDelivery.
-func (p Patrol) Pass(ctx context.Context, now time.Time) (Report, error) {
-	agents, err := p.Agents.AgentList(ctx)
-	if err != nil {
-		return Report{}, err
-	}
+// Plan evaluates agents at now against the open episodes and reports what a
+// pass would do: the episode each finding advances or opens, with the outcome
+// Pending, WouldNotify or NotifiedBefore, and the episodes that close. A
+// stalled Lead is due for notification after cfg.ConfirmPasses passes in a
+// row, any other kind on its first pass. Plan changes nothing; open is only
+// read.
+func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now time.Time) Report {
 	now = now.UTC().Truncate(time.Second)
-	res := Evaluate(p.Config, agents, now)
+	res := Evaluate(cfg, agents, now)
 	rep := Report{Result: res, Episodes: []EpisodeReport{}, Closed: []string{}}
+	current := make(map[string]bool, len(res.Findings))
+	for _, f := range res.Findings {
+		key := f.Key()
+		current[key] = true
+		ep, ok := open[key]
+		if !ok {
+			ep = Episode{Key: key, Kind: f.Kind, Lead: f.Lead, Due: f.Due, FirstSeen: now}
+		}
+		ep.LastChecked = now
+		ep.Passes++
+		er := EpisodeReport{Episode: ep, Outcome: NotifiedBefore}
+		switch {
+		case !ep.NotifiedAt.IsZero():
+		case ep.Passes < passesNeeded(cfg, f.Kind):
+			er.Outcome = Pending
+		default:
+			er.Outcome = WouldNotify
+		}
+		rep.Episodes = append(rep.Episodes, er)
+	}
+	for key := range open {
+		if !current[key] {
+			rep.Closed = append(rep.Closed, key)
+		}
+	}
+	sort.Strings(rep.Closed)
+	return rep
+}
+
+// Pass reads the clock and the agents once, updates the episodes as Plan says
+// and delivers each due notification.
+//
+// The clock and the agents are read while the store's lock is held, so a pass
+// never stores findings from an observation older than that of a pass that
+// stored before it. If the agents cannot be read, the error wraps
+// herdr.ErrUnavailable and the stored episodes are left unchanged. If a
+// notification fails, the pass still stores the episodes and returns its
+// report with an error wrapping ErrDelivery.
+func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error) {
+	var rep Report
+	var observeErr error
 	failures := 0
-	err = p.Store.Update(ctx, func(open map[string]Episode) error {
-		current := make(map[string]bool, len(res.Findings))
-		for _, f := range res.Findings {
-			key := f.Key()
-			current[key] = true
-			ep, ok := open[key]
-			if !ok {
-				ep = Episode{Key: key, Kind: f.Kind, Lead: f.Lead, Due: f.Due, FirstSeen: now}
-			}
-			ep.LastChecked = now
-			ep.Passes++
-			er := EpisodeReport{Outcome: NotifiedBefore}
-			switch {
-			case !ep.NotifiedAt.IsZero():
-			case ep.Passes < p.passesNeeded(f.Kind):
-				er.Outcome = Pending
-			default:
+	err := p.Store.Update(ctx, func(open map[string]Episode) error {
+		now := clock()
+		agents, err := p.Agents.AgentList(ctx)
+		if err != nil {
+			observeErr = err
+			return err
+		}
+		rep = Plan(p.Config, open, agents, now)
+		for i := range rep.Episodes {
+			er := &rep.Episodes[i]
+			if er.Outcome == WouldNotify {
 				// A notification that succeeds is not repeated, unless storing
 				// the episodes afterwards fails.
-				if err := p.Notifier.Notify(ctx, Notification{Kind: f.Kind, Text: message(ep, f)}); err != nil {
+				if err := p.Notifier.Notify(ctx, Notification{Kind: er.Kind, Text: message(er.Episode, rep.Findings[i])}); err != nil {
 					er.Outcome, er.Error = Failed, err.Error()
 					failures++
 				} else {
-					er.Outcome, ep.NotifiedAt = Notified, now
+					er.Outcome, er.NotifiedAt = Notified, er.LastChecked
 				}
 			}
-			open[key] = ep
-			er.Episode = ep
-			rep.Episodes = append(rep.Episodes, er)
+			open[er.Key] = er.Episode
 		}
-		for key := range open {
-			if !current[key] {
-				delete(open, key)
-				rep.Closed = append(rep.Closed, key)
-			}
+		for _, key := range rep.Closed {
+			delete(open, key)
 		}
-		sort.Strings(rep.Closed)
 		return nil
 	})
+	if observeErr != nil {
+		return Report{}, observeErr
+	}
 	if err != nil {
 		return Report{}, fmt.Errorf("patrol state: %w", err)
 	}
@@ -151,9 +179,9 @@ func (p Patrol) Pass(ctx context.Context, now time.Time) (Report, error) {
 	return rep, nil
 }
 
-func (p Patrol) passesNeeded(k Kind) int {
+func passesNeeded(cfg config.Patrol, k Kind) int {
 	if k == Stalled {
-		return p.Config.ConfirmPasses
+		return cfg.ConfirmPasses
 	}
 	return 1
 }

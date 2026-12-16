@@ -98,6 +98,19 @@ func (h *harness) assertNoState() {
 	}
 }
 
+// assertOnlyLockFile checks that the state directory holds the lock file and
+// nothing else: no state file was written.
+func (h *harness) assertOnlyLockFile() {
+	h.t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(h.statePath()))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != patrol.LockFileName {
+		h.t.Fatalf("state directory holds %v, want only %s", entries, patrol.LockFileName)
+	}
+}
+
 // assertNoSideEffects checks that nothing ran and no directory was created.
 func (h *harness) assertNoSideEffects() {
 	h.t.Helper()
@@ -236,7 +249,13 @@ func TestPatrolHerdrUnavailable(t *testing.T) {
 			if h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "server not running") {
 				t.Fatalf("stdout %q, stderr %q; want the reason on stderr only", h.stdout.String(), h.stderr.String())
 			}
-			h.assertNoState()
+			if len(args) == 1 {
+				// A real pass takes the state lock before it reads herdr, so
+				// only the lock file may exist; no state is written.
+				h.assertOnlyLockFile()
+			} else {
+				h.assertNoState()
+			}
 		})
 	}
 }
@@ -328,8 +347,9 @@ func TestPatrolCorruptStateFile(t *testing.T) {
 	if !strings.Contains(h.stderr.String(), "not a valid patrol state file") {
 		t.Fatalf("stderr = %q", h.stderr.String())
 	}
-	if calls := h.commands(); len(calls) != 1 {
-		t.Fatalf("ran %v, want only the agent list", calls)
+	// The state file is read under the lock before herdr, so nothing runs.
+	if calls := h.commands(); len(calls) != 0 {
+		t.Fatalf("ran %v, want nothing", calls)
 	}
 	if data, _ := os.ReadFile(h.statePath()); string(data) != "not json" {
 		t.Fatalf("state file = %q, want it kept", data)

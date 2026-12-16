@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -76,9 +77,9 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 		return ExitOK
 	}
 
-	now := env.Now()
 	agents := herdr.Client{Runner: env.Runner}
 	if *dryRun {
+		now := env.Now()
 		list, err := agents.AgentList(ctx)
 		if err != nil {
 			return fail(env, ExitTempFail, err)
@@ -96,8 +97,13 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 		notifier = notify.Queue{Runner: env.Runner, Command: cfg.Notify.QueueCommand}
 	}
 	p := patrol.Patrol{Config: cfg.Patrol, Agents: agents, Store: patrol.StateFile{Dir: stateDir}, Notifier: notifier}
-	rep, err := p.Pass(ctx, now)
-	out := output{CheckedAt: now.UTC().Format(patrol.DueLayout), Report: rep}
+	// The pass reads the clock once it holds the state lock.
+	var checkedAt time.Time
+	rep, err := p.Pass(ctx, func() time.Time {
+		checkedAt = env.Now()
+		return checkedAt
+	})
+	out := output{CheckedAt: checkedAt.UTC().Format(patrol.DueLayout), Report: rep}
 	switch {
 	case err == nil:
 		return emit(env, out, *asJSON, ExitOK)

@@ -75,7 +75,7 @@ func (r *rig) open(t *testing.T) map[string]Episode {
 // pass runs one pass, then moves the clock five minutes on.
 func (r *rig) pass(t *testing.T) (Report, error) {
 	t.Helper()
-	rep, err := r.patrol.Pass(context.Background(), r.clock)
+	rep, err := r.patrol.Pass(context.Background(), func() time.Time { return r.clock })
 	r.clock = r.clock.Add(5 * time.Minute)
 	return rep, err
 }
