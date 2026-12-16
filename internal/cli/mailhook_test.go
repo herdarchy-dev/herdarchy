@@ -1176,6 +1176,52 @@ func TestWaitEndsWhenANewSessionStarts(t *testing.T) {
 	}
 }
 
+// A waiter whose session the store no longer names ends at its first poll,
+// though it never saw its session recorded: the new session is recorded
+// before the old waiter starts. A waiter that SessionStart started waits up
+// to startGrace for the start hook to record its session, and wakes it once
+// that hook has.
+func TestAWaiterOfAReplacedSessionEndsAtOnce(t *testing.T) {
+	h := newMailHarness(t)
+	h.start(workerPane)
+	h.hook(workerPane, "start", fixture(t, "session-start", map[string]any{"session_id": "s2"}))
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	wait := func(event string, in map[string]any, d time.Duration) (hookResult, time.Duration) {
+		t.Helper()
+		done := make(chan hookResult, 1)
+		start := time.Now()
+		go func() { done <- h.hook(workerPane, "wait", fixture(t, event, in)) }()
+		select {
+		case r := <-done:
+			return r, time.Since(start)
+		case <-time.After(d):
+			t.Fatalf("the %s waiter is still waiting after %v", event, d)
+			return hookResult{}, 0
+		}
+	}
+	for _, event := range []string{"stop", "user-prompt-submit"} {
+		if r, took := wait(event, nil, waitPoll); r != (hookResult{}) {
+			t.Fatalf("the %s waiter: %+v after %v, want a silent exit 0", event, r, took)
+		}
+	}
+	fastWait(t)
+	saved := startGrace
+	startGrace = 200 * time.Millisecond
+	t.Cleanup(func() { startGrace = saved })
+	if r, took := wait("session-start", nil, 5*time.Second); r != (hookResult{}) || took < startGrace {
+		t.Fatalf("the SessionStart waiter: %+v after %v, want a silent exit 0 after %v", r, took, startGrace)
+	}
+	startGrace = saved
+	s3 := map[string]any{"session_id": "s3"}
+	done := make(chan hookResult, 1)
+	go func() { done <- h.hook(workerPane, "wait", fixture(t, "session-start", s3)) }()
+	waitFor(t, func() bool { _, err := os.Stat(h.waiterFile("s3")); return err == nil })
+	h.hook(workerPane, "start", fixture(t, "session-start", s3))
+	if r := <-done; r.code != ExitRefused {
+		t.Fatalf("the SessionStart waiter of the starting session: %+v, want a wake", r)
+	}
+}
+
 // At its limit the waiter leaves while a turn runs, since the turn's Stop
 // starts a new waiter, and wakes an idle session once, so that the Stop of
 // that turn starts one.

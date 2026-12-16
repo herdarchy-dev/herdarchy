@@ -61,7 +61,9 @@ ask, such as one the user typed or one that wait woke, files nothing.
                session. The notice shows no mail: the Stop of
                the woken turn shows it. At its limit it wakes an idle
                session once, so that the Stop of that turn starts a new
-               waiter.
+               waiter. It exits 0 when the store names another session
+               of the role; one that SessionStart starts first waits up
+               to 30 seconds for the start hook to record its session.
 
 A set-aside ask stays delivered and wakes nobody; a later Stop of the
 session shows it again. When another session of the role starts, every
@@ -172,6 +174,7 @@ func newHookWaitCmd(env Env) *cobra.Command {
 // read.
 type hookInput struct {
 	SessionID            string  `json:"session_id"`
+	HookEventName        string  `json:"hook_event_name"`
 	LastAssistantMessage *string `json:"last_assistant_message"`
 	Error                string  `json:"error"`
 	ErrorDetails         any     `json:"error_details"`
@@ -739,7 +742,7 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	defer release()
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
-	w := waiter{h: h, session: in.SessionID}
+	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
 	for first := true; ; first = false {
 		if parentPID() != parent {
 			return ExitOK
@@ -773,11 +776,21 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 type waiter struct {
 	h       hook
 	session string
+	// atStart: SessionStart started the waiter, at the same time as the
+	// start hook that records its session.
+	atStart bool
+	// started is when the waiter started.
+	started time.Time
 	// seen: a hook of the session has recorded it.
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
 }
+
+// startGrace is how long a waiter that SessionStart started waits for its
+// session to be recorded while the store names another session: the start
+// hook records it within its own timeout.
+var startGrace = 30 * time.Second
 
 // once wakes the session when it is ready; at limit, when no turn of it
 // runs. A read finds out first, so an idle wait takes no write lock.
@@ -821,16 +834,21 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 }
 
 // ready reports whether the role's session is this one, no turn of it
-// runs, and the role has unread mail that wakes it or limit is set. Until a
-// hook of the session records it, the waiter waits; once one has, a record
-// of another session means that this one has gone.
+// runs, and the role has unread mail that wakes it or limit is set. A
+// record of another session means that this one has gone, since a hook of
+// the session recorded it before the waiter started. A waiter that
+// SessionStart started is the exception: the start hook records its
+// session at the same time, so it waits for that record, up to startGrace,
+// unless it has seen it already. With no record at all, the waiter waits.
 func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 	rt, err := s.Turn(w.h.role)
 	if err != nil {
 		return false, err
 	}
 	if rt.Session != w.session {
-		w.gone = w.seen
+		if rt.Session != "" && (!w.atStart || w.seen || time.Since(w.started) > startGrace) {
+			w.gone = true
+		}
 		return false, nil
 	}
 	w.seen = true
