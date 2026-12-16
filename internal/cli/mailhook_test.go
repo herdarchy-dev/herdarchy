@@ -1021,6 +1021,160 @@ func TestAResumedSessionGetsTheCutTurnsAskAgain(t *testing.T) {
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "meta"))
 }
 
+// unfollowedEnds are the ways a turn ends while the store still records it
+// as running and holding the ask its Stop block showed: Claude Code ends
+// the turn past the block, at its cap of consecutive Stop blocks, and the
+// store keeps what that Stop wrote; or the turn goes on, and the Stop hook
+// at its end fails, so the store keeps the record that the block left.
+var unfollowedEnds = map[string]func(h *harness){
+	"block past the cap": func(*harness) {},
+	"failed Stop": func(h *harness) {
+		unlock := storetest.LockExclusive(h.t, h.storeRoot())
+		defer unlock()
+		if r := h.stopAgain(workerPane, "DONE: deleted the release branch."); r.code != ExitError {
+			h.t.Fatalf("the Stop under a lock: %+v, want exit 1", r)
+		}
+	},
+}
+
+// A turn that starts after such an end was not shown the ask: its
+// UserPromptSubmit returns the ask to unread mail and tells the asker, and
+// its Stop files nothing on the ask and shows it again.
+func TestATurnAfterAnUnfollowedBlockDoesNotAnswerTheAsk(t *testing.T) {
+	for name, end := range unfollowedEnds {
+		t.Run(name, func(t *testing.T) {
+			h := newMailHarness(t)
+			h.start(workerPane)
+			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Delete the release branch.")
+			h.showAsks(workerPane)
+			end(h)
+			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
+				t.Fatalf("after the end: turn %q holding %q, want busy holding the ask", got, held)
+			}
+			h.prompt(workerPane)
+			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != "" {
+				t.Fatalf("after the prompt: turn %q holding %q, want busy holding nothing", got, held)
+			}
+			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
+				t.Fatalf("after the prompt the ask is %s, want unread", got[0])
+			}
+			notes := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1'`)
+			want := []string{"meta|0|w1: your ask " + a["id"].(string) + " is shown again, because a new turn started before it was answered."}
+			if !reflect.DeepEqual(notes, want) {
+				t.Fatalf("notes %q, want %q", notes, want)
+			}
+			r := h.stop(workerPane, "DONE: counted to 150 for the user.")
+			assertBlock(t, r.stdout, filedOnAsk(a, "meta"))
+			if got := h.rows(`SELECT count(*) FROM messages WHERE kind = 'reply'`); got[0] != "0" {
+				t.Fatalf("the typed turn's DONE was filed as a reply")
+			}
+			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
+				t.Fatalf("after the typed turn: turn %q holding %q, want the ask shown again", got, held)
+			}
+		})
+	}
+}
+
+// While the store records a turn as running, the waiter asks herdr whether
+// the agent works. When herdr reports it idle or done at two reads in a
+// row, Claude Code ended the turn: the waiter records that no turn runs,
+// returns the ask the turn held to unread mail, tells its asker, and wakes
+// the session for the ask. While herdr reports the agent working or
+// blocked, or does not answer, the turn goes on.
+func TestWaitEndsATurnThatHerdrReportsStopped(t *testing.T) {
+	statuses := map[string]struct {
+		status string
+		err    error
+		ends   bool
+	}{
+		"done":        {"done", nil, true},
+		"idle":        {"idle", nil, true},
+		"working":     {"working", nil, false},
+		"blocked":     {"blocked", nil, false},
+		"herdr fails": {"done", errors.New("herdr: exit status 1"), false},
+	}
+	for end, unfollowed := range unfollowedEnds {
+		for name, tc := range statuses {
+			t.Run(end+" "+name, func(t *testing.T) {
+				fastWait(t)
+				h := newMailHarness(t)
+				h.start(workerPane)
+				a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Delete the release branch.")
+				h.showAsks(workerPane)
+				unfollowed(h)
+				h.answer(strings.Replace(mailAgents, `"pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"working"`, `"pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"`+tc.status+`"`, 1), tc.err)
+				if !tc.ends {
+					// Herdr answers the role lookup; only the status reads fail.
+					if tc.err != nil {
+						calls := 0
+						h.runner.Handle = func(string, []string) ([]byte, error) {
+							if calls++; calls == 1 {
+								return []byte(mailAgents), nil
+							}
+							return nil, tc.err
+						}
+					}
+					if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r != (hookResult{}) {
+						t.Fatalf("wait: %+v, want a silent exit 0 at its limit", r)
+					}
+					if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
+						t.Fatalf("turn %q holding %q, want the turn to go on with the ask", got, held)
+					}
+					return
+				}
+				if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "5s"); r.code != ExitRefused {
+					t.Fatalf("wait: %+v, want a wake", r)
+				}
+				if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
+					t.Fatalf("the ask is %s, want unread", got[0])
+				}
+				notes := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1'`)
+				want := []string{"meta|0|w1: your ask " + a["id"].(string) + " is shown again, because the turn it was shown to ended before it was answered."}
+				if !reflect.DeepEqual(notes, want) {
+					t.Fatalf("notes %q, want %q", notes, want)
+				}
+				h.prompt(workerPane)
+				assertBlock(t, h.stopAgain(workerPane, "").stdout, filedOnAsk(a, "meta"))
+			})
+		}
+	}
+}
+
+// The waiter asks herdr for the agent's status only while the store records
+// a turn of its session as running. An idle waiter, which can wait for a
+// day, reads only the store.
+func TestAWaiterAsksHerdrOnlyWhileATurnRuns(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	herdrCalls := func() int {
+		n := 0
+		for _, c := range h.runner.Calls() {
+			if c.Name == "herdr" {
+				n++
+			}
+		}
+		return n
+	}
+	before := herdrCalls()
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r.code != ExitRefused {
+		t.Fatalf("idle wait: %+v, want the wake at its limit", r)
+	}
+	if got := herdrCalls() - before; got != 1 {
+		t.Fatalf("an idle waiter called herdr %d times, want 1 (the role lookup)", got)
+	}
+	before = herdrCalls()
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r != (hookResult{}) {
+		t.Fatalf("wait during a turn: %+v, want a silent exit 0 at its limit", r)
+	}
+	if got := herdrCalls() - before; got < 3 {
+		t.Fatalf("a waiter during a turn called herdr %d times, want the role lookup and a status read per poll", got)
+	}
+	if got := h.turn("w1"); got != session+"|busy" {
+		t.Fatalf("turn %q, want it still running while herdr reports the agent working", got)
+	}
+}
+
 // A woken turn that is interrupted before its Stop leaves the mail unread.
 // The waiter that the turn's UserPromptSubmit started wakes the session
 // again.

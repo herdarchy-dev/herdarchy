@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -34,8 +35,9 @@ ask, such as one the user typed or one that wait woke, files nothing.
                after its turn was cut gets that turn's ask again. After
                compaction it changes nothing, and adds the ask the
                running turn was shown to the context again.
-  prompt       UserPromptSubmit: a turn runs; add unread replies and notes
-               to the context.
+  prompt       UserPromptSubmit: a turn runs; an ask that an earlier turn
+               was shown and did not finish goes back to unread mail; add
+               unread replies and notes to the context.
   stop         Stop: file the last message on the ask the turn was shown:
                DONE makes it the reply, which answers the ask; BLOCKED or
                QUESTION makes it an ask to the asker, once for each ask,
@@ -64,6 +66,11 @@ ask, such as one the user typed or one that wait woke, files nothing.
                waiter. It exits 0 when the store names another session
                of the role; one that SessionStart starts first waits up
                to 30 seconds for the start hook to record its session.
+               While a turn is recorded as running, it asks herdr at each
+               read whether the agent works. When herdr reports it idle or
+               done at two reads in a row, Claude Code ended the turn past
+               its Stop block: the waiter ends the turn, and the ask the
+               turn held goes back to unread mail.
 
 A set-aside ask stays delivered and wakes nobody; a later Stop of the
 session shows it again. When another session of the role starts, every
@@ -319,16 +326,8 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err != nil {
 			return err
 		}
-		if rt.Ask != "" {
-			ask, err := tx.Message(rt.Ask)
-			if err != nil {
-				return err
-			}
-			if ask.State == store.StateDelivered {
-				if err := requeue(tx, h.role, ask, "the turn it was shown to ended without a Stop", "hook:start"); err != nil {
-					return err
-				}
-			}
+		if err := releaseHeld(tx, h.role, rt, "the turn it was shown to ended without a Stop", "hook:start"); err != nil {
+			return err
 		}
 		if rt.Turn != store.TurnIdle {
 			if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}); err != nil {
@@ -366,20 +365,39 @@ func showAskAgain(ctx context.Context, env Env, h hook, session string) error {
 const compactedNotice = "Herdarchy: the conversation was compacted during this turn. This turn was shown the ask below before that, and has not finished it.\n"
 
 // promptHook records that a turn runs and adds unread replies and notes to
-// the context. Claude Code also runs it on a turn that wait woke.
+// the context. Claude Code also runs it on a turn that wait woke. An ask
+// that the record still holds was shown to an earlier turn, which Claude
+// Code ended past its Stop block or whose hook failed: this turn did not
+// see it, so the ask goes back to unread mail, and its asker is told.
 func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	return h.write(ctx, env, func(tx *store.Tx) error {
 		rt, err := enterSession(tx, h, in.SessionID, false, "hook:prompt")
 		if err != nil {
 			return err
 		}
-		if rt.Turn == store.TurnIdle {
+		if err := releaseHeld(tx, h.role, rt, "a new turn started before it was answered", "hook:prompt"); err != nil {
+			return err
+		}
+		if rt.Turn == store.TurnIdle || rt.Ask != "" {
 			if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnBusy}); err != nil {
 				return err
 			}
 		}
 		return showNotes(tx, env, h, "hook:prompt")
 	})
+}
+
+// releaseHeld returns the ask that the turn record rt holds, if it is still
+// delivered, to unread mail of role, and tells its asker why.
+func releaseHeld(tx *store.Tx, role string, rt store.RoleTurn, why, actor string) error {
+	if rt.Ask == "" {
+		return nil
+	}
+	ask, err := tx.Message(rt.Ask)
+	if err != nil || ask.State != store.StateDelivered {
+		return err
+	}
+	return requeue(tx, role, ask, why, actor)
 }
 
 // showNotes prints the role's unread replies and notes, which Claude Code
@@ -780,7 +798,16 @@ type waiter struct {
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
+	// running is the record of a turn of this session that runs, as the
+	// last read found it, and stopped counts the reads in a row at which
+	// herdr reported the agent idle or done while that record stayed.
+	running store.RoleTurn
+	stopped int
 }
+
+// stoppedReads is how many reads in a row herdr must report the agent idle
+// or done before the waiter ends a turn that the store records as running.
+const stoppedReads = 2
 
 // startGrace is how long a waiter that SessionStart started waits for its
 // session to be recorded while the store names another session: the start
@@ -799,6 +826,9 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 		ready, err = w.ready(s, limit)
 		return err
 	})
+	if err == nil && !ready && w.running.Turn == store.TurnBusy {
+		err = w.endIfStopped(ctx, env)
+	}
 	if err != nil || !ready {
 		return false, err
 	}
@@ -841,6 +871,7 @@ func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 		return false, err
 	}
 	if rt.Session != w.session {
+		w.running, w.stopped = store.RoleTurn{}, 0
 		if rt.Session != "" && (!w.atStart || w.seen || time.Since(w.started) > startGrace) {
 			w.gone = true
 		}
@@ -848,12 +879,59 @@ func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 	}
 	w.seen = true
 	if rt.Turn != store.TurnIdle {
+		if rt != w.running {
+			w.running, w.stopped = rt, 0
+		}
 		return false, nil
 	}
+	w.running, w.stopped = store.RoleTurn{}, 0
 	if limit {
 		return true, nil
 	}
 	return s.Waking(w.h.role)
+}
+
+// endIfStopped ends the turn that the store records as running once herdr
+// has reported the agent idle or done at stoppedReads reads in a row, with
+// the record unchanged. Claude Code then ended the turn without going on
+// past its Stop block: at its cap of consecutive Stop blocks, or after the
+// hook at the end of the turn failed. The ask the turn held goes back to
+// unread mail, and its asker is told. A herdr fault counts as working.
+func (w *waiter) endIfStopped(ctx context.Context, env Env) error {
+	if !agentStopped(ctx, env) {
+		w.stopped = 0
+		return nil
+	}
+	if w.stopped++; w.stopped < stoppedReads {
+		return nil
+	}
+	w.stopped = 0
+	return w.h.write(ctx, env, func(tx *store.Tx) error {
+		rt, err := tx.Turn(w.h.role)
+		if err != nil || rt != w.running {
+			return err
+		}
+		if err := releaseHeld(tx, w.h.role, rt, "the turn it was shown to ended before it was answered", "hook:wait"); err != nil {
+			return err
+		}
+		return tx.SetTurn(w.h.role, store.RoleTurn{Session: w.session, Turn: store.TurnIdle})
+	})
+}
+
+// agentStopped reports whether herdr lists the agent of the caller's pane
+// as idle or done.
+func agentStopped(ctx context.Context, env Env) bool {
+	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	if err != nil {
+		return false
+	}
+	pane := env.Getenv("HERDR_PANE_ID")
+	for _, a := range agents {
+		if a.PaneID == pane {
+			return a.Status == "idle" || a.Status == "done"
+		}
+	}
+	return false
 }
 
 // lockWaiter takes the waiter lock at path and writes the process ID into
