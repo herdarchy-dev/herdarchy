@@ -31,7 +31,9 @@ ask, such as one the user typed or one that wait woke, files nothing.
 
   start        SessionStart: record the session, no turn running; add
                unread replies and notes to the context. A session resumed
-               after its turn was cut gets that turn's ask again.
+               after its turn was cut gets that turn's ask again. After
+               compaction it changes nothing, and adds the ask the
+               running turn was shown to the context again.
   prompt       UserPromptSubmit: a turn runs; add unread replies and notes
                to the context.
   stop         Stop: file the last message on the ask the turn was shown:
@@ -305,11 +307,12 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // startHook records the session of the role with no turn running and adds
 // unread replies and notes to the context. A session that is resumed with
 // a turn recorded as running lost that turn: its ask goes back to unread
-// mail. After compaction, which can happen during a turn, it does nothing.
+// mail. After compaction, which can happen during a turn, it changes
+// nothing and adds the ask that the turn was shown to the context again.
 // After /clear the session starts again with nothing shown.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
-		return nil
+		return showAskAgain(ctx, env, h, in.SessionID)
 	}
 	return h.write(ctx, env, func(tx *store.Tx) error {
 		rt, err := enterSession(tx, h, in.SessionID, in.Source == "clear", "hook:start")
@@ -335,6 +338,32 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		return showNotes(tx, env, h, "hook:start")
 	})
 }
+
+// showAskAgain adds the ask that the running turn of session was shown to
+// the context, after compaction may have left it out of the summary.
+func showAskAgain(ctx context.Context, env Env, h hook, session string) error {
+	var text string
+	err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
+		rt, err := s.Turn(h.role)
+		if err != nil || rt.Session != session || rt.Ask == "" {
+			return err
+		}
+		ask, err := s.Message(rt.Ask)
+		if err != nil || ask == nil || ask.State != store.StateDelivered {
+			return err
+		}
+		mail, err := deliverText(h.d.root, []store.Message{*ask}, ask)
+		text = compactedNotice + mail
+		return err
+	})
+	if err != nil || text == "" {
+		return err
+	}
+	_, err = io.WriteString(env.Stdout, text)
+	return err
+}
+
+const compactedNotice = "Herdarchy: the conversation was compacted during this turn. This turn was shown the ask below before that, and has not finished it.\n"
 
 // promptHook records that a turn runs and adds unread replies and notes to
 // the context. Claude Code also runs it on a turn that wait woke.

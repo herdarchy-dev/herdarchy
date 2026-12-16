@@ -132,7 +132,7 @@ Agents do not read mail or send reports themselves. Claude Code runs these steps
 
 | Event | Command | Effect |
 | --- | --- | --- |
-| `SessionStart` | `herdarchy mail hook start --host claude` | records the session with no turn running; adds unread replies and notes to the context |
+| `SessionStart` | `herdarchy mail hook start --host claude` | records the session with no turn running; adds unread replies and notes to the context. After compaction it changes nothing and adds the ask the running turn was shown to the context again |
 | `UserPromptSubmit` | `herdarchy mail hook prompt --host claude` | records that a turn runs; adds unread replies and notes to the context |
 | `Stop` | `herdarchy mail hook stop --host claude` | files the last message on the ask the turn was shown, then blocks with unread replies and notes and one ask |
 | `StopFailure` | `herdarchy mail hook stopfailure --host claude` | records that no turn runs and sets the turn's ask aside; sends the API error to its asker in a note that wakes it |

@@ -794,6 +794,37 @@ func TestTwoAgentsCannotTradeAsksWithoutEnd(t *testing.T) {
 	}
 }
 
+// After compaction during a turn, SessionStart shows the ask that the turn
+// was shown again and changes nothing; the turn's end is filed on it.
+func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
+	h := newMailHarness(t)
+	compact := fixture(t, "session-start", map[string]any{"source": "compact"})
+	h.prompt(workerPane)
+	if r := h.hook(workerPane, "start", compact); r != (hookResult{}) {
+		t.Fatalf("compaction in a turn without an ask: %+v, want nothing", r)
+	}
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "build the parser\nwith tests")
+	h.stop(workerPane, "A typed turn ends.")
+	before := h.rows(`SELECT 'event', message_id, state, actor FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-') FROM role_turns ORDER BY 1, 2, 3`)
+	r := h.hook(workerPane, "start", compact)
+	if r.code != ExitOK || r.stderr != "" || !strings.HasPrefix(r.stdout, compactedNotice) {
+		t.Fatalf("compaction: %+v, want the ask shown again", r)
+	}
+	for _, s := range []string{filedOnAsk(a, "meta"), "\n--- ask " + a["id"].(string) + " from meta", "\n  build the parser\n  with tests\n"} {
+		if !strings.Contains(r.stdout, s) {
+			t.Fatalf("compaction showed %q, want %q in it", r.stdout, s)
+		}
+	}
+	after := h.rows(`SELECT 'event', message_id, state, actor FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-') FROM role_turns ORDER BY 1, 2, 3`)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("compaction changed the store: %q, want %q", after, before)
+	}
+	h.stopAgain(workerPane, "DONE: built.")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "answered" {
+		t.Fatalf("the ask is %s, want answered", got[0])
+	}
+}
+
 // A set-aside ask is shown again at a later Stop, but not at a Stop that
 // set an ask aside without DONE, so set-aside asks never take turns
 // without end.
