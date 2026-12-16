@@ -170,17 +170,11 @@ const FiledDue = 15 * time.Minute
 //   - With any other verdict it is a note that wakes nobody.
 func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
-	due := t.now.Add(FiledDue)
-	switch {
-	case verdict == VerdictDone:
-		m.Kind = KindReply
-		if !filedOnVerdict(ask) {
-			m.Due = &due
-		}
-		if err := t.setState(ask, StateAnswered, actor); err != nil {
-			return nil, err
-		}
-	case (verdict == VerdictBlocked || verdict == VerdictQuestion) && !filedOnVerdict(ask):
+	if verdict == VerdictDone {
+		return t.answer(role, ask, text, actor)
+	}
+	if (verdict == VerdictBlocked || verdict == VerdictQuestion) && !filedOnVerdict(ask) {
+		due := t.now.Add(FiledDue)
 		m.Kind, m.Due = KindAsk, &due
 	}
 	sent, err := t.Send(m, actor)
@@ -188,6 +182,69 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 		return nil, err
 	}
 	return &sent, nil
+}
+
+// answer sends text from role as the reply to ask, which it marks answered.
+// The reply is due FiledDue after now unless ask was filed on
+// VerdictBlocked or VerdictQuestion.
+func (t *Tx) answer(role string, ask *Message, text, actor string) (*Message, error) {
+	m := Message{From: role, To: ask.From, Kind: KindReply, Re: &ask.ID, Body: text}
+	if !filedOnVerdict(ask) {
+		due := t.now.Add(FiledDue)
+		m.Due = &due
+	}
+	if ask.State == StateSent {
+		if err := t.setState(ask, StateDelivered, actor); err != nil {
+			return nil, err
+		}
+	}
+	if err := t.setState(ask, StateAnswered, actor); err != nil {
+		return nil, err
+	}
+	sent, err := t.Send(m, actor)
+	if err != nil {
+		return nil, err
+	}
+	return &sent, nil
+}
+
+// SendOn sends body from role on the message id, by actor, and returns
+// what it sent:
+//   - When id is an open ask to role, body is the reply, which answers the
+//     ask, as at a DONE.
+//   - When id is an open reply to role, body is a note to the reply's sender
+//     that wakes nobody, and the reply is closed.
+//
+// Any other id is refused with mail_invalid_re.
+func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
+	if body == "" {
+		return Message{}, newError(CodeMailBody, "the message has no body")
+	}
+	on, err := t.Message(id)
+	switch {
+	case err != nil:
+		return Message{}, err
+	case on == nil:
+		return Message{}, newError(CodeMailRe, "there is no message %s", id)
+	case on.To != role:
+		return Message{}, newError(CodeMailRe, "message %s is to %s, not to %s", id, on.To, role)
+	case on.State != StateSent && on.State != StateDelivered:
+		return Message{}, newError(CodeMailRe, "%s %s is %s already", on.Kind, id, on.State)
+	}
+	switch on.Kind {
+	case KindAsk:
+		sent, err := t.answer(role, on, body, actor)
+		if err != nil {
+			return Message{}, err
+		}
+		return *sent, nil
+	case KindReply:
+		if err := t.setState(on, StateClosed, actor); err != nil {
+			return Message{}, err
+		}
+		return t.Send(Message{From: role, To: on.From, Kind: KindNote, Re: &on.ID, Body: body}, actor)
+	}
+	return Message{}, newError(CodeMailRe, "%s is a %s: only an ask or a reply can be answered or closed", id, on.Kind)
 }
 
 // filedOnVerdict reports whether FileTurnEnd filed the ask m on

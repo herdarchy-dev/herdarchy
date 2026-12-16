@@ -191,6 +191,12 @@ func TestMailSendBadArguments(t *testing.T) {
 		{"--to", "w1", "--note"},
 		{"--note", "x"},
 		{"--to", "", "--note", "x"},
+		{"--re", "x", "--to", "w1", "y"},
+		{"--re", "x", "--note", "y"},
+		{"--re", "x", "--ask", "--due", "+1h", "y"},
+		{"--re", "x", "--due", "+1h", "y"},
+		{"--re", "", "y"},
+		{"--re", "x"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -199,6 +205,76 @@ func TestMailSendBadArguments(t *testing.T) {
 			code, doc := h.result(append([]string{"mail", "send"}, args...)...)
 			assertError(t, code, doc, ExitError, "invalid_invocation")
 			h.assertNoSideEffects()
+		})
+	}
+}
+
+// send --re answers an open ask to the caller, and closes an open reply to
+// it with a note; it refuses anything else.
+func TestMailSendRe(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "build the parser")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "BLOCKED: no access to the repository.")
+	q := h.rows(`SELECT message_id FROM messages WHERE sender = 'w1' AND kind = 'ask'`)[0]
+
+	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+	if code := h.run("mail", "send", "--re", q, "Access", "granted."); code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	h.env = nil
+	got := h.rows(`SELECT sender, recipient, kind, wakes, coalesce(due, '-'), re, body FROM messages WHERE sender = 'meta' AND kind = 'reply'`)
+	if want := []string{"meta|w1|reply|1|-|" + q + "|Access granted."}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reply %q, want %q", got, want)
+	}
+	reply := h.rows(`SELECT message_id FROM messages WHERE sender = 'meta' AND kind = 'reply'`)[0]
+	if want := "sent reply " + reply + " from meta to w1, which answers ask " + q + "\n"; h.stdout.String() != want {
+		t.Fatalf("stdout %q, want %q", h.stdout.String(), want)
+	}
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, q); got[0] != "answered" {
+		t.Fatalf("the ask is %s, want answered", got[0])
+	}
+
+	// The worker is woken for the reply, is shown its ask again and
+	// answers it: the reply to meta is due 15 minutes later.
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "meta"))
+	h.stopAgain(workerPane, "DONE: the parser is built.")
+	done := h.rows(`SELECT message_id, due FROM messages WHERE sender = 'w1' AND kind = 'reply'`)
+	if len(done) != 1 || !strings.HasSuffix(done[0], "|2030-01-01T09:15:00Z") {
+		t.Fatalf("the reply to meta %q, want one due 09:15", done)
+	}
+	r := strings.Split(done[0], "|")[0]
+
+	closed := h.send(metaPane, "--re", r, "Merged.")
+	if closed["kind"] != "note" || closed["to"] != "w1" || closed["wakes"] != false || closed["re"] != r || closed["due"] != nil {
+		t.Fatalf("closing the reply sent %v, want a quiet note to w1", closed)
+	}
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, r); got[0] != "closed" {
+		t.Fatalf("the reply is %s, want closed", got[0])
+	}
+
+	refusals := map[string]struct{ pane, id string }{
+		"a closed reply":       {metaPane, r},
+		"an answered ask":      {metaPane, q},
+		"a note":               {workerPane, closed["id"].(string)},
+		"mail to another role": {leadPane, a["id"].(string)},
+		"no such message":      {metaPane, "missing"},
+	}
+	for name, tc := range refusals {
+		t.Run(name, func(t *testing.T) {
+			before := h.rows(`SELECT count(*) FROM message_events`)
+			h.env = map[string]string{"HERDR_PANE_ID": tc.pane}
+			code, doc := h.result("mail", "send", "--re", tc.id, "x")
+			h.env = nil
+			assertError(t, code, doc, ExitRefused, "mail_invalid_re")
+			if got := h.rows(`SELECT count(*) FROM message_events`); !reflect.DeepEqual(got, before) {
+				t.Fatalf("a refused send changed the store")
+			}
 		})
 	}
 }

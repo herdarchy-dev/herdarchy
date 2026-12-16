@@ -580,3 +580,124 @@ func TestMailSchemaRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestSendOn(t *testing.T) {
+	due := mailClock.Add(store.FiledDue)
+	type sentOn struct {
+		to, kind string
+		wakes    bool
+		due      *time.Time
+		// state is the state of the message sent on, and events its states
+		// in the order the events record them.
+		state, events string
+	}
+	cases := map[string]struct {
+		// setup sends what the case needs and returns the ID to send on.
+		setup func(t *testing.T, root string) string
+		body  string
+		want  *sentOn
+		code  string
+	}{
+		"an unread ask": {
+			setup: func(t *testing.T, root string) string { return send(t, root, ask("meta", "w1", "x"))[0].ID },
+			body:  "the answer",
+			want:  &sentOn{"meta", store.KindReply, true, &due, store.StateAnswered, "sent,delivered,answered"},
+		},
+		"a shown ask": {
+			setup: func(t *testing.T, root string) string {
+				send(t, root, ask("meta", "w1", "x"))
+				return deliver(t, root, "w1")[0].ID
+			},
+			body: "the answer",
+			want: &sentOn{"meta", store.KindReply, true, &due, store.StateAnswered, "sent,delivered,answered"},
+		},
+		"an ask filed on a verdict": {
+			setup: func(t *testing.T, root string) string {
+				first := send(t, root, ask("w1", "w2", "a task"))[0]
+				filed := ask("w2", "w1", "QUESTION: which one?")
+				filed.Re = &first.ID
+				return send(t, root, filed)[0].ID
+			},
+			body: "the answer",
+			want: &sentOn{"w2", store.KindReply, true, nil, store.StateAnswered, "sent,delivered,answered"},
+		},
+		"an open reply": {
+			setup: func(t *testing.T, root string) string {
+				a := send(t, root, ask("w1", "w2", "a task"))[0]
+				due := mailClock.Add(time.Minute)
+				return send(t, root, store.Message{From: "w2", To: "w1", Kind: store.KindReply, Re: &a.ID, Body: "done", Due: &due})[0].ID
+			},
+			body: "thanks",
+			want: &sentOn{"w2", store.KindNote, false, nil, store.StateClosed, "sent,closed"},
+		},
+		"no such message": {
+			setup: func(*testing.T, string) string { return "missing" },
+			body:  "x", code: store.CodeMailRe,
+		},
+		"an ask to another role": {
+			setup: func(t *testing.T, root string) string { return send(t, root, ask("meta", "w2", "x"))[0].ID },
+			body:  "x", code: store.CodeMailRe,
+		},
+		"an answered ask": {
+			setup: func(t *testing.T, root string) string {
+				id := send(t, root, ask("meta", "w1", "x"))[0].ID
+				if err := write(root, mailClock, func(tx *store.Tx) error {
+					_, err := tx.SendOn("w1", id, "first", "test")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			},
+			body: "second", code: store.CodeMailRe,
+		},
+		"a note": {
+			setup: func(t *testing.T, root string) string { return send(t, root, note("meta", "w1", "x", true))[0].ID },
+			body:  "x", code: store.CodeMailRe,
+		},
+		"a forward": {
+			setup: func(t *testing.T, root string) string {
+				f := ask("meta", "w1", "x")
+				f.Kind = store.KindForward
+				return send(t, root, f)[0].ID
+			},
+			body: "x", code: store.CodeMailRe,
+		},
+		"an empty body": {
+			setup: func(t *testing.T, root string) string { return send(t, root, ask("meta", "w1", "x"))[0].ID },
+			body:  "", code: store.CodeMailBody,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := mailStore(t)
+			id := tc.setup(t, root)
+			count := storetest.Rows(t, root, `SELECT count(*) FROM messages`)
+			var sent store.Message
+			err := write(root, mailClock, func(tx *store.Tx) error {
+				var err error
+				sent, err = tx.SendOn("w1", id, tc.body, "mail send")
+				return err
+			})
+			if code(err) != tc.code {
+				t.Fatalf("SendOn = %v, want code %q", err, tc.code)
+			}
+			if tc.want == nil {
+				if got := storetest.Rows(t, root, `SELECT count(*) FROM messages`); !reflect.DeepEqual(got, count) {
+					t.Fatalf("a refused message was stored")
+				}
+				return
+			}
+			w := tc.want
+			if sent.From != "w1" || sent.To != w.to || sent.Kind != w.kind || sent.Wakes != w.wakes ||
+				sent.Re == nil || *sent.Re != id || sent.Body != tc.body || !reflect.DeepEqual(sent.Due, w.due) {
+				t.Fatalf("sent %+v, want a %s to %s due %v", sent, w.kind, w.to, w.due)
+			}
+			got := storetest.Rows(t, root, `SELECT state, (SELECT group_concat(state) FROM (SELECT state FROM message_events
+				WHERE message_id = m.message_id ORDER BY event_id)) FROM messages m WHERE message_id = ?`, id)
+			if want := []string{w.state + "|" + w.events}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the message sent on: %q, want %q", got, want)
+			}
+		})
+	}
+}

@@ -32,13 +32,19 @@ func newMailCmd(env Env) *cobra.Command {
 	return cmd
 }
 
-const mailSendLong = `Send an ask or a note from the caller's role to the role that --to names.
+const mailSendLong = `Send an ask or a note from the caller's role to the role that --to names,
+or send on a message to the caller.
 
   --ask --due T  an ask. The recipient's hooks deliver it, and the last
                  message of the recipient's turn is filed on it: DONE
                  answers it. T is +DURATION, such as +30m, or an RFC 3339
                  time.
   --note         a note. It needs no answer and wakes nobody.
+  --re ID        on an open ask to the caller: the reply to its sender,
+                 which answers the ask, as a DONE does. On an open reply
+                 to the caller: a note to its sender that wakes nobody,
+                 which closes the reply. It takes no --to, --ask, --note
+                 or --due.
 
 BODY is the remaining arguments joined by spaces, or standard input when it
 is a single "-".
@@ -47,17 +53,22 @@ Exit status: 0 sent, 1 error, 2 refused (mail_* codes), 75 herdr
 unavailable or the store busy.`
 
 func newMailSendCmd(env Env) *cobra.Command {
-	var to, due string
+	var to, due, re string
 	var isAsk, isNote, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "send --to ROLE (--ask --due T | --note) BODY...|-",
-		Short: "Send an ask or a note to a role",
+		Use:   "send (--to ROLE (--ask --due T | --note) | --re ID) BODY...|-",
+		Short: "Send an ask or a note to a role, or answer or close mail",
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
+			case cmd.Flags().Changed("re"):
+				if re == "" {
+					return errors.New("--re must not be empty")
+				}
+				return nil
 			case to == "":
-				return errors.New("--to must not be empty")
+				return errors.New("--to or --re is required, and --to must not be empty")
 			case isAsk && due == "":
 				return errors.New("--ask needs --due")
 			case isNote && cmd.Flags().Changed("due"):
@@ -75,19 +86,19 @@ func newMailSendCmd(env Env) *cobra.Command {
 			if isAsk {
 				kind = store.KindAsk
 			}
-			return done(runMailSend(cmd.Context(), env, to, kind, due, args, asJSON))
+			return done(runMailSend(cmd.Context(), env, mailSendArgs{to: to, kind: kind, due: due, re: re}, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&to, "to", "", "the recipient role")
 	cmd.Flags().BoolVar(&isAsk, "ask", false, "send an ask, which needs an answer by --due")
 	cmd.Flags().BoolVar(&isNote, "note", false, "send a note, which needs no answer")
 	cmd.Flags().StringVar(&due, "due", "", "when the answer is due: +DURATION or an RFC 3339 time")
+	cmd.Flags().StringVar(&re, "re", "", "answer the open ask, or close the open reply, with this ID")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
-	if err := cmd.MarkFlagRequired("to"); err != nil {
-		panic(err)
-	}
-	cmd.MarkFlagsMutuallyExclusive("ask", "note")
-	cmd.MarkFlagsOneRequired("ask", "note")
+	cmd.MarkFlagsMutuallyExclusive("ask", "note", "re")
+	cmd.MarkFlagsMutuallyExclusive("to", "re")
+	cmd.MarkFlagsMutuallyExclusive("due", "re")
+	cmd.MarkFlagsOneRequired("ask", "note", "re")
 	return writesResult(cmd)
 }
 
@@ -133,7 +144,12 @@ func toMessageJSON(m store.Message) messageJSON {
 	return out
 }
 
-func runMailSend(ctx context.Context, env Env, to, kind, due string, args []string, asJSON bool) int {
+// mailSendArgs are the flags of mail send: to, kind and due, or re.
+type mailSendArgs struct {
+	to, kind, due, re string
+}
+
+func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, asJSON bool) int {
 	r := reply{command: "mail send", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -156,16 +172,20 @@ func runMailSend(ctx context.Context, env Env, to, kind, due string, args []stri
 		body = string(data)
 	}
 	now := env.Now()
-	m := store.Message{From: from, To: to, Kind: kind, Body: strings.TrimSpace(body)}
-	if kind == store.KindAsk {
+	m := store.Message{From: from, To: a.to, Kind: a.kind, Body: strings.TrimSpace(body)}
+	if a.kind == store.KindAsk {
 		// PreRunE has checked the form of due.
-		at, _ := parseDue(due, now)
+		at, _ := parseDue(a.due, now)
 		m.Due = &at
 	}
 	var sent store.Message
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var err error
-		sent, err = tx.Send(m, "mail send")
+		if a.re != "" {
+			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
+		} else {
+			sent, err = tx.Send(m, "mail send")
+		}
 		return err
 	})
 	if err != nil {
@@ -176,6 +196,14 @@ func runMailSend(ctx context.Context, env Env, to, kind, due string, args []stri
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {
 		line := fmt.Sprintf("sent %s %s from %s to %s", data.Kind, data.ID, data.From, data.To)
+		switch data.Kind {
+		case store.KindReply:
+			line += ", which answers ask " + *data.Re
+		case store.KindNote:
+			if data.Re != nil {
+				line += ", which closes reply " + *data.Re
+			}
+		}
 		if data.Due != nil {
 			line += ", due " + *data.Due
 		}

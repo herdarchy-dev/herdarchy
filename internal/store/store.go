@@ -52,6 +52,9 @@ const (
 	CodeMailBody = "mail_empty_body"
 	// CodeMailDue: an ask has no due time in the future, or a note has one.
 	CodeMailDue = "mail_invalid_due"
+	// CodeMailRe: the message that mail is sent on is not an open ask or
+	// reply to the sender.
+	CodeMailRe = "mail_invalid_re"
 )
 
 // Error is a refusal with a stable code.
