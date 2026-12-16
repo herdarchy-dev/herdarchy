@@ -613,7 +613,7 @@ func TestMailSweepHerdrUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	watch := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`)
-	for _, list := range []string{"", `{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_status":"stalled"}]}}`} {
+	for _, list := range []string{"", `{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_status":"idle"}`} {
 		r.answer(list, fmt.Errorf("herdr: no server"))
 		if list != "" {
 			r.answer(list, nil)
@@ -630,6 +630,44 @@ func TestMailSweepHerdrUnavailable(t *testing.T) {
 		}
 		if got := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`); !reflect.DeepEqual(got, watch) {
 			t.Fatalf("mail_watch = %q after a failed pass, want %q", got, watch)
+		}
+	}
+}
+
+// An odd agent list changes only the role it is odd about. An agent with a
+// status that herdr does not document is unknown, and so is a name listed
+// twice: that role gets no silent line, and every other line shows.
+func TestMailSweepOddHerdrList(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	agent := func(name, status string) string {
+		return fmt.Sprintf(`{"name":%q,"pane_id":%q,"agent_status":%q}`, name, panes[name], status)
+	}
+	silent := "silent w1 is idle and has filed nothing on meta's ask: Write the docs"
+	pastDue := "past_due w1 has not answered meta's ask, due 10:00: Write the docs"
+	other := []string{agent("meta", "idle"), agent("w1", "idle"), agent("other", "paused")}
+	twice := []string{agent("meta", "idle"), agent("w1", "idle"), agent("w1", "idle")}
+	paused := []string{agent("meta", "idle"), agent("w1", "paused")}
+	for i, s := range []struct {
+		at     time.Duration
+		agents []string
+		want   []string
+	}{
+		// Another agent has a status herdr does not document: w1 is
+		// silent at the second pass, as usual.
+		{pass, other, nil},
+		{2 * pass, other, []string{silent}},
+		// w1 is listed twice, or with a status herdr does not document:
+		// it is not silent, and it is past due at the due.
+		{3 * pass, twice, nil},
+		{4 * pass, paused, nil},
+		{time.Hour, twice, []string{pastDue}},
+		{time.Hour + pass, paused, []string{pastDue}},
+	} {
+		r.answer(`{"result":{"type":"agent_list","agents":[`+strings.Join(s.agents, ",")+`]}}`, nil)
+		if got := r.passLines(clock.Add(s.at)); !slices.Equal(got, s.want) {
+			t.Fatalf("pass %d at +%s: lines %q, want %q", i+1, s.at, got, s.want)
 		}
 	}
 }

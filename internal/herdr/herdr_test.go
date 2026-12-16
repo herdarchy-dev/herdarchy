@@ -3,6 +3,7 @@ package herdr
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -75,10 +76,7 @@ func TestRolesFromAFakeHerdrList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AgentList: %v", err)
 	}
-	roles, err := RolesOf(agents)
-	if err != nil {
-		t.Fatalf("RolesOf: %v", err)
-	}
+	roles := RolesOf(agents)
 	if len(roles) != 5 {
 		t.Fatalf("roles = %v, want the 5 named agents", roles)
 	}
@@ -103,18 +101,21 @@ func TestRolesFromAFakeHerdrList(t *testing.T) {
 	}
 }
 
-func TestRolesOfUnavailable(t *testing.T) {
-	cases := map[string][]Agent{
-		"undocumented status":          {{Name: "w1", Status: "starting"}},
-		"empty status":                 {{Name: "w1"}},
-		"undocumented status, no name": {{Status: "starting"}, {Name: "w1", Status: "idle"}},
-		"name listed twice":            {{Name: "w1", Status: "idle"}, {Name: "w1", Status: "working"}},
+func TestRolesOfAnOddList(t *testing.T) {
+	cases := map[string]struct {
+		agents []Agent
+		want   Roles
+	}{
+		"undocumented status":          {[]Agent{{Name: "w1", Status: "starting"}, {Name: "w2", Status: "idle"}}, Roles{"w1": Unknown, "w2": Idle}},
+		"empty status":                 {[]Agent{{Name: "w1"}}, Roles{"w1": Unknown}},
+		"undocumented status, no name": {[]Agent{{Status: "starting"}, {Name: "w1", Status: "idle"}}, Roles{"w1": Idle}},
+		"name listed twice":            {[]Agent{{Name: "w1", Status: "idle"}, {Name: "w2", Status: "done"}, {Name: "w1", Status: "idle"}}, Roles{"w1": Unknown, "w2": Done}},
+		"name listed three times":      {[]Agent{{Name: "w1", Status: "idle"}, {Name: "w1", Status: "working"}, {Name: "w1", Status: "idle"}}, Roles{"w1": Unknown}},
 	}
-	for name, agents := range cases {
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			roles, err := RolesOf(agents)
-			if !errors.Is(err, ErrUnavailable) || roles != nil {
-				t.Fatalf("RolesOf = %v, %v; want no roles and ErrUnavailable", roles, err)
+			if got := RolesOf(c.agents); !maps.Equal(got, c.want) {
+				t.Fatalf("RolesOf = %v, want %v", got, c.want)
 			}
 		})
 	}

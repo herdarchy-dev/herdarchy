@@ -47,27 +47,27 @@ func (s State) Waiting() bool { return s == Idle || s == Done || s == Blocked }
 type Roles map[string]State
 
 // RolesOf indexes the named agents of a list by name. A status herdr does
-// not document, or a name listed twice, fails with ErrUnavailable: the list
-// then cannot tell what a role is doing, and a role must not be taken for
-// gone or waiting on such a list. Agents without a name are left out.
-func RolesOf(agents []Agent) (Roles, error) {
+// not document is Unknown, and so is a name listed twice, since the list
+// then cannot tell which agent is the role. Either changes that role only.
+// Agents without a name are left out.
+func RolesOf(agents []Agent) Roles {
 	roles := Roles{}
 	for _, a := range agents {
+		if a.Name == "" {
+			continue
+		}
 		s := State(a.Status)
 		switch s {
 		case Working, Idle, Done, Blocked, Unknown:
 		default:
-			return nil, fmt.Errorf("%w: agent list: agent %q has status %q", ErrUnavailable, a.Name, a.Status)
-		}
-		if a.Name == "" {
-			continue
+			s = Unknown
 		}
 		if _, dup := roles[a.Name]; dup {
-			return nil, fmt.Errorf("%w: agent list: name %q is listed twice", ErrUnavailable, a.Name)
+			s = Unknown
 		}
 		roles[a.Name] = s
 	}
-	return roles, nil
+	return roles
 }
 
 // State returns the state of role, or Gone when the list does not have it.

@@ -41,7 +41,10 @@ no longer holds.
 
 Each message has at most one line: the first cause above that holds. herdr
 can show a role working long after it stopped, so its state holds back no
-past_due line.
+past_due line. A status that herdr does not document counts as unknown, and
+so does a name that herdr lists twice: that role then gets no unread or
+silent line. When 'herdr agent list' fails, the pass fails and changes
+nothing.
 
 The store counts the passes in a row in which each cause holds. A pass that
 fails changes neither the counts nor the feed, so the feed's writtenAt is
@@ -97,10 +100,6 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	}
 	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
-	var roles herdr.Roles
-	if err == nil {
-		roles, err = herdr.RolesOf(agents)
-	}
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
 			next: "Retry when 'herdr agent list' answers. The feed and the counts are as the last pass left them."}
@@ -110,7 +109,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
 	err = store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		found, err := sweepFindings(tx.Snapshot, roles, now)
+		found, err := sweepFindings(tx.Snapshot, herdr.RolesOf(agents), now)
 		if err != nil {
 			return err
 		}
