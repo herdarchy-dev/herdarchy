@@ -24,8 +24,12 @@ type hookResult struct {
 	stdout, stderr string
 }
 
-// session is the session ID in the fixtures.
-const session = "00000000-0000-4000-8000-0000000000a1"
+// session is the session ID in the fixtures, and fixturePrompt their
+// prompt ID.
+const (
+	session       = "00000000-0000-4000-8000-0000000000a1"
+	fixturePrompt = "00000000-0000-4000-8000-0000000000b1"
+)
 
 // fixture returns the hook input in testdata/hooks/claude-NAME.json with
 // fields replaced by set.
@@ -59,6 +63,7 @@ var fixtureOf = map[string]string{
 func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 	var stdout, stderr bytes.Buffer
 	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
+	maps.Copy(env, h.hookEnv)
 	if pane != "" {
 		env["HERDR_PANE_ID"] = pane
 	}
@@ -80,25 +85,52 @@ func (h *harness) start(pane string) hookResult {
 	return h.hook(pane, "start", fixture(h.t, "session-start", nil))
 }
 
-// prompt runs the UserPromptSubmit hook in pane: a turn starts.
+// turnInput returns the hook input in testdata/hooks/claude-NAME.json with
+// the prompt ID of the turn that runs in pane and fields replaced by set.
+// That turn is the one that the last prompt in pane started, or else the
+// fixtures' one.
+func (h *harness) turnInput(pane, name string, set map[string]any) string {
+	h.t.Helper()
+	in := map[string]any{"prompt_id": fixturePrompt}
+	if p, ok := h.prompts[pane]; ok {
+		in["prompt_id"] = p
+	}
+	maps.Copy(in, set)
+	return fixture(h.t, name, in)
+}
+
+// prompt runs the UserPromptSubmit hook in pane for a new turn, which has a
+// prompt ID of its own.
 func (h *harness) prompt(pane string) hookResult {
 	h.t.Helper()
-	return h.hook(pane, "prompt", fixture(h.t, "user-prompt-submit", nil))
+	if h.prompts == nil {
+		h.prompts = map[string]string{}
+	}
+	h.turns++
+	h.prompts[pane] = fmt.Sprintf("00000000-0000-4000-a000-%012d", h.turns)
+	return h.hook(pane, "prompt", h.turnInput(pane, "user-prompt-submit", nil))
 }
 
-// stop runs the Stop hook in pane with last as the last message, at the
-// end of a turn that no Stop hook block continued.
+// stop runs the Stop hook of the turn in pane with last as the last
+// message, at the end of a turn that no Stop hook block continued.
 func (h *harness) stop(pane string, last any) hookResult {
 	h.t.Helper()
-	return h.hook(pane, "stop", fixture(h.t, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": false}))
+	return h.hook(pane, "stop", h.turnInput(pane, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": false}))
 }
 
-// stopAgain runs the Stop hook in pane at the end of a turn that a Stop
-// hook block continued, or that a waiter woke: Claude Code sets
-// stop_hook_active for both, and the hooks do not read it.
+// stopAgain runs the Stop hook of the turn in pane after a Stop hook block
+// continued it, or a waiter woke it: Claude Code sets stop_hook_active for
+// both, and the hooks do not read it.
 func (h *harness) stopAgain(pane string, last any) hookResult {
 	h.t.Helper()
-	return h.hook(pane, "stop", fixture(h.t, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": true}))
+	return h.hook(pane, "stop", h.turnInput(pane, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": true}))
+}
+
+// endTurn runs the StopFailure or Interrupt hook of the turn in pane, with
+// fields of its input replaced by set.
+func (h *harness) endTurn(pane, step string, set map[string]any) hookResult {
+	h.t.Helper()
+	return h.hook(pane, step, h.turnInput(pane, fixtureOf[step], set))
 }
 
 // showAsks starts a turn in pane and ends it with no text, so that the
@@ -210,7 +242,7 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 }
 
 func TestHookFaultsExitOne(t *testing.T) {
-	withSession := `{"session_id": "s1"}`
+	withSession := `{"session_id": "s1", "prompt_id": "p1"}`
 	cases := map[string]struct {
 		setup func(h *harness)
 		input string
@@ -510,7 +542,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 	h := newMailHarness(t)
 	a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	h.showAsks(workerPane)
-	r := h.hook(workerPane, "stopfailure", fixture(t, "stop-failure", nil))
+	r := h.endTurn(workerPane, "stopfailure", nil)
 	if r != (hookResult{}) {
 		t.Fatalf("got %+v", r)
 	}
@@ -528,7 +560,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 	h.prompt(workerPane)
 	assertBlock(t, h.stop(workerPane, "Retried.").stdout, filedOnAsk(a, "lead"))
 	h.prompt(metaPane)
-	if r := h.hook(metaPane, "stopfailure", fixture(t, "stop-failure", nil)); r != (hookResult{}) {
+	if r := h.endTurn(metaPane, "stopfailure", nil); r != (hookResult{}) {
 		t.Fatalf("meta: %+v", r)
 	}
 	if got := h.rows(`SELECT count(*) FROM messages WHERE sender = 'meta'`); got[0] != "0" {
@@ -542,7 +574,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 func TestStopFailureWithoutAnAskWakesMeta(t *testing.T) {
 	h := newMailHarness(t)
 	details := map[string]any{"status": 529}
-	r := h.hook(workerPane, "stopfailure", fixture(t, "stop-failure", map[string]any{"error": "server_error", "error_details": details, "last_assistant_message": nil}))
+	r := h.endTurn(workerPane, "stopfailure", map[string]any{"error": "server_error", "error_details": details, "last_assistant_message": nil})
 	if r != (hookResult{}) {
 		t.Fatalf("got %+v", r)
 	}
@@ -557,7 +589,7 @@ func TestInterruptIsAQuietNoteOnTheHeldAsk(t *testing.T) {
 	h := newMailHarness(t)
 	a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	h.showAsks(workerPane)
-	if r := h.hook(workerPane, "interrupt", fixture(t, "interrupt", nil)); r != (hookResult{}) {
+	if r := h.endTurn(workerPane, "interrupt", nil); r != (hookResult{}) {
 		t.Fatalf("got %+v", r)
 	}
 	got := h.rows(`SELECT recipient, wakes, re, body FROM messages WHERE kind = 'note'`)
@@ -580,7 +612,7 @@ func TestAnInterruptDoesNotCancelTheVerdictRequest(t *testing.T) {
 	h := newMailHarness(t)
 	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	assertBlock(t, h.stop(workerPane, "").stdout, "the task")
-	h.hook(workerPane, "interrupt", fixture(t, "interrupt", nil))
+	h.endTurn(workerPane, "interrupt", nil)
 	h.prompt(workerPane)
 	assertBlock(t, h.stop(workerPane, "Stopped as asked.").stdout, filedOnAsk(a, "meta"))
 	r := h.stopAgain(workerPane, "I looked into it.")
@@ -633,7 +665,7 @@ func TestStopAndWaitOfOneStopEvent(t *testing.T) {
 			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
 			h.showAsks(workerPane)
 			b := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "second task")
-			in := fixture(t, "stop", map[string]any{"last_assistant_message": "DONE: first task done.", "stop_hook_active": true})
+			in := h.turnInput(workerPane, "stop", map[string]any{"last_assistant_message": "DONE: first task done.", "stop_hook_active": true})
 			var stop, wait hookResult
 			var wg sync.WaitGroup
 			wg.Go(func() { stop = h.hook(workerPane, "stop", in) })
@@ -893,14 +925,14 @@ func TestAnAnswerLeavesAHeldAsk(t *testing.T) {
 // was shown again and changes nothing; the turn's end is filed on it.
 func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 	h := newMailHarness(t)
-	compact := fixture(t, "session-start", map[string]any{"source": "compact"})
 	h.prompt(workerPane)
+	compact := h.turnInput(workerPane, "session-start", map[string]any{"source": "compact"})
 	if r := h.hook(workerPane, "start", compact); r != (hookResult{}) {
 		t.Fatalf("compaction in a turn without an ask: %+v, want nothing", r)
 	}
 	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "build the parser\nwith tests")
 	h.stop(workerPane, "A typed turn ends.")
-	before := h.rows(`SELECT 'event', message_id, state, actor FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-') FROM role_turns ORDER BY 1, 2, 3`)
+	before := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops FROM role_turns ORDER BY 1, 2, 3`)
 	r := h.hook(workerPane, "start", compact)
 	if r.code != ExitOK || r.stderr != "" || !strings.HasPrefix(r.stdout, compactedNotice) {
 		t.Fatalf("compaction: %+v, want the ask shown again", r)
@@ -910,7 +942,7 @@ func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 			t.Fatalf("compaction showed %q, want %q in it", r.stdout, s)
 		}
 	}
-	after := h.rows(`SELECT 'event', message_id, state, actor FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-') FROM role_turns ORDER BY 1, 2, 3`)
+	after := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops FROM role_turns ORDER BY 1, 2, 3`)
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("compaction changed the store: %q, want %q", after, before)
 	}
@@ -1021,160 +1053,6 @@ func TestAResumedSessionGetsTheCutTurnsAskAgain(t *testing.T) {
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "meta"))
 }
 
-// unfollowedEnds are the ways a turn ends while the store still records it
-// as running and holding the ask its Stop block showed: Claude Code ends
-// the turn past the block, at its cap of consecutive Stop blocks, and the
-// store keeps what that Stop wrote; or the turn goes on, and the Stop hook
-// at its end fails, so the store keeps the record that the block left.
-var unfollowedEnds = map[string]func(h *harness){
-	"block past the cap": func(*harness) {},
-	"failed Stop": func(h *harness) {
-		unlock := storetest.LockExclusive(h.t, h.storeRoot())
-		defer unlock()
-		if r := h.stopAgain(workerPane, "DONE: deleted the release branch."); r.code != ExitError {
-			h.t.Fatalf("the Stop under a lock: %+v, want exit 1", r)
-		}
-	},
-}
-
-// A turn that starts after such an end was not shown the ask: its
-// UserPromptSubmit returns the ask to unread mail and tells the asker, and
-// its Stop files nothing on the ask and shows it again.
-func TestATurnAfterAnUnfollowedBlockDoesNotAnswerTheAsk(t *testing.T) {
-	for name, end := range unfollowedEnds {
-		t.Run(name, func(t *testing.T) {
-			h := newMailHarness(t)
-			h.start(workerPane)
-			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Delete the release branch.")
-			h.showAsks(workerPane)
-			end(h)
-			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
-				t.Fatalf("after the end: turn %q holding %q, want busy holding the ask", got, held)
-			}
-			h.prompt(workerPane)
-			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != "" {
-				t.Fatalf("after the prompt: turn %q holding %q, want busy holding nothing", got, held)
-			}
-			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
-				t.Fatalf("after the prompt the ask is %s, want unread", got[0])
-			}
-			notes := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1'`)
-			want := []string{"meta|0|w1: your ask " + a["id"].(string) + " is shown again, because a new turn started before it was answered."}
-			if !reflect.DeepEqual(notes, want) {
-				t.Fatalf("notes %q, want %q", notes, want)
-			}
-			r := h.stop(workerPane, "DONE: counted to 150 for the user.")
-			assertBlock(t, r.stdout, filedOnAsk(a, "meta"))
-			if got := h.rows(`SELECT count(*) FROM messages WHERE kind = 'reply'`); got[0] != "0" {
-				t.Fatalf("the typed turn's DONE was filed as a reply")
-			}
-			if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
-				t.Fatalf("after the typed turn: turn %q holding %q, want the ask shown again", got, held)
-			}
-		})
-	}
-}
-
-// While the store records a turn as running, the waiter asks herdr whether
-// the agent works. When herdr reports it idle or done at two reads in a
-// row, Claude Code ended the turn: the waiter records that no turn runs,
-// returns the ask the turn held to unread mail, tells its asker, and wakes
-// the session for the ask. While herdr reports the agent working or
-// blocked, or does not answer, the turn goes on.
-func TestWaitEndsATurnThatHerdrReportsStopped(t *testing.T) {
-	statuses := map[string]struct {
-		status string
-		err    error
-		ends   bool
-	}{
-		"done":        {"done", nil, true},
-		"idle":        {"idle", nil, true},
-		"working":     {"working", nil, false},
-		"blocked":     {"blocked", nil, false},
-		"herdr fails": {"done", errors.New("herdr: exit status 1"), false},
-	}
-	for end, unfollowed := range unfollowedEnds {
-		for name, tc := range statuses {
-			t.Run(end+" "+name, func(t *testing.T) {
-				fastWait(t)
-				h := newMailHarness(t)
-				h.start(workerPane)
-				a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Delete the release branch.")
-				h.showAsks(workerPane)
-				unfollowed(h)
-				h.answer(strings.Replace(mailAgents, `"pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"working"`, `"pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"`+tc.status+`"`, 1), tc.err)
-				if !tc.ends {
-					// Herdr answers the role lookup; only the status reads fail.
-					if tc.err != nil {
-						calls := 0
-						h.runner.Handle = func(string, []string) ([]byte, error) {
-							if calls++; calls == 1 {
-								return []byte(mailAgents), nil
-							}
-							return nil, tc.err
-						}
-					}
-					if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r != (hookResult{}) {
-						t.Fatalf("wait: %+v, want a silent exit 0 at its limit", r)
-					}
-					if got, held := h.turn("w1"), h.heldAsk("w1"); got != session+"|busy" || held != a["id"] {
-						t.Fatalf("turn %q holding %q, want the turn to go on with the ask", got, held)
-					}
-					return
-				}
-				if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "5s"); r.code != ExitRefused {
-					t.Fatalf("wait: %+v, want a wake", r)
-				}
-				if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
-					t.Fatalf("the ask is %s, want unread", got[0])
-				}
-				notes := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1'`)
-				want := []string{"meta|0|w1: your ask " + a["id"].(string) + " is shown again, because the turn it was shown to ended before it was answered."}
-				if !reflect.DeepEqual(notes, want) {
-					t.Fatalf("notes %q, want %q", notes, want)
-				}
-				h.prompt(workerPane)
-				assertBlock(t, h.stopAgain(workerPane, "").stdout, filedOnAsk(a, "meta"))
-			})
-		}
-	}
-}
-
-// The waiter asks herdr for the agent's status only while the store records
-// a turn of its session as running. An idle waiter, which can wait for a
-// day, reads only the store.
-func TestAWaiterAsksHerdrOnlyWhileATurnRuns(t *testing.T) {
-	fastWait(t)
-	h := newMailHarness(t)
-	h.start(workerPane)
-	herdrCalls := func() int {
-		n := 0
-		for _, c := range h.runner.Calls() {
-			if c.Name == "herdr" {
-				n++
-			}
-		}
-		return n
-	}
-	before := herdrCalls()
-	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r.code != ExitRefused {
-		t.Fatalf("idle wait: %+v, want the wake at its limit", r)
-	}
-	if got := herdrCalls() - before; got != 1 {
-		t.Fatalf("an idle waiter called herdr %d times, want 1 (the role lookup)", got)
-	}
-	before = herdrCalls()
-	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms"); r != (hookResult{}) {
-		t.Fatalf("wait during a turn: %+v, want a silent exit 0 at its limit", r)
-	}
-	if got := herdrCalls() - before; got < 3 {
-		t.Fatalf("a waiter during a turn called herdr %d times, want the role lookup and a status read per poll", got)
-	}
-	if got := h.turn("w1"); got != session+"|busy" {
-		t.Fatalf("turn %q, want it still running while herdr reports the agent working", got)
-	}
-}
-
 // A woken turn that is interrupted before its Stop leaves the mail unread.
 // The waiter that the turn's UserPromptSubmit started wakes the session
 // again.
@@ -1194,7 +1072,7 @@ func TestAnInterruptedWokenTurnIsWokenAgain(t *testing.T) {
 		t.Fatalf("the prompt's waiter woke a running turn: %+v", r)
 	case <-time.After(50 * time.Millisecond):
 	}
-	h.hook(workerPane, "interrupt", fixture(t, "interrupt", nil))
+	h.endTurn(workerPane, "interrupt", nil)
 	if r := <-again; r.code != ExitRefused {
 		t.Fatalf("the prompt's waiter after the interrupt: %+v", r)
 	}
@@ -1212,7 +1090,7 @@ func TestAnAskSentAsATypedTurnEnds(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			h := newMailHarness(t)
 			h.prompt(workerPane)
-			in := fixture(t, "stop", map[string]any{"last_assistant_message": "DONE: the user's work.", "stop_hook_active": false})
+			in := h.turnInput(workerPane, "stop", map[string]any{"last_assistant_message": "DONE: the user's work.", "stop_hook_active": false})
 			var stop, wait hookResult
 			var wg sync.WaitGroup
 			wg.Go(func() { stop = h.hook(workerPane, "stop", in) })

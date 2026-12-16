@@ -1,0 +1,146 @@
+{
+"1": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"2": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"3a": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true}
+],
+"3b": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"3c": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": true}
+],
+"4": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "<task-notification>Example notification.</task-notification>"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"5a": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "<task-notification>Example notification.</task-notification>"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"6a": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Interrupt", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "user", "reason": "stop", "via": "terminal", "permission_mode": "auto"}}
+],
+"6b": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "Interrupt", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "user", "reason": "stop", "via": "terminal", "permission_mode": "auto"}}
+],
+"7": [
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "source": "startup"}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "StopFailure", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "error": "model_not_found", "last_assistant_message": "API Error: example."}}
+],
+"8a": [
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"8b": [
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "source": "startup"}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"8c": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "source": "compact"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"9": [
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a2", "source": "clear"}}
+],
+"10a": [
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "source": "resume"}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"10b": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "SessionStart", "session_id": "00000000-0000-4000-8000-0000000000a1", "source": "resume"}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"11a": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "<task-notification>Example notification.</task-notification>"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"11b": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "<task-notification>Example notification.</task-notification>"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"11c": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "prompt": "<task-notification>Example notification.</task-notification>"}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false}
+],
+"4b": [
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": true},
+  {"input": {"hook_event_name": "UserPromptSubmit", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "prompt": "Example typed prompt."}},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000001", "permission_mode": "auto", "stop_hook_active": true, "last_assistant_message": "Example reply."}, "blocked": false},
+  {"input": {"hook_event_name": "Stop", "session_id": "00000000-0000-4000-8000-0000000000a1", "prompt_id": "00000000-0000-4000-9000-000000000002", "permission_mode": "auto", "stop_hook_active": false, "last_assistant_message": "Example reply."}, "blocked": false}
+]
+}

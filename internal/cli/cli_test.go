@@ -37,6 +37,12 @@ type harness struct {
 	env map[string]string
 	// stdin is the CLI's standard input.
 	stdin string
+	// prompts holds the prompt ID of the turn that runs in each pane, for
+	// the mail hooks, and turns counts the turns started.
+	prompts map[string]string
+	turns   int
+	// hookEnv adds variables to the environment of the mail hooks.
+	hookEnv map[string]string
 }
 
 func newHarness(t *testing.T) *harness {

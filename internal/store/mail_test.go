@@ -454,7 +454,8 @@ func TestTurn(t *testing.T) {
 	for _, rt := range []store.RoleTurn{
 		{Session: "s1", Turn: store.TurnBusy},
 		{Session: "s1", Turn: store.TurnIdle},
-		{Session: "s2", Turn: store.TurnBusy, Ask: a.ID},
+		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Stops: 3},
+		{Session: "s2", Turn: store.TurnBusy, Ask: a.ID, Prompt: "p2", Stops: 1},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
@@ -469,8 +470,11 @@ func TestTurn(t *testing.T) {
 	for _, rt := range []store.RoleTurn{
 		{Session: "", Turn: store.TurnIdle},
 		{Session: "s1", Turn: "woken"},
-		{Session: "s1", Turn: store.TurnIdle, Ask: a.ID},
-		{Session: "s1", Turn: store.TurnBusy, Ask: "missing"},
+		{Session: "s1", Turn: store.TurnIdle, Ask: a.ID, Prompt: "p1"},
+		{Session: "s1", Turn: store.TurnBusy, Ask: "missing", Prompt: "p1"},
+		{Session: "s1", Turn: store.TurnBusy, Ask: a.ID},
+		{Session: "s1", Turn: store.TurnIdle, Stops: 1},
+		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Stops: -1},
 	} {
 		if err := set("w1", rt); err == nil {
 			t.Errorf("SetTurn accepted %+v", rt)
@@ -576,6 +580,10 @@ func TestMailSchemaRejects(t *testing.T) {
 		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'idle', '` + a + `', 't')`,
 		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'busy', 'missing', 't')`,
 		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'woken', NULL, 't')`,
+		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'busy', '` + a + `', 't')`,
+		`INSERT INTO role_turns (role, session, turn, prompt_id, stops, changed_at) VALUES ('w1', 's1', 'idle', '', 0, 't')`,
+		`INSERT INTO role_turns (role, session, turn, stops, changed_at) VALUES ('w1', 's1', 'idle', 2, 't')`,
+		`INSERT INTO role_turns (role, session, turn, prompt_id, stops, changed_at) VALUES ('w1', 's1', 'idle', 'p1', -1, 't')`,
 	}
 	if err := storetest.TryExec(root, `INSERT INTO verdict_requests (message_id, at) VALUES ('`+a+`', 't')`); err != nil {
 		t.Fatal(err)

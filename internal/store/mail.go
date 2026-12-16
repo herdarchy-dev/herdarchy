@@ -371,32 +371,42 @@ type RoleTurn struct {
 	// Ask is the ID of the ask that a Stop block showed the running turn,
 	// or "". The end of the turn is filed on it.
 	Ask string
+	// Prompt is the Claude Code prompt ID of the turn of the last Stop, or
+	// "" after an Interrupt, a StopFailure or a new session. The turn that
+	// holds Ask is the one with this prompt ID.
+	Prompt string
+	// Stops counts the Stops of the turn with prompt ID Prompt.
+	Stops int
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
-	var ask *string
-	if rt.Ask != "" {
-		ask = &rt.Ask
-	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES (?, ?, ?, ?, ?)
+		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
-			session = excluded.session, turn = excluded.turn, ask = excluded.ask, changed_at = excluded.changed_at`,
-		role, rt.Session, rt.Turn, ask, stampOf(t.now))
+			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
+			prompt_id = excluded.prompt_id, stops = excluded.stops, changed_at = excluded.changed_at`,
+		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops, stampOf(t.now))
 	return err
+}
+
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // Turn returns what SetTurn last recorded for role, or a zero RoleTurn.
 func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
-	var ask sql.NullString
-	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn, ask FROM role_turns WHERE role = ?`, role).
-		Scan(&rt.Session, &rt.Turn, &ask)
+	var ask, prompt sql.NullString
+	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn, ask, prompt_id, stops FROM role_turns WHERE role = ?`, role).
+		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
-	rt.Ask = ask.String
+	rt.Ask, rt.Prompt = ask.String, prompt.String
 	return rt, err
 }
 
