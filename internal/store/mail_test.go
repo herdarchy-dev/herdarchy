@@ -284,21 +284,33 @@ func TestWakingAndNextAsk(t *testing.T) {
 }
 
 func TestFileTurnEnd(t *testing.T) {
-	cases := []struct {
-		verdict   string
+	due := mailClock.Add(store.FiledDue)
+	cases := map[string]struct {
+		verdict string
+		// filedAsk: the ask was itself filed on BLOCKED or QUESTION.
+		filedAsk  bool
 		kind      string
 		wakes     bool
+		due       *time.Time
 		askStatus string
 	}{
-		{store.VerdictDone, store.KindReply, true, store.StateAnswered},
-		{store.VerdictBlocked, store.KindNote, true, store.StateDelivered},
-		{store.VerdictQuestion, store.KindNote, true, store.StateDelivered},
-		{"", store.KindNote, false, store.StateDelivered},
+		"DONE":                      {store.VerdictDone, false, store.KindReply, true, &due, store.StateAnswered},
+		"DONE on a filed ask":       {store.VerdictDone, true, store.KindReply, true, nil, store.StateAnswered},
+		"BLOCKED":                   {store.VerdictBlocked, false, store.KindAsk, true, &due, store.StateDelivered},
+		"QUESTION":                  {store.VerdictQuestion, false, store.KindAsk, true, &due, store.StateDelivered},
+		"QUESTION on a filed ask":   {store.VerdictQuestion, true, store.KindAsk, true, &due, store.StateDelivered},
+		"no verdict":                {"", false, store.KindNote, false, nil, store.StateDelivered},
+		"no verdict on a filed ask": {"", true, store.KindNote, false, nil, store.StateDelivered},
 	}
-	for _, tc := range cases {
-		t.Run("verdict "+tc.verdict, func(t *testing.T) {
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
 			root := mailStore(t)
-			send(t, root, ask("lead", "w1", "the task"))
+			m := ask("lead", "w1", "the task")
+			if tc.filedAsk {
+				first := send(t, root, ask("meta", "lead", "the first task"))[0]
+				m.Re = &first.ID
+			}
+			send(t, root, m)
 			a := deliver(t, root, "w1")[0]
 			var filed *store.Message
 			err := write(root, mailClock, func(tx *store.Tx) error {
@@ -310,8 +322,9 @@ func TestFileTurnEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			if filed == nil || filed.From != "w1" || filed.To != "lead" || filed.Kind != tc.kind ||
-				filed.Wakes != tc.wakes || filed.Re == nil || *filed.Re != a.ID || filed.Body != "the report" {
-				t.Fatalf("filed %+v", filed)
+				filed.Wakes != tc.wakes || filed.Re == nil || *filed.Re != a.ID || filed.Body != "the report" ||
+				!reflect.DeepEqual(filed.Due, tc.due) || filed.State != store.StateSent {
+				t.Fatalf("filed %+v, want a %s due %v", filed, tc.kind, tc.due)
 			}
 			state := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id = ?`, a.ID)
 			if state[0] != tc.askStatus {
@@ -473,11 +486,18 @@ func TestParentOf(t *testing.T) {
 	if p := parent("w1"); p != store.Meta {
 		t.Fatalf("ParentOf with no ask = %s, want meta", p)
 	}
+	// An ask filed on QUESTION comes from a role that reports to w1.
+	filed := ask("w2", "w1", "QUESTION: which one?")
+	filed.Re = &send(t, root, ask("w1", "w2", "a task for w2"))[0].ID
+	send(t, root, filed)
+	if p := parent("w1"); p != store.Meta {
+		t.Fatalf("ParentOf with only a filed ask = %s, want meta", p)
+	}
 	send(t, root, note("lead-b", "w1", "a note", true), ask("lead-a", "w1", "first"), ask("lead-b", "w1", "second"))
 	if p := parent("w1"); p != "lead-a" {
 		t.Fatalf("ParentOf = %s, want the sender of the oldest open ask", p)
 	}
-	first := deliver(t, root, "w1")[1]
+	first := deliver(t, root, "w1")[2]
 	err := write(root, mailClock, func(tx *store.Tx) error {
 		_, err := tx.FileTurnEnd("w1", &first, store.VerdictDone, "done", "hook:stop")
 		return err
@@ -541,6 +561,8 @@ func TestMailSchemaRejects(t *testing.T) {
 		`UPDATE messages SET state = 'answered' WHERE message_id = '` + a + `'`,
 		`UPDATE messages SET state = 'closed' WHERE message_id = '` + n + `'`,
 		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + n2 + `'`,
+		insert(`('m2', 'w1', 'meta', 'reply', '` + a + `', 'x', 1, '2030-01-01T09:15:00Z', 'sent', 't')`),
+		insert(`('m3', 'w1', 'meta', 'reply', '` + a + `', 'x', 1, NULL, 'sent', 't')`),
 	}
 	for _, s := range good {
 		if err := storetest.TryExec(root, s); err != nil {

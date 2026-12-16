@@ -77,8 +77,8 @@ func asks(kind string) bool { return kind == KindAsk || kind == KindForward }
 
 // Send stores m as a new message from m.From to m.To, sent now by actor,
 // and returns it as stored: with a new ID, state sent and SentAt now. An
-// ask or a forward needs a due time after now; a reply or a note has none.
-// Asks, forwards and replies always wake.
+// ask or a forward needs a due time after now, a reply may have one, and a
+// note has none. Asks, forwards and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if err := ValidRole(m.From); err != nil {
 		return Message{}, err
@@ -95,10 +95,10 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	switch {
 	case asks(m.Kind) && m.Due == nil:
 		return Message{}, newError(CodeMailDue, "an %s needs a due time", m.Kind)
-	case asks(m.Kind) && !m.Due.After(t.now):
-		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", stampOf(*m.Due))
-	case !asks(m.Kind) && m.Due != nil:
+	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
+	case m.Due != nil && !m.Due.After(t.now):
+		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", stampOf(*m.Due))
 	}
 	m.ID = uuid.NewString()
 	m.State = StateSent
@@ -153,21 +153,33 @@ const (
 	VerdictQuestion = "QUESTION"
 )
 
+// FiledDue is how long the asker has to act on the reply or the ask that
+// FileTurnEnd files.
+const FiledDue = 15 * time.Minute
+
 // FileTurnEnd files text, the last message of a turn of role, on ask, the
-// ask that the turn was shown, and returns the filed message. With
-// VerdictDone the text is the reply and the ask is answered; with
-// VerdictBlocked or VerdictQuestion it is a note that wakes the asker; with
-// any other verdict it is a note that does not.
+// ask that the turn was shown, and returns the filed message, due FiledDue
+// after now when it is a reply or an ask:
+//   - With VerdictDone the text is the reply and the ask is answered. The
+//     reply stays open until it is closed. It has no due time when the ask
+//     was itself filed on VerdictBlocked or VerdictQuestion: its asker is
+//     the role that waits for the answer.
+//   - With VerdictBlocked or VerdictQuestion it is an ask to the asker.
+//   - With any other verdict it is a note that wakes nobody.
 func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
+	due := t.now.Add(FiledDue)
 	switch verdict {
 	case VerdictDone:
 		m.Kind = KindReply
+		if ask.Kind == KindForward || ask.Re == nil {
+			m.Due = &due
+		}
 		if err := t.setState(ask, StateAnswered, actor); err != nil {
 			return nil, err
 		}
 	case VerdictBlocked, VerdictQuestion:
-		m.Wakes = true
+		m.Kind, m.Due = KindAsk, &due
 	}
 	sent, err := t.Send(m, actor)
 	if err != nil {
@@ -293,12 +305,14 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 }
 
 // ParentOf returns the role that role reports to: the sender of its oldest
-// open ask or forward, delivered or not, or Meta when it has none.
+// open ask or forward, delivered or not, or Meta when it has none. An ask
+// that FileTurnEnd filed on BLOCKED or QUESTION does not count: it comes
+// from a role that reports to this one.
 func (s *Snapshot) ParentOf(role string) (string, error) {
 	var parent string
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT sender FROM messages
-		WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind IN ('ask', 'forward')
+		WHERE recipient = ? AND state IN ('sent', 'delivered') AND (kind = 'forward' OR kind = 'ask' AND re IS NULL)
 		ORDER BY seq LIMIT 1`, role).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meta, nil

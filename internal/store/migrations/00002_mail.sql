@@ -16,11 +16,13 @@ CREATE TABLE messages (
     body       TEXT    NOT NULL CHECK (body <> ''),
     -- wakes: an idle recipient is woken for this message.
     wakes      INTEGER NOT NULL CHECK (wakes IN (0, 1)),
+    -- due: an ask or a forward is to be answered by then. A reply to meta
+    -- or a lead carries one too: it is to be closed or acted on by then.
     due        TEXT,
     state      TEXT    NOT NULL CHECK (state IN ('sent', 'delivered', 'answered', 'closed')),
     sent_at    TEXT    NOT NULL,
     CHECK (sender <> recipient),
-    CHECK ((due IS NOT NULL) = (kind IN ('ask', 'forward'))),
+    CHECK (kind = 'reply' OR (due IS NOT NULL) = (kind IN ('ask', 'forward'))),
     CHECK (kind = 'note' OR wakes = 1),
     CHECK (kind <> 'reply' OR re IS NOT NULL),
     CHECK (state <> 'answered' OR kind IN ('ask', 'forward'))

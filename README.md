@@ -111,9 +111,9 @@ Mail goes between roles in the local store. A role is the herdr agent name of a 
 
 | Kind | Sent by | Wakes the recipient |
 | --- | --- | --- |
-| ask | `mail send --ask`; it needs an answer by its due time | yes |
+| ask | `mail send --ask`; the Stop hook, on BLOCKED or QUESTION, to the asker of the ask the turn was shown. It needs an answer by its due time | yes |
 | reply | the Stop hook, on DONE; it answers the ask | yes |
-| note | `mail send --note`; the Stop hook on BLOCKED, QUESTION or other text; the StopFailure and Interrupt hooks | when sent on BLOCKED, QUESTION or an API error |
+| note | `mail send --note`; the Stop hook, on other text; the StopFailure and Interrupt hooks; the hooks that show an ask again | when sent after a StopFailure |
 
 ### `herdarchy mail send`
 
@@ -144,11 +144,11 @@ An ask is answered only by the end of the turn it was shown to. Only the Stop ho
 
 The store keeps each role's Claude Code session, whether a turn of it runs, and the ask that turn was shown. `prompt` and `wait` start a turn, a Stop that blocks keeps it running, and a Stop that does not block, `stopfailure`, `interrupt` and `start` end it. `wait` wakes only a session of its own that has no turn running.
 
-When the last message's first or last line starts with `DONE`, it is the reply and answers the ask. With `BLOCKED` or `QUESTION`, it is a note that wakes the asker, and the ask is set aside. Other text goes to the asker as a note that wakes nobody: the first time on an ask, the hook blocks the stop to ask for one of these words, and the store records that request; after that, the ask is set aside.
+When the last message's first or last line starts with `DONE`, it is the reply and answers the ask. With `BLOCKED` or `QUESTION`, it is an ask to the asker, with `re` naming the ask the turn was shown, and the ask is set aside. Both are due 15 minutes after the turn ends: the asker is to act on them by then. A reply has no due time when the ask it answers was itself filed on `BLOCKED` or `QUESTION`, since its asker is the agent that waits for it. A reply stays open until it is closed; this version has no command that closes mail. Other text goes to the asker as a note that wakes nobody: the first time on an ask, the hook blocks the stop to ask for one of these words, and the store records that request; after that, the ask is set aside.
 
 A set-aside ask stays delivered, is not answered, and wakes nobody. A later Stop of the same session shows it again: the Stop of a turn that held no ask, or of one that ended with `DONE`. A Stop that set an ask aside shows only unread asks, so set-aside asks never take turns without end. An Interrupt or a StopFailure also sets the turn's ask aside, and its asker gets a note that names the ask. The note after a StopFailure says that the agent stopped on an error, and it wakes the asker. A set-aside ask therefore waits for that session's next Stop. It is not made unread, which would wake the session at once and undo the user's Esc.
 
-When a new session of the agent starts (a new session ID, or `/clear`), every ask the old session was shown goes back to unread, and its asker gets a note. The same happens to the ask of a turn that was cut, such as by a kill, when its session is resumed. The new session is shown these asks at its first Stop, or is woken for them. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns and is shown all its mail at once.
+When a new session of the agent starts (a new session ID, or `/clear`), every ask the old session was shown goes back to unread, and its asker gets a note. The same happens to the ask of a turn that was cut, such as by a kill, when its session is resumed. The new session is shown these asks at its first Stop, or is woken for them. A role's parent is the sender of its oldest open ask, other than one filed on `BLOCKED` or `QUESTION`, or `meta`. Meta files nothing at the end of its turns and is shown all its mail at once.
 
 Claude Code runs `UserPromptSubmit` on every turn, also on one that `wait` woke, so a waiter starts with each turn and outlives a turn that ends without a Stop, on an Interrupt or a StopFailure. Do not run `wait` at `Interrupt`: Claude Code waits for that hook to finish and does not wake the session when it exits 2.
 
