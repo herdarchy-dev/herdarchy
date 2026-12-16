@@ -64,7 +64,7 @@ herdarchy store init --target lab --json
 ### Reading the store
 
 ```sh
-herdarchy status            # counts of Leads, Workers and tasks, and coverage
+herdarchy status            # the store ID, machine ID and coverage
 herdarchy status --tree     # the same, plus the role tree
 herdarchy lead list         # Leads and sub-Leads
 herdarchy worker list       # Workers; --task TASK keeps one task's Workers
@@ -78,7 +78,7 @@ Every command takes `--json` and then writes one JSON document, as below. A comm
 
 `outcome` is `ok`, `empty` (no rows in the view), `partial` or `error`. Each expected peer route appears under `coverage.sources` with the status recorded for it, `missing` when none is. A route without usable evidence makes the result `partial`. Bindings and observations are shown as stored: `binding_state` is `verified` only with a recorded proof, and `observation_state` is `absent` until an observation is recorded.
 
-`status` shows only what a command records today. Open blockers, unread entries and health come back with the commands that record them.
+`status` shows only what a command records today: the store ID, the machine ID and the coverage, which `store init` records. No command records Leads, Workers or tasks yet, so `status` has no counts; they come back, with open blockers, unread entries and health, with the commands that record them.
 
 ### Exit status and error codes
 

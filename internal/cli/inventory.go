@@ -29,15 +29,14 @@ observations and bindings are shown with their recorded state and time.`
 
 // snapshot is what one read of the store returns.
 type snapshot struct {
-	id      store.Identity
-	status  map[string]string
-	roles   []store.Role
-	summary store.Summary
+	id     store.Identity
+	status map[string]string
+	roles  []store.Role
 }
 
 // readInventory opens the local store and reads its enrollment, route
-// status, roles and, when withSummary is set, its summary.
-func readInventory(ctx context.Context, env Env, withSummary bool) (snapshot, *failure) {
+// status and roles.
+func readInventory(ctx context.Context, env Env) (snapshot, *failure) {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return snapshot{}, f
@@ -51,12 +50,7 @@ func readInventory(ctx context.Context, env Env, withSummary bool) (snapshot, *f
 		if snap.status, err = s.RouteStatus(); err != nil {
 			return err
 		}
-		if snap.roles, err = s.Roles(); err != nil {
-			return err
-		}
-		if withSummary {
-			snap.summary, err = s.Summary()
-		}
+		snap.roles, err = s.Roles()
 		return err
 	})
 	if err != nil {
@@ -245,10 +239,8 @@ func observationText(r roleJSON) string {
 
 // --- status ---
 
-const statusLong = `Show the stored inventory of the local store: counts of Leads, Workers,
-tasks, open blockers and unread queue entries, the age of the oldest unread
-entry, open blockers, stored service health and the coverage of each
-expected peer route. --tree adds the role tree.
+const statusLong = `Show what the local store records about itself: its store ID, its machine
+ID and the coverage of each expected peer route. --tree adds the role tree.
 
 ` + readersNote
 
@@ -256,7 +248,7 @@ func newStatusCmd(env Env) *cobra.Command {
 	var tree, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show stored counts, blockers, health and coverage",
+		Short: "Show the store ID, machine ID and coverage",
 		Long:  statusLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -268,21 +260,12 @@ func newStatusCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 
-// statusJSON holds only what a command writes today. Open blockers, unread
-// entries and health samples come back with the commands that write them.
-type statusJSON struct {
-	identity
-	Counts countsJSON `json:"counts"`
-}
-
-type countsJSON struct {
-	Leads   int `json:"leads"`
-	Workers int `json:"workers"`
-	Tasks   int `json:"tasks"`
-}
-
+// treeJSON is the data of status --tree; without --tree it is the identity
+// alone. status shows only what a command writes today: the store's identity
+// and coverage. Counts of Leads, Workers and tasks, open blockers, unread
+// entries and health come back with the commands that write them.
 type treeJSON struct {
-	statusJSON
+	identity
 	Tree []treeNode `json:"tree"`
 }
 
@@ -292,26 +275,21 @@ type treeNode struct {
 }
 
 func runStatus(ctx context.Context, env Env, tree, asJSON bool) int {
-	snap, f := readInventory(ctx, env, true)
+	snap, f := readInventory(ctx, env)
 	if f != nil {
 		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: f})
 	}
 	id, cov := snap.identity()
-	sum := snap.summary
-	data := statusJSON{
-		identity: id,
-		Counts:   countsJSON{Leads: sum.Leads, Workers: sum.Workers, Tasks: sum.Tasks},
-	}
 	if !tree {
-		return finish(env, asJSON, "status", data, cov, 1, func(w io.Writer) error { return writeStatus(w, data) })
+		return finish(env, asJSON, "status", id, cov, 1, func(w io.Writer) error { return writeStatus(w, id) })
 	}
 	nodes, err := buildTree(snap.roles)
 	if err != nil {
 		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: storeFailure(err)})
 	}
-	out := treeJSON{statusJSON: data, Tree: nodes}
+	out := treeJSON{identity: id, Tree: nodes}
 	return finish(env, asJSON, "status", out, cov, len(nodes), func(w io.Writer) error {
-		if err := writeStatus(w, data); err != nil {
+		if err := writeStatus(w, id); err != nil {
 			return err
 		}
 		return writeTree(w, nodes)
@@ -351,13 +329,11 @@ func buildTree(roles []store.Role) ([]treeNode, error) {
 	return nodes, nil
 }
 
-func writeStatus(w io.Writer, d statusJSON) error {
+func writeStatus(w io.Writer, d identity) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "store\t%s\n", d.StoreID)
 	fmt.Fprintf(tw, "machine\t%s\n", d.MachineID)
 	fmt.Fprintf(tw, "coverage\t%s\n", coverageText(d.Coverage))
-	c := d.Counts
-	fmt.Fprintf(tw, "counts\tleads %d, workers %d, tasks %d\n", c.Leads, c.Workers, c.Tasks)
 	return tw.Flush()
 }
 
@@ -422,7 +398,7 @@ type leadsJSON struct {
 }
 
 func runLeadList(ctx context.Context, env Env, asJSON bool) int {
-	snap, f := readInventory(ctx, env, false)
+	snap, f := readInventory(ctx, env)
 	if f != nil {
 		return report(env, asJSON, reply{command: "lead list", outcome: OutcomeError, failure: f})
 	}
@@ -485,7 +461,7 @@ type workersJSON struct {
 }
 
 func runWorkerList(ctx context.Context, env Env, task *string, asJSON bool) int {
-	snap, f := readInventory(ctx, env, false)
+	snap, f := readInventory(ctx, env)
 	if f != nil {
 		return report(env, asJSON, reply{command: "worker list", outcome: OutcomeError, failure: f})
 	}

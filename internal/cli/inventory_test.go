@@ -361,7 +361,7 @@ func TestReadersOfTheExampleStore(t *testing.T) {
 
 	identity := `"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
 		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}`
-	status := identity + `,"counts":{"leads":1,"workers":1,"tasks":1}`
+	status := identity
 	worker := role(storetest.WorkerID, "worker", storetest.LeadID, "proj-1", storetest.TaskID, workerFields)
 	lead := role(storetest.LeadID, "lead", storetest.MetaID, "proj-1", "", "")
 	tree := `[` + strings.TrimSuffix(role(storetest.MetaID, "meta", "", "", "", ""), "}") + `,"children":[` +
@@ -411,7 +411,7 @@ func TestReadersOfAnEmptyStore(t *testing.T) {
 	h.config(soloConfig)
 	id := h.init("solo")
 	identity := `"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}`
-	status := identity + `,"counts":{"leads":0,"workers":0,"tasks":0}`
+	status := identity
 	cases := []struct {
 		args    []string
 		outcome string
@@ -604,7 +604,7 @@ func TestReadersText(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"status", "--tree"}, []string{"store     " + id, "counts    leads 1, workers 1, tasks 1",
+		{[]string{"status", "--tree"}, []string{"store     " + id, "coverage  local available",
 			"tree\n  meta " + storetest.MetaID + " active\n    lead " + storetest.LeadID + " active project proj-1\n      worker " + storetest.WorkerID}},
 		{[]string{"lead", "list"}, []string{"ID", "PARENT", storetest.LeadID, "proj-1", "unverified", "absent"}},
 		{[]string{"worker", "list"}, []string{"TASK STATE", storetest.TaskID, "research", "pending"}},

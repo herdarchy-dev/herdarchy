@@ -245,24 +245,6 @@ func (s *Snapshot) evidenceRefs() (map[string][]string, error) {
 	return out, rows.Err()
 }
 
-// Summary holds the stored counts of the store.
-type Summary struct {
-	Leads, Workers, Tasks int
-}
-
-// Summary returns the counts of Leads, Workers and tasks.
-func (s *Snapshot) Summary() (Summary, error) {
-	var sum Summary
-	err := s.tx.QueryRowContext(s.ctx, `
-		SELECT (SELECT count(*) FROM roles WHERE kind = 'lead'),
-		       (SELECT count(*) FROM roles WHERE kind = 'worker'),
-		       (SELECT count(*) FROM tasks)`,
-	).Scan(&sum.Leads, &sum.Workers, &sum.Tasks)
-	if err != nil {
-		return Summary{}, err
-	}
-	return sum, nil
-}
 func parseTime(s string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
