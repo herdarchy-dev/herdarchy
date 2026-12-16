@@ -89,12 +89,14 @@ for the mail left.
   wait         Run with asyncRewake at SessionStart, UserPromptSubmit and
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
-               session. The notice shows no mail: the Stop of
-               the woken turn shows it. At its limit it wakes an idle
-               session once, so that the Stop of that turn starts a new
-               waiter. It exits 0 when the store names another session
-               of the role; one that SessionStart starts first waits up
-               to 30 seconds for the start hook to record its session.
+               session. The notice shows no mail: the hooks of the woken
+               turn show it, or, when a turn that filed its end takes the
+               wake in because another Stop hook keeps it going, those of
+               the next turn. At its limit it wakes an idle session once,
+               so that the Stop of that turn starts a new waiter. It exits
+               0 when the store names another session of the role; one
+               that SessionStart starts first waits up to 30 seconds for
+               the start hook to record its session.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
 when no unread ask is left sends the oldest set-aside ask that waits on no
@@ -658,7 +660,7 @@ func noteOnFiled(tx *store.Tx, role, id, last string) error {
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
-	body := fmt.Sprintf("%s's turn on your ask %s went on after its end was filed on the ask, and ended again: %s", role, ask.ID, last)
+	body := fmt.Sprintf("%s's turn on your ask %s went on after its end was sent to you, and ended again: %s", role, ask.ID, last)
 	_, err = tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
 	return err
 }
@@ -845,9 +847,11 @@ func writePrivateFile(path, text string) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-// wakeNotice is what wait prints when mail wakes the role: the mail
-// itself is shown by the Stop hook when the woken turn ends.
-const wakeNotice = "Herdarchy: new mail for %s. It is shown when this turn ends.\n"
+// wakeNotice is what wait prints when mail wakes the role. The mail itself
+// is shown by the hooks of the woken turn, or, when a turn that filed its
+// end takes the wake in because another Stop hook keeps it going, by those
+// of the next turn.
+const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this turn or of the next one.\n"
 
 // rearmNotice is what wait prints when it wakes an idle session at its
 // limit: the Stop hook of that turn starts a new waiter.

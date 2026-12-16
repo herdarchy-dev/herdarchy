@@ -214,7 +214,7 @@ func (h *harness) assertAnswered(asks []map[string]any, n int) {
 // filedNote is the note that tells meta that w1's turn on its ask a went
 // on after the turn filed its end on a, and ended with last.
 func filedNote(a map[string]any, last string) string {
-	return "meta|0|w1's turn on your ask " + a["id"].(string) + " went on after its end was filed on the ask, and ended again: " + last
+	return "meta|0|w1's turn on your ask " + a["id"].(string) + " went on after its end was sent to you, and ended again: " + last
 }
 
 // Shape 3 with another Stop hook that blocks every Stop: the recording

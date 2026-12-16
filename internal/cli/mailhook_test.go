@@ -1340,7 +1340,7 @@ func TestWaitWakesAnIdleRoleWithANotice(t *testing.T) {
 	}
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	r := <-done
-	if want := (hookResult{ExitRefused, "", "Herdarchy: new mail for w1. It is shown when this turn ends.\n"}); r != want {
+	if want := (hookResult{ExitRefused, "", "Herdarchy: new mail for w1. It is shown by the end of this turn or of the next one.\n"}); r != want {
 		t.Fatalf("got %+v, want %+v", r, want)
 	}
 	if _, err := os.Stat(pid); !errors.Is(err, os.ErrNotExist) {
