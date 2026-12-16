@@ -258,7 +258,7 @@ func role(id, kind, parent, project, task string, extra string) string {
 		`"observation_state":"absent","observed_at":null,"observation":null` + extra + `}`
 }
 
-const workerFields = `,"mode":"research","task_state":"open","execution_state":"unknown","report_state":"none","collection_state":"pending","park_reason":null`
+const workerFields = `,"mode":"research","task_state":"open","execution_state":"unknown","report_state":"none","collection_state":"pending"`
 
 func TestReadersOfTheExampleStore(t *testing.T) {
 	h := newHarness(t)
@@ -362,7 +362,7 @@ func TestReadersShowStoredBindingsObservationsAndHealth(t *testing.T) {
 			       ('b-2', '`+storetest.LeadID+`', 1, 1, 'local', 'srv-1', 'w1:p1', 'session-2', 'exec-2', 'digest-2', NULL, NULL)`,
 		`INSERT INTO observations (binding_id, execution_state, complete, observed_at) VALUES ('b-1', 'running', 1, '2029-12-31T23:30:00Z'),
 			('b-2', 'unknown', 0, '2029-12-31T23:40:00Z')`,
-		`UPDATE workers SET park_reason = 'waiting for review', park_revision = 1, execution_state = 'running'`,
+		`UPDATE workers SET execution_state = 'running'`,
 		`INSERT INTO health_samples (component, state, sampled_at) VALUES ('patrol', 'healthy', '2029-12-31T23:59:00Z')`,
 		`UPDATE queues SET ack_seq = 1`,
 		`UPDATE decisions SET open = 0`,
@@ -371,7 +371,7 @@ func TestReadersShowStoredBindingsObservationsAndHealth(t *testing.T) {
 	w := doc["data"].(map[string]any)["workers"].([]any)[0].(map[string]any)
 	want := decode(t, `{"binding_state":"verified","binding":{"server_instance":"srv-1","pane_id":"w1:p2","agent_session_id":"session-1","proof_ref":"ev-1","verified_at":"2029-12-31T23:00:00Z"},
 		"observation_state":"complete","observed_at":"2029-12-31T23:30:00Z","observation":{"execution_state":"running"},
-		"evidence_refs":["ev-1","ev-2"],"park_reason":"waiting for review","execution_state":"running"}`).(map[string]any)
+		"evidence_refs":["ev-1","ev-2"],"execution_state":"running"}`).(map[string]any)
 	for k, v := range want {
 		if !reflect.DeepEqual(w[k], v) {
 			t.Errorf("worker %s = %v, want %v", k, w[k], v)

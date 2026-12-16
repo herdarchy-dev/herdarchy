@@ -137,8 +137,6 @@ CREATE TABLE workers (
     execution_state  TEXT    NOT NULL CHECK (execution_state IN ('unknown', 'starting', 'running', 'quiescent', 'exited', 'lost')),
     report_state     TEXT    NOT NULL CHECK (report_state IN ('none', 'pending_import', 'committed')),
     collection_state TEXT    NOT NULL CHECK (collection_state IN ('pending', 'collected')),
-    park_revision    INTEGER NOT NULL CHECK (park_revision >= 0),
-    park_reason      TEXT,
     UNIQUE (task_id, epoch),
     FOREIGN KEY (role_id, kind) REFERENCES roles (role_id, kind)
 ) STRICT;

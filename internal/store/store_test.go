@@ -584,11 +584,11 @@ func TestSchemaRejectsValuesOutsideTheSets(t *testing.T) {
 		`INSERT INTO health_samples (component, state, sampled_at) VALUES ('patrol', 'ok', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO peer_route_status (route_id, status, sampled_at) VALUES ('peer-a', 'stale', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO peer_route_kinds (route_id, kind) VALUES ('peer-a', 'events')`,
-		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state, park_revision)
-			VALUES ('` + storetest.LeadID + `', 'research', '` + storetest.TaskID + `', 2, 0, 'unknown', 'none', 'pending', 0)`,
+		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
+			VALUES ('` + storetest.LeadID + `', 'research', '` + storetest.TaskID + `', 2, 0, 'unknown', 'none', 'pending')`,
 		`INSERT INTO roles (role_id, kind, machine_id, generation, revision, phase) VALUES ('w2', 'worker', 'mac', 1, 1, 'active');
-		 INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state, park_revision)
-			VALUES ('w2', 'research', '` + storetest.TaskID + `', 2, 1, 'unknown', 'none', 'pending', 0)`,
+		 INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
+			VALUES ('w2', 'research', '` + storetest.TaskID + `', 2, 1, 'unknown', 'none', 'pending')`,
 	}
 	for _, s := range bad {
 		if err := storetest.TryExec(root, s); err == nil {

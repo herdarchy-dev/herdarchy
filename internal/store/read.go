@@ -150,7 +150,6 @@ type Worker struct {
 	ExecutionState  string
 	ReportState     string
 	CollectionState string
-	ParkReason      *string
 }
 
 // Roles returns every stored role, ordered by ID.
@@ -163,7 +162,7 @@ func (s *Snapshot) Roles() ([]Role, error) {
 		SELECT r.role_id, r.kind, r.parent_id, r.project_id, r.machine_id,
 		       r.target, r.target_revision, r.generation, r.phase,
 		       w.role_id, w.mode, w.task_id, t.task_state, w.execution_state,
-		       w.report_state, w.collection_state, w.park_reason,
+		       w.report_state, w.collection_state,
 		       b.server_instance, b.pane_id, b.agent_session_id, b.proof_ref, b.verified_at,
 		       o.execution_state, o.complete, o.observed_at
 		FROM roles r
@@ -181,7 +180,6 @@ func (s *Snapshot) Roles() ([]Role, error) {
 		var r Role
 		var w struct {
 			id, mode, task, taskState, execution, report, collection sql.NullString
-			park                                                     sql.NullString
 		}
 		var b struct{ server, pane, session, proof, verified sql.NullString }
 		var o struct {
@@ -191,7 +189,7 @@ func (s *Snapshot) Roles() ([]Role, error) {
 		if err := rows.Scan(&r.ID, &r.Kind, &r.ParentID, &r.ProjectID, &r.MachineID,
 			&r.Target, &r.TargetRev, &r.Generation, &r.Phase,
 			&w.id, &w.mode, &w.task, &w.taskState, &w.execution,
-			&w.report, &w.collection, &w.park,
+			&w.report, &w.collection,
 			&b.server, &b.pane, &b.session, &b.proof, &b.verified,
 			&o.execution, &o.complete, &o.observed); err != nil {
 			return nil, err
@@ -208,9 +206,6 @@ func (s *Snapshot) Roles() ([]Role, error) {
 				ExecutionState:  w.execution.String,
 				ReportState:     w.report.String,
 				CollectionState: w.collection.String,
-			}
-			if w.park.Valid {
-				r.Worker.ParkReason = &w.park.String
 			}
 		}
 		if b.proof.Valid {

@@ -58,7 +58,7 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | --- | --- |
 | Workspaces, tabs, panes, agent state | herdr on each machine; patrol reads it live, while `status`, `lead list` and `worker list` show only what the store recorded and when |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
-| Task tree, open blockers, parent-child links with machine ID, park state, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
 | Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
 
 There is no migration from earlier tools.

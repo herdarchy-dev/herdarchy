@@ -178,12 +178,11 @@ type observationJSON struct {
 }
 
 type workerJSON struct {
-	Mode            string  `json:"mode"`
-	TaskState       string  `json:"task_state"`
-	ExecutionState  string  `json:"execution_state"`
-	ReportState     string  `json:"report_state"`
-	CollectionState string  `json:"collection_state"`
-	ParkReason      *string `json:"park_reason"`
+	Mode            string `json:"mode"`
+	TaskState       string `json:"task_state"`
+	ExecutionState  string `json:"execution_state"`
+	ReportState     string `json:"report_state"`
+	CollectionState string `json:"collection_state"`
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -224,7 +223,7 @@ func toRoleJSON(r store.Role) roleJSON {
 		task := w.TaskID
 		out.TaskID = &task
 		out.workerJSON = &workerJSON{Mode: w.Mode, TaskState: w.TaskState, ExecutionState: w.ExecutionState,
-			ReportState: w.ReportState, CollectionState: w.CollectionState, ParkReason: w.ParkReason}
+			ReportState: w.ReportState, CollectionState: w.CollectionState}
 	}
 	return out
 }
@@ -561,10 +560,10 @@ func runWorkerList(ctx context.Context, env Env, task *string, asJSON bool) int 
 	}
 	return finish(env, asJSON, "worker list", data, cov, len(data.Workers), func(w io.Writer) error {
 		return writeRows(w, "No workers.", data.Workers,
-			[]string{"ID", "PARENT", "TASK", "MODE", "PHASE", "TASK STATE", "EXECUTION", "REPORT", "COLLECTION", "PARKED", "BINDING", "OBSERVATION"},
+			[]string{"ID", "PARENT", "TASK", "MODE", "PHASE", "TASK STATE", "EXECUTION", "REPORT", "COLLECTION", "BINDING", "OBSERVATION"},
 			func(r roleJSON) []string {
 				return []string{r.ID, orDash(r.ParentID), orDash(r.TaskID), r.Mode, r.Phase, r.TaskState,
-					r.ExecutionState, r.ReportState, r.CollectionState, orDash(r.ParkReason), r.BindingState, observationText(r)}
+					r.ExecutionState, r.ReportState, r.CollectionState, r.BindingState, observationText(r)}
 			})
 	})
 }

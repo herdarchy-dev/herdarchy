@@ -109,8 +109,8 @@ func Example(t *testing.T, root, machine, target string, unreadAt time.Time) {
 		role(LeadID, "lead", "'"+MetaID+"'", "'proj-1'"),
 		role(WorkerID, "worker", "'"+LeadID+"'", "'proj-1'"),
 		`INSERT INTO tasks (task_id, parent_role_id, task_state) VALUES ('`+TaskID+`', '`+LeadID+`', 'open')`,
-		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state, park_revision)
-			VALUES ('`+WorkerID+`', 'research', '`+TaskID+`', 1, 1, 'unknown', 'none', 'pending', 0)`,
+		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
+			VALUES ('`+WorkerID+`', 'research', '`+TaskID+`', 1, 1, 'unknown', 'none', 'pending')`,
 		`INSERT INTO decisions (decision_id, kind, revision, open) VALUES ('`+BlockerID+`', 'blocker', 1, 1)`,
 		`INSERT INTO queues (queue_id, receiver_role_id, ack_seq) VALUES ('`+QueueID+`', '`+LeadID+`', 0)`,
 		`INSERT INTO queue_entries (queue_id, seq, source_store_id, origin_id, occurred_at)
