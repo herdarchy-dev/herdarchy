@@ -402,6 +402,51 @@ func TestStopShowsMailAfterFilingTheTurn(t *testing.T) {
 	}
 }
 
+// Claude Code runs UserPromptSubmit on the turn that a waiter wakes. The
+// turn stays woken unless the prompt hook shows it mail.
+func TestPromptOfAWokenTurn(t *testing.T) {
+	h := newMailHarness(t)
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "QUESTION: main or dev?")
+	h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "a second task")
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	if r := h.prompt(workerPane); r != (hookResult{}) {
+		t.Fatalf("prompt: %+v, want nothing shown", r)
+	}
+	if got := h.turn("w1"); got != session+"|woken" {
+		t.Fatalf("turn %q, want it left woken", got)
+	}
+	r := h.stopAgain(workerPane, "OK.")
+	assertBlock(t, r.stdout, "a second task")
+	if got := h.rows(`SELECT count(*) FROM messages WHERE recipient = 'meta' AND re = ?`, a["id"]); got[0] != "1" {
+		t.Fatalf("%s messages on the first task, want only the QUESTION", got[0])
+	}
+	// A woken turn that the prompt hook shows mail to is an ordinary turn.
+	h.stopAgain(workerPane, "DONE: second.")
+	h.stopAgain(workerPane, "DONE: first.")
+	reply := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "a third task")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "QUESTION: which file?")
+	h.send(leadPane, "--to", "w1", "--note", "an answer")
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "a fourth task")
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	if r := h.prompt(workerPane); !strings.Contains(r.stdout, "an answer") {
+		t.Fatalf("prompt: %+v, want the note shown", r)
+	}
+	if got := h.turn("w1"); got != session+"|busy" {
+		t.Fatalf("turn %q, want busy", got)
+	}
+	assertBlock(t, h.stopAgain(workerPane, "Looked at it.").stdout, "without a verdict")
+	if got := h.rows(`SELECT body FROM messages WHERE re = ? AND wakes = 0`, reply["id"]); !reflect.DeepEqual(got, []string{"Looked at it."}) {
+		t.Fatalf("quiet notes %v", got)
+	}
+}
+
 func TestStopBlocksOnlyForMailThatWakes(t *testing.T) {
 	h := newMailHarness(t)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")

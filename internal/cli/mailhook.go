@@ -32,7 +32,8 @@ whether a turn runs.
   start        SessionStart: record the session, no turn running; add
                unread replies and notes to the context.
   prompt       UserPromptSubmit: a turn starts; add unread replies and
-               notes to the context.
+               notes to the context. Claude Code also runs it on a turn
+               that wait woke: that turn stays woken unless mail is shown.
   stop         Stop: file the last message on the oldest ask the role
                holds: DONE answers it, BLOCKED or QUESTION wakes the
                asker, and other text goes to the asker as a note that wakes
@@ -270,35 +271,43 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				return err
 			}
 		}
-		return showNotes(tx, env, h, "hook:start")
+		_, err = showNotes(tx, env, h, "hook:start")
+		return err
 	})
 }
 
 // promptHook records that a turn starts and adds unread replies and notes
-// to the context. Asks wait for the end of the turn.
+// to the context. Asks wait for the end of the turn. Claude Code also runs
+// it when a waiter wakes the session: that turn stays woken unless it shows
+// mail here.
 func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	return h.write(ctx, env, func(tx *store.Tx) error {
-		if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnBusy}); err != nil {
+		rt, err := tx.Turn(h.role)
+		if err != nil {
 			return err
 		}
-		return showNotes(tx, env, h, "hook:prompt")
+		shown, err := showNotes(tx, env, h, "hook:prompt")
+		if err != nil || shown == 0 && rt.Session == in.SessionID && rt.Turn == store.TurnWoken {
+			return err
+		}
+		return tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnBusy})
 	})
 }
 
 // showNotes prints the role's unread replies and notes, which Claude Code
-// adds to the context. They are printed before the transaction commits, so
-// a failed write loses none.
-func showNotes(tx *store.Tx, env Env, h hook, actor string) error {
+// adds to the context, and returns how many it printed. They are printed
+// before the transaction commits, so a failed write loses none.
+func showNotes(tx *store.Tx, env Env, h hook, actor string) (int, error) {
 	msgs, err := tx.DeliverNotes(h.role, actor)
 	if err != nil || len(msgs) == 0 {
-		return err
+		return 0, err
 	}
 	text, err := deliverText(h.d.root, msgs)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	_, err = io.WriteString(env.Stdout, text)
-	return err
+	return len(msgs), err
 }
 
 // stopDecision is the Stop hook output that keeps the turn going.
