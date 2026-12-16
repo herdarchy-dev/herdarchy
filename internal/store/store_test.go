@@ -468,6 +468,142 @@ func TestReadRefusals(t *testing.T) {
 	}
 }
 
+// headerVersions returns bytes 18 and 19 of the store's database header.
+func headerVersions(t *testing.T, root string) [2]byte {
+	t.Helper()
+	f, err := os.Open(filepath.Join(root, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var b [2]byte
+	if _, err := f.ReadAt(b[:], 18); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// nextCommand returns the sqlite3 command line in a next action.
+func nextCommand(t *testing.T, next string) string {
+	t.Helper()
+	i := strings.Index(next, "sqlite3 '")
+	j := strings.Index(next, "'PRAGMA journal_mode=WAL'")
+	if i < 0 || j < i {
+		t.Fatalf("next action %q has no sqlite3 command", next)
+	}
+	return next[i : j+len("'PRAGMA journal_mode=WAL'")]
+}
+
+// A reader refuses a store that is not in WAL mode, keeps a hot journal, and
+// reads the store once the one sqlite3 call of the next action has rolled the
+// journal back and put the store back in WAL mode.
+func TestReadRefusesAStoreOutOfWALUntilRestored(t *testing.T) {
+	cases := map[string]struct {
+		leave func(t *testing.T, root string) []byte
+		want  string
+	}{
+		"hot journal in rollback mode": {storetest.CrashInRollbackMode, "took the store out of WAL mode and an interrupted write left it"},
+		"rollback mode":                {func(t *testing.T, root string) []byte { storetest.LeaveWAL(t, root); return nil }, "is in rollback journal mode"},
+		"journal beside a WAL store": {func(t *testing.T, root string) []byte {
+			journal := []byte("left by another program")
+			if err := os.WriteFile(filepath.Join(root, store.FileName+"-journal"), journal, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return journal
+		}, "an interrupted write left it"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			storetest.Init(t, root, seed())
+			journal := tc.leave(t, root)
+			path := filepath.Join(root, store.FileName)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = read(t, root)
+			var e *store.Error
+			if !errors.As(err, &e) || e.Code != store.CodeUnsafePath || !strings.Contains(e.Error(), tc.want) ||
+				!strings.HasPrefix(e.Next, "Do not move or delete state.sqlite3-journal if it is there") {
+				t.Fatalf("Read = %v, want %s with %q and a next action to keep the journal", err, store.CodeUnsafePath, tc.want)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+				t.Fatalf("Read changed the database: %v", err)
+			}
+			if journal != nil {
+				if got, err := os.ReadFile(path + "-journal"); err != nil || !bytes.Equal(got, journal) {
+					t.Fatalf("Read changed the journal: %v", err)
+				}
+			}
+
+			// The next action, as written.
+			out := storetest.SQLite3(t, nextCommand(t, e.Next))
+			if strings.Join(out, " ") != "ok wal" {
+				t.Fatalf("the next action printed %q, want ok and wal", out)
+			}
+			if got := headerVersions(t, root); got != [2]byte{2, 2} {
+				t.Fatalf("header bytes 18-19 = %v after the next action, want 2 2", got)
+			}
+			for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+				if _, err := os.Lstat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("%s is still there after the next action: %v", suffix, err)
+				}
+			}
+			if _, err := read(t, root); err != nil {
+				t.Fatalf("Read after the next action: %v", err)
+			}
+			db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var n int
+			if err := db.QueryRow(`SELECT count(*) FROM evidence WHERE evidence_id LIKE 'hot-%'`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("rows of the interrupted write: %d, %v; want 0", n, err)
+			}
+		})
+	}
+}
+
+// SQLite writes only 1 or 2 in header bytes 18 and 19; other values are not a
+// store that the next action could put back in WAL mode.
+func TestReadRefusesUnknownFormatVersions(t *testing.T) {
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	f, err := os.OpenFile(filepath.Join(root, store.FileName), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte{3, 3}, 18)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = read(t, root)
+	var e *store.Error
+	if !errors.As(err, &e) || e.Code != store.CodeCorrupt || !strings.Contains(e.Error(), "file format version bytes 3 and 3") {
+		t.Fatalf("Read = %v, want %s naming the version bytes", err, store.CodeCorrupt)
+	}
+}
+
+// An empty journal is not hot; SQLite ignores it, and so does a reader.
+func TestReadIgnoresAnEmptyJournal(t *testing.T) {
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	journal := filepath.Join(root, store.FileName+"-journal")
+	if err := os.WriteFile(journal, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(t, root); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if fi, err := os.Stat(journal); err != nil || fi.Size() != 0 {
+		t.Fatalf("Read changed the empty journal: %v", err)
+	}
+}
+
 // SQLite deletes the -wal when it opens an empty database, so a reader refuses
 // an empty database before opening it.
 func TestReadRefusesAnEmptyDatabase(t *testing.T) {

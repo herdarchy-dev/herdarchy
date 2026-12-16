@@ -154,6 +154,26 @@ func (h *harness) storedEpisode(key string) patrol.Episode {
 	return patrol.Episode{}
 }
 
+// Run takes its arguments only from args: nil means no arguments, never the
+// process's own command line.
+func TestRunWithNilArgsIgnoresOSArgs(t *testing.T) {
+	saved := os.Args
+	os.Args = []string{"herdarchy", "store", "init", "--target", "solo"}
+	t.Cleanup(func() { os.Args = saved })
+	h := newHarness(t)
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), nil, Env{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Getenv: func(string) string { return "" },
+		Runner: h.runner,
+		Now:    func() time.Time { return clock },
+	})
+	if code != ExitOK || !strings.Contains(stdout.String(), "Usage:\n  herdarchy [command]") || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want the root help", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestHelpHasNoSideEffects(t *testing.T) {
 	cases := []struct {
 		args  []string

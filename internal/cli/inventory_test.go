@@ -184,8 +184,9 @@ func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
 	}
 }
 
-// A rollback journal beside the store is a leftover, not an access problem.
-func TestReaderNamesALeftoverJournal(t *testing.T) {
+// A rollback journal beside the store is not an access problem, and the next
+// action must not move it away: SQLite needs it to undo an interrupted write.
+func TestReaderAsksToRollBackAJournal(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -195,11 +196,54 @@ func TestReaderNamesALeftoverJournal(t *testing.T) {
 	}
 	code, doc := h.result("lead", "list")
 	assertError(t, code, doc, ExitError, "store_unsafe_path")
-	if next := doc["error"].(map[string]any)["next_action"].(string); !strings.Contains(next, "Move state.sqlite3-journal out of the state root") {
-		t.Fatalf("next_action = %q, want it to name the journal", next)
+	next := doc["error"].(map[string]any)["next_action"].(string)
+	want := "Do not move or delete state.sqlite3-journal"
+	command := "sqlite3 '" + filepath.Join(h.storeRoot(), "state.sqlite3") + "' 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'"
+	if !strings.HasPrefix(next, want) || !strings.Contains(next, command) || strings.Contains(next, "Move ") {
+		t.Fatalf("next_action = %q, want %q and the command %q", next, want, command)
 	}
 	if got, err := os.ReadFile(journal); err != nil || string(got) != "left by another program" {
 		t.Fatalf("lead list changed the journal: %v", err)
+	}
+}
+
+// The full path of a store that another program took out of WAL mode and
+// left with a hot journal: status refuses it, the next action as written
+// rolls the journal back and puts the store back in WAL mode, and status
+// then succeeds.
+func TestStatusAfterTheNextActionForAStoreOutOfWAL(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	path := filepath.Join(h.storeRoot(), "state.sqlite3")
+	storetest.CrashInRollbackMode(t, h.storeRoot())
+
+	code, doc := h.result("status")
+	assertError(t, code, doc, ExitError, "store_unsafe_path")
+	next := doc["error"].(map[string]any)["next_action"].(string)
+	command := "sqlite3 '" + path + "' 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'"
+	if !strings.Contains(next, command) {
+		t.Fatalf("next_action = %q, want the command %q", next, command)
+	}
+
+	if out := storetest.SQLite3(t, command); strings.Join(out, " ") != "ok wal" {
+		t.Fatalf("the next action printed %q, want ok and wal", out)
+	}
+	header := make([]byte, 20)
+	if f, err := os.Open(path); err != nil {
+		t.Fatal(err)
+	} else {
+		_, err = f.ReadAt(header, 0)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if header[18] != 2 || header[19] != 2 {
+		t.Fatalf("header bytes 18-19 = %v after the next action, want 2 2", header[18:20])
+	}
+	if code, doc := h.result("status"); code != ExitOK || doc["outcome"] == "error" {
+		t.Fatalf("status after the next action: exit %d, %v", code, doc)
 	}
 }
 

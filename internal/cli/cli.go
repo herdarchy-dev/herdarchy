@@ -48,6 +48,10 @@ func done(code int) error {
 // Run runs one command and returns its exit code. Help, version and invalid
 // invocations write no files and run nothing.
 func Run(ctx context.Context, args []string, env Env) int {
+	// Cobra reads os.Args when the arguments are nil; Run takes only args.
+	if args == nil {
+		args = []string{}
+	}
 	stdout := &trackingWriter{w: env.Stdout}
 	env.Stdout = stdout
 	return execute(ctx, newRoot(env), args, env, stdout)
