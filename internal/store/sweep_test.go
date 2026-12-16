@@ -181,12 +181,13 @@ func TestShown(t *testing.T) {
 			return tx.ShowAsk(m, "test")
 		})
 	}
-	file := func(now time.Time, m store.Message) {
+	file := func(now time.Time, m store.Message) (sent store.Message) {
 		m.Re = &a.ID
-		at(t, root, now, func(tx *store.Tx) error {
-			_, err := tx.Send(m, "test")
+		at(t, root, now, func(tx *store.Tx) (err error) {
+			sent, err = tx.Send(m, "test")
 			return err
 		})
+		return sent
 	}
 	check := func(wantAt time.Time, wantFiled bool) {
 		t.Helper()
@@ -209,8 +210,14 @@ func TestShown(t *testing.T) {
 	check(t3, false)
 	// An ask on it, as BLOCKED files, is.
 	due := t4.Add(store.FiledDue)
-	file(t4, store.Message{From: "w1", To: "meta", Kind: store.KindAsk, Body: "BLOCKED", Due: &due})
+	q := file(t4, store.Message{From: "w1", To: "meta", Kind: store.KindAsk, Body: "BLOCKED", Due: &due})
 	check(t3, true)
+	// Withdrawn, it is not: the asker has nothing to act on.
+	at(t, root, t4.Add(time.Second), func(tx *store.Tx) error {
+		_, err := tx.Close("w1", q.ID, "Found it.", "test")
+		return err
+	})
+	check(t3, false)
 	// Shown again after it: nothing is filed since.
 	show(t5)
 	check(t5, false)

@@ -33,10 +33,11 @@ no longer holds.
             meta is not listening.
   silent    A role other than meta that herdr shows idle, done or blocked,
             and that waits on no open message of its own with a due time.
-            With an ask shown to it and no reply or ask on that ask since
-            it was last shown, for 2 passes in a row; a note does not
-            count. With no ask, 15 minutes after its last turn changed, on
-            the last ask it was sent.
+            With an ask shown to it and no reply or open ask on that ask
+            since it was last shown, for 2 passes in a row; a note or an
+            ask that its sender withdrew does not count. With no ask, 15
+            minutes after its last turn changed, on the last ask it was
+            sent.
 
 Each message has at most one line: the first cause above that holds. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -319,7 +320,7 @@ func (p *sweeper) silentOnAsk(role string, state herdr.State, asks []*store.Mess
 	}
 	p.add(last, store.CauseSilent, 2,
 		fmt.Sprintf("%s is %s and has filed nothing on %s's ask: %s", role, state, last.From, excerpt(last.Body, 60)),
-		fmt.Sprintf("The ask was shown at %s, and no reply or ask on it was sent since.%s%s", p.clock(lastAt), end, note))
+		fmt.Sprintf("The ask was shown at %s, and no reply or open ask on it was sent since.%s%s", p.clock(lastAt), end, note))
 	return nil
 }
 

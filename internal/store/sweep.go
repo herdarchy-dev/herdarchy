@@ -112,8 +112,9 @@ func (s *Snapshot) SweepMessages() ([]Message, error) {
 }
 
 // Shown returns when the ask id was last shown, and whether a
-// reply or an ask on it has been sent since. A note on it does not count.
-// The message must have been shown.
+// reply or an ask on it has been sent since and is not closed. A note on it
+// does not count, nor does an ask on it that its sender withdrew: neither
+// leaves the asker anything to act on. The message must have been shown.
 func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	var event int64
 	var stamp string
@@ -127,7 +128,8 @@ func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	}
 	err = s.tx.QueryRowContext(s.ctx, `
 		SELECT EXISTS (SELECT 1 FROM messages m JOIN message_events e ON e.message_id = m.message_id
-		               WHERE m.re = ? AND m.kind IN ('reply', 'ask') AND e.state = 'sent' AND e.event_id > ?)`,
+		               WHERE m.re = ? AND m.kind IN ('reply', 'ask') AND m.state <> 'closed'
+		                 AND e.state = 'sent' AND e.event_id > ?)`,
 		id, event).Scan(&filed)
 	return at, filed, err
 }

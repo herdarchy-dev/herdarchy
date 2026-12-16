@@ -248,7 +248,7 @@ func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 		"21:04:30 " + silent,
 	})
 	lines := r.sweepLines()
-	want := "The ask was shown at 20:50, and no reply or ask on it was sent since. Its last turn ended at 21:00. " +
+	want := "The ask was shown at 20:50, and no reply or open ask on it was sent since. Its last turn ended at 21:00. " +
 		"Last note from w1, at 21:00: w1 stopped on an API error: unknown Details: API Error: Connection lost " +
 		"Your ask " + lines[0].MessageID + " is set aside: after a DONE of this session, or at the first Stop of a later turn,…"
 	if lines[0].Detail != want {
@@ -278,6 +278,44 @@ func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
 		want = append(want, at.Format("15:04:05")+" -")
 	}
 	r.assertTimeline(append(want, "22:10:20 "+silent))
+}
+
+// A worker ends its turn BLOCKED, then withdraws that ask in a turn the
+// user typed, and the turn stops on an API error. The withdrawn ask leaves
+// meta nothing to act on, so the worker is silent on meta's ask by 09:06,
+// and past due at its due.
+func TestMailSweepReplayStopAfterAWithdrawnAsk(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:04:00"))
+	r.ask("Port the store to schema 3")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:01:00"))
+	r.stopAgain(workerPane, "BLOCKED w1: which schema version?")
+	r.set("w1", "idle")
+	r.do(hm(t, "09:01:05"))
+	r.readMail()
+	q1 := r.filedBy("w1", "ask")
+	r.do(hm(t, "09:02:00"))
+	r.set("w1", "working")
+	r.prompt(workerPane)
+	if code, doc := r.as("w1", "close", q1, "Found it; going on."); code != ExitOK {
+		t.Fatalf("w1 withdraws its ask: %d %v", code, doc)
+	}
+	r.do(hm(t, "09:02:05"))
+	r.readMail()
+	r.do(hm(t, "09:03:00"))
+	r.stopFailure("API Error: Connection lost")
+	r.set("w1", "idle")
+	r.do(hm(t, "09:03:05"))
+	r.readMail()
+	r.passTo(hm(t, "10:02:00"))
+	want := []string{"09:04:00 -"}
+	for at := hm(t, "09:06:00"); at.Before(hm(t, "10:00:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" silent w1 is idle and has filed nothing on meta's ask: Port the store to schema 3")
+	}
+	pastDue := "past_due w1 has not answered meta's ask, due 10:00: Port the store to schema 3"
+	r.assertTimeline(append(want, "10:00:00 "+pastDue, "10:02:00 "+pastDue))
 }
 
 // A worker ends its turn BLOCKED, which asks meta due 15
