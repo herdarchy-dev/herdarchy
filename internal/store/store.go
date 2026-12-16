@@ -1,9 +1,9 @@
 // Package store keeps the SQLite store of one owning machine.
 //
 // The store is FileName in an owner-only state root. Init creates and seeds
-// it; Read opens a consistent read-only snapshot. Both refuse a state root or
-// file that other users could reach, and report every refusal as an *Error
-// with a stable code.
+// it; Read opens a consistent read-only snapshot and Write one write
+// transaction. All refuse a state root or file that other users could reach,
+// and report every refusal as an *Error with a stable code.
 package store
 
 import (
@@ -28,7 +28,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -43,6 +43,15 @@ const (
 	CodeBusy               = "store_busy"
 	CodeUnsafePath         = "store_unsafe_path"
 	CodeAccessDenied       = "store_access_denied"
+
+	// CodeMailRole: a role name is empty, malformed or reserved.
+	CodeMailRole = "mail_invalid_role"
+	// CodeMailToSelf: the sender and the recipient are the same role.
+	CodeMailToSelf = "mail_to_self"
+	// CodeMailBody: the body is empty.
+	CodeMailBody = "mail_empty_body"
+	// CodeMailDue: an ask has no due time in the future, or a note has one.
+	CodeMailDue = "mail_invalid_due"
 )
 
 // Error is a refusal with a stable code.
@@ -136,7 +145,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 }
 
 // dsn returns the data source name of the database at path. A read-only
-// connection cannot write or create the file.
+// connection cannot write or create the file. A read-write connection
+// begins every transaction IMMEDIATE, so a second writer waits for the
+// lock at BEGIN instead of failing at its first write.
 func dsn(path string, readOnly bool) string {
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", BusyTimeout.Milliseconds()))
@@ -144,6 +155,7 @@ func dsn(path string, readOnly bool) string {
 		q.Set("mode", "ro")
 	} else {
 		q.Set("mode", "rw")
+		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "journal_mode(WAL)")
 		q.Add("_pragma", "synchronous(FULL)")
 	}

@@ -1,0 +1,81 @@
+-- +goose Up
+-- Schema 2: mail between roles. A message is addressed by role name, never
+-- by pane or session. Messages are never deleted; only their state and due
+-- time change, and every state change is appended to message_events.
+
+CREATE TABLE messages (
+    -- seq is the order of arrival in this store.
+    seq        INTEGER PRIMARY KEY,
+    message_id TEXT    NOT NULL UNIQUE CHECK (message_id <> ''),
+    sender     TEXT    NOT NULL CHECK (sender <> ''),
+    recipient  TEXT    NOT NULL CHECK (recipient <> ''),
+    -- ask needs an answer; forward is an ask whose answer is relayed back
+    -- down; reply answers an ask; note needs no answer.
+    kind       TEXT    NOT NULL CHECK (kind IN ('ask', 'forward', 'reply', 'note')),
+    re         TEXT    REFERENCES messages (message_id),
+    body       TEXT    NOT NULL CHECK (body <> ''),
+    -- wakes: an idle recipient is woken for this message.
+    wakes      INTEGER NOT NULL CHECK (wakes IN (0, 1)),
+    due        TEXT,
+    state      TEXT    NOT NULL CHECK (state IN ('sent', 'delivered', 'answered', 'closed')),
+    sent_at    TEXT    NOT NULL,
+    CHECK (sender <> recipient),
+    CHECK ((due IS NOT NULL) = (kind IN ('ask', 'forward'))),
+    CHECK (kind = 'note' OR wakes = 1),
+    CHECK (kind <> 'reply' OR re IS NOT NULL),
+    CHECK (state <> 'answered' OR kind IN ('ask', 'forward'))
+) STRICT;
+
+CREATE INDEX messages_unread ON messages (recipient) WHERE state = 'sent';
+CREATE INDEX messages_open ON messages (recipient) WHERE state IN ('sent', 'delivered') AND kind IN ('ask', 'forward');
+
+CREATE TABLE message_events (
+    event_id   INTEGER PRIMARY KEY,
+    message_id TEXT    NOT NULL REFERENCES messages (message_id),
+    state      TEXT    NOT NULL CHECK (state IN ('sent', 'delivered', 'answered', 'closed')),
+    at         TEXT    NOT NULL,
+    -- actor is the step that made the change, such as "mail send" or
+    -- "hook:stop".
+    actor      TEXT    NOT NULL CHECK (actor <> '')
+) STRICT;
+
+CREATE INDEX message_events_message ON message_events (message_id);
+
+-- +goose StatementBegin
+CREATE TRIGGER message_events_append_only_update BEFORE UPDATE ON message_events
+BEGIN
+    SELECT RAISE(ABORT, 'message_events is append-only');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER message_events_append_only_delete BEFORE DELETE ON message_events
+BEGIN
+    SELECT RAISE(ABORT, 'message_events is append-only');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER messages_never_deleted BEFORE DELETE ON messages
+BEGIN
+    SELECT RAISE(ABORT, 'messages are never deleted');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER messages_fixed_fields BEFORE UPDATE OF seq, message_id, sender, recipient, kind, re, body, wakes, sent_at ON messages
+BEGIN
+    SELECT RAISE(ABORT, 'only the state and due time of a message change');
+END;
+-- +goose StatementEnd
+
+-- A message is delivered before it is answered, and an answered or closed
+-- message stays so.
+-- +goose StatementBegin
+CREATE TRIGGER messages_state_moves_forward BEFORE UPDATE OF state ON messages
+WHEN NOT ((OLD.state = 'sent' AND NEW.state IN ('delivered', 'closed'))
+       OR (OLD.state = 'delivered' AND NEW.state IN ('answered', 'closed')))
+BEGIN
+    SELECT RAISE(ABORT, 'a message state only moves forward');
+END;
+-- +goose StatementEnd

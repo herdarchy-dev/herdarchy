@@ -1,0 +1,270 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Mail is addressed by role name: the herdr agent name of the role's pane.
+
+// Meta is the top role. It is the parent of a role that holds no open ask.
+const Meta = "meta"
+
+// ReservedRoles name no agent: user is the person and patrol the sweep.
+var ReservedRoles = []string{"user", "patrol"}
+
+var roleName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidRole returns mail_invalid_role unless name can address a role: 1 to
+// 64 letters, digits, '.', '_' or '-', starting with a letter or digit, and
+// not a reserved name.
+func ValidRole(name string) error {
+	if !roleName.MatchString(name) {
+		return newError(CodeMailRole, "%q is not a role name: use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit", name)
+	}
+	if slices.Contains(ReservedRoles, name) {
+		return newError(CodeMailRole, "%q is a reserved name", name)
+	}
+	return nil
+}
+
+// Message kinds.
+const (
+	// KindAsk needs an answer by its due time.
+	KindAsk = "ask"
+	// KindForward is an ask whose answer is relayed back down.
+	KindForward = "forward"
+	// KindReply answers an ask.
+	KindReply = "reply"
+	// KindNote needs no answer.
+	KindNote = "note"
+)
+
+// Message states.
+const (
+	StateSent      = "sent"
+	StateDelivered = "delivered"
+	StateAnswered  = "answered"
+	StateClosed    = "closed"
+)
+
+// Message is one stored message.
+type Message struct {
+	ID   string
+	From string
+	To   string
+	Kind string
+	// Re is the message this one answers or is about, or nil.
+	Re   *string
+	Body string
+	// Wakes says whether an idle recipient is woken for the message. Asks,
+	// forwards and replies always wake.
+	Wakes bool
+	// Due is set for asks and forwards only.
+	Due    *time.Time
+	State  string
+	SentAt time.Time
+}
+
+// asks wakes the recipient and expects an answer.
+func asks(kind string) bool { return kind == KindAsk || kind == KindForward }
+
+// Send stores m as a new message from m.From to m.To, sent now by actor,
+// and returns it as stored: with a new ID, state sent and SentAt now. An
+// ask or a forward needs a due time after now; a reply or a note has none.
+// Asks, forwards and replies always wake.
+func (t *Tx) Send(m Message, actor string) (Message, error) {
+	if err := ValidRole(m.From); err != nil {
+		return Message{}, err
+	}
+	if err := ValidRole(m.To); err != nil {
+		return Message{}, err
+	}
+	if m.From == m.To {
+		return Message{}, newError(CodeMailToSelf, "%s cannot send mail to itself", m.From)
+	}
+	if m.Body == "" {
+		return Message{}, newError(CodeMailBody, "the message has no body")
+	}
+	switch {
+	case asks(m.Kind) && m.Due == nil:
+		return Message{}, newError(CodeMailDue, "an %s needs a due time", m.Kind)
+	case asks(m.Kind) && !m.Due.After(t.now):
+		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", stampOf(*m.Due))
+	case !asks(m.Kind) && m.Due != nil:
+		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
+	}
+	m.ID = uuid.NewString()
+	m.State = StateSent
+	m.SentAt = t.now.UTC()
+	m.Wakes = m.Wakes || m.Kind != KindNote
+	var due *string
+	if m.Due != nil {
+		utc := m.Due.UTC()
+		m.Due = &utc
+		s := stampOf(utc)
+		due = &s
+	}
+	_, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO messages (message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.From, m.To, m.Kind, m.Re, m.Body, m.Wakes, due, m.State, stampOf(m.SentAt))
+	if err != nil {
+		return Message{}, err
+	}
+	return m, t.event(m.ID, m.State, actor)
+}
+
+// Deliver returns the unread mail of role, oldest first, and marks it
+// delivered by actor.
+func (t *Tx) Deliver(role, actor string) ([]Message, error) {
+	msgs, err := t.messages(`WHERE recipient = ? AND state = 'sent' ORDER BY seq`, role)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		if err := t.setState(&msgs[i], StateDelivered, actor); err != nil {
+			return nil, err
+		}
+	}
+	return msgs, nil
+}
+
+// Verdicts that open the last message of a turn.
+const (
+	VerdictDone     = "DONE"
+	VerdictBlocked  = "BLOCKED"
+	VerdictQuestion = "QUESTION"
+)
+
+// FileTurnEnd files text, the last message of a turn of role, on the ask
+// that role holds, and returns the filed message. With VerdictDone the text
+// is the reply and the ask is answered; with VerdictBlocked or
+// VerdictQuestion it is a note that wakes the asker; with any other verdict
+// it is a note that does not. When role holds no ask, nothing is filed and
+// the result is nil.
+func (t *Tx) FileTurnEnd(role, verdict, text, actor string) (*Message, error) {
+	held, err := t.HeldAsk(role)
+	if err != nil || held == nil {
+		return nil, err
+	}
+	m := Message{From: role, To: held.From, Kind: KindNote, Re: &held.ID, Body: text}
+	switch verdict {
+	case VerdictDone:
+		m.Kind = KindReply
+		if err := t.setState(held, StateAnswered, actor); err != nil {
+			return nil, err
+		}
+	case VerdictBlocked, VerdictQuestion:
+		m.Wakes = true
+	}
+	sent, err := t.Send(m, actor)
+	if err != nil {
+		return nil, err
+	}
+	return &sent, nil
+}
+
+func (t *Tx) setState(m *Message, state, actor string) error {
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE messages SET state = ? WHERE message_id = ?`, state, m.ID); err != nil {
+		return err
+	}
+	m.State = state
+	return t.event(m.ID, state, actor)
+}
+
+func (t *Tx) event(id, state, actor string) error {
+	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO message_events (message_id, state, at, actor) VALUES (?, ?, ?, ?)`,
+		id, state, stampOf(t.now), actor)
+	return err
+}
+
+// Waking reports whether role has unread mail that wakes it.
+func (s *Snapshot) Waking(role string) (bool, error) {
+	var n int
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT count(*) FROM messages WHERE recipient = ? AND state = 'sent' AND wakes = 1`, role).Scan(&n)
+	return n > 0, err
+}
+
+// HeldAsk returns the oldest ask or forward that role has been delivered and
+// not yet answered or closed, or nil.
+func (s *Snapshot) HeldAsk(role string) (*Message, error) {
+	msgs, err := s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq LIMIT 1`, role)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return &msgs[0], nil
+}
+
+// ParentOf returns the role that role reports to: the sender of its oldest
+// open ask or forward, delivered or not, or Meta when it has none.
+func (s *Snapshot) ParentOf(role string) (string, error) {
+	var parent string
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT sender FROM messages
+		WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind IN ('ask', 'forward')
+		ORDER BY seq LIMIT 1`, role).Scan(&parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Meta, nil
+	}
+	return parent, err
+}
+
+// Message returns the message with id, or nil.
+func (s *Snapshot) Message(id string) (*Message, error) {
+	msgs, err := s.messages(`WHERE message_id = ?`, id)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return &msgs[0], nil
+}
+
+// messages returns the messages selected by where, which follows FROM.
+func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at
+		FROM messages `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var due sql.NullString
+		var sent string
+		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re, &m.Body, &m.Wakes, &due, &m.State, &sent); err != nil {
+			return nil, err
+		}
+		if m.SentAt, err = parseTime(sent); err != nil {
+			return nil, err
+		}
+		if due.Valid {
+			at, err := parseTime(due.String)
+			if err != nil {
+				return nil, err
+			}
+			m.Due = &at
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func stampOf(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// parseTime reads a time that stampOf wrote.
+func parseTime(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("stored time is not RFC 3339: %w", err)
+	}
+	return t.UTC(), nil
+}

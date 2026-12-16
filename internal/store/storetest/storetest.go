@@ -5,9 +5,11 @@ package storetest
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +68,57 @@ func TryExec(root string, statements ...string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// RecordNewerSchema records a schema version above store.SchemaVersion in
+// the store in root.
+func RecordNewerSchema(t *testing.T, root string) {
+	t.Helper()
+	Exec(t, root, fmt.Sprintf(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (%d, 1)`, store.SchemaVersion+1))
+}
+
+// Rows returns the rows that query selects from the store in root, each as
+// its columns joined by "|", with NULL shown as "NULL".
+func Rows(t *testing.T, root, query string, args ...any) []string {
+	t.Helper()
+	path := filepath.Join(root, store.FileName)
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for rows.Next() {
+		values := make([]sql.NullString, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range values {
+			ptrs[i] = &values[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		cells := make([]string, len(cols))
+		for i, v := range values {
+			cells[i] = "NULL"
+			if v.Valid {
+				cells[i] = v.String
+			}
+		}
+		out = append(out, strings.Join(cells, "|"))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // LockExclusive holds an exclusive lock on the store in root until the

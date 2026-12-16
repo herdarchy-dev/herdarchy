@@ -436,7 +436,7 @@ func TestReadRefusals(t *testing.T) {
 		}, store.CodeSchemaUnsupported},
 		"newer schema": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
-			storetest.Exec(t, root, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, 1)`)
+			storetest.RecordNewerSchema(t, root)
 		}, store.CodeSchemaUnsupported},
 		"no enrollment": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())

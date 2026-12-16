@@ -315,3 +315,27 @@ func pathError(err error) error {
 	}
 	return &Error{Code: CodeUnsafePath, Err: err}
 }
+
+// PrivateDir returns the directory name in root, created with mode 0700 when
+// missing, after checking that root and the directory are owner-only and
+// reached without a symbolic link. name is one path element.
+func PrivateDir(root, name string) (string, error) {
+	if err := checkRoot(root); err != nil {
+		return "", err
+	}
+	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+		return "", newError(CodeUnsafePath, "%q is not one path element", name)
+	}
+	dir := filepath.Join(root, name)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", pathError(err)
+	}
+	fi, err := os.Lstat(dir)
+	if err == nil {
+		err = safefs.Owned(dir, fi, true, ownerOnly)
+	}
+	if err != nil {
+		return "", pathError(err)
+	}
+	return dir, nil
+}

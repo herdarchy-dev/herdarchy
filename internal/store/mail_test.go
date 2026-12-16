@@ -1,0 +1,438 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
+)
+
+var mailClock = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+
+func write(root string, now time.Time, fn func(*store.Tx) error) error {
+	return store.Write(context.Background(), root, seed(), now, fn)
+}
+
+// mailStore returns a new store.
+func mailStore(t *testing.T) string {
+	t.Helper()
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	return root
+}
+
+func ask(from, to, body string) store.Message {
+	due := mailClock.Add(time.Hour)
+	return store.Message{From: from, To: to, Kind: store.KindAsk, Body: body, Due: &due}
+}
+
+func note(from, to, body string, wakes bool) store.Message {
+	return store.Message{From: from, To: to, Kind: store.KindNote, Body: body, Wakes: wakes}
+}
+
+// send stores each message at mailClock and returns them as stored.
+func send(t *testing.T, root string, msgs ...store.Message) []store.Message {
+	t.Helper()
+	var out []store.Message
+	err := write(root, mailClock, func(tx *store.Tx) error {
+		for _, m := range msgs {
+			sent, err := tx.Send(m, "test")
+			if err != nil {
+				return err
+			}
+			out = append(out, sent)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	return out
+}
+
+func deliver(t *testing.T, root, role string) []store.Message {
+	t.Helper()
+	var out []store.Message
+	err := write(root, mailClock, func(tx *store.Tx) error {
+		var err error
+		out, err = tx.Deliver(role, "hook:test")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	return out
+}
+
+func bodies(msgs []store.Message) []string {
+	out := []string{}
+	for _, m := range msgs {
+		out = append(out, m.Body)
+	}
+	return out
+}
+
+func TestWriteCommitsAndRollsBack(t *testing.T) {
+	root := mailStore(t)
+	send(t, root, note("meta", "w1", "kept", false))
+	errAbort := errors.New("abort")
+	err := write(root, mailClock, func(tx *store.Tx) error {
+		if _, err := tx.Send(note("meta", "w1", "dropped", false), "test"); err != nil {
+			return err
+		}
+		return errAbort
+	})
+	if !errors.Is(err, errAbort) {
+		t.Fatalf("Write = %v, want the error of fn", err)
+	}
+	if got := storetest.Rows(t, root, `SELECT body FROM messages`); !reflect.DeepEqual(got, []string{"kept"}) {
+		t.Fatalf("messages = %v, want only the committed one", got)
+	}
+	if got := storetest.Rows(t, root, `SELECT count(*) FROM message_events`); got[0] != "1" {
+		t.Fatalf("events = %v, want 1", got)
+	}
+}
+
+func TestWriteRefusals(t *testing.T) {
+	cases := map[string]struct {
+		setup func(t *testing.T, root string)
+		code  string
+	}{
+		"no store": {func(t *testing.T, root string) {}, store.CodeMissing},
+		"newer schema": {func(t *testing.T, root string) {
+			storetest.Init(t, root, seed())
+			storetest.RecordNewerSchema(t, root)
+		}, store.CodeSchemaUnsupported},
+		"other enrollment": {func(t *testing.T, root string) {
+			s := seed()
+			s.MachineID = "other"
+			storetest.Init(t, root, s)
+		}, store.CodeEnrollmentMismatch},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			tc.setup(t, root)
+			called := false
+			err := write(root, mailClock, func(*store.Tx) error { called = true; return nil })
+			if code(err) != tc.code || called {
+				t.Fatalf("Write = %v (fn called %v), want %s before fn", err, called, tc.code)
+			}
+		})
+	}
+}
+
+func TestWriteWaitsForASecondWriter(t *testing.T) {
+	root := mailStore(t)
+	holding, release := make(chan struct{}), make(chan struct{})
+	first := make(chan error)
+	go func() {
+		first <- write(root, mailClock, func(tx *store.Tx) error {
+			close(holding)
+			<-release
+			_, err := tx.Send(note("meta", "w1", "first", false), "test")
+			return err
+		})
+	}()
+	<-holding
+	start := time.Now()
+	err := write(root, mailClock, func(tx *store.Tx) error {
+		_, err := tx.Send(note("meta", "w1", "second", false), "test")
+		return err
+	})
+	if code(err) != store.CodeBusy {
+		t.Fatalf("second Write = %v, want %s", err, store.CodeBusy)
+	}
+	if d := time.Since(start); d < store.BusyTimeout/2 || d > 5*store.BusyTimeout {
+		t.Fatalf("second Write returned after %v, want about %v", d, store.BusyTimeout)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first Write: %v", err)
+	}
+	if got := storetest.Rows(t, root, `SELECT body FROM messages`); !reflect.DeepEqual(got, []string{"first"}) {
+		t.Fatalf("messages = %v", got)
+	}
+}
+
+func TestSendValidation(t *testing.T) {
+	past := mailClock.Add(-time.Minute)
+	cases := map[string]struct {
+		m    store.Message
+		code string
+	}{
+		"ask":                  {ask("meta", "w1", "do it"), ""},
+		"quiet note":           {note("meta", "w1", "fyi", false), ""},
+		"waking note":          {note("w1", "meta", "stuck", true), ""},
+		"empty sender":         {ask("", "w1", "x"), store.CodeMailRole},
+		"bad recipient":        {ask("meta", "w 1", "x"), store.CodeMailRole},
+		"leading dash":         {ask("meta", "-w1", "x"), store.CodeMailRole},
+		"too long":             {ask("meta", strings.Repeat("a", 65), "x"), store.CodeMailRole},
+		"to the user":          {ask("meta", "user", "x"), store.CodeMailRole},
+		"from patrol":          {note("patrol", "meta", "x", false), store.CodeMailRole},
+		"to self":              {ask("w1", "w1", "x"), store.CodeMailToSelf},
+		"empty body":           {ask("meta", "w1", ""), store.CodeMailBody},
+		"ask without due":      {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x"}, store.CodeMailDue},
+		"ask due now":          {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &mailClock}, store.CodeMailDue},
+		"ask due in the past":  {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &past}, store.CodeMailDue},
+		"note with a due time": {store.Message{From: "meta", To: "w1", Kind: store.KindNote, Body: "x", Due: &past}, store.CodeMailDue},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := mailStore(t)
+			var sent store.Message
+			err := write(root, mailClock, func(tx *store.Tx) error {
+				var err error
+				sent, err = tx.Send(tc.m, "mail send")
+				return err
+			})
+			if code(err) != tc.code {
+				t.Fatalf("Send = %v, want code %q", err, tc.code)
+			}
+			if tc.code != "" {
+				if got := storetest.Rows(t, root, `SELECT count(*) FROM messages`); got[0] != "0" {
+					t.Fatalf("a refused message was stored")
+				}
+				return
+			}
+			want := tc.m
+			want.ID, want.State, want.SentAt = sent.ID, store.StateSent, mailClock
+			want.Wakes = tc.m.Wakes || tc.m.Kind == store.KindAsk
+			if !reflect.DeepEqual(sent, want) {
+				t.Fatalf("Send = %+v, want %+v", sent, want)
+			}
+			events := storetest.Rows(t, root, `SELECT message_id, state, at, actor FROM message_events`)
+			if want := []string{sent.ID + "|sent|2030-01-01T09:00:00Z|mail send"}; !reflect.DeepEqual(events, want) {
+				t.Fatalf("events = %v, want %v", events, want)
+			}
+		})
+	}
+}
+
+func TestDeliverReturnsUnreadMailOldestFirst(t *testing.T) {
+	root := mailStore(t)
+	msgs := send(t, root,
+		ask("meta", "w1", "first"),
+		note("lead", "w1", "second", false),
+		note("meta", "w2", "other recipient", false),
+		ask("lead", "w1", "closed"),
+	)
+	storetest.Exec(t, root, `UPDATE messages SET state = 'closed' WHERE message_id = '`+msgs[3].ID+`'`)
+	got := deliver(t, root, "w1")
+	if want := []string{"first", "second"}; !reflect.DeepEqual(bodies(got), want) {
+		t.Fatalf("Deliver = %v, want %v", bodies(got), want)
+	}
+	for _, m := range got {
+		if m.State != store.StateDelivered {
+			t.Fatalf("delivered message in state %s", m.State)
+		}
+	}
+	if again := deliver(t, root, "w1"); len(again) != 0 {
+		t.Fatalf("second Deliver = %v, want nothing", bodies(again))
+	}
+	events := storetest.Rows(t, root, `SELECT message_id, state, actor FROM message_events WHERE state = 'delivered' ORDER BY event_id`)
+	want := []string{msgs[0].ID + "|delivered|hook:test", msgs[1].ID + "|delivered|hook:test"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+func TestWakingAndHeldAsk(t *testing.T) {
+	root := mailStore(t)
+	check := func(role string, wantWaking bool, wantHeld string) {
+		t.Helper()
+		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			waking, err := s.Waking(role)
+			if err != nil {
+				return err
+			}
+			held, err := s.HeldAsk(role)
+			if err != nil {
+				return err
+			}
+			got := ""
+			if held != nil {
+				got = held.Body
+			}
+			if waking != wantWaking || got != wantHeld {
+				t.Errorf("%s: Waking %v, HeldAsk %q; want %v, %q", role, waking, got, wantWaking, wantHeld)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(t, root, note("meta", "w1", "quiet", false))
+	check("w1", false, "")
+	send(t, root, ask("meta", "w1", "older ask"), ask("lead", "w1", "newer ask"))
+	check("w1", true, "")
+	deliver(t, root, "w1")
+	check("w1", false, "older ask")
+	send(t, root, note("meta", "w1", "loud", true))
+	check("w1", true, "older ask")
+}
+
+func TestFileTurnEnd(t *testing.T) {
+	cases := []struct {
+		verdict   string
+		kind      string
+		wakes     bool
+		askStatus string
+	}{
+		{store.VerdictDone, store.KindReply, true, store.StateAnswered},
+		{store.VerdictBlocked, store.KindNote, true, store.StateDelivered},
+		{store.VerdictQuestion, store.KindNote, true, store.StateDelivered},
+		{"", store.KindNote, false, store.StateDelivered},
+	}
+	for _, tc := range cases {
+		t.Run("verdict "+tc.verdict, func(t *testing.T) {
+			root := mailStore(t)
+			a := send(t, root, ask("lead", "w1", "the task"))[0]
+			deliver(t, root, "w1")
+			var filed *store.Message
+			err := write(root, mailClock, func(tx *store.Tx) error {
+				var err error
+				filed, err = tx.FileTurnEnd("w1", tc.verdict, "the report", "hook:stop")
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filed == nil || filed.From != "w1" || filed.To != "lead" || filed.Kind != tc.kind ||
+				filed.Wakes != tc.wakes || filed.Re == nil || *filed.Re != a.ID || filed.Body != "the report" {
+				t.Fatalf("filed %+v", filed)
+			}
+			state := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id = ?`, a.ID)
+			if state[0] != tc.askStatus {
+				t.Fatalf("the ask is %s, want %s", state[0], tc.askStatus)
+			}
+		})
+	}
+}
+
+func TestFileTurnEndFilesNothingWithoutAHeldAsk(t *testing.T) {
+	root := mailStore(t)
+	file := func() *store.Message {
+		t.Helper()
+		var filed *store.Message
+		err := write(root, mailClock, func(tx *store.Tx) error {
+			var err error
+			filed, err = tx.FileTurnEnd("w1", store.VerdictDone, "DONE", "hook:stop")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filed
+	}
+	send(t, root, ask("meta", "w1", "undelivered"))
+	if filed := file(); filed != nil {
+		t.Fatalf("filed %+v on an undelivered ask", filed)
+	}
+	deliver(t, root, "w1")
+	if filed := file(); filed == nil {
+		t.Fatal("filed nothing on a held ask")
+	}
+	if filed := file(); filed != nil {
+		t.Fatalf("a second DONE filed %+v after the ask was answered", filed)
+	}
+	if got := storetest.Rows(t, root, `SELECT kind FROM messages ORDER BY seq`); !reflect.DeepEqual(got, []string{"ask", "reply"}) {
+		t.Fatalf("messages = %v", got)
+	}
+}
+
+func TestParentOf(t *testing.T) {
+	root := mailStore(t)
+	parent := func(role string) string {
+		t.Helper()
+		var p string
+		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			var err error
+			p, err = s.ParentOf(role)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := parent("w1"); p != store.Meta {
+		t.Fatalf("ParentOf with no ask = %s, want meta", p)
+	}
+	send(t, root, note("lead-b", "w1", "a note", true), ask("lead-a", "w1", "first"), ask("lead-b", "w1", "second"))
+	if p := parent("w1"); p != "lead-a" {
+		t.Fatalf("ParentOf = %s, want the sender of the oldest open ask", p)
+	}
+	deliver(t, root, "w1")
+	err := write(root, mailClock, func(tx *store.Tx) error {
+		_, err := tx.FileTurnEnd("w1", store.VerdictDone, "done", "hook:stop")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := parent("w1"); p != "lead-b" {
+		t.Fatalf("ParentOf after the first ask is answered = %s, want lead-b", p)
+	}
+}
+
+func TestMailSchemaRejects(t *testing.T) {
+	root := mailStore(t)
+	msgs := send(t, root, ask("meta", "w1", "the task"), note("meta", "w1", "a note", false))
+	a, n := msgs[0].ID, msgs[1].ID
+	insert := func(values string) string {
+		return `INSERT INTO messages (message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at) VALUES ` + values
+	}
+	bad := []string{
+		insert(`('m1', 'meta', 'w1', 'order', NULL, 'x', 1, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'note', NULL, 'x', 0, NULL, 'read', 't')`),
+		insert(`('m1', 'meta', 'w1', 'note', NULL, 'x', 2, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'meta', 'note', NULL, 'x', 0, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'note', NULL, '', 0, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'ask', NULL, 'x', 1, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'note', NULL, 'x', 0, 't', 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'ask', NULL, 'x', 0, 't', 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'reply', NULL, 'x', 1, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'reply', 'missing', 'x', 1, NULL, 'sent', 't')`),
+		insert(`('m1', 'meta', 'w1', 'note', NULL, 'x', 0, NULL, 'answered', 't')`),
+		`UPDATE messages SET body = 'changed' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET recipient = 'w2' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'answered' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'sent' WHERE message_id = '` + a + `'`,
+		`DELETE FROM messages WHERE message_id = '` + n + `'`,
+		`UPDATE message_events SET actor = 'someone' WHERE message_id = '` + a + `'`,
+		`DELETE FROM message_events WHERE message_id = '` + a + `'`,
+		`INSERT INTO message_events (message_id, state, at, actor) VALUES ('` + a + `', 'read', 't', 'x')`,
+		`INSERT INTO message_events (message_id, state, at, actor) VALUES ('` + a + `', 'sent', 't', '')`,
+	}
+	for _, s := range bad {
+		if err := storetest.TryExec(root, s); err == nil {
+			t.Errorf("accepted: %s", s)
+		}
+	}
+	good := []string{
+		`UPDATE messages SET due = '2030-01-01T11:00:00Z' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'answered' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'closed' WHERE message_id = '` + n + `'`,
+	}
+	for _, s := range good {
+		if err := storetest.TryExec(root, s); err != nil {
+			t.Errorf("refused %s: %v", s, err)
+		}
+	}
+	for _, s := range []string{
+		`UPDATE messages SET state = 'closed' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + n + `'`,
+	} {
+		if err := storetest.TryExec(root, s); err == nil {
+			t.Errorf("accepted a move back: %s", s)
+		}
+	}
+}

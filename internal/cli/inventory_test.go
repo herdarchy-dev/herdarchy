@@ -425,7 +425,7 @@ func TestStatusRefusals(t *testing.T) {
 		"newer schema": {func(h *harness) {
 			h.config(labConfig)
 			h.init("lab")
-			storetest.Exec(h.t, h.storeRoot(), `INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, 1)`)
+			storetest.RecordNewerSchema(h.t, h.storeRoot())
 		}, ExitError, "schema_unsupported"},
 		"unsafe root": {func(h *harness) {
 			h.config(labConfig)
