@@ -50,7 +50,11 @@ func done(code int) error {
 func Run(ctx context.Context, args []string, env Env) int {
 	stdout := &trackingWriter{w: env.Stdout}
 	env.Stdout = stdout
-	root := newRoot(env)
+	return execute(ctx, newRoot(env), args, env, stdout)
+}
+
+// execute runs root with args. env.Stdout must be stdout.
+func execute(ctx context.Context, root *cobra.Command, args []string, env Env, stdout *trackingWriter) int {
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(env.Stderr)
@@ -62,15 +66,34 @@ func Run(ctx context.Context, args []string, env Env) int {
 	case errors.As(err, &ec):
 		code = int(ec)
 	default:
-		// Cobra could not parse the invocation.
-		fmt.Fprintf(env.Stderr, "herdarchy: %v\nRun '%s --help' for usage.\n", err, cmd.CommandPath())
-		code = ExitError
+		code = invalidInvocation(env, cmd, err)
 	}
 	if stdout.err != nil {
 		fmt.Fprintf(env.Stderr, "herdarchy: write output: %v\n", stdout.err)
 		return ExitError
 	}
 	return code
+}
+
+// invalidInvocation reports an invocation that Cobra could not parse: on
+// stderr, and also as a JSON result when --json was parsed for a command
+// that writes one.
+func invalidInvocation(env Env, cmd *cobra.Command, err error) int {
+	next := fmt.Sprintf("Run '%s --help' for usage.", cmd.CommandPath())
+	fmt.Fprintf(env.Stderr, "herdarchy: %v\n%s\n", err, next)
+	if cmd.Annotations[resultAnnotation] == "" || !cmd.Flags().Changed("json") {
+		return ExitError
+	}
+	return writeResult(env, Result{
+		Command: commandName(cmd),
+		Outcome: OutcomeError,
+		Error: &ErrorInfo{
+			Code:       "invalid_invocation",
+			Message:    err.Error(),
+			Scope:      "invocation",
+			NextAction: next,
+		},
+	}, ExitError)
 }
 
 func newRoot(env Env) *cobra.Command {
