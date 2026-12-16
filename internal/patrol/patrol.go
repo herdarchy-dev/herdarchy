@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
@@ -12,9 +13,10 @@ import (
 )
 
 // Episode is a condition on one Lead, open from the first pass that sees it
-// until the first successful pass that sees the Lead without it. A pass that
-// finds the Lead missing leaves a due episode open and closes a stalled one; a
-// pass after the Lead is removed from the config closes its episodes.
+// until the first successful pass that sees the Lead without it. A missing
+// Lead is stalled, so a pass that finds it missing continues its stalled
+// episode and leaves its due episodes open; a pass after the Lead is removed
+// from the config closes its episodes.
 type Episode struct {
 	Key         string    `json:"key"`
 	Kind        Kind      `json:"kind"`
@@ -120,16 +122,15 @@ func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now 
 		}
 		rep.Episodes = append(rep.Episodes, er)
 	}
-	// A missing Lead is not seen. Its due episodes stay open: their key holds
-	// the due value, so a Lead that comes back with the same due is not
-	// notified again. A stalled episode closes, because a pass that does not
-	// see the Lead breaks the passes in a row that a stall needs.
+	// A missing Lead has a stalled finding, so its stalled episode is
+	// current. Its due episodes stay open: their key holds the due value, so a
+	// Lead that comes back with the same due is not notified again.
 	missing := make(map[string]bool, len(res.MissingLeads))
 	for _, lead := range res.MissingLeads {
 		missing[lead] = true
 	}
 	for key, ep := range open {
-		if !current[key] && !(missing[ep.Lead] && ep.Kind != Stalled) {
+		if !current[key] && !missing[ep.Lead] {
 			rep.Closed = append(rep.Closed, key)
 		}
 	}
@@ -163,7 +164,7 @@ func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error
 			if er.Outcome == WouldNotify {
 				// A notification that succeeds is not repeated, unless storing
 				// the episodes afterwards fails.
-				if err := p.Notifier.Notify(ctx, Notification{Kind: er.Kind, Text: message(er.Episode, rep.Findings[i])}); err != nil {
+				if err := p.Notifier.Notify(ctx, Notification{Kind: er.Kind, Text: message(er.Episode, rep.Findings[i], rep.UnnamedPanes)}); err != nil {
 					er.Outcome, er.Error = Failed, err.Error()
 					failures++
 				} else {
@@ -196,14 +197,20 @@ func passesNeeded(cfg config.Patrol, k Kind) int {
 	return 1
 }
 
-func message(ep Episode, f Finding) string {
+func message(ep Episode, f Finding, unnamed []string) string {
 	var what string
-	switch f.Kind {
-	case DuePassed:
+	switch {
+	case f.Kind == DuePassed:
 		what = fmt.Sprintf("%s passed its due time %s (status %s)", f.Lead, f.Due, f.Status)
-	case Stalled:
-		what = fmt.Sprintf("%s is stalled: status %s, no waiting reason and no due time", f.Lead, f.Status)
-	case InvalidDue:
+	case f.Kind == Stalled && f.Status == StatusMissing:
+		panes := "none"
+		if len(unnamed) > 0 {
+			panes = strings.Join(unnamed, ", ")
+		}
+		what = fmt.Sprintf("%s is missing: no live agent has that name. Panes of agents with no name: %s. If %s has finished, remove it from patrol.leads", f.Lead, panes, f.Lead)
+	case f.Kind == Stalled:
+		what = fmt.Sprintf("%s is stalled: status %s and no due time", f.Lead, f.Status)
+	case f.Kind == InvalidDue:
 		what = fmt.Sprintf("%s has an invalid due value %q; expected a UTC time like 2030-01-31T09:00:00Z", f.Lead, f.Due)
 	default:
 		what = fmt.Sprintf("%s: %s", f.Lead, f.Kind)

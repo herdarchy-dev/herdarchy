@@ -33,9 +33,6 @@ type Patrol struct {
 	Leads []string `toml:"leads"`
 	// DueToken is the pane metadata token that holds a Lead's next due time.
 	DueToken string `toml:"due_token"`
-	// WaitingTokens are pane metadata tokens that record a reason to wait.
-	// A Lead with any of them set to a value other than "" or "0" is not stalled.
-	WaitingTokens []string `toml:"waiting_tokens"`
 	// ConfirmPasses is how many passes in a row must see a stalled Lead
 	// before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
@@ -108,11 +105,6 @@ func (c Config) validate() error {
 	}
 	if strings.TrimSpace(p.DueToken) == "" {
 		return errors.New("patrol.due_token must not be empty")
-	}
-	for _, name := range p.WaitingTokens {
-		if strings.TrimSpace(name) == "" {
-			return errors.New("patrol.waiting_tokens: names must not be empty")
-		}
 	}
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)

@@ -23,7 +23,8 @@ const patrolUsage = `Usage: herdarchy patrol [--dry-run] [--json]
 
 Check each Lead listed in patrol.leads once and report:
   due_passed   its due token holds a time that has passed
-  stalled      it is idle or done, with no waiting token and no due time
+  stalled      it is idle or done with no due time, or no live agent has its
+               name (status missing)
   invalid_due  its due token is not a UTC time like 2030-01-31T09:00:00Z
 
 Each condition is notified once per episode. A stalled Lead is notified after
@@ -141,20 +142,28 @@ func emit(env Env, out output, asJSON bool, code int) int {
 	}
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 	for i, f := range out.Findings {
-		cols := []string{string(f.Kind), printable(f.Lead), printable(f.PaneID), printable(f.Status)}
+		pane := printable(f.PaneID)
+		if pane == "" {
+			pane = "-"
+		}
+		cols := []string{string(f.Kind), printable(f.Lead), pane, printable(f.Status)}
 		if f.Due != "" {
 			cols = append(cols, "due="+printable(f.Due))
+		}
+		if f.Status == patrol.StatusMissing && len(out.UnnamedPanes) > 0 {
+			unnamed := make([]string, len(out.UnnamedPanes))
+			for j, p := range out.UnnamedPanes {
+				unnamed[j] = printable(p)
+			}
+			cols = append(cols, "unnamed="+strings.Join(unnamed, ","))
 		}
 		cols = append(cols, out.Episodes[i].Outcome)
 		fmt.Fprintln(w, strings.Join(cols, "\t"))
 	}
-	for _, name := range out.MissingLeads {
-		fmt.Fprintf(w, "missing\t%s\n", printable(name))
-	}
 	for _, key := range out.Closed {
 		fmt.Fprintf(w, "closed\t%s\n", printable(key))
 	}
-	if len(out.Findings)+len(out.MissingLeads)+len(out.Closed) == 0 {
+	if len(out.Findings)+len(out.Closed) == 0 {
 		fmt.Fprintln(w, "nothing to report")
 	}
 	if err := w.Flush(); err != nil {

@@ -3,7 +3,6 @@ package patrol
 
 import (
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
@@ -16,11 +15,16 @@ type Kind string
 const (
 	// DuePassed: the Lead's due time is now or earlier.
 	DuePassed Kind = "due_passed"
-	// Stalled: the Lead is idle or done, records no reason to wait and has no due time.
+	// Stalled: the Lead is idle or done and has no due time, or no live agent
+	// has its name.
 	Stalled Kind = "stalled"
 	// InvalidDue: the Lead's due value is not a UTC time in the required format.
 	InvalidDue Kind = "invalid_due"
 )
+
+// StatusMissing is the status of the stalled finding of a configured Lead
+// that no live agent has the name of.
+const StatusMissing = "missing"
 
 // DueLayout is the only accepted due format: a UTC time with whole seconds.
 const DueLayout = "2006-01-02T15:04:05Z"
@@ -62,22 +66,28 @@ func (f Finding) Key() string {
 // Result is what one look at the agent list found.
 type Result struct {
 	Findings []Finding `json:"findings"`
-	// MissingLeads are configured Leads with no live agent of that name.
-	// They are reported but not notified: a Lead that has finished and closed
-	// its pane looks the same.
+	// MissingLeads are configured Leads with no live agent of that name. Each
+	// also has a stalled finding with status StatusMissing: a Lead that lost
+	// its name or stopped is not seen working, and one that has finished
+	// should be removed from the config.
 	MissingLeads []string `json:"missing_leads"`
+	// UnnamedPanes are the panes of live agents with no name, where a Lead
+	// that lost its name may be.
+	UnnamedPanes []string `json:"unnamed_panes"`
 }
 
 // Evaluate checks each configured Lead in agents at time now.
 // Agents that are not configured Leads are ignored.
 func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
+	res := Result{Findings: []Finding{}, MissingLeads: []string{}, UnnamedPanes: []string{}}
 	byName := make(map[string]herdr.Agent, len(agents))
 	for _, a := range agents {
-		if a.Name != "" {
-			byName[a.Name] = a
+		if a.Name == "" {
+			res.UnnamedPanes = append(res.UnnamedPanes, a.PaneID)
+			continue
 		}
+		byName[a.Name] = a
 	}
-	res := Result{Findings: []Finding{}, MissingLeads: []string{}}
 	seen := make(map[string]bool, len(cfg.Leads))
 	for _, lead := range cfg.Leads {
 		if seen[lead] {
@@ -87,6 +97,7 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 		a, ok := byName[lead]
 		if !ok {
 			res.MissingLeads = append(res.MissingLeads, lead)
+			res.Findings = append(res.Findings, Finding{Kind: Stalled, Lead: lead, Status: StatusMissing})
 			continue
 		}
 		f := Finding{Lead: lead, PaneID: a.PaneID, Status: a.Status, Due: a.Tokens[cfg.DueToken]}
@@ -101,7 +112,7 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 			default:
 				continue
 			}
-		case (a.Status == "idle" || a.Status == "done") && !waiting(a, cfg.WaitingTokens):
+		case a.Status == "idle" || a.Status == "done":
 			f.Kind = Stalled
 		default:
 			continue
@@ -109,14 +120,4 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 		res.Findings = append(res.Findings, f)
 	}
 	return res
-}
-
-// waiting reports whether a records a reason to wait in one of the tokens.
-func waiting(a herdr.Agent, tokens []string) bool {
-	for _, name := range tokens {
-		if v := strings.TrimSpace(a.Tokens[name]); v != "" && v != "0" {
-			return true
-		}
-	}
-	return false
 }

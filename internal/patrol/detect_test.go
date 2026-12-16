@@ -15,7 +15,6 @@ func rules(leads ...string) config.Patrol {
 	return config.Patrol{
 		Leads:         leads,
 		DueToken:      "due",
-		WaitingTokens: []string{"example-waiting"},
 		ConfirmPasses: 2,
 	}
 }
@@ -53,17 +52,8 @@ func TestEvaluate(t *testing.T) {
 			agent: lead("lead-a", "unknown", nil),
 		},
 		{
-			name:  "waiting token set",
-			agent: lead("lead-a", "idle", map[string]string{"example-waiting": "2"}),
-		},
-		{
-			name:  "waiting token zero still stalls",
-			agent: lead("lead-a", "idle", map[string]string{"example-waiting": "0"}),
-			want:  []Finding{{Kind: Stalled, Lead: "lead-a", PaneID: "w1:p1", Status: "idle"}},
-		},
-		{
-			name:  "unconfigured token does not count as waiting",
-			agent: lead("lead-a", "idle", map[string]string{"other": "1"}),
+			name:  "a token other than due does not stop a stall",
+			agent: lead("lead-a", "idle", map[string]string{"example-waiting": "1"}),
 			want:  []Finding{{Kind: Stalled, Lead: "lead-a", PaneID: "w1:p1", Status: "idle"}},
 		},
 		{
@@ -81,18 +71,14 @@ func TestEvaluate(t *testing.T) {
 			want:  []Finding{{Kind: DuePassed, Lead: "lead-a", PaneID: "w1:p1", Status: "idle", Due: "2030-01-01T09:00:00Z"}},
 		},
 		{
-			name:  "due passed while waiting is still reported",
-			agent: lead("lead-a", "idle", map[string]string{"due": "2029-12-31T00:00:00Z", "example-waiting": "1"}),
-			want:  []Finding{{Kind: DuePassed, Lead: "lead-a", PaneID: "w1:p1", Status: "idle", Due: "2029-12-31T00:00:00Z"}},
-		},
-		{
 			name:  "invalid due",
 			agent: lead("lead-a", "idle", map[string]string{"due": "tomorrow"}),
 			want:  []Finding{{Kind: InvalidDue, Lead: "lead-a", PaneID: "w1:p1", Status: "idle", Due: "tomorrow"}},
 		},
 		{
-			name:  "agent that is not a Lead",
+			name:  "agent that is not a Lead gives no finding; the Lead is missing",
 			agent: lead("worker-a", "idle", nil),
+			want:  []Finding{{Kind: Stalled, Lead: "lead-a", Status: StatusMissing}},
 		},
 	}
 	for _, tc := range cases {
@@ -109,14 +95,20 @@ func TestEvaluate(t *testing.T) {
 	}
 }
 
-func TestEvaluateReportsMissingLeadsWithoutFindings(t *testing.T) {
-	agents := []herdr.Agent{lead("lead-a", "working", nil), {Status: "idle", PaneID: "w1:p9"}}
+// A configured Lead that no live agent has the name of is stalled, with
+// status missing, and the panes of agents with no name are listed.
+func TestEvaluateCountsAMissingLeadAsStalled(t *testing.T) {
+	agents := []herdr.Agent{lead("lead-a", "working", nil), {Status: "idle", PaneID: "w1:p9"}, {Status: "working", PaneID: "w2:p3"}}
 	got := Evaluate(rules("lead-a", "lead-b", "lead-b"), agents, now)
-	if len(got.Findings) != 0 {
-		t.Fatalf("findings = %+v, want none", got.Findings)
+	want := []Finding{{Kind: Stalled, Lead: "lead-b", Status: StatusMissing}}
+	if !reflect.DeepEqual(got.Findings, want) {
+		t.Fatalf("findings = %+v, want %+v", got.Findings, want)
 	}
 	if !reflect.DeepEqual(got.MissingLeads, []string{"lead-b"}) {
 		t.Fatalf("missing = %v, want [lead-b]", got.MissingLeads)
+	}
+	if !reflect.DeepEqual(got.UnnamedPanes, []string{"w1:p9", "w2:p3"}) {
+		t.Fatalf("unnamed panes = %v, want [w1:p9 w2:p3]", got.UnnamedPanes)
 	}
 }
 

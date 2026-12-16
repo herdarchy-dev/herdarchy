@@ -23,7 +23,7 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("cfg = %+v, want defaults %+v", cfg, Default())
 	}
-	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 || len(cfg.Patrol.WaitingTokens) != 0 {
+	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 {
 		t.Fatalf("defaults = %+v", cfg.Patrol)
 	}
 }
@@ -34,7 +34,6 @@ func TestPrivateFileOverridesPublicFile(t *testing.T) {
 [patrol]
 leads = ["lead-a"]
 confirm_passes = 3
-waiting_tokens = ["public-waiting"]
 
 [notify]
 title = "public title"
@@ -42,7 +41,6 @@ title = "public title"
 	writeFile(t, dir, PrivateFile, `
 [patrol]
 leads = ["lead-b", "lead-c"]
-waiting_tokens = ["example-waiting"]
 
 [notify]
 queue_command = "/usr/local/bin/example-queue"
@@ -55,7 +53,6 @@ queue_command = "/usr/local/bin/example-queue"
 		Patrol: Patrol{
 			Leads:         []string{"lead-b", "lead-c"},
 			DueToken:      "due",
-			WaitingTokens: []string{"example-waiting"},
 			ConfirmPasses: 3,
 		},
 		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
@@ -73,7 +70,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"zero passes":     {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
 		"empty lead":      {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token": {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
-		"empty waiting":   {"[patrol]\nwaiting_tokens = [\" \"]\n", "patrol.waiting_tokens"},
+		"waiting_tokens":  {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
 		"empty title":     {"[notify]\ntitle = \"\"\n", "notify.title"},
 	}
 	for name, tc := range cases {

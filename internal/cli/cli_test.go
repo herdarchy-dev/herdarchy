@@ -194,15 +194,24 @@ leads = ["lead-a", "lead-b"]
 	want := map[string]any{
 		"checked_at": "2030-01-01T09:00:00Z",
 		"dry_run":    true,
-		"findings": []any{map[string]any{
-			"kind": "stalled", "lead": "lead-a", "pane_id": "w1:p1", "status": "idle",
-		}},
+		"findings": []any{
+			map[string]any{"kind": "stalled", "lead": "lead-a", "pane_id": "w1:p1", "status": "idle"},
+			map[string]any{"kind": "stalled", "lead": "lead-b", "pane_id": "", "status": "missing"},
+		},
 		"missing_leads": []any{"lead-b"},
-		"episodes": []any{map[string]any{
-			"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a",
-			"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z",
-			"passes": 1, "outcome": "pending",
-		}},
+		"unnamed_panes": []any{"w1:p2"},
+		"episodes": []any{
+			map[string]any{
+				"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a",
+				"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z",
+				"passes": 1, "outcome": "pending",
+			},
+			map[string]any{
+				"key": "local/lead-b/stalled", "kind": "stalled", "lead": "lead-b",
+				"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z",
+				"passes": 1, "outcome": "pending",
+			},
+		},
 		"closed": []any{},
 	}
 	if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
@@ -220,7 +229,7 @@ func TestPatrolDryRunText(t *testing.T) {
 	if code := h.run("patrol", "--dry-run"); code != ExitOK {
 		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
 	}
-	want := "stalled  lead-a  w1:p1  idle  pending\nmissing  lead-b\n"
+	want := "stalled  lead-a  w1:p1  idle     pending\nstalled  lead-b  -      missing  unnamed=w1:p2  pending\n"
 	if h.stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 	}
