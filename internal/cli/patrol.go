@@ -115,8 +115,9 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 	case err == nil:
 		return emit(env, out, *asJSON, ExitOK)
 	case errors.Is(err, patrol.ErrDelivery):
-		emit(env, out, *asJSON, ExitTempFail)
-		return fail(env, ExitTempFail, err)
+		// A failed write of the report (exit 1) takes precedence over the
+		// failed delivery (exit 75).
+		return fail(env, emit(env, out, *asJSON, ExitTempFail), err)
 	case errors.Is(err, herdr.ErrUnavailable):
 		return fail(env, ExitTempFail, err)
 	default:

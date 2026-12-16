@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,8 @@ type harness struct {
 	stateHome      string
 	runner         *commandtest.Fake
 	stdout, stderr bytes.Buffer
+	// out replaces stdout as the CLI's standard output when set.
+	out io.Writer
 }
 
 func newHarness(t *testing.T) *harness {
@@ -73,8 +76,12 @@ func (h *harness) run(args ...string) int {
 	h.stdout.Reset()
 	h.stderr.Reset()
 	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
+	var stdout io.Writer = &h.stdout
+	if h.out != nil {
+		stdout = h.out
+	}
 	return Run(context.Background(), args, Env{
-		Stdout: &h.stdout,
+		Stdout: stdout,
 		Stderr: &h.stderr,
 		Getenv: func(k string) string { return env[k] },
 		Runner: h.runner,
@@ -482,6 +489,48 @@ func TestPatrolDryRunUnreadableStateFails(t *testing.T) {
 				t.Fatalf("ran %v, want nothing", calls)
 			}
 			h.assertStateUntouched(corrupt)
+		})
+	}
+}
+
+// failingWriter fails every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("output closed") }
+
+func TestPatrolOutputFailureTakesPrecedence(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		delivered bool
+	}{
+		{name: "delivery failed, json", args: []string{"patrol", "--json"}},
+		{name: "delivery failed, text", args: []string{"patrol"}},
+		{name: "delivered, json", args: []string{"patrol", "--json"}, delivered: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n")
+			h.runner.Handle = func(name string, args []string) ([]byte, error) {
+				if args[0] == "agent" {
+					return []byte(idleLeadList), nil
+				}
+				if tc.delivered {
+					return nil, nil
+				}
+				return nil, errors.New("exit status 1")
+			}
+			h.out = failingWriter{}
+			if code := h.run(tc.args...); code != ExitError {
+				t.Fatalf("exit = %d, want 1: a lost report outranks exit 75", code)
+			}
+			if s := h.stderr.String(); !strings.Contains(s, "output closed") {
+				t.Fatalf("stderr = %q, want the write error", s)
+			}
+			if !tc.delivered && !strings.Contains(h.stderr.String(), "notification delivery failed") {
+				t.Fatalf("stderr = %q, want the delivery error too", h.stderr.String())
+			}
 		})
 	}
 }
