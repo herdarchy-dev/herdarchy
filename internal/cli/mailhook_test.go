@@ -794,6 +794,43 @@ func TestTwoAgentsCannotTradeAsksWithoutEnd(t *testing.T) {
 	}
 }
 
+// BLOCKED or QUESTION files an ask once for each ask. Without this bound a
+// worker that asked again each time its ask came back, and an asker that
+// answered each time, went round for as long as they ran.
+func TestAQuestionIsAskedOncePerAsk(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "give the height of Mount Fuji; ask which units first")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "QUESTION: metric or imperial?")
+	h.prompt(leadPane)
+	h.stop(leadPane, "A lead turn ends.")
+	h.stopAgain(leadPane, "DONE: use metric units.")
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	// The woken turn holds no ask and files nothing; its Stop shows the ask
+	// again.
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Noted.").stdout, filedOnAsk(a, "lead"))
+	if r := h.stopAgain(workerPane, "QUESTION: metric or imperial?"); r != (hookResult{}) {
+		t.Fatalf("the Stop of the second QUESTION: %+v, want nothing", r)
+	}
+	got := h.rows(`SELECT sender, kind, wakes, coalesce(due, '-'), state FROM messages ORDER BY seq`)
+	want := []string{
+		"lead|ask|1|2030-01-01T10:00:00Z|delivered",
+		"w1|ask|1|2030-01-01T09:15:00Z|answered",
+		"lead|reply|1|-|delivered",
+		"w1|note|0|-|sent",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("messages %q, want %q", got, want)
+	}
+	if got := h.rows(`SELECT count(*) FROM messages WHERE state = 'sent' AND wakes = 1`); got[0] != "0" {
+		t.Fatalf("%s messages still wake an agent, want none", got[0])
+	}
+}
+
 // After compaction during a turn, SessionStart shows the ask that the turn
 // was shown again and changes nothing; the turn's end is filed on it.
 func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {

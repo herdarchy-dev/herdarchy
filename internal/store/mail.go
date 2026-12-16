@@ -164,9 +164,10 @@ const FiledDue = 15 * time.Minute
 //     reply stays open until it is closed. It has no due time when the ask
 //     was itself filed on VerdictBlocked or VerdictQuestion: its asker is
 //     the role that waits for the answer.
-//   - With VerdictBlocked or VerdictQuestion it is an ask to the asker. On
-//     an ask that was itself filed so, it is a note that wakes nobody, so
-//     that two roles cannot trade asks without end.
+//   - With VerdictBlocked or VerdictQuestion it is an ask to the asker,
+//     once for each ask. When an ask was filed on ask already, or ask was
+//     itself filed so, it is a note that wakes nobody: otherwise two roles
+//     could trade asks and replies without end.
 //   - With any other verdict it is a note that wakes nobody.
 func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
@@ -174,8 +175,15 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 		return t.answer(role, ask, text, actor)
 	}
 	if (verdict == VerdictBlocked || verdict == VerdictQuestion) && !filedOnVerdict(ask) {
-		due := t.now.Add(FiledDue)
-		m.Kind, m.Due = KindAsk, &due
+		var filed int
+		if err := t.tx.QueryRowContext(t.ctx,
+			`SELECT count(*) FROM messages WHERE re = ? AND kind = 'ask'`, ask.ID).Scan(&filed); err != nil {
+			return nil, err
+		}
+		if filed == 0 {
+			due := t.now.Add(FiledDue)
+			m.Kind, m.Due = KindAsk, &due
+		}
 	}
 	sent, err := t.Send(m, actor)
 	if err != nil {

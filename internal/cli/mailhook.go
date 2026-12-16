@@ -38,12 +38,12 @@ ask, such as one the user typed or one that wait woke, files nothing.
                to the context.
   stop         Stop: file the last message on the ask the turn was shown:
                DONE makes it the reply, which answers the ask; BLOCKED or
-               QUESTION makes it an ask to the asker and sets the ask
-               aside; other text goes to the asker as a note that wakes
-               nobody, the first time on an ask with a block that asks
-               for one of these words, later setting it aside. A filed
-               ask, and a reply to an ask from mail send or a forward, is
-               due 15 minutes after the turn ends.
+               QUESTION makes it an ask to the asker, once for each ask,
+               and sets the ask aside; other text goes to the asker as a
+               note that wakes nobody, the first time on an ask with a
+               block that asks for one of these words, later setting it
+               aside. A filed ask, and a reply to an ask from mail send
+               or a forward, is due 15 minutes after the turn ends.
                Then, when the turn holds no ask, block with unread replies
                and notes and one ask: the oldest unread one, or one set
                aside, unless this turn set one aside without DONE.

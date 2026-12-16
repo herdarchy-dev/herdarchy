@@ -288,20 +288,25 @@ func TestFileTurnEnd(t *testing.T) {
 	cases := map[string]struct {
 		verdict string
 		// filedAsk: the ask was itself filed on BLOCKED or QUESTION.
-		filedAsk  bool
+		filedAsk bool
+		// asked: an ask was filed on the ask before, and answered.
+		asked     bool
 		kind      string
 		wakes     bool
 		due       *time.Time
 		askStatus string
 	}{
-		"DONE":                      {store.VerdictDone, false, store.KindReply, true, &due, store.StateAnswered},
-		"DONE on a filed ask":       {store.VerdictDone, true, store.KindReply, true, nil, store.StateAnswered},
-		"BLOCKED":                   {store.VerdictBlocked, false, store.KindAsk, true, &due, store.StateDelivered},
-		"QUESTION":                  {store.VerdictQuestion, false, store.KindAsk, true, &due, store.StateDelivered},
-		"QUESTION on a filed ask":   {store.VerdictQuestion, true, store.KindNote, false, nil, store.StateDelivered},
-		"BLOCKED on a filed ask":    {store.VerdictBlocked, true, store.KindNote, false, nil, store.StateDelivered},
-		"no verdict":                {"", false, store.KindNote, false, nil, store.StateDelivered},
-		"no verdict on a filed ask": {"", true, store.KindNote, false, nil, store.StateDelivered},
+		"DONE":                      {store.VerdictDone, false, false, store.KindReply, true, &due, store.StateAnswered},
+		"DONE on a filed ask":       {store.VerdictDone, true, false, store.KindReply, true, nil, store.StateAnswered},
+		"BLOCKED":                   {store.VerdictBlocked, false, false, store.KindAsk, true, &due, store.StateDelivered},
+		"QUESTION":                  {store.VerdictQuestion, false, false, store.KindAsk, true, &due, store.StateDelivered},
+		"QUESTION on a filed ask":   {store.VerdictQuestion, true, false, store.KindNote, false, nil, store.StateDelivered},
+		"BLOCKED on a filed ask":    {store.VerdictBlocked, true, false, store.KindNote, false, nil, store.StateDelivered},
+		"QUESTION asked before":     {store.VerdictQuestion, false, true, store.KindNote, false, nil, store.StateDelivered},
+		"BLOCKED asked before":      {store.VerdictBlocked, false, true, store.KindNote, false, nil, store.StateDelivered},
+		"DONE asked before":         {store.VerdictDone, false, true, store.KindReply, true, &due, store.StateAnswered},
+		"no verdict":                {"", false, false, store.KindNote, false, nil, store.StateDelivered},
+		"no verdict on a filed ask": {"", true, false, store.KindNote, false, nil, store.StateDelivered},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -313,6 +318,19 @@ func TestFileTurnEnd(t *testing.T) {
 			}
 			send(t, root, m)
 			a := deliver(t, root, "w1")[0]
+			if tc.asked {
+				err := write(root, mailClock, func(tx *store.Tx) error {
+					q, err := tx.FileTurnEnd("w1", &a, store.VerdictQuestion, "QUESTION: which one?", "hook:stop")
+					if err != nil {
+						return err
+					}
+					_, err = tx.SendOn("lead", q.ID, "this one", "mail send")
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			var filed *store.Message
 			err := write(root, mailClock, func(tx *store.Tx) error {
 				var err error
