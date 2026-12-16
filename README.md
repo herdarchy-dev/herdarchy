@@ -8,7 +8,7 @@ Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orc
 
 ## Status
 
-Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
+Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
 
 ## Build
 
@@ -29,7 +29,7 @@ See [docs/patrol.md](docs/patrol.md).
 
 ## The local store
 
-Each machine keeps one SQLite store, `state.sqlite3`, in the state root of its local target. Only `herdarchy store init` creates it. `status`, `lead list` and `worker list` read one consistent snapshot of it and nothing else: they make no herdr call, no network access and no change to the store. When they are missing, a reader creates the two files SQLite uses to share a WAL database, an empty `state.sqlite3-wal` and a 32 KiB `state.sqlite3-shm`, both with mode `0600`, and leaves them; it changes nothing else.
+Each machine keeps one SQLite store, `state.sqlite3`, in the state root of its local target. Only `herdarchy store init` creates it. `status`, `lead list` and `worker list` read one consistent snapshot of it and nothing else: they make no herdr call, no network access and no change to the store. When they are missing, a reader creates the two files SQLite uses to share a WAL database, an empty `state.sqlite3-wal` and a 32 KiB `state.sqlite3-shm`, both with mode `0600`, and leaves them; it changes nothing else. The `mail` commands write mail into it.
 
 ### Deployment config
 
@@ -104,6 +104,60 @@ Every command takes `--json` and then writes one JSON document, as below. A comm
 | `store_unsafe_path` | the state root or a store file is not owned by you, gives any access to group or others, is not a directory or regular file, or has a symbolic link on its path; or `store init` found SQLite files of a removed store; or a reader found the store out of WAL mode: its header says rollback journal mode, or a hot `state.sqlite3-journal` is beside it, the journal of an interrupted write that a read-only open cannot roll back. As in SQLite, a journal is hot when its first byte is not zero; an empty or zeroed journal is ignored. Do not move or delete the journal, since the store needs it to undo that write. The next action is one `sqlite3` call, `PRAGMA quick_check` then `PRAGMA journal_mode=WAL`, which rolls the write back and puts the store back in WAL mode |
 | `store_access_denied` | the state root or a store file is owned by you and gives no access to group or others, but its mode is not exactly `0700` (state root) or `0600` (store file); or the operating system refused access to the store |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
+
+## Mail
+
+Mail goes between roles in the local store. A role is the herdr agent name of a pane: the sender is the agent in the pane that `HERDR_PANE_ID` names, looked up in `herdr agent list`. Role names are 1 to 64 letters, digits, `.`, `_` or `-`; `user` and `patrol` are reserved.
+
+| Kind | Sent by | Wakes the recipient |
+| --- | --- | --- |
+| ask | `mail send --ask`; it needs an answer by its due time | yes |
+| reply | the Stop hook, on DONE; it answers the ask | yes |
+| note | `mail send --note`; the Stop hook on BLOCKED, QUESTION or other text; the StopFailure and Interrupt hooks | when sent on BLOCKED, QUESTION or an API error |
+
+### `herdarchy mail send`
+
+```sh
+herdarchy mail send --to worker-a --ask --due +30m "Build the parser."
+herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
+herdarchy mail send --to lead-a --note "The API moved to v2."
+```
+
+`--due` is `+DURATION` or an RFC 3339 time in the future. The body is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the stored message: `id`, `from`, `to`, `kind`, `re`, `wakes`, `due`, `state` and `sent_at`.
+
+### Hooks
+
+Agents do not read mail or send reports themselves. Claude Code runs these steps as command hooks:
+
+| Event | Command | Effect |
+| --- | --- | --- |
+| `SessionStart` | `herdarchy mail hook start --host claude` | adds unread mail to the context |
+| `UserPromptSubmit` | `herdarchy mail hook prompt --host claude` | the same |
+| `Stop` | `herdarchy mail hook stop --host claude` | files the last message on the oldest ask the agent holds, then blocks with unread mail that wakes it |
+| `StopFailure` | `herdarchy mail hook stopfailure --host claude` | sends the API error to the parent in a note that wakes it |
+| `Interrupt` | `herdarchy mail hook interrupt --host claude` | sends a note that wakes nobody to the parent |
+| `SessionStart`, `Stop` | `herdarchy mail hook wait --host claude`, with `"asyncRewake": true` | waits for mail that wakes the agent, then exits 2 with it on standard error, which wakes an idle session |
+
+The Stop hook files the last message when its first or last line starts with `DONE`, `BLOCKED` or `QUESTION`: DONE is the reply and answers the ask, BLOCKED and QUESTION are notes that wake the asker. Other text blocks the stop once to ask for one of these words, and on the next stop goes to the asker as a note that wakes nobody. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns.
+
+`wait` keeps one waiter per pane, with a lock file in `waiters/` of the state root; a second one exits 0 at once. It reads the store every 2 seconds and exits 0 after `--for` (default 23h), so give the hook a longer `timeout`, such as `86400`.
+
+Mail longer than 9,000 characters is written in full to `mail/ID.md` in the state root, and the hook shows its first 8,000 characters and the path. Each delivery, answer and note is recorded in `message_events` with the step that made it.
+
+With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does nothing and exits 0. A fault, such as herdr not answering or the store still busy after 3 attempts, is one line on standard error and exit 1, and Claude Code goes on. Only `wait` exits 2.
+
+### Exit status of `mail send`
+
+`mail send` exits 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`.
+
+| Error code | Cause |
+| --- | --- |
+| `mail_no_caller` | no `HERDR_PANE_ID`, no agent in that pane, or an agent with no name |
+| `mail_invalid_role` | a role name that is malformed or reserved |
+| `mail_to_self` | the recipient is the sender |
+| `mail_empty_body` | the body is empty |
+| `mail_invalid_due` | the due time is not in the future |
+| `herdr_unavailable` | `herdr agent list` failed |
 
 ## License
 
