@@ -76,7 +76,7 @@ var storeNext = map[string]string{
 	store.CodeMissing:            "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet.",
 	store.CodeUnenrolled:         "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeEnrollmentMismatch: "Stop and report this to the user. Do not change private.toml or the state root.",
-	store.CodeSchemaUnsupported:  "Use a herdarchy build that supports this store's schema version.",
+	store.CodeSchemaUnsupported:  "Stop and report this to the user. Do not move the store files or run store init.",
 	store.CodeCorrupt:            "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath:         "Make the state root a directory owned by you with mode 0700 and its files mode 0600, with no symbolic link on the path.",

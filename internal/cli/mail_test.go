@@ -280,7 +280,7 @@ func TestMailSendRe(t *testing.T) {
 }
 
 // A store of an older schema, such as one made by a build without mail, is
-// not migrated: the next action is to move it aside and make a new one.
+// not migrated, and the next action leaves the store as it is.
 func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
@@ -289,7 +289,7 @@ func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
 	code, doc := h.result("status")
 	assertError(t, code, doc, ExitError, "schema_unsupported")
 	next := doc["error"].(map[string]any)["next_action"].(string)
-	if !strings.Contains(next, "Move the store files out of the state root") || !strings.Contains(next, "herdarchy store init") {
-		t.Fatalf("next_action = %q, want it to move the store aside and run store init", next)
+	if want := "Stop and report this to the user. Do not move the store files or run store init."; next != want {
+		t.Fatalf("next_action = %q, want %q", next, want)
 	}
 }

@@ -187,9 +187,7 @@ func checkVersion(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if v < SchemaVersion {
-		e := newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d and does not migrate older stores", v, SchemaVersion)
-		e.Next = "Move the store files out of the state root, then run 'herdarchy store init --target TARGET' to create a store of this version."
-		return e
+		return newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d and does not migrate older stores", v, SchemaVersion)
 	}
 	if v != SchemaVersion {
 		return newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d", v, SchemaVersion)
