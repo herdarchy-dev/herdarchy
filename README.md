@@ -70,7 +70,7 @@ herdarchy lead list         # Leads and sub-Leads
 herdarchy worker list       # Workers; --task TASK keeps one task's Workers
 ```
 
-Every command takes `--json` and then writes one JSON document:
+Every command takes `--json` and then writes one JSON document, as below. When the `--json` flag itself cannot be parsed (as in `--json=maybe`), the error goes to stderr only.
 
 ```json
 {"schema_version":1,"command":"lead list","outcome":"empty","data":{"store_id":"…","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}},"leads":[]},"operation_id":null,"error":null}
@@ -98,8 +98,8 @@ Every command takes `--json` and then writes one JSON document:
 | `schema_unsupported` | the store has a schema version this build does not support |
 | `store_corrupt` | the store cannot be read as a valid store |
 | `store_busy` | the store stayed locked past the command's lock deadline |
-| `store_unsafe_path` | the state root or a store file fails the ownership, mode or symbolic link checks, or `store init` found SQLite files of a removed store |
-| `store_access_denied` | the state root does not have mode `0700` or a store file does not have mode `0600`, or the operating system refused access to the store |
+| `store_unsafe_path` | the state root or a store file is not owned by you, gives any access to group or others, is not a directory or regular file, or has a symbolic link on its path; or `store init` found SQLite files of a removed store |
+| `store_access_denied` | the state root or a store file is owned by you and gives no access to group or others, but its mode is not exactly `0700` (state root) or `0600` (store file); or the operating system refused access to the store |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
 ## License

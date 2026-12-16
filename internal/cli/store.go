@@ -99,13 +99,7 @@ func storeFailure(err error) *failure {
 }
 
 func newStoreCmd(env Env) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "store",
-		Short: "Create the local store",
-		Args:  cobra.NoArgs,
-	}
-	cmd.AddCommand(newStoreInitCmd(env))
-	return cmd
+	return newParent("store", "Create the local store", newStoreInitCmd(env))
 }
 
 const storeInitLong = `Create the store of the local target that private.toml names in

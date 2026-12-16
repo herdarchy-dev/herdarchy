@@ -96,6 +96,20 @@ func invalidInvocation(env Env, cmd *cobra.Command, err error) int {
 	}, ExitError)
 }
 
+// newParent returns a command that only groups subcommands. Run alone, it
+// prints its help. Cobra checks Args only for a command that runs, so the
+// RunE is what makes an unknown subcommand or an extra argument an error.
+func newParent(use, short string, subcommands ...*cobra.Command) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	cmd.AddCommand(subcommands...)
+	return cmd
+}
+
 func newRoot(env Env) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "herdarchy",

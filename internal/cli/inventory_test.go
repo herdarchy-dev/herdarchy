@@ -174,8 +174,8 @@ func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
 			code, doc := h.result("store", "init", "--target", "solo")
 			assertError(t, code, doc, ExitError, "store_unsafe_path")
 			next := doc["error"].(map[string]any)["next_action"].(string)
-			if !strings.Contains(next, name) || !strings.Contains(next, "store init") {
-				t.Fatalf("next_action = %q, want it to name %s and store init", next, name)
+			if !strings.Contains(next, name) || !strings.Contains(next, "it belongs to") || !strings.Contains(next, "store init") {
+				t.Fatalf("next_action = %q, want it to name %s, say it belongs to a removed store and name store init", next, name)
 			}
 			if _, err := os.Lstat(filepath.Join(h.storeRoot(), "state.sqlite3")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("store init created a store next to %s: %v", name, err)

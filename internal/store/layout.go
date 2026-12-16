@@ -56,8 +56,8 @@ func checkRoot(root string) error {
 	if err != nil {
 		return pathError(err)
 	}
-	// SQLite creates and locks files next to the database, so the owner
-	// needs to write and search the root even to read.
+	// The root's mode is fixed at 0700: a reader also needs to create the
+	// -wal and -shm files when they are missing.
 	if perm := fi.Mode().Perm(); perm != 0o700 {
 		e := newError(CodeAccessDenied, "%s has mode %04o; the state root needs mode 0700", root, perm)
 		e.Next = "Give the state root mode 0700."
@@ -66,8 +66,8 @@ func checkRoot(root string) error {
 	return nil
 }
 
-// checkFile checks that the store file at path is owner-only with read and
-// write access for the owner, which SQLite needs to lock it.
+// checkFile checks that the store file at path is owner-only with mode
+// 0600.
 func checkFile(path string, fi fs.FileInfo) error {
 	if err := safefs.Owned(path, fi, false, ownerOnly); err != nil {
 		return pathError(err)
@@ -113,9 +113,12 @@ func refuseLeftovers(root, path string) error {
 	if len(found) == 0 {
 		return nil
 	}
-	names := strings.Join(found, ", ")
-	e := newError(CodeUnsafePath, "%s holds %s without %s; they belong to a removed store", root, names, filepath.Base(path))
-	e.Next = fmt.Sprintf("Move %s out of the state root, or put back the %s they belong to, then run 'herdarchy store init' again.", names, filepath.Base(path))
+	names, belong := found[0], "it belongs"
+	if n := len(found); n > 1 {
+		names, belong = strings.Join(found[:n-1], ", ")+" and "+found[n-1], "they belong"
+	}
+	e := newError(CodeUnsafePath, "%s holds %s without %s; %s to a removed store", root, names, filepath.Base(path), belong)
+	e.Next = fmt.Sprintf("Move %s out of the state root, or put back the %s %s to, then run 'herdarchy store init' again.", names, filepath.Base(path), belong)
 	return e
 }
 

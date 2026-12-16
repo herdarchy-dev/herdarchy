@@ -282,6 +282,27 @@ func TestInitRefusesLeftoverSidecars(t *testing.T) {
 	}
 }
 
+func TestInitNamesEveryLeftover(t *testing.T) {
+	root := storetest.Root(t)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.WriteFile(filepath.Join(root, store.FileName+suffix), []byte("left by a removed store"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := store.Init(context.Background(), root, seed(), time.Now())
+	var e *store.Error
+	want := "Move state.sqlite3-wal, state.sqlite3-shm and state.sqlite3-journal out of the state root, or put back the state.sqlite3 they belong to,"
+	if !errors.As(err, &e) {
+		t.Fatalf("Init = %v, want a store error", err)
+	}
+	if !strings.HasPrefix(e.Next, want) || !strings.HasSuffix(e.Error(), "; they belong to a removed store") {
+		t.Fatalf("Init = %v, next %q; want all three files named, with they belong", err, e.Next)
+	}
+}
+
 func TestInitReplacesAnInterruptedInitialization(t *testing.T) {
 	root := storetest.Root(t)
 	if err := os.MkdirAll(root, 0o700); err != nil {

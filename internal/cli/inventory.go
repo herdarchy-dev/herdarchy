@@ -461,9 +461,7 @@ func writeTree(w io.Writer, nodes []treeNode) error {
 // --- lead list ---
 
 func newLeadCmd(env Env) *cobra.Command {
-	cmd := &cobra.Command{Use: "lead", Short: "Show Leads", Args: cobra.NoArgs}
-	cmd.AddCommand(newLeadListCmd(env))
-	return cmd
+	return newParent("lead", "Show Leads", newLeadListCmd(env))
 }
 
 func newLeadListCmd(env Env) *cobra.Command {
@@ -511,9 +509,7 @@ func runLeadList(ctx context.Context, env Env, asJSON bool) int {
 // --- worker list ---
 
 func newWorkerCmd(env Env) *cobra.Command {
-	cmd := &cobra.Command{Use: "worker", Short: "Show Workers", Args: cobra.NoArgs}
-	cmd.AddCommand(newWorkerListCmd(env))
-	return cmd
+	return newParent("worker", "Show Workers", newWorkerListCmd(env))
 }
 
 func newWorkerListCmd(env Env) *cobra.Command {
