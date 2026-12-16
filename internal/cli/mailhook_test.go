@@ -466,6 +466,31 @@ func TestWaitStopsAtItsLimit(t *testing.T) {
 	}
 }
 
+func TestWaitStopsWhenItsSessionIsGone(t *testing.T) {
+	fastWait(t)
+	saved := parentPID
+	t.Cleanup(func() { parentPID = saved })
+	calls := 0
+	parentPID = func() int {
+		calls++
+		if calls == 1 {
+			return 100
+		}
+		return 1
+	}
+	h := newMailHarness(t)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	if r := h.hook(workerPane, "wait", ""); r != (hookResult{}) {
+		t.Fatalf("got %+v, want a silent exit 0", r)
+	}
+	if got := h.rows(`SELECT state FROM messages`); got[0] != "sent" {
+		t.Fatalf("the ask is %s, want it left unread for the next session", got[0])
+	}
+	if _, err := os.Stat(filepath.Join(h.storeRoot(), "waiters", "pane-w1:p2.pid")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the pid file remains: %v", err)
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

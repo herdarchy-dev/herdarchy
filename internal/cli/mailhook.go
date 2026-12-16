@@ -55,6 +55,9 @@ var (
 	waitPoll = 2 * time.Second
 	// hookAttempts bounds the writes a hook tries while the store is busy.
 	hookAttempts = 3
+	// parentPID returns the process ID of the parent: the session that
+	// runs the hook.
+	parentPID = os.Getppid
 )
 
 // Mail longer than mailInlineLimit characters is written to a file in the
@@ -496,8 +499,10 @@ func writePrivateFile(path, text string) (err error) {
 // runWait waits until mail that wakes the role arrives, delivers it on
 // standard error and returns ExitRefused, which tells Claude Code to wake
 // the session. It returns ExitOK at once when another waiter holds the
-// pane, and after limit or a signal without mail.
+// pane, and without delivering after limit, on a signal or when its parent
+// session has gone.
 func runWait(ctx context.Context, env Env, limit time.Duration) int {
+	parent := parentPID()
 	// Claude Code writes the hook input to standard input; drain it so
 	// that the write never blocks, but do not wait for it.
 	go io.Copy(io.Discard, env.Stdin)
@@ -520,6 +525,10 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
 	for {
+		if parentPID() != parent {
+			// The session is gone: mail delivered now would reach nobody.
+			return ExitOK
+		}
 		delivered, err := waitOnce(ctx, env, h)
 		switch {
 		case delivered:
