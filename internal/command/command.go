@@ -12,7 +12,9 @@ import (
 )
 
 // Runner runs a program and returns its standard output.
-// A non-zero exit, a start failure or an expired deadline is an error.
+// A non-zero exit, a start failure or an expired deadline is an error. A
+// program that exits with status 0 succeeds, even if a child it started still
+// holds its output open.
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 }
@@ -40,7 +42,11 @@ func (e Exec) Run(ctx context.Context, name string, args ...string) ([]byte, err
 	// Stop waiting for output pipes held open by orphaned children.
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
-	if err == nil {
+	// ErrWaitDelay means the program exited with status 0 and only a child it
+	// left behind still held its output open. The program has done its work:
+	// treating this as a failure would make patrol send a delivered
+	// notification again.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return stdout.Bytes(), nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -53,7 +59,8 @@ func (e Exec) Run(ctx context.Context, name string, args ...string) ([]byte, err
 			msg = msg[len(msg)-maxStderr:]
 		}
 		if msg != "" {
-			return nil, fmt.Errorf("%s: exit status %d: %s", name, exitErr.ExitCode(), msg)
+			// Quoted: the program's text may hold control characters.
+			return nil, fmt.Errorf("%s: exit status %d: %q", name, exitErr.ExitCode(), msg)
 		}
 		return nil, fmt.Errorf("%s: exit status %d", name, exitErr.ExitCode())
 	}

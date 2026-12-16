@@ -9,11 +9,73 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func newStateFile(t *testing.T) StateFile {
 	return StateFile{Dir: filepath.Join(t.TempDir(), "herdarchy")}
+}
+
+// stalledJSON is a complete stored episode, as a pass writes it.
+const stalledJSON = `{"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a", ` +
+	`"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z", "passes": 1}`
+
+func TestStateFileAcceptsCompleteEpisodesAndAnEmptyList(t *testing.T) {
+	s := newStateFile(t)
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Path(), []byte(`{"episodes": [`+stalledJSON+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := s.Read(); err != nil || len(open) != 1 {
+		t.Fatalf("Read = %v, %v; want the one episode", open, err)
+	}
+	if err := os.WriteFile(s.Path(), []byte(`{"episodes": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := s.Read(); err != nil || len(open) != 0 {
+		t.Fatalf("Read = %v, %v; want no episodes", open, err)
+	}
+}
+
+// A pass waiting for another pass's lock stops when its context is done,
+// as on an interrupt, and runs nothing.
+func TestStateFileLockWaitStopsOnContext(t *testing.T) {
+	s := newStateFile(t)
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(filepath.Join(s.Dir, LockFileName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	called := false
+	err = s.Update(ctx, func(map[string]Episode) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the context's error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Update returned after %v, want it to stop when the context was canceled", elapsed)
+	}
+	if called {
+		t.Fatal("fn ran without the lock")
+	}
+	if _, err := os.Stat(s.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state file written without the lock (err %v)", err)
+	}
 }
 
 func TestStateFileMissingStartsEmpty(t *testing.T) {
@@ -39,7 +101,7 @@ func TestStateFileReadCreatesNothing(t *testing.T) {
 		t.Fatalf("Read created %s (err %v)", s.Dir, err)
 	}
 
-	content := []byte(`{"episodes": [{"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a", "passes": 1}]}`)
+	content := []byte(`{"episodes": [` + stalledJSON + `]}`)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -139,12 +201,23 @@ func TestStateFileWritesNothingWhenFnFails(t *testing.T) {
 
 func TestStateFileRejectsInvalidContent(t *testing.T) {
 	cases := map[string]string{
-		"not json":      `{"episodes": [`,
-		"empty":         ``,
-		"unknown field": `{"episodes": [], "cursor": 3}`,
-		"trailing data": `{"episodes": []} {}`,
-		"no key":        `{"episodes": [{"kind": "stalled"}]}`,
-		"duplicate key": `{"episodes": [{"key": "k"}, {"key": "k"}]}`,
+		"not json":           `{"episodes": [`,
+		"empty":              ``,
+		"unknown field":      `{"episodes": [], "cursor": 3}`,
+		"trailing data":      `{"episodes": []} {}`,
+		"no key":             `{"episodes": [{"kind": "stalled"}]}`,
+		"duplicate key":      `{"episodes": [` + stalledJSON + `, ` + stalledJSON + `]}`,
+		"null":               `null`,
+		"empty object":       `{}`,
+		"null episodes":      `{"episodes": null}`,
+		"only a key":         `{"episodes": [{"key": "local/lead-a/stalled"}]}`,
+		"unknown kind":       `{"episodes": [` + strings.ReplaceAll(stalledJSON, `"kind": "stalled"`, `"kind": "asleep"`) + `]}`,
+		"key mismatch":       `{"episodes": [` + strings.ReplaceAll(stalledJSON, `"lead": "lead-a"`, `"lead": "lead-b"`) + `]}`,
+		"no passes":          `{"episodes": [` + strings.ReplaceAll(stalledJSON, `"passes": 1`, `"passes": 0`) + `]}`,
+		"no first_seen":      `{"episodes": [` + strings.ReplaceAll(stalledJSON, `"first_seen": "2030-01-01T09:00:00Z", `, ``) + `]}`,
+		"stalled with a due": `{"episodes": [` + strings.ReplaceAll(stalledJSON, `"lead": "lead-a"`, `"lead": "lead-a", "due": "2030-01-01T08:00:00Z"`) + `]}`,
+		"due without a due value": `{"episodes": [{"key": "local/lead-a/due_passed/", "kind": "due_passed", "lead": "lead-a", ` +
+			`"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z", "passes": 1}]}`,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -184,10 +257,11 @@ func TestStateFileSerializesUpdates(t *testing.T) {
 			defer wg.Done()
 			// Each goroutine opens its own lock file, as separate processes would.
 			errs <- StateFile{Dir: dir}.Update(context.Background(), func(open map[string]Episode) error {
-				ep := open["k"]
-				ep.Key = "k"
+				ep := open["local/lead-a/stalled"]
+				ep.Key, ep.Kind, ep.Lead = "local/lead-a/stalled", Stalled, "lead-a"
+				ep.FirstSeen, ep.LastChecked = now, now
 				ep.Passes++
-				open["k"] = ep
+				open[ep.Key] = ep
 				return nil
 			})
 		}()
@@ -203,7 +277,7 @@ func TestStateFileSerializesUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := open["k"].Passes; got != n {
+	if got := open["local/lead-a/stalled"].Passes; got != n {
 		t.Fatalf("passes = %d, want %d: updates interleaved", got, n)
 	}
 }

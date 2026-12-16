@@ -280,16 +280,45 @@ func TestCorruptStateFileIsReportedAndKept(t *testing.T) {
 	}
 }
 
-func TestMissingLeadClosesItsEpisodesWithoutNotifying(t *testing.T) {
+func TestMissingLeadKeepsItsEpisodesWithoutNotifying(t *testing.T) {
 	r := newRig(t, "lead-a")
 	r.agents.agents = []herdr.Agent{lead("lead-a", "idle", nil)}
 	r.mustPass(t)
 	r.agents.agents = nil
 	rep := r.mustPass(t)
-	if !reflect.DeepEqual(rep.MissingLeads, []string{"lead-a"}) || !reflect.DeepEqual(rep.Closed, []string{"local/lead-a/stalled"}) {
-		t.Fatalf("report = %+v, want lead-a missing and its episode closed", rep)
+	if !reflect.DeepEqual(rep.MissingLeads, []string{"lead-a"}) || len(rep.Closed) != 0 {
+		t.Fatalf("report = %+v, want lead-a missing and nothing closed", rep)
+	}
+	if _, ok := r.open(t)["local/lead-a/stalled"]; !ok {
+		t.Fatal("the missing Lead's episode was not kept")
 	}
 	if len(r.notifier.sent) != 0 {
 		t.Fatalf("sent %+v, want nothing", r.notifier.sent)
+	}
+}
+
+// A Lead that is missing for a pass and comes back with the same due is not
+// notified again; once it comes back without the condition, the episode closes.
+func TestDueNotifiedOnceAcrossAMissingPass(t *testing.T) {
+	r := newRig(t, "lead-a")
+	due := map[string]string{"due": "2030-01-01T08:00:00Z"}
+	key := "local/lead-a/due_passed/2030-01-01T08:00:00Z"
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", due)}
+	r.mustPass(t)
+	r.agents.agents = nil
+	r.mustPass(t)
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", due)}
+	rep := r.mustPass(t)
+	if len(r.notifier.sent) != 1 {
+		t.Fatalf("sent %d notifications, want 1 for one due", len(r.notifier.sent))
+	}
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != NotifiedBefore {
+		t.Fatalf("episodes = %+v, want the due notified before", rep.Episodes)
+	}
+
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", nil)}
+	rep = r.mustPass(t)
+	if !reflect.DeepEqual(rep.Closed, []string{key}) {
+		t.Fatalf("closed = %v, want the due episode", rep.Closed)
 	}
 }

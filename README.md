@@ -21,7 +21,7 @@ make check   # gofmt, go vet, go test -race
 
 ## Development
 
-CI runs `make check` on Ubuntu. macOS is checked on a Mac with `make signoff`, which needs the [gh-signoff](https://github.com/basecamp/gh-signoff) extension (`gh extension install basecamp/gh-signoff`). It refuses a dirty worktree or a HEAD that is not the pushed head of its upstream branch on `origin`, runs `make check`, and records the result as the `signoff/local` commit status of that commit. A pull request is ready to merge when CI passes and `signoff/local` is success, both on its exact head commit.
+CI runs `make check` on Ubuntu. macOS is checked on a Mac with `make signoff`, which needs the [gh-signoff](https://github.com/basecamp/gh-signoff) extension (`gh extension install basecamp/gh-signoff`). It refuses a dirty worktree or a HEAD that is not the pushed head of its upstream branch on `origin`, runs `make check`, stops if HEAD or any file changed meanwhile, and records the result as the `signoff/local` commit status of that commit. A pull request is ready to merge when CI passes and `signoff/local` is success, both on its exact head commit.
 
 ## `herdarchy patrol`
 
@@ -33,7 +33,7 @@ One pass reads `herdr agent list` and checks each Lead named in the config:
 | `stalled` | the Lead is `idle` or `done`, sets no waiting token and has no `due` | after `confirm_passes` passes in a row |
 | `invalid_due` | the `due` token is not a UTC time like `2030-01-31T09:00:00Z` | on the first pass |
 
-Each finding is notified once per episode. An episode ends on the first successful pass that no longer sees it: the Lead starts working, records a waiting reason or sets a future `due`. A new `due` value starts a new episode. Configured Leads that are not running are listed as missing but not notified.
+Each finding is notified once per episode. An episode ends on the first successful pass that sees the Lead without it: the Lead starts working, records a waiting reason or sets a future `due`. A new `due` value starts a new episode. Configured Leads that are not running are listed as missing but not notified, and their episodes stay open, so a Lead that comes back with the same condition is not notified again.
 
 ```sh
 herdarchy patrol            # check, notify, store episodes
@@ -68,17 +68,17 @@ queue_command = ""        # if set, run `<cmd> add --kind <kind> --from herdarch
 
 ### State
 
-Patrol keeps its episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/patrol.json`. Each pass holds an exclusive lock on `patrol.lock` beside it and replaces the file by atomic rename. A state file that cannot be parsed stops the pass with exit status 1 and is left untouched.
+Patrol keeps its episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/patrol.json`. Each pass holds an exclusive lock on `patrol.lock` beside it and replaces the file by atomic rename; a pass that waits for another pass's lock stops on an interrupt. A state file that cannot be parsed, or that lacks the `episodes` list or a field a pass always writes, stops the pass with exit status 1 and is left untouched.
 
 ### Exit status
 
 | Code | Meaning |
 | --- | --- |
 | 0 | done, or no Leads configured |
-| 1 | bad arguments, bad config, unreadable state file |
+| 1 | bad arguments, bad config, unreadable state file, or the report could not be written |
 | 75 | herdr could not be read, or a notification failed; run again later |
 
-`--help` and argument errors write no files.
+`--help` and argument errors write no files. A help request (`help`, `-h` or `--help`) exits 0 even when other words follow it, as Cobra's standard help does.
 
 ## License
 

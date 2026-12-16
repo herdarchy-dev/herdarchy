@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"syscall"
+	"time"
 )
 
 // File names in the state directory.
@@ -40,9 +41,13 @@ func (s StateFile) Path() string {
 	return filepath.Join(s.Dir, StateFileName)
 }
 
+// lockPoll is how often Update retries a lock held by another pass.
+const lockPoll = 50 * time.Millisecond
+
 // Update implements Store. A state file that cannot be parsed is an error
-// and is left as it is.
-func (s StateFile) Update(_ context.Context, fn func(open map[string]Episode) error) error {
+// and is left as it is. While another pass holds the lock, Update waits until
+// it is released or ctx is done.
+func (s StateFile) Update(ctx context.Context, fn func(open map[string]Episode) error) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
@@ -52,7 +57,7 @@ func (s StateFile) Update(_ context.Context, fn func(open map[string]Episode) er
 	}
 	// Closing the lock file releases the lock.
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockExclusive(ctx, lock); err != nil {
 		return fmt.Errorf("lock %s: %w", lock.Name(), err)
 	}
 	open, err := s.Read()
@@ -63,6 +68,24 @@ func (s StateFile) Update(_ context.Context, fn func(open map[string]Episode) er
 		return err
 	}
 	return s.write(open)
+}
+
+// lockExclusive takes an exclusive flock on f without blocking in the
+// system call, so that a done ctx (an interrupt, for example) ends the wait.
+func lockExclusive(ctx context.Context, f *os.File) error {
+	ticker := time.NewTicker(lockPoll)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for another pass: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // Read returns the stored episodes without taking the lock and without
@@ -82,7 +105,10 @@ func (s StateFile) Read() (map[string]Episode, error) {
 	invalid := func(err error) error {
 		return fmt.Errorf("%s is not a valid patrol state file; fix or remove it: %w", path, err)
 	}
-	var doc stateDoc
+	// A pointer tells a missing or null episodes list from an empty one.
+	var doc struct {
+		Episodes *[]Episode `json:"episodes"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
@@ -91,10 +117,13 @@ func (s StateFile) Read() (map[string]Episode, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, invalid(errors.New("data after the JSON document"))
 	}
-	open := make(map[string]Episode, len(doc.Episodes))
-	for _, ep := range doc.Episodes {
-		if ep.Key == "" {
-			return nil, invalid(errors.New("an episode has no key"))
+	if doc.Episodes == nil {
+		return nil, invalid(errors.New(`no "episodes" list`))
+	}
+	open := make(map[string]Episode, len(*doc.Episodes))
+	for i, ep := range *doc.Episodes {
+		if err := ep.check(); err != nil {
+			return nil, invalid(fmt.Errorf("episode %d: %w", i+1, err))
 		}
 		if _, dup := open[ep.Key]; dup {
 			return nil, invalid(fmt.Errorf("episode %q appears twice", ep.Key))
@@ -102,6 +131,38 @@ func (s StateFile) Read() (map[string]Episode, error) {
 		open[ep.Key] = ep
 	}
 	return open, nil
+}
+
+// check reports a stored episode that a pass could not have written.
+func (ep Episode) check() error {
+	if ep.Key == "" {
+		return errors.New("no key")
+	}
+	switch ep.Kind {
+	case Stalled:
+		if ep.Due != "" {
+			return fmt.Errorf("kind %s with a due value", ep.Kind)
+		}
+	case DuePassed, InvalidDue:
+		if ep.Due == "" {
+			return fmt.Errorf("kind %s without a due value", ep.Kind)
+		}
+	default:
+		return fmt.Errorf("unknown kind %q", ep.Kind)
+	}
+	if ep.Lead == "" {
+		return errors.New("no lead")
+	}
+	if want := (Finding{Kind: ep.Kind, Lead: ep.Lead, Due: ep.Due}).Key(); ep.Key != want {
+		return fmt.Errorf("key %q does not match its kind, lead and due (%q)", ep.Key, want)
+	}
+	if ep.FirstSeen.IsZero() || ep.LastChecked.IsZero() || ep.LastChecked.Before(ep.FirstSeen) {
+		return errors.New("first_seen and last_checked must be set, last_checked not before first_seen")
+	}
+	if ep.Passes < 1 {
+		return errors.New("passes must be at least 1")
+	}
+	return nil
 }
 
 func (s StateFile) write(open map[string]Episode) (err error) {

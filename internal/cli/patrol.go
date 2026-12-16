@@ -141,18 +141,18 @@ func emit(env Env, out output, asJSON bool, code int) int {
 	}
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 	for i, f := range out.Findings {
-		cols := []string{string(f.Kind), f.Lead, f.PaneID, f.Status}
+		cols := []string{string(f.Kind), printable(f.Lead), printable(f.PaneID), printable(f.Status)}
 		if f.Due != "" {
-			cols = append(cols, "due="+f.Due)
+			cols = append(cols, "due="+printable(f.Due))
 		}
 		cols = append(cols, out.Episodes[i].Outcome)
 		fmt.Fprintln(w, strings.Join(cols, "\t"))
 	}
 	for _, name := range out.MissingLeads {
-		fmt.Fprintf(w, "missing\t%s\n", name)
+		fmt.Fprintf(w, "missing\t%s\n", printable(name))
 	}
 	for _, key := range out.Closed {
-		fmt.Fprintf(w, "closed\t%s\n", key)
+		fmt.Fprintf(w, "closed\t%s\n", printable(key))
 	}
 	if len(out.Findings)+len(out.MissingLeads)+len(out.Closed) == 0 {
 		fmt.Fprintln(w, "nothing to report")
