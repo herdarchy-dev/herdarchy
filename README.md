@@ -95,7 +95,7 @@ Every command takes `--json` and then writes one JSON document, as below. A comm
 | `config_invalid` | malformed TOML, an unknown key or an invalid value |
 | `config_unprotected` | `private.toml` fails the ownership, mode or symbolic link checks, or cannot be read |
 | `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
-| `store_missing` | no store in the state root |
+| `store_missing` | no store in the state root. The next action is to stop and report it to the user, and to run `store init` only when the user confirms that the machine has no store yet: with another `HOME`, `XDG_STATE_HOME` or `state_root`, a new store would hide the one in use |
 | `store_unenrolled` | the store has no local enrollment |
 | `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
 | `schema_unsupported` | the store has a schema version this build does not support |

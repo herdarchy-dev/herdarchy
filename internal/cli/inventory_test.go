@@ -337,6 +337,21 @@ func TestStoreErrorsAskToStopAndReport(t *testing.T) {
 	}
 }
 
+// A missing store may be the first setup of the machine, or a store that a
+// changed HOME, XDG_STATE_HOME or state_root hides. store init would then
+// put a new, empty store in front of it, so the next action asks the user
+// first.
+func TestStoreMissingAsksBeforeInit(t *testing.T) {
+	h := newHarness(t)
+	h.config(labConfig)
+	code, doc := h.result("status")
+	assertError(t, code, doc, ExitError, "store_missing")
+	const want = "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet."
+	if next := doc["error"].(map[string]any)["next_action"]; next != want {
+		t.Fatalf("next_action = %q, want %q", next, want)
+	}
+}
+
 // role is the expected JSON of a role row without binding or observation.
 func role(id, kind, parent, project, task string, extra string) string {
 	quote := func(s string) string {

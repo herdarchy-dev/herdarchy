@@ -72,7 +72,7 @@ func (d deployment) seed() store.Seed {
 
 // storeNext is the next action for each store error code.
 var storeNext = map[string]string{
-	store.CodeMissing:            "Run 'herdarchy store init --target TARGET' for the local target.",
+	store.CodeMissing:            "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet.",
 	store.CodeUnenrolled:         "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeEnrollmentMismatch: "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeSchemaUnsupported:  "Use a herdarchy build that supports this store's schema version.",
