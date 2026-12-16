@@ -1,0 +1,268 @@
+package inboxfeed
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+var clock = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+
+// feedDir returns a feed directory, not yet created, under a test directory
+// whose path has no symbolic link.
+func feedDir(t *testing.T) string {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(base, "inbox", "feeds")
+}
+
+func row(id, cause, title string) Row {
+	return Row{MessageID: id, Cause: cause, Title: title, Detail: "detail of " + title}
+}
+
+type feedFile struct {
+	Version   int     `json:"version"`
+	Source    string  `json:"source"`
+	WrittenAt int64   `json:"writtenAt"`
+	Entries   []entry `json:"entries"`
+}
+
+// read reads the feed in dir and fails unless Inbox would take it: the
+// checks of parseFeed in the Inbox plugin's hooks/feed.ts.
+func read(t *testing.T, dir string) feedFile {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("feed is not a JSON object: %v", err)
+	}
+	if entries := string(raw["entries"]); !strings.HasPrefix(entries, "[") {
+		t.Fatalf("entries = %s, want an array", entries)
+	}
+	var f feedFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > maxBytes || f.Version != 1 || f.Source == "" || f.WrittenAt < 0 || len(f.Entries) > MaxRows {
+		t.Fatalf("Inbox would ignore the feed: %d bytes, version %d, source %q, writtenAt %d, %d entries",
+			len(data), f.Version, f.Source, f.WrittenAt, len(f.Entries))
+	}
+	keys := map[string]bool{}
+	for _, e := range f.Entries {
+		if e.Key == "" || units(e.Key) > maxKey || keys[e.Key] || !slices.Contains([]string{"queued", "working", "idle", "blocked", "done"}, e.State) ||
+			e.Title == "" || e.At < 0 {
+			t.Fatalf("Inbox would ignore the feed for entry %+v", e)
+		}
+		keys[e.Key] = true
+	}
+	return f
+}
+
+func keysOf(f feedFile) []string {
+	var out []string
+	for _, e := range f.Entries {
+		out = append(out, e.Key)
+	}
+	return out
+}
+
+func TestWriteReplacesTheWholeFeed(t *testing.T) {
+	dir := feedDir(t)
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone"), row("m2", "silent", "w2 is silent")}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	f := read(t, dir)
+	want := []entry{
+		{Key: "mail/m1/gone", State: "blocked", Title: "w1 is gone", Detail: "detail of w1 is gone", At: clock.UnixMilli()},
+		{Key: "mail/m2/silent", State: "blocked", Title: "w2 is silent", Detail: "detail of w2 is silent", At: clock.UnixMilli()},
+	}
+	if f.Source != Source || f.WrittenAt != clock.UnixMilli() || !slices.Equal(f.Entries, want) {
+		t.Fatalf("feed = %+v, want source %q, writtenAt %d and entries %+v", f, Source, clock.UnixMilli(), want)
+	}
+
+	// The next pass leaves m1 out, so Inbox closes its row.
+	later := clock.Add(2 * time.Minute)
+	if err := Write(dir, later, []Row{row("m2", "silent", "w2 is silent")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(read(t, dir)); !slices.Equal(got, []string{"mail/m2/silent"}) {
+		t.Fatalf("keys = %v, want only mail/m2/silent", got)
+	}
+
+	// No rows is an empty array, not null, and closes every row.
+	if err := Write(dir, later, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f := read(t, dir); len(f.Entries) != 0 {
+		t.Fatalf("entries = %+v, want none", f.Entries)
+	}
+
+	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, FileName): 0o600} {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Fatalf("%s: mode %v, %v; want %04o", path, fi.Mode().Perm(), err, want)
+		}
+	}
+	if items, err := os.ReadDir(dir); err != nil || len(items) != 1 {
+		t.Fatalf("feed directory holds %v, %v; want only %s", items, err, FileName)
+	}
+}
+
+// Inbox closes a feed row whose time is six hours old, so a finding that
+// holds longer must carry the time of the pass, not its first time.
+func TestWriteStampsEveryRowWithThePass(t *testing.T) {
+	dir := feedDir(t)
+	rows := []Row{row("m1", "gone", "w1 is gone")}
+	for _, now := range []time.Time{clock, clock.Add(7 * time.Hour)} {
+		if err := Write(dir, now, rows); err != nil {
+			t.Fatal(err)
+		}
+		f := read(t, dir)
+		if f.WrittenAt != now.UnixMilli() || f.Entries[0].At != now.UnixMilli() {
+			t.Fatalf("at %s: writtenAt %d, row at %d; want both %d", now, f.WrittenAt, f.Entries[0].At, now.UnixMilli())
+		}
+	}
+}
+
+func TestWriteFoldsRowsOverTheLimit(t *testing.T) {
+	for _, n := range []int{MaxRows, MaxRows + 1, MaxRows + 5} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := feedDir(t)
+			var rows []Row
+			for i := range n {
+				rows = append(rows, row(fmt.Sprintf("m%02d", i), "silent", fmt.Sprintf("w%02d is silent", i)))
+			}
+			if err := Write(dir, clock, rows); err != nil {
+				t.Fatal(err)
+			}
+			f := read(t, dir)
+			if len(f.Entries) != min(n, MaxRows) {
+				t.Fatalf("%d entries, want %d", len(f.Entries), min(n, MaxRows))
+			}
+			if n == MaxRows {
+				if last := f.Entries[MaxRows-1].Key; last != rows[MaxRows-1].Key() {
+					t.Fatalf("last key = %q, want %q", last, rows[MaxRows-1].Key())
+				}
+				return
+			}
+			for i, e := range f.Entries[:MaxRows-1] {
+				if e.Key != rows[i].Key() {
+					t.Fatalf("entry %d = %q, want %q: rows keep their order", i, e.Key, rows[i].Key())
+				}
+			}
+			more := f.Entries[MaxRows-1]
+			wantTitle := fmt.Sprintf("%d more mail findings are not shown", n-MaxRows+1)
+			if more.Key != MoreKey || more.State != "blocked" || more.Title != wantTitle {
+				t.Fatalf("last entry = %+v, want key %q and title %q", more, MoreKey, wantTitle)
+			}
+		})
+	}
+}
+
+func TestWriteCutsLongText(t *testing.T) {
+	dir := feedDir(t)
+	// Each 😀 is two UTF-16 code units, so a cut can fall inside one.
+	long := strings.Repeat("😀", 400)
+	if err := Write(dir, clock, []Row{{MessageID: "m1", Cause: "silent", Title: "a" + long, Detail: long}}); err != nil {
+		t.Fatal(err)
+	}
+	e := read(t, dir).Entries[0]
+	for name, c := range map[string]struct {
+		got   string
+		limit int
+	}{"title": {e.Title, maxTitle}, "detail": {e.Detail, maxDetail}} {
+		if units(c.got) > c.limit || !utf8.ValidString(c.got) || !strings.HasSuffix(c.got, "😀…") {
+			t.Fatalf("%s has %d UTF-16 units (limit %d), valid %v: %q", name, units(c.got), c.limit, utf8.ValidString(c.got), c.got)
+		}
+	}
+}
+
+func TestWriteRefusesBadRowsAndKeepsTheFeed(t *testing.T) {
+	dir := feedDir(t)
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][]Row{
+		"empty title":     {{MessageID: "m1", Cause: "gone", Title: " "}},
+		"empty id":        {{Cause: "gone", Title: "t"}},
+		"empty cause":     {{MessageID: "m1", Title: "t"}},
+		"slash in id":     {{MessageID: "m1/x", Cause: "gone", Title: "t"}},
+		"slash in cause":  {{MessageID: "m1", Cause: "gone/x", Title: "t"}},
+		"long key":        {{MessageID: strings.Repeat("m", 100), Cause: "gone", Title: "t"}},
+		"key twice":       {row("m1", "gone", "a"), row("m1", "gone", "b")},
+		"bad row, second": {row("m2", "gone", "a"), {MessageID: "m3", Cause: "gone"}},
+	}
+	for name, rows := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := Write(dir, clock.Add(time.Minute), rows); err == nil {
+				t.Fatal("Write succeeded")
+			}
+			after, err := os.ReadFile(filepath.Join(dir, FileName))
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("the feed changed: %v\nbefore %s\nafter  %s", err, before, after)
+			}
+		})
+	}
+}
+
+func TestWriteRefusesAnUnsafeDirectory(t *testing.T) {
+	t.Run("open to others", func(t *testing.T) {
+		dir := feedDir(t)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := Write(dir, clock, nil); err == nil {
+			t.Fatal("Write succeeded in a mode 0755 directory")
+		}
+		if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
+			t.Fatalf("feed file: %v, want none", err)
+		}
+	})
+	t.Run("through a symbolic link", func(t *testing.T) {
+		base := feedDir(t)
+		target := filepath.Join(filepath.Dir(base), "target")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, base); err != nil {
+			t.Fatal(err)
+		}
+		if err := Write(base, clock, nil); err == nil {
+			t.Fatal("Write succeeded through a symbolic link")
+		}
+		if _, err := os.Stat(filepath.Join(target, FileName)); !os.IsNotExist(err) {
+			t.Fatalf("feed file: %v, want none", err)
+		}
+	})
+}
+
+func TestDir(t *testing.T) {
+	env := func(vars map[string]string) func(string) string { return func(k string) string { return vars[k] } }
+	got, err := Dir(env(map[string]string{"HOME": "/home/u", "XDG_STATE_HOME": "/xdg"}))
+	if err != nil || got != "/home/u/.local/state/inbox/feeds" {
+		t.Fatalf("Dir = %q, %v; want /home/u/.local/state/inbox/feeds", got, err)
+	}
+	for _, home := range []string{"", "home/u"} {
+		if got, err := Dir(env(map[string]string{"HOME": home})); err == nil {
+			t.Fatalf("Dir with HOME %q = %q, want an error", home, got)
+		}
+	}
+}

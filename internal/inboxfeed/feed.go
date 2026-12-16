@@ -1,0 +1,222 @@
+// Package inboxfeed writes the feed file through which Herdarchy mail shows
+// findings in the user's Inbox.
+//
+// Inbox reads each .json file in its feed directory as a whole snapshot of
+// one source and matches rows by key: a key in the snapshot opens or updates
+// a row, and a key left out closes it. So each pass writes the whole file,
+// with one stable key per message and cause.
+package inboxfeed
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
+)
+
+const (
+	// FileName is the feed file in the feed directory.
+	FileName = "herdarchy-mail.json"
+	// Source names this feed in the file.
+	Source = "herdarchy-mail"
+	// MaxRows is the most rows Inbox takes from one feed file.
+	MaxRows = 40
+)
+
+// Limits that Inbox enforces on one feed file. It ignores a file over any of
+// them whole. Text lengths count UTF-16 code units, as JavaScript does.
+const (
+	maxKey    = 100
+	maxTitle  = 120
+	maxDetail = 600
+	maxBytes  = 256 * 1024
+)
+
+// MoreKey is the key of the row that stands for the rows over MaxRows.
+const MoreKey = "mail/more"
+
+// blocked is the state of every row: each finding waits on someone. Inbox
+// closes rows that are idle or done.
+const blocked = "blocked"
+
+// Row is one open finding about a message.
+type Row struct {
+	MessageID string
+	Cause     string
+	Title     string
+	Detail    string
+}
+
+// Key returns the row's key: mail/<message-id>/<cause>.
+func (r Row) Key() string { return "mail/" + r.MessageID + "/" + r.Cause }
+
+// Dir returns the directory Inbox reads feeds from,
+// $HOME/.local/state/inbox/feeds. Inbox does not follow XDG_STATE_HOME.
+func Dir(getenv func(string) string) (string, error) {
+	home := getenv("HOME")
+	if !filepath.IsAbs(home) {
+		return "", errors.New("set HOME to an absolute path")
+	}
+	return filepath.Join(home, ".local", "state", "inbox", "feeds"), nil
+}
+
+type entry struct {
+	Key    string `json:"key"`
+	State  string `json:"state"`
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	At     int64  `json:"at"`
+}
+
+type document struct {
+	Version   int     `json:"version"`
+	Source    string  `json:"source"`
+	WrittenAt int64   `json:"writtenAt"`
+	Entries   []entry `json:"entries"`
+}
+
+// Write replaces the feed file in dir with rows, as the snapshot of a pass
+// at now. It creates dir with mode 0700 when it is missing and refuses a
+// directory that is reached through a symbolic link, is not the user's own
+// or is open to other users. The file gets mode 0600 and is replaced by a
+// rename, so Inbox reads either the old snapshot or the new one.
+//
+// Every row is stamped with now: Inbox closes a row whose time is six hours
+// old, so a finding that holds that long must not keep its first time.
+// Rows keep their order. When there are more than MaxRows, the rows from
+// MaxRows on are folded into one row with key MoreKey that says how many
+// are not shown. Text over Inbox's limits is cut short.
+//
+// Every row is blocked: each finding waits on someone.
+//
+// It returns an error, and leaves the old file as it was, when a row has an
+// empty title, a message id or cause that is empty or
+// holds a slash, or a key that another row has.
+func Write(dir string, now time.Time, rows []Row) error {
+	at := now.UnixMilli()
+	if at < 0 {
+		return fmt.Errorf("the feed time %s is before 1970", now)
+	}
+	doc := document{Version: 1, Source: Source, WrittenAt: at, Entries: []entry{}}
+	keys := map[string]bool{}
+	for _, r := range rows {
+		key := r.Key()
+		switch {
+		case r.MessageID == "" || r.Cause == "" || strings.Contains(r.MessageID, "/") || strings.Contains(r.Cause, "/"):
+			return fmt.Errorf("feed row %q: the message id and the cause must be non-empty and hold no slash", key)
+		case units(key) > maxKey:
+			return fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
+		case keys[key]:
+			return fmt.Errorf("feed row %q: the key is listed twice", key)
+		case strings.TrimSpace(r.Title) == "":
+			return fmt.Errorf("feed row %q: the title is empty", key)
+		}
+		keys[key] = true
+		doc.Entries = append(doc.Entries, entry{Key: key, State: blocked,
+			Title: clip(r.Title, maxTitle), Detail: clip(r.Detail, maxDetail), At: at})
+	}
+	if n := len(doc.Entries); n > MaxRows {
+		more := n - (MaxRows - 1)
+		doc.Entries = append(doc.Entries[:MaxRows-1], entry{
+			Key:    MoreKey,
+			State:  blocked,
+			Title:  fmt.Sprintf("%d more mail findings are not shown", more),
+			Detail: fmt.Sprintf("Inbox takes at most %d rows from one feed. The %d others appear here as the rows above close.", MaxRows, more),
+			At:     at,
+		})
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxBytes {
+		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
+	}
+	if err := privateDir(dir); err != nil {
+		return err
+	}
+	return replace(dir, data)
+}
+
+// privateDir creates dir with mode 0700 when it is missing, and checks that
+// it is reached without a symbolic link, is the user's own and is closed to
+// other users.
+func privateDir(dir string) error {
+	if err := safefs.NoSymlinks(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := safefs.NoSymlinks(dir); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	return safefs.Owned(dir, fi, true, 0o077)
+}
+
+// replace writes data to a new mode 0600 file in dir and renames it to
+// FileName.
+func replace(dir string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(dir, "."+FileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(tmp.Name())
+		}
+	}()
+	if err = tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err = tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, FileName))
+}
+
+// units returns the length of s in UTF-16 code units.
+func units(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// clip cuts s to at most limit UTF-16 code units, ending it with "…" when it
+// cuts, and never inside a character.
+func clip(s string, limit int) string {
+	if units(s) <= limit {
+		return s
+	}
+	n := 0
+	for i, r := range s {
+		w := utf16.RuneLen(r)
+		if n+w > limit-1 {
+			return s[:i] + "…"
+		}
+		n += w
+	}
+	return s
+}
