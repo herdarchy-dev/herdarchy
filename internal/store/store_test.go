@@ -194,14 +194,30 @@ func TestConcurrentInitCreatesOneStore(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	first := ""
 	for i := range ids {
-		if errs[i] != nil && code(errs[i]) != store.CodeBusy {
+		switch {
+		case errs[i] == nil && ids[i] == "":
+			t.Fatalf("Init %d returned no store ID", i)
+		case errs[i] == nil && first == "":
+			first = ids[i]
+		case errs[i] == nil && ids[i] != first:
+			t.Fatalf("Init returned %s and %s", first, ids[i])
+		case errs[i] != nil && code(errs[i]) != store.CodeBusy:
 			t.Fatalf("Init %d: %v", i, errs[i])
 		}
-		if errs[i] == nil && ids[i] != ids[0] && ids[0] != "" {
-			t.Fatalf("Init returned %s and %s", ids[0], ids[i])
-		}
 	}
+	if first == "" {
+		t.Fatalf("no Init succeeded: %v", errs)
+	}
+	id, err := read(t, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.StoreID != first {
+		t.Fatalf("store holds %s, Init returned %s", id.StoreID, first)
+	}
+	assertOnlyDatabase(t, root)
 }
 
 func TestInitReplacesAnInterruptedInitialization(t *testing.T) {
