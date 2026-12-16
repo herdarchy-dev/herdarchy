@@ -11,15 +11,14 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
-// pass runs Watch at now and returns "id cause passes first-seen" for each
-// finding.
+// pass runs Watch at now and returns each finding with its passes.
 func pass(t *testing.T, root string, now time.Time, holding ...store.Finding) []watched {
 	t.Helper()
 	var out []watched
 	err := write(root, now, func(tx *store.Tx) error {
 		got, err := tx.Watch(holding)
 		for _, w := range got {
-			out = append(out, watched{w.MessageID, w.Cause, w.Passes, w.FirstSeen})
+			out = append(out, watched{w.MessageID, w.Cause, w.Passes})
 		}
 		return err
 	})
@@ -30,10 +29,9 @@ func pass(t *testing.T, root string, now time.Time, holding ...store.Finding) []
 }
 
 type watched struct {
-	id        string
-	cause     store.Cause
-	passes    int
-	firstSeen time.Time
+	id     string
+	cause  store.Cause
+	passes int
 }
 
 func TestWatchCountsPassesInARow(t *testing.T) {
@@ -50,12 +48,12 @@ func TestWatchCountsPassesInARow(t *testing.T) {
 		holding []store.Finding
 		want    []watched
 	}{
-		{t1, []store.Finding{aSilent, bGone}, []watched{{a, store.CauseSilent, 1, t1}, {b, store.CauseGone, 1, t1}}},
+		{t1, []store.Finding{aSilent, bGone}, []watched{{a, store.CauseSilent, 1}, {b, store.CauseGone, 1}}},
 		// b's role is back: b is forgotten. a holds a second pass in a row,
 		// and a new cause on a starts its own count.
-		{t2, []store.Finding{aPastDue, aSilent}, []watched{{a, store.CausePastDue, 1, t2}, {a, store.CauseSilent, 2, t1}}},
+		{t2, []store.Finding{aPastDue, aSilent}, []watched{{a, store.CausePastDue, 1}, {a, store.CauseSilent, 2}}},
 		// b's role is gone again: its count starts over.
-		{t3, []store.Finding{bGone, aSilent, aPastDue}, []watched{{b, store.CauseGone, 1, t3}, {a, store.CauseSilent, 3, t1}, {a, store.CausePastDue, 2, t2}}},
+		{t3, []store.Finding{bGone, aSilent, aPastDue}, []watched{{b, store.CauseGone, 1}, {a, store.CauseSilent, 3}, {a, store.CausePastDue, 2}}},
 		// Nothing holds, such as when both asks are answered.
 		{t4, nil, nil},
 	}
@@ -68,7 +66,7 @@ func TestWatchCountsPassesInARow(t *testing.T) {
 		t.Fatalf("mail_watch = %v after a pass with no findings, want empty", rows)
 	}
 	// After an empty pass, a finding starts at 1.
-	if got := pass(t, root, t4.Add(time.Minute), aSilent); !slices.Equal(got, []watched{{a, store.CauseSilent, 1, t4.Add(time.Minute)}}) {
+	if got := pass(t, root, t4.Add(time.Minute), aSilent); !slices.Equal(got, []watched{{a, store.CauseSilent, 1}}) {
 		t.Fatalf("pass after an empty pass = %+v, want a silent at 1", got)
 	}
 }
@@ -94,7 +92,7 @@ func TestMailWatchSchemaRejects(t *testing.T) {
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "build the parser"))[0].ID
 	insert := func(id, cause, passes string) string {
-		return `INSERT INTO mail_watch (message_id, cause, first_seen, passes) VALUES ('` + id + `', '` + cause + `', 't', ` + passes + `)`
+		return `INSERT INTO mail_watch (message_id, cause, passes) VALUES ('` + id + `', '` + cause + `', ` + passes + `)`
 	}
 	for _, s := range []string{
 		insert("missing", "gone", "1"),

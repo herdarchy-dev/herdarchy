@@ -612,7 +612,7 @@ func TestMailSweepHerdrUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`)
+	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch`)
 	for _, list := range []string{"", `{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_status":"idle"}`} {
 		r.answer(list, fmt.Errorf("herdr: no server"))
 		if list != "" {
@@ -628,7 +628,7 @@ func TestMailSweepHerdrUnavailable(t *testing.T) {
 		if !reflect.DeepEqual(after, feed) {
 			t.Fatalf("the feed changed on a failed pass")
 		}
-		if got := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`); !reflect.DeepEqual(got, watch) {
+		if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !reflect.DeepEqual(got, watch) {
 			t.Fatalf("mail_watch = %q after a failed pass, want %q", got, watch)
 		}
 	}

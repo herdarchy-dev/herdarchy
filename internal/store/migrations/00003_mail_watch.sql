@@ -6,7 +6,6 @@
 CREATE TABLE mail_watch (
     message_id TEXT    NOT NULL REFERENCES messages (message_id),
     cause      TEXT    NOT NULL CHECK (cause IN ('gone', 'silent', 'past_due', 'unread')),
-    first_seen TEXT    NOT NULL,
     passes     INTEGER NOT NULL CHECK (passes >= 1),
     PRIMARY KEY (message_id, cause)
 ) STRICT;

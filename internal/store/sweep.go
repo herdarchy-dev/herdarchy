@@ -33,13 +33,11 @@ type Finding struct {
 // Watched is a finding with the passes in a row in which it has held.
 type Watched struct {
 	Finding
-	// FirstSeen is the time of the first of these passes.
-	FirstSeen time.Time
 	// Passes counts the passes in a row, this one included.
 	Passes int
 }
 
-// Watch records one sweep pass at the transaction's time. Each finding in
+// Watch records one sweep pass. Each finding in
 // holding gains a pass, and one that did not hold in the last recorded pass
 // starts at 1. A finding left out of holding is forgotten, so it starts
 // again at 1 when it next holds. Watch returns the findings of holding with
@@ -71,16 +69,11 @@ func (t *Tx) Watch(holding []Finding) ([]Watched, error) {
 	out := make([]Watched, 0, len(holding))
 	for _, f := range holding {
 		w := Watched{Finding: f}
-		var first string
-		err := t.tx.QueryRowContext(t.ctx, `
-			INSERT INTO mail_watch (message_id, cause, first_seen, passes) VALUES (?, ?, ?, 1)
+		if err := t.tx.QueryRowContext(t.ctx, `
+			INSERT INTO mail_watch (message_id, cause, passes) VALUES (?, ?, 1)
 			ON CONFLICT (message_id, cause) DO UPDATE SET passes = passes + 1
-			RETURNING first_seen, passes`,
-			f.MessageID, string(f.Cause), stampOf(t.now)).Scan(&first, &w.Passes)
-		if err != nil {
-			return nil, err
-		}
-		if w.FirstSeen, err = parseTime(first); err != nil {
+			RETURNING passes`,
+			f.MessageID, string(f.Cause)).Scan(&w.Passes); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
