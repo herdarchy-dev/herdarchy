@@ -43,6 +43,8 @@ type replay struct {
 	// timeline has one entry for each line of each pass, or "-" for a pass
 	// with no line: "hh:mm:ss cause title".
 	timeline []string
+	// last has the lines of the last pass that passTo ran.
+	last []sweepLine
 }
 
 const pass = 120 * time.Second
@@ -159,6 +161,7 @@ func (r *replay) passTo(end time.Time) {
 	for !r.next.After(end) {
 		r.at = r.next
 		lines := r.sweepLines()
+		r.last = lines
 		if len(lines) == 0 {
 			r.timeline = append(r.timeline, r.at.Format("15:04:05")+" -")
 		}
@@ -227,7 +230,7 @@ func (r *replay) assertTimeline(want []string) {
 }
 
 // A worker stops on an API error while it holds an ask, and nothing
-// restarts it. The line shows by 21:04.
+// restarts it. The line shows by 21:04, and it is past due at its due.
 func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 	r := newReplay(t, hm(t, "20:50:00"), hm(t, "20:52:30"))
 	r.ask("Build the CLI parser")
@@ -240,24 +243,24 @@ func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 	r.do(hm(t, "21:00:05"))
 	r.readMail()
 	r.passTo(hm(t, "21:04:30"))
-	silent := "silent w1 is idle and has filed nothing on meta's ask: Build the CLI parser"
-	r.assertTimeline([]string{
-		"20:52:30 -", "20:54:30 -", "20:56:30 -", "20:58:30 -",
-		"21:00:30 -",
-		"21:02:30 " + silent,
-		"21:04:30 " + silent,
-	})
-	lines := r.sweepLines()
 	want := "The ask was shown at 20:50, and no reply or open ask on it was sent since. Its last turn ended at 21:00. " +
 		"Last note from w1, at 21:00: w1 stopped on an API error: unknown Details: API Error: Connection lost " +
 		"Your ask is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the olde…"
-	if lines[0].Detail != want {
-		t.Fatalf("detail %q, want %q", lines[0].Detail, want)
+	if len(r.last) != 1 || r.last[0].Detail != want {
+		t.Fatalf("lines %+v at 21:04:30, want one with the detail %q", r.last, want)
 	}
+	r.passTo(hm(t, "21:52:30"))
+	timeline := []string{"20:52:30 -", "20:54:30 -", "20:56:30 -", "20:58:30 -", "21:00:30 -"}
+	for at := hm(t, "21:02:30"); at.Before(hm(t, "21:50:00")); at = at.Add(pass) {
+		timeline = append(timeline, at.Format("15:04:05")+" silent w1 is idle and has filed nothing on meta's ask: Build the CLI parser")
+	}
+	pastDue := "past_due w1 has not answered meta's ask, due 21:50: Build the CLI parser"
+	r.assertTimeline(append(timeline, "21:50:30 "+pastDue, "21:52:30 "+pastDue))
 }
 
 // A worker sends a STATUS note, then stops on an API error at
-// 22:08. The note does not hold the line back: it shows by 22:12.
+// 22:08. The note does not hold the line back: it shows by 22:12, and it
+// is past due at its due.
 func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
 	r := newReplay(t, hm(t, "21:50:00"), hm(t, "21:52:20"))
 	r.ask("Fix the failing CI")
@@ -271,13 +274,16 @@ func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
 	r.set("w1", "idle")
 	r.do(hm(t, "22:08:05"))
 	r.readMail()
-	r.passTo(hm(t, "22:12:00"))
-	silent := "silent w1 is idle and has filed nothing on meta's ask: Fix the failing CI"
+	r.passTo(hm(t, "22:52:20"))
 	want := []string{}
 	for at := hm(t, "21:52:20"); at.Before(hm(t, "22:10:00")); at = at.Add(pass) {
 		want = append(want, at.Format("15:04:05")+" -")
 	}
-	r.assertTimeline(append(want, "22:10:20 "+silent))
+	for at := hm(t, "22:10:20"); at.Before(hm(t, "22:50:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" silent w1 is idle and has filed nothing on meta's ask: Fix the failing CI")
+	}
+	pastDue := "past_due w1 has not answered meta's ask, due 22:50: Fix the failing CI"
+	r.assertTimeline(append(want, "22:50:20 "+pastDue, "22:52:20 "+pastDue))
 }
 
 // A worker ends its turn BLOCKED, then withdraws that ask in a turn the
