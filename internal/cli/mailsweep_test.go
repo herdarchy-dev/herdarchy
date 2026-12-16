@@ -250,7 +250,7 @@ func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 	lines := r.sweepLines()
 	want := "The ask was shown at 20:50, and no reply or open ask on it was sent since. Its last turn ended at 21:00. " +
 		"Last note from w1, at 21:00: w1 stopped on an API error: unknown Details: API Error: Connection lost " +
-		"Your ask " + lines[0].MessageID + " is set aside: after a DONE of this session, or at the first Stop of a later turn,…"
+		"Your ask is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the olde…"
 	if lines[0].Detail != want {
 		t.Fatalf("detail %q, want %q", lines[0].Detail, want)
 	}
@@ -690,5 +690,27 @@ func TestMailSweepFeedUnwritable(t *testing.T) {
 	}
 	if _, err := os.Stat(r.feedPath()); !os.IsNotExist(err) {
 		t.Fatalf("feed file: %v, want none", err)
+	}
+}
+
+func TestExcerpt(t *testing.T) {
+	const id = "0c8042d8-9497-45f7-b7b9-b112a9edf6c2"
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"Your ask " + id + " is set aside.", 100, "Your ask is set aside."},
+		{"Answer " + id + ".", 100, "Answer."},
+		{id + " first", 100, "first"},
+		{"upper " + strings.ToUpper(id) + " too", 100, "upper too"},
+		{"two\n\n  lines\tand tabs", 100, "two lines and tabs"},
+		{"no 0c8042d8-9497-45f7 id", 100, "no 0c8042d8-9497-45f7 id"},
+		{"cut here " + id + " please", 10, "cut here …"},
+		{"日本語のテキスト", 4, "日本語…"},
+	} {
+		if got := excerpt(c.in, c.n); got != c.want {
+			t.Errorf("excerpt(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
 	}
 }

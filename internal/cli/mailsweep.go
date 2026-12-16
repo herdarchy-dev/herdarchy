@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -385,9 +386,15 @@ func (p *sweeper) lastNote(role string) (string, error) {
 // clock shows t as a time of day where the pass runs.
 func (p *sweeper) clock(t time.Time) string { return t.In(p.now.Location()).Format("15:04") }
 
-// excerpt returns s on one line, cut to n characters.
+// messageID matches a message ID, as the store makes them, with the space
+// before it.
+var messageID = regexp.MustCompile(`\s*\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+
+// excerpt returns s on one line, with no message IDs, cut to n characters.
+// A line names roles and shows no IDs: the hooks' notes name the ask they
+// are on.
 func excerpt(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(messageID.ReplaceAllString(s, "")), " ")
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"
 	}
