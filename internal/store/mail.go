@@ -194,7 +194,9 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 
 // answer sends text from role as the reply to ask, which it marks answered.
 // The reply is due FiledDue after now unless ask was filed on
-// VerdictBlocked or VerdictQuestion.
+// VerdictBlocked or VerdictQuestion. Then the ask that it was filed on
+// becomes unread again, unless a running turn holds it, so that the next
+// Stop of the role that asked shows it, after the answer.
 func (t *Tx) answer(role string, ask *Message, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindReply, Re: &ask.ID, Body: text}
 	if !filedOnVerdict(ask) {
@@ -209,11 +211,33 @@ func (t *Tx) answer(role string, ask *Message, text, actor string) (*Message, er
 	if err := t.setState(ask, StateAnswered, actor); err != nil {
 		return nil, err
 	}
+	if filedOnVerdict(ask) {
+		if err := t.returnFiledOn(ask, actor); err != nil {
+			return nil, err
+		}
+	}
 	sent, err := t.Send(m, actor)
 	if err != nil {
 		return nil, err
 	}
 	return &sent, nil
+}
+
+// returnFiledOn makes the ask that ask was filed on unread again when it
+// is set aside: delivered, and held by no running turn.
+func (t *Tx) returnFiledOn(ask *Message, actor string) error {
+	on, err := t.Message(*ask.Re)
+	if err != nil || on == nil || on.State != StateDelivered {
+		return err
+	}
+	var held int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM role_turns WHERE ask = ?`, on.ID).Scan(&held); err != nil {
+		return err
+	}
+	if held > 0 {
+		return nil
+	}
+	return t.ReturnAsk(on, actor)
 }
 
 // SendOn sends body from role on the message id, by actor, and returns

@@ -831,6 +831,64 @@ func TestAQuestionIsAskedOncePerAsk(t *testing.T) {
 	}
 }
 
+// Answering an ask filed on BLOCKED or QUESTION makes the ask it was filed
+// on unread again, so the next Stop shows that ask, and not an older one
+// that was set aside too.
+func TestAnAnswerBringsBackTheAskItWasAbout(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	older := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "give the height of Mount Fuji")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "QUESTION: metric or imperial?")
+	a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "push the fix")
+	h.prompt(workerPane)
+	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "lead"))
+	h.stopAgain(workerPane, "BLOCKED: which branch?")
+	got := h.rows(`SELECT state FROM messages WHERE message_id IN (?, ?) ORDER BY seq`, older["id"], a["id"])
+	if want := []string{"delivered", "delivered"}; !reflect.DeepEqual(got, want) || h.heldAsk("w1") != "" {
+		t.Fatalf("asks %q held %q, want both set aside", got, h.heldAsk("w1"))
+	}
+	q := h.rows(`SELECT message_id FROM messages WHERE sender = 'w1' AND recipient = 'lead' AND kind = 'ask'`)[0]
+	h.send(leadPane, "--re", q, "Use main.")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
+		t.Fatalf("after the answer the ask is %s, want unread", got[0])
+	}
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	if r := h.prompt(workerPane); !strings.Contains(r.stdout, "Use main.") {
+		t.Fatalf("prompt: %+v, want the answer shown", r)
+	}
+	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "lead"))
+	h.stopAgain(workerPane, "DONE: pushed to main.")
+	got = h.rows(`SELECT state FROM messages WHERE message_id IN (?, ?) ORDER BY seq`, older["id"], a["id"])
+	if want := []string{"delivered", "answered"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("asks %q, want %q", got, want)
+	}
+}
+
+// An answer leaves an ask that a running turn holds alone: the end of
+// that turn is filed on it.
+func TestAnAnswerLeavesAHeldAsk(t *testing.T) {
+	h := newMailHarness(t)
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "deploy the fix")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "BLOCKED: need access.")
+	h.prompt(workerPane)
+	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "meta"))
+	q := h.rows(`SELECT message_id FROM messages WHERE sender = 'w1' AND kind = 'ask'`)[0]
+	h.send(metaPane, "--re", q, "Access granted.")
+	if got := h.heldAsk("w1"); got != a["id"] {
+		t.Fatalf("held %q, want %s", got, a["id"])
+	}
+	h.stopAgain(workerPane, "DONE: deployed.")
+	got := h.rows(`SELECT state, actor FROM message_events WHERE message_id = ? ORDER BY event_id`, a["id"])
+	want := []string{"sent|mail send", "delivered|hook:stop", "delivered|hook:stop", "answered|hook:stop"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events of the ask %q, want %q", got, want)
+	}
+}
+
 // After compaction during a turn, SessionStart shows the ask that the turn
 // was shown again and changes nothing; the turn's end is filed on it.
 func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {

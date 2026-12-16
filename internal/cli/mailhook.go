@@ -43,7 +43,9 @@ ask, such as one the user typed or one that wait woke, files nothing.
                note that wakes nobody, the first time on an ask with a
                block that asks for one of these words, later setting it
                aside. A filed ask, and a reply to an ask from mail send
-               or a forward, is due 15 minutes after the turn ends.
+               or a forward, is due 15 minutes after the turn ends. The
+               answer to a filed ask makes the ask it was filed on unread
+               again, unless a running turn holds it.
                Then, when the turn holds no ask, block with unread replies
                and notes and one ask: the oldest unread one, or one set
                aside, unless this turn set one aside without DONE.

@@ -289,7 +289,8 @@ func TestFileTurnEnd(t *testing.T) {
 		verdict string
 		// filedAsk: the ask was itself filed on BLOCKED or QUESTION.
 		filedAsk bool
-		// asked: an ask was filed on the ask before, and answered.
+		// asked: an ask was filed on the ask before and answered, which made
+		// the ask unread, and a Stop showed it again.
 		asked     bool
 		kind      string
 		wakes     bool
@@ -324,11 +325,23 @@ func TestFileTurnEnd(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, err = tx.SendOn("lead", q.ID, "this one", "mail send")
-					return err
+					if _, err := tx.SendOn("lead", q.ID, "this one", "mail send"); err != nil {
+						return err
+					}
+					again, err := tx.Message(a.ID)
+					if err != nil {
+						return err
+					}
+					a = *again
+					return tx.ShowAsk(&a, "hook:stop")
 				})
 				if err != nil {
 					t.Fatal(err)
+				}
+				events := storetest.Rows(t, root, `SELECT state, actor FROM message_events WHERE message_id = ? ORDER BY event_id`, a.ID)
+				want := []string{"sent|test", "delivered|hook:test", "sent|mail send", "delivered|hook:stop"}
+				if !reflect.DeepEqual(events, want) {
+					t.Fatalf("events of the ask %q, want %q", events, want)
 				}
 			}
 			var filed *store.Message
