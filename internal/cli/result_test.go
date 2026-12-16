@@ -111,6 +111,7 @@ func TestParseErrorAfterJSONIsAJSONError(t *testing.T) {
 func TestParseErrorWithoutJSONModeIsText(t *testing.T) {
 	cases := [][]string{
 		{"probe", "--count=many", "--json"}, // --json comes after the error
+		{"probe", "--json=false", "--count=many"},
 		{"probe", "--count=many"},
 		{"patrol", "--json", "--bogus"}, // patrol does not write a Result
 	}
@@ -122,6 +123,16 @@ func TestParseErrorWithoutJSONModeIsText(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want 1 and the error on stderr only", code, stdout.String(), stderr)
 			}
 		})
+	}
+}
+
+func TestResultEncodeFailureFails(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	env := Env{Stdout: &stdout, Stderr: &stderr}
+	name := "probe"
+	code := writeResult(env, Result{Command: &name, Outcome: OutcomeOK, Data: map[string]any{"bad": make(chan int)}}, ExitOK)
+	if code != ExitError || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "herdarchy: encode result: ") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 1, nothing on stdout and the encode error", code, stdout.String(), stderr.String())
 	}
 }
 

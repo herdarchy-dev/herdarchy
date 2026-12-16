@@ -81,7 +81,7 @@ func execute(ctx context.Context, root *cobra.Command, args []string, env Env, s
 func invalidInvocation(env Env, cmd *cobra.Command, err error) int {
 	next := fmt.Sprintf("Run '%s --help' for usage.", cmd.CommandPath())
 	fmt.Fprintf(env.Stderr, "herdarchy: %v\n%s\n", err, next)
-	if cmd.Annotations[resultAnnotation] == "" || !cmd.Flags().Changed("json") {
+	if asJSON, _ := cmd.Flags().GetBool("json"); cmd.Annotations[resultAnnotation] == "" || !asJSON {
 		return ExitError
 	}
 	return writeResult(env, Result{

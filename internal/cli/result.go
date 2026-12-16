@@ -153,7 +153,8 @@ func writeResult(env Env, r Result, code int) int {
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
-		return fail(env, ExitError, err)
+		fmt.Fprintf(env.Stderr, "herdarchy: encode result: %v\n", err)
+		return ExitError
 	}
 	if _, err := env.Stdout.Write(append(data, '\n')); err != nil {
 		return ExitError
