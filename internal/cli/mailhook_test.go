@@ -374,20 +374,23 @@ func TestStopFilesTheLastMessage(t *testing.T) {
 		// block is a substring of the block reason, or "" for no block.
 		block    string
 		answered bool
+		// laterTurn says that last ends a later turn, not the one that
+		// filed the messages before.
+		laterTurn bool
 	}{
-		"DONE last line":     {nil, "Report.\nDONE w1: finished.", []string{"reply|1|2030-01-01T09:15:00Z|Report.\nDONE w1: finished."}, "", true},
-		"DONE first line":    {nil, "**DONE** w1: finished.\nDetails.", []string{"reply|1|2030-01-01T09:15:00Z|**DONE** w1: finished.\nDetails."}, "", true},
-		"BLOCKED":            {nil, "BLOCKED w1: need access.", []string{"ask|1|2030-01-01T09:15:00Z|BLOCKED w1: need access."}, "", false},
-		"QUESTION":           {nil, "Which branch?\nQUESTION: main or dev?", []string{"ask|1|2030-01-01T09:15:00Z|Which branch?\nQUESTION: main or dev?"}, "", false},
-		"no verdict":         {nil, "I looked into it.", []string{"note|0|-|I looked into it."}, "Start its first or last line with DONE (finished; this answers the ask)", false},
-		"no verdict twice":   {[]any{"I looked into it."}, "Still looking.", []string{"note|0|-|I looked into it.", "note|0|-|Still looking."}, "", false},
-		"then DONE":          {[]any{"I looked into it."}, "DONE", []string{"note|0|-|I looked into it.", "reply|1|2030-01-01T09:15:00Z|DONE"}, "", true},
-		"null message":       {nil, nil, []string{"note|0|-|" + noText}, "Start its first or last line with DONE", false},
-		"null message twice": {[]any{nil}, nil, []string{"note|0|-|" + noText, "note|0|-|" + noText}, "", false},
-		"DONEX":              {nil, "DONEX", []string{"note|0|-|DONEX"}, "Start its first or last line with DONE", false},
+		"DONE last line":     {nil, "Report.\nDONE w1: finished.", []string{"reply|1|2030-01-01T09:15:00Z|Report.\nDONE w1: finished."}, "", true, false},
+		"DONE first line":    {nil, "**DONE** w1: finished.\nDetails.", []string{"reply|1|2030-01-01T09:15:00Z|**DONE** w1: finished.\nDetails."}, "", true, false},
+		"BLOCKED":            {nil, "BLOCKED w1: need access.", []string{"ask|1|2030-01-01T09:15:00Z|BLOCKED w1: need access."}, "", false, false},
+		"QUESTION":           {nil, "Which branch?\nQUESTION: main or dev?", []string{"ask|1|2030-01-01T09:15:00Z|Which branch?\nQUESTION: main or dev?"}, "", false, false},
+		"no verdict":         {nil, "I looked into it.", []string{"note|0|-|I looked into it."}, "Start its first or last line with DONE (finished; this answers the ask)", false, false},
+		"no verdict twice":   {[]any{"I looked into it."}, "Still looking.", []string{"note|0|-|I looked into it.", "note|0|-|Still looking."}, "", false, false},
+		"then DONE":          {[]any{"I looked into it."}, "DONE", []string{"note|0|-|I looked into it.", "reply|1|2030-01-01T09:15:00Z|DONE"}, "", true, false},
+		"null message":       {nil, nil, []string{"note|0|-|" + noText}, "Start its first or last line with DONE", false, false},
+		"null message twice": {[]any{nil}, nil, []string{"note|0|-|" + noText, "note|0|-|" + noText}, "", false, false},
+		"DONEX":              {nil, "DONEX", []string{"note|0|-|DONEX"}, "Start its first or last line with DONE", false, false},
 		// BLOCKED sets the ask aside: the next turn holds no ask, so it
 		// files nothing, and its Stop shows the ask again.
-		"BLOCKED then other": {[]any{"BLOCKED: need access."}, "Waiting.", []string{"ask|1|2030-01-01T09:15:00Z|BLOCKED: need access."}, "--- ask ", false},
+		"BLOCKED then other": {[]any{"BLOCKED: need access."}, "Waiting.", []string{"ask|1|2030-01-01T09:15:00Z|BLOCKED: need access."}, "--- ask ", false, true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -397,7 +400,13 @@ func TestStopFilesTheLastMessage(t *testing.T) {
 			for _, last := range tc.before {
 				h.stopAgain(workerPane, last)
 			}
-			r := h.stopAgain(workerPane, tc.last)
+			var r hookResult
+			if tc.laterTurn {
+				h.prompt(workerPane)
+				r = h.stop(workerPane, tc.last)
+			} else {
+				r = h.stopAgain(workerPane, tc.last)
+			}
 			if r.code != ExitOK || r.stderr != "" {
 				t.Fatalf("got %+v", r)
 			}
@@ -437,22 +446,30 @@ func TestStopFilesNothingWithoutAHeldAsk(t *testing.T) {
 	}
 }
 
-func TestStopShowsMailAfterFilingTheTurn(t *testing.T) {
+// Mail that comes while a turn holds an ask is shown after the turn filed
+// its end on that ask, in the next turn: the waiter wakes it, its
+// UserPromptSubmit shows the note and its Stop the ask.
+func TestMailThatComesDuringATurnIsShownInTheNextTurn(t *testing.T) {
+	fastWait(t)
 	h := newMailHarness(t)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
 	h.showAsks(workerPane)
 	h.send(leadPane, "--to", "w1", "--note", "quiet")
 	second := h.send(metaPane, "--to", "w1", "--ask", "--due", "+2h", "second task")
-	r := h.stopAgain(workerPane, "DONE w1: first task done.")
-	assertBlock(t, r.stdout, "--- ask "+second["id"].(string)+" from meta")
-	assertBlock(t, r.stdout, "quiet")
+	assertBlock(t, h.stopAgain(workerPane, "DONE w1: first task done.").stdout, "")
 	if got := h.rows(`SELECT body FROM messages WHERE kind = 'reply'`); !reflect.DeepEqual(got, []string{"DONE w1: first task done."}) {
 		t.Fatalf("replies %v", got)
 	}
-	if got := h.turn("w1"); got != session+"|busy" {
-		t.Fatalf("turn %q, want busy after a block", got)
+	if got := h.turn("w1"); got != session+"|idle" {
+		t.Fatalf("turn %q, want idle after the filing Stop", got)
 	}
-	// The next turn end answers the second ask.
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait: %+v", r)
+	}
+	if r := h.prompt(workerPane); !strings.Contains(r.stdout, "quiet") {
+		t.Fatalf("the woken turn's prompt: %+v, want the note", r)
+	}
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, "--- ask "+second["id"].(string)+" from meta")
 	h.stopAgain(workerPane, "DONE w1: second task done.")
 	got := h.rows(`SELECT m.body, a.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
 	want := []string{"DONE w1: first task done.|first task", "DONE w1: second task done.|second task"}
@@ -478,8 +495,8 @@ func TestStopBlocksOnlyForMailThatWakes(t *testing.T) {
 	assertBlock(t, r.stdout, "quiet")
 }
 
-// A turn holds one ask. An ask that comes while it runs is shown when the
-// turn is done with the ask it holds, and the next turn end is filed on it.
+// A turn holds one ask. An ask that comes while it runs is shown in the
+// next turn, and that turn's end is filed on it.
 func TestOneAskPerTurn(t *testing.T) {
 	h := newMailHarness(t)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
@@ -490,8 +507,9 @@ func TestOneAskPerTurn(t *testing.T) {
 	if strings.Contains(r.stdout, "hurry") {
 		t.Fatalf("a second ask was shown to a turn that holds one: %s", r.stdout)
 	}
-	r = h.stopAgain(workerPane, "DONE: first.")
-	assertBlock(t, r.stdout, filedOnAsk(b, "lead"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: first.").stdout, "")
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(b, "lead"))
 	h.stopAgain(workerPane, "DONE: hurried.")
 	got := h.rows(`SELECT m.recipient, a.body, m.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
 	if want := []string{"meta|first task|DONE: first.", "lead|hurry|DONE: hurried."}; !reflect.DeepEqual(got, want) {
@@ -499,7 +517,7 @@ func TestOneAskPerTurn(t *testing.T) {
 	}
 }
 
-// Two unread asks are shown one per block, and a DONE answers only the
+// Two unread asks are shown one per turn, and a DONE answers only the
 // one shown.
 func TestTwoUnreadAsksAreShownOneAtATime(t *testing.T) {
 	h := newMailHarness(t)
@@ -511,11 +529,12 @@ func TestTwoUnreadAsksAreShownOneAtATime(t *testing.T) {
 	if strings.Contains(r.stdout, "B from lead") {
 		t.Fatalf("two asks in one block: %s", r.stdout)
 	}
-	r = h.stopAgain(workerPane, "DONE: did A and B.")
-	assertBlock(t, r.stdout, filedOnAsk(b, "lead"))
-	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, b["id"]); got[0] != "delivered" {
-		t.Fatalf("B is %s after A's DONE", got[0])
+	assertBlock(t, h.stopAgain(workerPane, "DONE: did A and B.").stdout, "")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, b["id"]); got[0] != "sent" {
+		t.Fatalf("B is %s after A's DONE, want unread", got[0])
 	}
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(b, "lead"))
 	h.stopAgain(workerPane, "DONE: B was done in the last turn.")
 	got := h.rows(`SELECT recipient, body FROM messages WHERE kind = 'reply' ORDER BY seq`)
 	if want := []string{"meta|DONE: did A and B.", "lead|DONE: B was done in the last turn."}; !reflect.DeepEqual(got, want) {
@@ -655,8 +674,9 @@ func TestAnAskArrivingDuringATurnIsNotAnsweredByIt(t *testing.T) {
 }
 
 // Claude Code runs the stop and wait hooks of one Stop event at the same
-// time. Whichever writes first, the stop hook files the turn and shows the
-// new ask, and the waiter does not wake the session.
+// time. Whichever reads first, the stop hook files the turn and shows no
+// other ask, and the waiter wakes the session for the new ask once the
+// turn is recorded as ended.
 func TestStopAndWaitOfOneStopEvent(t *testing.T) {
 	fastWait(t)
 	for i := range 20 {
@@ -669,19 +689,19 @@ func TestStopAndWaitOfOneStopEvent(t *testing.T) {
 			var stop, wait hookResult
 			var wg sync.WaitGroup
 			wg.Go(func() { stop = h.hook(workerPane, "stop", in) })
-			wg.Go(func() { wait = h.hook(workerPane, "wait", in, "--for", "50ms") })
+			wg.Go(func() { wait = h.hook(workerPane, "wait", in, "--for", "5s") })
 			wg.Wait()
-			assertBlock(t, stop.stdout, "second task")
-			if wait != (hookResult{}) {
-				t.Fatalf("wait: %+v, want a silent exit 0 at its limit", wait)
+			assertBlock(t, stop.stdout, "")
+			if wait.code != ExitRefused || !strings.Contains(wait.stderr, "new mail") {
+				t.Fatalf("wait: %+v, want a wake for the second task", wait)
 			}
 			got := h.rows(`SELECT message_id, state FROM messages WHERE kind = 'ask' ORDER BY seq`)
-			want := []string{a["id"].(string) + "|answered", b["id"].(string) + "|delivered"}
+			want := []string{a["id"].(string) + "|answered", b["id"].(string) + "|sent"}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("asks %v, want %v", got, want)
 			}
 			if got := h.turn("w1"); got != session+"|busy" {
-				t.Fatalf("turn %q", got)
+				t.Fatalf("turn %q, want busy after the wake", got)
 			}
 		})
 	}
@@ -716,8 +736,8 @@ func TestAWokenTurnFilesNothing(t *testing.T) {
 
 // After a QUESTION the ask is set aside. The asker answers with a new ask.
 // Each ask is answered by the turn it was shown to: the set-aside ask is
-// shown again after the new one's DONE, and an ask from another role is
-// answered to that role.
+// shown again at the first Stop of a later turn when no unread ask is
+// left, and an ask from another role is answered to that role.
 func TestAQuestionSetsTheAskAside(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -736,19 +756,19 @@ func TestAQuestionSetsTheAskAside(t *testing.T) {
 	b := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "B: use main, then go on")
 	wake()
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(b, "meta"))
-	assertBlock(t, h.stopAgain(workerPane, "DONE: parser built on main.").stdout, filedOnAsk(a, "meta"))
-	if r := h.stopAgain(workerPane, "DONE: the parser was built for B."); r != (hookResult{}) {
-		t.Fatalf("got %+v", r)
-	}
+	assertBlock(t, h.stopAgain(workerPane, "DONE: parser built on main.").stdout, "")
 	c := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "C: lead asks for the lexer")
 	wake()
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(c, "lead"))
-	h.stopAgain(workerPane, "DONE: lexer built.")
+	assertBlock(t, h.stopAgain(workerPane, "DONE: lexer built.").stdout, "")
+	h.prompt(workerPane)
+	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "meta"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: the parser was built for B.").stdout, "")
 	got := h.rows(`SELECT m.recipient, a.body, m.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
 	want := []string{
 		"meta|B: use main, then go on|DONE: parser built on main.",
-		"meta|A: build the parser|DONE: the parser was built for B.",
 		"lead|C: lead asks for the lexer|DONE: lexer built.",
+		"meta|A: build the parser|DONE: the parser was built for B.",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("replies %q, want %q", got, want)
@@ -932,7 +952,7 @@ func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 	}
 	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "build the parser\nwith tests")
 	h.stop(workerPane, "A typed turn ends.")
-	before := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops FROM role_turns ORDER BY 1, 2, 3`)
+	before := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops || ' ' || coalesce(filed, '-') FROM role_turns ORDER BY 1, 2, 3`)
 	r := h.hook(workerPane, "start", compact)
 	if r.code != ExitOK || r.stderr != "" || !strings.HasPrefix(r.stdout, compactedNotice) {
 		t.Fatalf("compaction: %+v, want the ask shown again", r)
@@ -942,7 +962,7 @@ func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 			t.Fatalf("compaction showed %q, want %q in it", r.stdout, s)
 		}
 	}
-	after := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops FROM role_turns ORDER BY 1, 2, 3`)
+	after := h.rows(`SELECT 'event', message_id, state, actor, '' FROM message_events UNION ALL SELECT 'turn', session, turn, coalesce(ask, '-'), prompt_id || ' ' || stops || ' ' || coalesce(filed, '-') FROM role_turns ORDER BY 1, 2, 3`)
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("compaction changed the store: %q, want %q", after, before)
 	}
@@ -952,17 +972,28 @@ func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 	}
 }
 
-// A set-aside ask is shown again at a later Stop, but not at a Stop that
-// set an ask aside without DONE, so set-aside asks never take turns
-// without end.
+// A set-aside ask is shown again at the first Stop of a later turn, and a
+// Stop that files shows no ask. A set-aside ask wakes nobody, so set-aside
+// asks never take turns without end.
 func TestSetAsideAsksAreShownAgainAtALaterStop(t *testing.T) {
+	fastWait(t)
 	h := newMailHarness(t)
 	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "A")
 	b := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "B")
 	h.showAsks(workerPane)
-	assertBlock(t, h.stopAgain(workerPane, "QUESTION: which A?").stdout, filedOnAsk(b, "lead"))
+	if r := h.stopAgain(workerPane, "QUESTION: which A?"); r != (hookResult{}) {
+		t.Fatalf("the Stop that set A aside: %+v, want nothing", r)
+	}
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for B")
+	}
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(b, "lead"))
 	if r := h.stopAgain(workerPane, "BLOCKED: no access for B."); r != (hookResult{}) {
 		t.Fatalf("the Stop that set B aside: %+v, want nothing", r)
+	}
+	if h.waitWakes() {
+		t.Fatal("set-aside asks woke the session")
 	}
 	h.prompt(workerPane)
 	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "meta"))

@@ -244,25 +244,23 @@ func TestDeliverReturnsUnreadMailOldestFirst(t *testing.T) {
 
 func TestWakingAndNextAsk(t *testing.T) {
 	root := mailStore(t)
-	check := func(role string, wantWaking bool, wantNext, wantNextAside string) {
+	check := func(role string, wantWaking bool, wantNext string) {
 		t.Helper()
 		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
 			waking, err := s.Waking(role)
 			if err != nil {
 				return err
 			}
-			var got [2]string
-			for i, aside := range []bool{false, true} {
-				next, err := s.NextAsk(role, aside)
-				if err != nil {
-					return err
-				}
-				if next != nil {
-					got[i] = next.Body
-				}
+			next, err := s.NextAsk(role)
+			if err != nil {
+				return err
 			}
-			if waking != wantWaking || got != [2]string{wantNext, wantNextAside} {
-				t.Errorf("%s: Waking %v, NextAsk %q; want %v, %q, %q", role, waking, got, wantWaking, wantNext, wantNextAside)
+			got := ""
+			if next != nil {
+				got = next.Body
+			}
+			if waking != wantWaking || got != wantNext {
+				t.Errorf("%s: Waking %v, NextAsk %q; want %v, %q", role, waking, got, wantWaking, wantNext)
 			}
 			return nil
 		})
@@ -271,16 +269,16 @@ func TestWakingAndNextAsk(t *testing.T) {
 		}
 	}
 	send(t, root, note("meta", "w1", "quiet", false))
-	check("w1", false, "", "")
+	check("w1", false, "")
 	send(t, root, ask("meta", "w1", "older ask"))
-	check("w1", true, "older ask", "older ask")
+	check("w1", true, "older ask")
 	deliver(t, root, "w1")
-	check("w1", false, "", "older ask")
+	check("w1", false, "older ask")
 	send(t, root, ask("lead", "w1", "newer ask"))
-	check("w1", true, "newer ask", "newer ask")
+	check("w1", true, "newer ask")
 	send(t, root, note("meta", "w1", "loud", true))
-	check("w1", true, "newer ask", "newer ask")
-	check("w2", false, "", "")
+	check("w1", true, "newer ask")
+	check("w2", false, "")
 }
 
 func TestFileTurnEnd(t *testing.T) {
@@ -456,6 +454,8 @@ func TestTurn(t *testing.T) {
 		{Session: "s1", Turn: store.TurnIdle},
 		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Stops: 3},
 		{Session: "s2", Turn: store.TurnBusy, Ask: a.ID, Prompt: "p2", Stops: 1},
+		{Session: "s2", Turn: store.TurnIdle, Prompt: "p2", Stops: 2, Filed: a.ID},
+		{Session: "s2", Turn: store.TurnBusy, Prompt: "p2", Stops: 3, Filed: a.ID},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
@@ -475,6 +475,9 @@ func TestTurn(t *testing.T) {
 		{Session: "s1", Turn: store.TurnBusy, Ask: a.ID},
 		{Session: "s1", Turn: store.TurnIdle, Stops: 1},
 		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Stops: -1},
+		{Session: "s1", Turn: store.TurnIdle, Filed: a.ID},
+		{Session: "s1", Turn: store.TurnBusy, Ask: a.ID, Prompt: "p1", Filed: a.ID},
+		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Filed: "missing"},
 	} {
 		if err := set("w1", rt); err == nil {
 			t.Errorf("SetTurn accepted %+v", rt)
@@ -584,6 +587,9 @@ func TestMailSchemaRejects(t *testing.T) {
 		`INSERT INTO role_turns (role, session, turn, prompt_id, stops, changed_at) VALUES ('w1', 's1', 'idle', '', 0, 't')`,
 		`INSERT INTO role_turns (role, session, turn, stops, changed_at) VALUES ('w1', 's1', 'idle', 2, 't')`,
 		`INSERT INTO role_turns (role, session, turn, prompt_id, stops, changed_at) VALUES ('w1', 's1', 'idle', 'p1', -1, 't')`,
+		`INSERT INTO role_turns (role, session, turn, filed, changed_at) VALUES ('w1', 's1', 'idle', '` + a + `', 't')`,
+		`INSERT INTO role_turns (role, session, turn, ask, prompt_id, filed, changed_at) VALUES ('w1', 's1', 'busy', '` + a + `', 'p1', '` + a + `', 't')`,
+		`INSERT INTO role_turns (role, session, turn, prompt_id, filed, changed_at) VALUES ('w1', 's1', 'idle', 'p1', 'missing', 't')`,
 	}
 	if err := storetest.TryExec(root, `INSERT INTO verdict_requests (message_id, at) VALUES ('`+a+`', 't')`); err != nil {
 		t.Fatal(err)

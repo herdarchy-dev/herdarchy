@@ -211,62 +211,111 @@ func (h *harness) assertAnswered(asks []map[string]any, n int) {
 	}
 }
 
-// Shape 3: Claude Code overrides the 9th block after 8 continuations in a
-// row that call no tool. The recording hook blocked every Stop; here it
-// stands for another Stop hook that blocks them all. This hook blocks only
-// at the first 8 Stops of the turn, and at the 9th files the last message
-// on the 8th ask and blocks no more: Claude Code follows every block of
-// this hook. In 3a and 3c Claude Code overrides the other hook's last
-// block and the turn ends with no event; the store records no turn
-// running, so the waiter wakes the session for the asks left. a13bb88
-// blocked at the 9th Stop.
-func TestStopBlocksAtMostEightTimesATurn(t *testing.T) {
+// filedNote is the note that tells meta that w1's turn on its ask a went
+// on after the turn filed its end on a, and ended with last.
+func filedNote(a map[string]any, last string) string {
+	return "meta|0|w1's turn on your ask " + a["id"].(string) + " went on after its end was filed on the ask, and ended again: " + last
+}
+
+// Shape 3 with another Stop hook that blocks every Stop: the recording
+// hook blocked each one, and here it stands for that hook. This hook shows
+// the first ask at Stop 1 and files the turn's DONE on it at Stop 2, where
+// it blocks no more: a turn is shown one ask. The other hook keeps the
+// turn going, and the last message of each later Stop goes to the asker
+// in a note on the first ask that wakes nobody, never on another ask. The
+// other asks stay unread, and the waiter wakes a new turn (11a), whose
+// first Stop shows the next ask. 9130c81 showed the second ask at Stop 2,
+// so the later text, which answered the other hook, was filed on it.
+func TestAnotherHookBlockingTheFilingStop(t *testing.T) {
 	for _, name := range []string{"3a", "3b", "3c"} {
 		t.Run(name, func(t *testing.T) {
 			fastWait(t)
 			events := recordedShape(t, name)
 			h := newMailHarness(t)
-			asks := h.sendAsks(10)
+			asks := h.sendAsks(3)
 			h.replay(workerPane, events[0], nil)
-			for i, ev := range events[1:] {
-				stop := i + 1
-				r := h.replay(workerPane, ev, saying(fmt.Sprintf("DONE: task %d.", stop-1)))
-				if r.code != ExitOK || (r.stdout != "") != (stop <= 8) {
-					t.Fatalf("Stop %d: %+v, want a block only at Stops 1 to 8", stop, r)
+			assertBlock(t, h.replay(workerPane, events[1], saying("Starting.")).stdout, filedOnAsk(asks[0], "meta"))
+			assertBlock(t, h.replay(workerPane, events[2], saying("DONE: task 1.")).stdout, "")
+			var want []string
+			for i, ev := range events[3:] {
+				last := fmt.Sprintf("DONE: task 1, checked %d times.", i+1)
+				if r := h.replay(workerPane, ev, saying(last)); r != (hookResult{}) {
+					t.Fatalf("Stop %d: %+v, want nothing", i+3, r)
 				}
+				want = append(want, filedNote(asks[0], last))
 			}
-			h.assertAnswered(asks, 8)
+			if got := h.rows(`SELECT recipient, wakes, body FROM messages WHERE kind = 'note' ORDER BY seq`); !reflect.DeepEqual(got, want) {
+				t.Fatalf("notes %q, want %q", got, want)
+			}
+			h.assertAnswered(asks, 1)
 			h.assertHeld("after the turn", nil)
 			if !h.waitWakes() {
 				t.Fatal("the waiter did not wake the session for the asks left")
 			}
+			woken := recordedShape(t, "11a")[2:]
+			h.replay(workerPane, woken[0], nil)
+			assertBlock(t, h.replay(workerPane, woken[1], saying("Woken.")).stdout, filedOnAsk(asks[1], "meta"))
 		})
 	}
 }
 
-// Every Stop of a turn counts, also one that only another Stop hook
-// blocked: here the other hook blocks Stops 1 to 3 while this hook has no
-// mail, and this hook blocks Stops 4 to 8 only. a13bb88 counted nothing
-// and blocked at the 9th Stop.
-func TestStopsThatAnotherHookBlockedCount(t *testing.T) {
+// One ask per turn, with three asks to an idle role: each turn that the
+// waiter wakes shows one ask at its first Stop, and its next Stop files
+// the DONE on that ask and blocks no more. 9130c81 showed the next ask at
+// the Stop that filed the DONE.
+func TestEachAskIsShownInATurnOfItsOwn(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	asks := h.sendAsks(3)
+	for i, a := range asks {
+		if !h.waitWakes() {
+			t.Fatalf("the waiter did not wake the session for ask %d", i+1)
+		}
+		h.prompt(workerPane)
+		assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(a, "meta"))
+		assertBlock(t, h.stopAgain(workerPane, fmt.Sprintf("DONE: task %d.", i+1)).stdout, "")
+		h.assertAnswered(asks, i+1)
+	}
+	if h.waitWakes() {
+		t.Fatal("the waiter woke the session with no mail left")
+	}
+}
+
+// shownAt replays shape 3a, in which another Stop hook blocks every Stop,
+// with this hook's mail coming only before Stop n, and reports whether
+// this hook blocks Stop n to show it, with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP
+// set to limit.
+func shownAt(t *testing.T, n int, limit string) bool {
+	t.Helper()
 	events := recordedShape(t, "3a")
 	h := newMailHarness(t)
+	h.hookEnv = map[string]string{"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": limit}
 	h.replay(workerPane, events[0], nil)
-	for i, ev := range events[1:4] {
+	for i, ev := range events[1:n] {
 		if r := h.replay(workerPane, ev, saying("Working.")); r != (hookResult{}) {
 			t.Fatalf("Stop %d without mail: %+v", i+1, r)
 		}
 	}
-	asks := h.sendAsks(10)
-	for i, ev := range events[4:] {
-		stop := i + 4
-		r := h.replay(workerPane, ev, saying(fmt.Sprintf("DONE: task %d.", stop-4)))
-		if r.code != ExitOK || (r.stdout != "") != (stop <= 8) {
-			t.Fatalf("Stop %d: %+v, want a block only at Stops 4 to 8", stop, r)
-		}
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Build the parser.")
+	r := h.replay(workerPane, events[n], saying("Working."))
+	if r.code != ExitOK || r.stdout != "" && !strings.Contains(r.stdout, filedOnAsk(a, "meta")) {
+		t.Fatalf("Stop %d: %+v", n, r)
 	}
-	h.assertAnswered(asks, 5)
-	h.assertHeld("after the turn", nil)
+	return r.stdout != ""
+}
+
+// Shape 3a: Claude Code overrides the 9th block after 8 continuations in a
+// row that call no tool. Every Stop of a turn counts, also one that only
+// another Stop hook blocked, so this hook blocks only at the first 8 Stops
+// of the turn and Claude Code follows every block of this hook.
+func TestStopBlocksOnlyAtTheFirstEightStopsOfATurn(t *testing.T) {
+	if !shownAt(t, 8, "") {
+		t.Fatal("Stop 8 did not show the ask")
+	}
+	if shownAt(t, 9, "") {
+		t.Fatal("Stop 9 showed the ask")
+	}
 }
 
 // CLAUDE_CODE_STOP_HOOK_BLOCK_CAP lowers the limit when it is set below 8.
@@ -274,19 +323,48 @@ func TestStopsThatAnotherHookBlockedCount(t *testing.T) {
 func TestALowerBlockCapFromTheEnvironment(t *testing.T) {
 	for value, limit := range map[string]int{"3": 3, "1": 1, "20": 8, "0": 8, "x": 8} {
 		t.Run(value, func(t *testing.T) {
+			if !shownAt(t, limit, value) {
+				t.Fatalf("Stop %d did not show the ask", limit)
+			}
+			if shownAt(t, limit+1, value) {
+				t.Fatalf("Stop %d showed the ask", limit+1)
+			}
+		})
+	}
+}
+
+// Shapes 6b and 7b after another Stop hook kept a turn going past the
+// Stop that filed its end: Esc or an API error ends the turn with its
+// prompt ID. The StopFailure input is shape 7's, with the running turn's
+// prompt ID, which 7b measured in a continuation. The note goes to the
+// asker of the ask the turn filed on, on that ask, and sets nothing aside.
+func TestATurnThatFiledItsEndIsCut(t *testing.T) {
+	cases := map[string]struct {
+		end  shapeEvent
+		note string
+	}{
+		"6b Esc":       {recordedShape(t, "6b")[2], "meta|0|w1: the turn was interrupted (source user, reason stop, via terminal)."},
+		"7b API error": {recordedShape(t, "7")[2], "meta|1|w1 stopped on an API error: model_not_found\nLast message: API Error: example."},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
 			events := recordedShape(t, "3a")
 			h := newMailHarness(t)
-			h.hookEnv = map[string]string{"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": value}
-			asks := h.sendAsks(10)
+			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Build the parser.")
 			h.replay(workerPane, events[0], nil)
-			for i, ev := range events[1:] {
-				stop := i + 1
-				r := h.replay(workerPane, ev, saying(fmt.Sprintf("DONE: task %d.", stop-1)))
-				if (r.stdout != "") != (stop <= limit) {
-					t.Fatalf("Stop %d: %+v, want a block only at Stops 1 to %d", stop, r, limit)
-				}
+			h.replay(workerPane, events[1], saying("Starting."))
+			h.replay(workerPane, events[2], saying("DONE: built."))
+			running := map[string]any{"prompt_id": events[0].Input["prompt_id"]}
+			if r := h.replay(workerPane, tc.end, running); r != (hookResult{}) {
+				t.Fatalf("the turn end: %+v", r)
 			}
-			h.assertAnswered(asks, limit)
+			if got := h.rows(`SELECT recipient, wakes, body, re FROM messages WHERE kind = 'note'`); !reflect.DeepEqual(got, []string{tc.note + "|" + a["id"].(string)}) {
+				t.Fatalf("notes %q", got)
+			}
+			if got := h.stateOf(a); got != "answered" {
+				t.Fatalf("the ask is %s, want answered", got)
+			}
+			h.assertHeld("after the turn end", nil)
 		})
 	}
 }
@@ -445,8 +523,8 @@ func TestAnInterruptOfTheHeldTurnSetsTheAskAside(t *testing.T) {
 // Shape 8: compaction. Between turns (8a) it has a prompt ID of its own
 // and shows no ask, not even one that an earlier turn still holds after a
 // failed Stop. Within a turn (8b, 8c) it has the turn's prompt ID, and
-// shows the ask that the turn holds again. a13bb88 showed a held ask at
-// every compaction of the session.
+// shows the ask that the turn holds again, but not one it filed its end
+// on. a13bb88 showed a held ask at every compaction of the session.
 func TestCompactionShowsTheAskOnlyInItsTurn(t *testing.T) {
 	t.Run("8a between turns", func(t *testing.T) {
 		events := recordedShape(t, "8a")
@@ -486,6 +564,22 @@ func TestCompactionShowsTheAskOnlyInItsTurn(t *testing.T) {
 		assertBlock(t, h.replay(workerPane, events[5], saying("DONE: built.")).stdout, "")
 		if got := h.stateOf(a); got != "answered" {
 			t.Fatalf("the ask is %s, want answered", got)
+		}
+	})
+	// Another Stop hook keeps the turn going after the Stop that filed its
+	// end, and the turn is compacted: the ask it filed on is not shown
+	// again, and neither is one that came during the turn. 9130c81 showed
+	// the second ask at the filing Stop, and again at the compaction.
+	t.Run("8c after the turn filed its end", func(t *testing.T) {
+		events := recordedShape(t, "8c")
+		h := newMailHarness(t)
+		a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Build the parser.")
+		h.replay(workerPane, events[0], nil)
+		assertBlock(t, h.replay(workerPane, events[1], saying("OK.")).stdout, filedOnAsk(a, "meta"))
+		h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "Build the lexer.")
+		assertBlock(t, h.replay(workerPane, events[5], saying("DONE: built.")).stdout, "")
+		if r := h.replay(workerPane, events[2], nil); r != (hookResult{}) {
+			t.Fatalf("compaction after the filing Stop: %+v, want nothing", r)
 		}
 	})
 }

@@ -24,16 +24,19 @@ import (
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook input
 as JSON on standard input.
 
-An ask is answered only by the end of the turn it was shown to. Only the
-Stop hook shows asks, one per block, and the store records the ask with
-the session and the prompt_id of the turn. Every hook that runs inside a
-turn has that turn's prompt_id, and a new turn has a new one. That holds
-for the UserPromptSubmit of a message that the user types, or of a task
-notification, while a turn runs too. Only a later Stop of the
-same session and prompt_id files the turn's last message on that ask. A
-turn that was shown no ask, such as one the user typed or one that wait
-woke, files nothing. Stop, StopFailure and Interrupt input without a
-prompt_id is a fault; Claude Code 2.1.347 is the tested version.
+An ask is answered only by the end of the turn it was shown to, and a turn
+is shown one ask. Only the Stop hook shows asks, and the store records the
+ask with the session and the prompt_id of the turn. Every hook that runs
+inside a turn has that turn's prompt_id, and a new turn has a new one.
+That holds for the UserPromptSubmit of a message that the user types, or
+of a task notification, while a turn runs too. Only a later Stop of the
+same session and prompt_id files the turn's last message on that ask, and
+that Stop shows no other ask. When another Stop hook keeps the turn going,
+the last message of each later Stop of the turn goes to the asker in a
+note on that ask that wakes nobody. A turn that was shown no ask, such as
+one the user typed or one that wait woke, files nothing. Stop, StopFailure
+and Interrupt input without a prompt_id is a fault; Claude Code 2.1.347 is
+the tested version.
 
 The Stop hook blocks only at the first 8 Stops of a turn, counting every
 Stop of its prompt_id, whichever hook blocked the one before. Claude Code
@@ -64,17 +67,21 @@ for the mail left.
                again, unless a running turn holds it. When the ask was
                answered or closed during the turn, the last message goes
                to its asker in a note that wakes nobody.
-               Then, when the turn holds no ask, block with unread replies
-               and notes and one ask: the oldest unread one, or one set
-               aside, unless this turn set one aside without DONE.
+               A later Stop of a turn that filed its end sends its last
+               message to the asker in a note on that ask that wakes
+               nobody. Else, when the turn holds no ask, block with unread
+               replies and notes and one ask: the oldest unread one, or
+               else one set aside.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
-               API error to its asker, or else to the role's parent, in a
-               note that wakes them. An ask held by a turn with another
+               API error to its asker, or else to the asker of the ask it
+               filed its end on, or else to the role's parent, in a note
+               that wakes them. An ask held by a turn with another
                prompt_id goes back to unread mail.
   interrupt    Interrupt: the turn ended; set its ask aside and tell its
-               asker, or else the role's parent, in a note that wakes
-               nobody. An ask held by a turn with another prompt_id goes
-               back to unread mail.
+               asker, or else the asker of the ask it filed its end on,
+               or else the role's parent, in a note that wakes nobody. An
+               ask held by a turn with another prompt_id goes back to
+               unread mail.
   wait         Run with asyncRewake at SessionStart, UserPromptSubmit and
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
@@ -85,9 +92,10 @@ for the mail left.
                of the role; one that SessionStart starts first waits up
                to 30 seconds for the start hook to record its session.
 
-A set-aside ask stays delivered and wakes nobody; a later Stop of the
-session shows it again. When another session of the role starts, every
-ask shown to the old one goes back to unread, and its asker is told.
+A set-aside ask stays delivered and wakes nobody; the first Stop of a
+later turn of the session shows it again when no unread ask is left. When
+another session of the role starts, every ask shown to the old one goes
+back to unread, and its asker is told.
 
 The role is the herdr agent name of the pane that HERDR_PANE_ID names. Its
 parent is the sender of its oldest open ask, or meta. Meta files nothing
@@ -492,35 +500,40 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			stops = rt.Stops + 1
 		}
 		canBlock := stops <= stopLimit(env)
-		// held is the ask the next turn is filed on; setAside says whether
-		// an ask set aside before may be shown again now.
+		// held is the ask the next Stop of this turn files on, and filed
+		// the ask this turn filed its end on: a turn shows one ask.
 		var held *store.Message
-		setAside := true
+		filed := ""
 		reason := ""
 		switch {
-		case rt.Ask == "":
 		case rt.Prompt != in.PromptID:
 			if err := releaseHeld(tx, h.role, rt, unfiledWhy, "hook:stop"); err != nil {
 				return err
 			}
-		default:
+		case rt.Filed != "":
+			if err := noteOnFiled(tx, h.role, rt.Filed, last); err != nil {
+				return err
+			}
+			filed = rt.Filed
+		case rt.Ask != "":
 			ask, err := tx.Message(rt.Ask)
 			if err != nil {
 				return err
 			}
-			again, answered, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
+			again, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
 			if err != nil {
 				return err
 			}
 			if again {
 				held = ask
 				reason = fmt.Sprintf("Your last message went to %s as a note on its ask %s, without a verdict.", ask.From, ask.ID)
+			} else {
+				filed = ask.ID
 			}
-			setAside = answered
 		}
 		var shown []store.Message
 		switch {
-		case !canBlock:
+		case !canBlock || filed != "":
 		case h.role == store.Meta:
 			if shown, err = deliverIfWaking(tx, h.role, tx.Deliver); err != nil {
 				return err
@@ -528,7 +541,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		default:
 			var next *store.Message
 			if held == nil {
-				if next, err = tx.NextAsk(h.role, setAside); err != nil {
+				if next, err = tx.NextAsk(h.role); err != nil {
 					return err
 				}
 			}
@@ -557,7 +570,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		} else if held != nil {
 			reason += " " + filedOn(held)
 		}
-		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, Prompt: in.PromptID, Stops: stops}
+		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, Prompt: in.PromptID, Stops: stops, Filed: filed}
 		if reason != "" {
 			next.Turn = store.TurnBusy
 		}
@@ -584,24 +597,39 @@ func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string)
 // fileTurnEnd files last, the last message of the turn, on ask, the ask
 // the turn was shown. It reports whether the turn is to go on with the same
 // ask, to give a verdict: the first time a turn ends without one on the
-// ask, as the store records, when canBlock allows a block. It also reports
-// whether the ask is answered. When the ask was answered or closed during
-// the turn, last goes to the asker in a note that wakes nobody.
-func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again, answered bool, err error) {
+// ask, as the store records, when canBlock allows a block. When the ask was
+// answered or closed during the turn, last goes to the asker in a note that
+// wakes nobody.
+func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again bool, err error) {
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
 	if ask.State != store.StateDelivered {
 		body := fmt.Sprintf("%s's turn on your ask %s ended after the ask was %s: %s", role, ask.ID, ask.State, last)
 		_, err := tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
-		return false, false, err
+		return false, err
 	}
 	verdict := verdictOf(last)
 	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil || verdict != "" || !canBlock {
-		return false, verdict == store.VerdictDone, err
+		return false, err
 	}
-	first, err := tx.RequestVerdict(ask.ID)
-	return first, false, err
+	return tx.RequestVerdict(ask.ID)
+}
+
+// noteOnFiled sends last, the last message of a Stop of a turn that went
+// on after it filed its end on the ask id, to the asker in a note on that
+// ask that wakes nobody.
+func noteOnFiled(tx *store.Tx, role, id, last string) error {
+	ask, err := tx.Message(id)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(last) == "" {
+		last = noText
+	}
+	body := fmt.Sprintf("%s's turn on your ask %s went on after its end was filed on the ask, and ended again: %s", role, ask.ID, last)
+	_, err = tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
+	return err
 }
 
 // filedOn tells the turn which ask its last message is filed on.
@@ -647,9 +675,9 @@ func orUnknown(s string) string {
 
 // endTurn records that no turn runs and, for a role other than Meta, sends
 // body in a note to the asker of the ask the turn was shown, which is set
-// aside, or else to the role's parent. An ask that a turn with another
-// prompt ID holds goes back to unread mail: that turn ended without filing
-// an answer.
+// aside, or of the ask the turn filed its end on, or else to the role's
+// parent. An ask that a turn with another prompt ID holds goes back to
+// unread mail: that turn ended without filing an answer.
 func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wakes bool, actor string) error {
 	if in.PromptID == "" {
 		return errNoPrompt
@@ -672,13 +700,19 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wa
 			return nil
 		}
 		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: wakes}
-		if rt.Ask != "" {
-			ask, err := tx.Message(rt.Ask)
+		on := rt.Ask
+		if on == "" && rt.Prompt == in.PromptID {
+			on = rt.Filed
+		}
+		if on != "" {
+			ask, err := tx.Message(on)
 			if err != nil {
 				return err
 			}
 			m.To, m.Re = ask.From, &ask.ID
-			m.Body += fmt.Sprintf("\nYour ask %s is set aside: it is shown again at the next Stop of this session.", ask.ID)
+			if on == rt.Ask {
+				m.Body += fmt.Sprintf("\nYour ask %s is set aside: it is shown again at the next Stop of this session.", ask.ID)
+			}
 		} else if m.To, err = tx.ParentOf(h.role); err != nil {
 			return err
 		}

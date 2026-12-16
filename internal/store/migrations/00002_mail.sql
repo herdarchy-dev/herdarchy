@@ -92,7 +92,9 @@ END;
 -- prompt_id is the Claude Code prompt ID of the turn of the last Stop, and
 -- stops counts the Stops of that turn; an Interrupt, a StopFailure or a new
 -- session clears both. The turn that holds an ask is the one with that
--- prompt ID.
+-- prompt ID. filed is the ask that the turn with that prompt ID filed its
+-- end on: when another Stop hook keeps the turn going, the last message of
+-- each later Stop of the turn goes to that ask's sender as a note.
 CREATE TABLE role_turns (
     role       TEXT NOT NULL PRIMARY KEY CHECK (role <> ''),
     session    TEXT NOT NULL CHECK (session <> ''),
@@ -100,9 +102,11 @@ CREATE TABLE role_turns (
     ask        TEXT REFERENCES messages (message_id),
     prompt_id  TEXT CHECK (prompt_id <> ''),
     stops      INTEGER NOT NULL DEFAULT 0 CHECK (stops >= 0),
+    filed      TEXT REFERENCES messages (message_id),
     changed_at TEXT NOT NULL,
     CHECK (ask IS NULL OR turn = 'busy' AND prompt_id IS NOT NULL),
-    CHECK (stops = 0 OR prompt_id IS NOT NULL)
+    CHECK (stops = 0 OR prompt_id IS NOT NULL),
+    CHECK (filed IS NULL OR ask IS NULL AND prompt_id IS NOT NULL)
 ) STRICT;
 
 -- The Stop hook asks for a verdict on an ask at most once: each time it
