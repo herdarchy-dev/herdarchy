@@ -347,6 +347,40 @@ func TestFileTurnEndFilesNothingWithoutAHeldAsk(t *testing.T) {
 	}
 }
 
+func TestQuietNoteOn(t *testing.T) {
+	root := mailStore(t)
+	a := send(t, root, ask("meta", "w1", "the task"))[0]
+	deliver(t, root, "w1")
+	check := func(want bool) {
+		t.Helper()
+		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			got, err := s.QuietNoteOn("w1", a.ID)
+			if err == nil && got != want {
+				t.Errorf("QuietNoteOn = %v, want %v", got, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := func(verdict string) {
+		t.Helper()
+		if err := write(root, mailClock, func(tx *store.Tx) error {
+			_, err := tx.FileTurnEnd("w1", verdict, "text", "hook:stop")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false)
+	send(t, root, store.Message{From: "w1", To: "meta", Kind: store.KindNote, Body: "unrelated", Re: &a.ID, Wakes: true})
+	file(store.VerdictBlocked)
+	check(false)
+	file("")
+	check(true)
+}
+
 func TestParentOf(t *testing.T) {
 	root := mailStore(t)
 	parent := func(role string) string {

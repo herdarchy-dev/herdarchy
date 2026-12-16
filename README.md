@@ -138,7 +138,7 @@ Agents do not read mail or send reports themselves. Claude Code runs these steps
 | `Interrupt` | `herdarchy mail hook interrupt --host claude` | sends a note that wakes nobody to the parent |
 | `SessionStart`, `Stop` | `herdarchy mail hook wait --host claude`, with `"asyncRewake": true` | waits for mail that wakes the agent, then exits 2 with it on standard error, which wakes an idle session |
 
-The Stop hook files the last message when its first or last line starts with `DONE`, `BLOCKED` or `QUESTION`: DONE is the reply and answers the ask, BLOCKED and QUESTION are notes that wake the asker. Other text blocks the stop once to ask for one of these words, and on the next stop goes to the asker as a note that wakes nobody. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns.
+The Stop hook files the last message on the oldest ask the agent holds. When its first or last line starts with `DONE`, it is the reply and answers the ask; with `BLOCKED` or `QUESTION`, it is a note that wakes the asker. Other text goes to the asker as a note that wakes nobody, and the first time on an ask the hook also blocks the stop once to ask for one of these words. The hook keeps that count in the store rather than in `stop_hook_active`, which Claude Code also sets on turns that an `asyncRewake` hook starts. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns.
 
 `wait` keeps one waiter per pane, with a lock file in `waiters/` of the state root; a second one exits 0 at once. It reads the store every 2 seconds and exits 0 after `--for` (default 23h), so give the hook a longer `timeout`, such as `86400`.
 

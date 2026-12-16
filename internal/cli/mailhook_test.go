@@ -69,10 +69,12 @@ func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 	return hookResult{code, stdout.String(), stderr.String()}
 }
 
-// stop runs the Stop hook in pane with last as the last message.
-func (h *harness) stop(pane string, last any, active bool) hookResult {
+// stop runs the Stop hook in pane with last as the last message. Claude
+// Code also sets stop_hook_active on turns that an asyncRewake hook starts,
+// so the hooks must not depend on it.
+func (h *harness) stop(pane string, last any) hookResult {
 	h.t.Helper()
-	return h.hook(pane, "stop", fixture(h.t, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": active}))
+	return h.hook(pane, "stop", fixture(h.t, "stop", map[string]any{"last_assistant_message": last, "stop_hook_active": true}))
 }
 
 func fastWait(t *testing.T) {
@@ -192,38 +194,44 @@ func TestStartAndPromptDeliverUnreadMail(t *testing.T) {
 
 func TestStopFilesTheLastMessage(t *testing.T) {
 	cases := map[string]struct {
+		// before are the last messages of earlier turns on the ask.
+		before []any
 		last   any
-		active bool
-		// filed is the message filed to meta as "kind|wakes|body", or "".
-		filed string
+		// filed are the messages to meta as "kind|wakes|body", oldest first.
+		filed []string
 		// block is a substring of the block reason, or "" for no block.
 		block    string
 		answered bool
 	}{
-		"DONE last line":      {"Report.\nDONE w1: finished.", false, "reply|1|Report.\nDONE w1: finished.", "", true},
-		"DONE first line":     {"**DONE** w1: finished.\nDetails.", false, "reply|1|**DONE** w1: finished.\nDetails.", "", true},
-		"BLOCKED":             {"BLOCKED w1: need access.", false, "note|1|BLOCKED w1: need access.", "", false},
-		"QUESTION":            {"Which branch?\nQUESTION: main or dev?", false, "note|1|Which branch?\nQUESTION: main or dev?", "", false},
-		"no verdict":          {"I looked into it.", false, "", "starts with DONE (finished), BLOCKED", false},
-		"no verdict again":    {"I looked into it.", true, "note|0|I looked into it.", "", false},
-		"null message":        {nil, false, "", "starts with DONE", false},
-		"null message again":  {nil, true, "note|0|" + noText, "", false},
-		"DONEX is no verdict": {"DONEX", true, "note|0|DONEX", "", false},
+		"DONE last line":     {nil, "Report.\nDONE w1: finished.", []string{"reply|1|Report.\nDONE w1: finished."}, "", true},
+		"DONE first line":    {nil, "**DONE** w1: finished.\nDetails.", []string{"reply|1|**DONE** w1: finished.\nDetails."}, "", true},
+		"BLOCKED":            {nil, "BLOCKED w1: need access.", []string{"note|1|BLOCKED w1: need access."}, "", false},
+		"QUESTION":           {nil, "Which branch?\nQUESTION: main or dev?", []string{"note|1|Which branch?\nQUESTION: main or dev?"}, "", false},
+		"no verdict":         {nil, "I looked into it.", []string{"note|0|I looked into it."}, "line that starts with DONE (finished; this answers the ask)", false},
+		"no verdict twice":   {[]any{"I looked into it."}, "Still looking.", []string{"note|0|I looked into it.", "note|0|Still looking."}, "", false},
+		"then DONE":          {[]any{"I looked into it."}, "DONE", []string{"note|0|I looked into it.", "reply|1|DONE"}, "", true},
+		"null message":       {nil, nil, []string{"note|0|" + noText}, "line that starts with DONE", false},
+		"null message twice": {[]any{nil}, nil, []string{"note|0|" + noText, "note|0|" + noText}, "", false},
+		"DONEX":              {nil, "DONEX", []string{"note|0|DONEX"}, "line that starts with DONE", false},
+		"BLOCKED then other": {[]any{"BLOCKED: need access."}, "Waiting.", []string{"note|1|BLOCKED: need access.", "note|0|Waiting."}, "line that starts with DONE", false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newMailHarness(t)
 			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 			h.hook(workerPane, "start", fixture(t, "session-start", nil))
-			r := h.stop(workerPane, tc.last, tc.active)
+			for _, last := range tc.before {
+				h.stop(workerPane, last)
+			}
+			r := h.stop(workerPane, tc.last)
 			if r.code != ExitOK || r.stderr != "" {
 				t.Fatalf("got %+v", r)
 			}
 			assertBlock(t, r.stdout, tc.block)
-			filed := h.rows(`SELECT kind, wakes, body, re FROM messages WHERE recipient = 'meta'`)
+			filed := h.rows(`SELECT kind, wakes, body, re FROM messages WHERE recipient = 'meta' ORDER BY seq`)
 			want := []string{}
-			if tc.filed != "" {
-				want = []string{tc.filed + "|" + a["id"].(string)}
+			for _, f := range tc.filed {
+				want = append(want, f+"|"+a["id"].(string))
 			}
 			if !reflect.DeepEqual(filed, want) {
 				t.Fatalf("filed %q, want %q", filed, want)
@@ -257,13 +265,13 @@ func assertBlock(t *testing.T, stdout, want string) {
 
 func TestStopFilesNothingWithoutAHeldAsk(t *testing.T) {
 	h := newMailHarness(t)
-	if r := h.stop(workerPane, "DONE", false); r != (hookResult{}) {
+	if r := h.stop(workerPane, "DONE"); r != (hookResult{}) {
 		t.Fatalf("no mail: %+v", r)
 	}
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	h.hook(workerPane, "start", fixture(t, "session-start", nil))
-	h.stop(workerPane, "DONE first", false)
-	if r := h.stop(workerPane, "DONE second", false); r != (hookResult{}) {
+	h.stop(workerPane, "DONE first")
+	if r := h.stop(workerPane, "DONE second"); r != (hookResult{}) {
 		t.Fatalf("second DONE: %+v", r)
 	}
 	if got := h.rows(`SELECT body FROM messages WHERE kind = 'reply'`); !reflect.DeepEqual(got, []string{"DONE first"}) {
@@ -277,14 +285,14 @@ func TestStopDeliversWakingMailAfterFilingTheTurn(t *testing.T) {
 	h.hook(workerPane, "start", fixture(t, "session-start", nil))
 	h.send(leadPane, "--to", "w1", "--note", "quiet")
 	second := h.send(metaPane, "--to", "w1", "--ask", "--due", "+2h", "second task")
-	r := h.stop(workerPane, "DONE w1: first task done.", false)
+	r := h.stop(workerPane, "DONE w1: first task done.")
 	assertBlock(t, r.stdout, "--- ask "+second["id"].(string)+" from meta")
 	assertBlock(t, r.stdout, "quiet")
 	if got := h.rows(`SELECT body FROM messages WHERE kind = 'reply'`); !reflect.DeepEqual(got, []string{"DONE w1: first task done."}) {
 		t.Fatalf("replies %v", got)
 	}
 	// The next turn end answers the second ask.
-	h.stop(workerPane, "DONE w1: second task done.", true)
+	h.stop(workerPane, "DONE w1: second task done.")
 	got := h.rows(`SELECT m.body, a.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
 	want := []string{"DONE w1: first task done.|first task", "DONE w1: second task done.|second task"}
 	if !reflect.DeepEqual(got, want) {
@@ -292,25 +300,40 @@ func TestStopDeliversWakingMailAfterFilingTheTurn(t *testing.T) {
 	}
 }
 
-func TestStopBlocksWithMailAndAsksForAVerdict(t *testing.T) {
+func TestStopBlocksOnlyForMailThatWakes(t *testing.T) {
 	h := newMailHarness(t)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
 	h.hook(workerPane, "start", fixture(t, "session-start", nil))
 	h.send(metaPane, "--to", "w1", "--note", "quiet")
-	if r := h.stop(workerPane, "working on it", true); r != (hookResult{}) {
-		t.Fatalf("a quiet note blocked Stop: %+v", r)
+	r := h.stop(workerPane, "working on it")
+	assertBlock(t, r.stdout, "without a verdict")
+	if strings.Contains(r.stdout, "quiet") {
+		t.Fatalf("a quiet note was delivered at Stop: %s", r.stdout)
 	}
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "hurry")
-	r := h.stop(workerPane, "working on it", false)
+	r = h.stop(workerPane, "still working")
 	assertBlock(t, r.stdout, "hurry")
-	assertBlock(t, r.stdout, "starts with DONE")
+	assertBlock(t, r.stdout, "quiet")
+	if strings.Contains(r.stdout, "without a verdict") {
+		t.Fatalf("asked for a verdict twice on one ask: %s", r.stdout)
+	}
+}
+
+func TestStopAsksForAVerdictAndDeliversMail(t *testing.T) {
+	h := newMailHarness(t)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "first task")
+	h.hook(workerPane, "start", fixture(t, "session-start", nil))
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "hurry")
+	r := h.stop(workerPane, "working on it")
+	assertBlock(t, r.stdout, "hurry")
+	assertBlock(t, r.stdout, "without a verdict")
 }
 
 func TestMetaFilesNothingAtStop(t *testing.T) {
 	h := newMailHarness(t)
 	h.send(leadPane, "--to", "meta", "--ask", "--due", "+1h", "a question for meta")
 	h.hook(metaPane, "start", fixture(t, "session-start", nil))
-	if r := h.stop(metaPane, "No verdict here.", false); r != (hookResult{}) {
+	if r := h.stop(metaPane, "No verdict here."); r != (hookResult{}) {
 		t.Fatalf("meta Stop: %+v, want nothing", r)
 	}
 	if got := h.rows(`SELECT count(*) FROM messages WHERE sender = 'meta'`); got[0] != "0" {
@@ -319,7 +342,7 @@ func TestMetaFilesNothingAtStop(t *testing.T) {
 	// Mail that wakes meta still blocks its Stop.
 	h.send(workerPane, "--to", "lead", "--ask", "--due", "+1h", "x")
 	h.send(leadPane, "--to", "meta", "--ask", "--due", "+1h", "another question")
-	assertBlock(t, h.stop(metaPane, "No verdict here.", false).stdout, "another question")
+	assertBlock(t, h.stop(metaPane, "No verdict here.").stdout, "another question")
 }
 
 func TestStopFailureWakesTheParent(t *testing.T) {

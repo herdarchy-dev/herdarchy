@@ -25,11 +25,12 @@ as JSON on standard input.
 
   start        SessionStart: add the role's unread mail to the context.
   prompt       UserPromptSubmit: the same.
-  stop         Stop: block with unread mail that wakes the role. Otherwise
-               file the last message on the oldest ask the role holds:
-               DONE answers it, BLOCKED or QUESTION wakes the asker, and
-               other text blocks once to ask for one of these words, then
-               goes to the asker as a note.
+  stop         Stop: file the last message on the oldest ask the role
+               holds: DONE answers it, BLOCKED or QUESTION wakes the
+               asker, and other text goes to the asker as a note that wakes
+               nobody, and the first time on an ask also blocks the stop
+               to ask for one of these words. Then block with unread mail
+               that wakes the role.
   stopfailure  StopFailure: send the API error to the role's parent in a
                note that wakes it.
   interrupt    Interrupt: tell the role's parent in a note that wakes
@@ -138,7 +139,6 @@ func newHookWaitCmd(env Env) *cobra.Command {
 // hookInput holds the fields of the Claude Code hook input that the hooks
 // read.
 type hookInput struct {
-	StopHookActive       bool    `json:"stop_hook_active"`
 	LastAssistantMessage *string `json:"last_assistant_message"`
 	Error                string  `json:"error"`
 	ErrorDetails         any     `json:"error_details"`
@@ -278,15 +278,15 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	return h.write(ctx, env, func(tx *store.Tx) error {
 		// File the turn first, so that mail arriving during the turn does
 		// not push its report onto the next one.
-		ask, err := fileTurnEnd(tx, h.role, last, in.StopHookActive)
+		ask, err := fileTurnEnd(tx, h.role, last)
 		if err != nil {
 			return err
 		}
 		reason := ""
 		if ask != nil {
-			reason = fmt.Sprintf("Your last message of this turn is filed on the ask from %s (%s). "+
-				"End the turn with your full answer, with a first or last line that starts with "+
-				"DONE (finished), BLOCKED (cannot go on) or QUESTION (needs an answer).", ask.From, ask.ID)
+			reason = fmt.Sprintf("Your last message went to %s as a note on its ask %s, without a verdict. "+
+				"End the turn with a line that starts with DONE (finished; this answers the ask), "+
+				"BLOCKED (cannot go on) or QUESTION (needs an answer).", ask.From, ask.ID)
 		}
 		waking, err := tx.Waking(h.role)
 		if err != nil {
@@ -310,11 +310,13 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	})
 }
 
-// fileTurnEnd files last on the ask that role holds. It files nothing for
-// Meta or a role that holds no ask. When last has no verdict and the turn
-// is not already continuing for a Stop hook, it files nothing and returns
-// the held ask, to block once and ask for a verdict.
-func fileTurnEnd(tx *store.Tx, role, last string, continuing bool) (*store.Message, error) {
+// fileTurnEnd files last on the ask that role holds, and returns that ask
+// when the stop is to be blocked to ask for a verdict: the first time a
+// turn ends without one on the ask. It files nothing for Meta or a role
+// that holds no ask. The store, not stop_hook_active, says whether it has
+// asked: Claude Code sets stop_hook_active on the turns that an
+// asyncRewake hook starts, too.
+func fileTurnEnd(tx *store.Tx, role, last string) (*store.Message, error) {
 	if role == store.Meta {
 		return nil, nil
 	}
@@ -323,14 +325,19 @@ func fileTurnEnd(tx *store.Tx, role, last string, continuing bool) (*store.Messa
 		return nil, err
 	}
 	verdict := verdictOf(last)
-	if verdict == "" && !continuing {
-		return held, nil
+	asked := true
+	if verdict == "" {
+		if asked, err = tx.QuietNoteOn(role, held.ID); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
-	_, err = tx.FileTurnEnd(role, verdict, last, "hook:stop")
-	return nil, err
+	if _, err := tx.FileTurnEnd(role, verdict, last, "hook:stop"); err != nil || asked {
+		return nil, err
+	}
+	return held, nil
 }
 
 func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {

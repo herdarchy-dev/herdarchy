@@ -203,6 +203,15 @@ func (s *Snapshot) HeldAsk(role string) (*Message, error) {
 	return &msgs[0], nil
 }
 
+// QuietNoteOn reports whether role has sent a note that wakes nobody about
+// the message id.
+func (s *Snapshot) QuietNoteOn(role, id string) (bool, error) {
+	var n int
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT count(*) FROM messages WHERE sender = ? AND re = ? AND kind = 'note' AND wakes = 0`, role, id).Scan(&n)
+	return n > 0, err
+}
+
 // ParentOf returns the role that role reports to: the sender of its oldest
 // open ask or forward, delivered or not, or Meta when it has none.
 func (s *Snapshot) ParentOf(role string) (string, error) {
