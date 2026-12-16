@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
@@ -29,8 +31,8 @@ func checkLayout(root string) (string, error) {
 	if err != nil {
 		return "", pathError(err)
 	}
-	if err := safefs.Owned(path, fi, false, ownerOnly); err != nil {
-		return "", pathError(err)
+	if err := checkFile(path, fi); err != nil {
+		return "", err
 	}
 	if err := checkSidecars(path); err != nil {
 		return "", err
@@ -38,8 +40,8 @@ func checkLayout(root string) (string, error) {
 	return path, nil
 }
 
-// checkRoot checks that root exists, is owner-only and has no symbolic link
-// on its path.
+// checkRoot checks that root exists, is owner-only with full access for the
+// owner, and has no symbolic link on its path.
 func checkRoot(root string) error {
 	if err := safefs.NoSymlinks(root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -51,7 +53,31 @@ func checkRoot(root string) error {
 	if err == nil {
 		err = safefs.Owned(root, fi, true, ownerOnly)
 	}
-	return pathError(err)
+	if err != nil {
+		return pathError(err)
+	}
+	// SQLite creates and locks files next to the database, so the owner
+	// needs to write and search the root even to read.
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		e := newError(CodeAccessDenied, "%s has mode %04o; the state root needs mode 0700", root, perm)
+		e.Next = "Give the state root mode 0700."
+		return e
+	}
+	return nil
+}
+
+// checkFile checks that the store file at path is owner-only with read and
+// write access for the owner, which SQLite needs to lock it.
+func checkFile(path string, fi fs.FileInfo) error {
+	if err := safefs.Owned(path, fi, false, ownerOnly); err != nil {
+		return pathError(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		e := newError(CodeAccessDenied, "%s has mode %04o; store files need mode 0600", path, perm)
+		e.Next = "Give the store files mode 0600."
+		return e
+	}
+	return nil
 }
 
 func checkSidecars(path string) error {
@@ -60,14 +86,37 @@ func checkSidecars(path string) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err == nil {
-			err = safefs.Owned(path+suffix, fi, false, ownerOnly)
-		}
 		if err != nil {
 			return pathError(err)
 		}
+		if err := checkFile(path+suffix, fi); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// refuseLeftovers refuses to create a store at path while SQLite files of a
+// removed store remain next to it: SQLite would apply a leftover journal to
+// the new database.
+func refuseLeftovers(root, path string) error {
+	var found []string
+	for _, suffix := range sidecars {
+		_, err := os.Lstat(path + suffix)
+		switch {
+		case err == nil:
+			found = append(found, filepath.Base(path+suffix))
+		case !errors.Is(err, fs.ErrNotExist):
+			return pathError(err)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	names := strings.Join(found, ", ")
+	e := newError(CodeUnsafePath, "%s holds %s without %s; they belong to a removed store", root, names, filepath.Base(path))
+	e.Next = fmt.Sprintf("Move %s out of the state root, or put back the %s they belong to, then run 'herdarchy store init' again.", names, filepath.Base(path))
+	return e
 }
 
 // pathError codes a failed path check: access_denied for an OS refusal,

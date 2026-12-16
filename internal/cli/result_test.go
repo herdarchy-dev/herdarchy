@@ -14,28 +14,6 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
 )
 
-func TestWorst(t *testing.T) {
-	cases := []struct {
-		codes []int
-		want  int
-	}{
-		{nil, ExitOK},
-		{[]int{ExitOK, ExitOK}, ExitOK},
-		{[]int{ExitOK, ExitTempFail}, ExitTempFail},
-		{[]int{ExitTempFail, ExitRefused}, ExitRefused},
-		{[]int{ExitRefused, ExitInteractive}, ExitInteractive},
-		{[]int{ExitInteractive, ExitError}, ExitError},
-		{[]int{ExitError, ExitTempFail, ExitInteractive, ExitRefused, ExitOK}, ExitError},
-		{[]int{ExitTempFail, ExitInteractive, ExitTempFail}, ExitInteractive},
-		{[]int{ExitOK, 9}, ExitError},
-	}
-	for _, tc := range cases {
-		if got := Worst(tc.codes...); got != tc.want {
-			t.Errorf("Worst(%v) = %d, want %d", tc.codes, got, tc.want)
-		}
-	}
-}
-
 // probeCmd is a test command that writes a Result with --json.
 func probeCmd(env Env) *cobra.Command {
 	var asJSON bool

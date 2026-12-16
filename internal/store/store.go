@@ -49,6 +49,9 @@ const (
 type Error struct {
 	Code string
 	Err  error
+	// Next is the next action when the cause calls for a specific one;
+	// empty means the usual next action for Code.
+	Next string
 }
 
 func (e *Error) Error() string { return e.Err.Error() }

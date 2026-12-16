@@ -9,31 +9,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// More exit codes; see ExitOK, ExitError and ExitTempFail.
-const (
-	// ExitRefused: a deterministic gate refused the request.
-	ExitRefused = 2
-	// ExitInteractive: stopped at a dialog that needs a person.
-	ExitInteractive = 3
-)
-
-// exitRank orders exit codes for a mixed result: 1 > 3 > 2 > 75 > 0.
-var exitRank = map[int]int{ExitOK: 0, ExitTempFail: 1, ExitRefused: 2, ExitInteractive: 3, ExitError: 4}
-
-// Worst returns the exit code that wins for a result made of items with the
-// given codes. A code outside the defined set counts as ExitError.
-func Worst(codes ...int) int {
-	worst := ExitOK
-	for _, c := range codes {
-		if _, ok := exitRank[c]; !ok {
-			c = ExitError
-		}
-		if exitRank[c] > exitRank[worst] {
-			worst = c
-		}
-	}
-	return worst
-}
+// ExitRefused is the exit code for a request a deterministic gate refused;
+// see ExitOK, ExitError and ExitTempFail for the others.
+const ExitRefused = 2
 
 // SchemaVersion is the major version of the JSON result document.
 const SchemaVersion = 1
@@ -45,7 +23,6 @@ type Outcome string
 const (
 	OutcomeOK      Outcome = "ok"
 	OutcomeEmpty   Outcome = "empty"
-	OutcomePreview Outcome = "preview"
 	OutcomePartial Outcome = "partial"
 	OutcomeError   Outcome = "error"
 )

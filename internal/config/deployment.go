@@ -108,6 +108,9 @@ func (c Config) validateDeployment() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Targets)) {
 		t := c.Targets[name]
 		key := "targets." + quoteKey(name)
+		if strings.TrimSpace(name) == "" {
+			return errors.New("targets has an entry with an empty name")
+		}
 		if strings.TrimSpace(t.MachineID) == "" {
 			return fmt.Errorf("%s.machine_id is required", key)
 		}
@@ -118,6 +121,8 @@ func (c Config) validateDeployment() error {
 		for _, id := range t.ExpectedPeerRoutes {
 			route, ok := c.PeerRoutes[id]
 			switch {
+			case strings.TrimSpace(id) == "":
+				return fmt.Errorf("%s.expected_peer_routes lists an empty route ID", key)
 			case seen[id]:
 				return fmt.Errorf("%s.expected_peer_routes lists peer_routes.%s twice", key, quoteKey(id))
 			case !ok:
@@ -131,6 +136,9 @@ func (c Config) validateDeployment() error {
 	for _, name := range slices.Sorted(maps.Keys(c.PeerRoutes)) {
 		r := c.PeerRoutes[name]
 		key := "peer_routes." + quoteKey(name)
+		if strings.TrimSpace(name) == "" {
+			return errors.New("peer_routes has an entry with an empty route ID")
+		}
 		if strings.TrimSpace(r.MachineID) == "" {
 			return fmt.Errorf("%s.machine_id is required", key)
 		}

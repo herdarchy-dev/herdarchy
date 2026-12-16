@@ -89,6 +89,9 @@ func storeFailure(err error) *failure {
 		e = &store.Error{Code: store.CodeCorrupt, Err: err}
 	}
 	f := &failure{code: e.Code, scope: "store", message: e.Error(), next: storeNext[e.Code], exit: ExitError}
+	if e.Next != "" {
+		f.next = e.Next
+	}
 	if e.Code == store.CodeBusy {
 		f.exit = ExitTempFail
 	}

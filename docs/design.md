@@ -63,7 +63,7 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 
 There is no migration from earlier tools.
 
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects. `herdarchy store init` alone creates it, under an exclusive lock, and publishes it only once its schema and enrollment are written. The schema is versioned with migrations; every enumerated state column has a `CHECK` constraint, and later workflows add their states in their own migrations. Readers open one read-only snapshot, refuse a store whose schema version, enrollment or file permissions they do not accept, and never create state.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects. `herdarchy store init` alone creates it, under an exclusive lock, and publishes it only once its schema and enrollment are written. It refuses to create a store next to `-wal`, `-shm` or `-journal` files of a removed one, which SQLite would apply to the new database. The schema is versioned with migrations; every enumerated state column has a `CHECK` constraint, and later workflows add their states in their own migrations. Readers open one read-only snapshot, refuse a store whose schema version, enrollment or file permissions they do not accept, and never change the store or create one. Opening a WAL database creates its `-wal` and `-shm` files when they are missing; readers leave them.
 
 ## Patrol
 

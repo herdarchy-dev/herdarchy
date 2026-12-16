@@ -23,7 +23,8 @@ const initSuffix = ".init"
 // already holds a store, returns its identity if it records the same
 // enrollment. Missing directories are created owner-only. Initializations of
 // one root are serialized; a new store becomes visible only once it is
-// complete.
+// complete. Init does not create a store next to SQLite files left by a
+// removed one.
 func Init(ctx context.Context, root string, seed Seed, now time.Time) (Identity, error) {
 	if err := makeRoot(root); err != nil {
 		return Identity{}, err
@@ -37,6 +38,9 @@ func Init(ctx context.Context, root string, seed Seed, now time.Time) (Identity,
 	_, err = os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if err := refuseLeftovers(root, path); err != nil {
+			return Identity{}, err
+		}
 		if err := create(ctx, root, seed, now); err != nil {
 			return Identity{}, classify(err)
 		}

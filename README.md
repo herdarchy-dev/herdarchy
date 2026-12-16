@@ -29,7 +29,7 @@ See [docs/patrol.md](docs/patrol.md).
 
 ## The local store
 
-Each machine keeps one SQLite store, `state.sqlite3`, in the state root of its local target. Only `herdarchy store init` creates it. `status`, `lead list` and `worker list` read one consistent snapshot of it and nothing else: they make no herdr call, no network access and no write.
+Each machine keeps one SQLite store, `state.sqlite3`, in the state root of its local target. Only `herdarchy store init` creates it. `status`, `lead list` and `worker list` read one consistent snapshot of it and nothing else: they make no herdr call, no network access and no change to the store. When they are missing, a reader creates the two files SQLite uses to share a WAL database, an empty `state.sqlite3-wal` and a 32 KiB `state.sqlite3-shm`, both with mode `0600`, and leaves them; it changes nothing else.
 
 ### Deployment config
 
@@ -54,7 +54,7 @@ The store commands refuse a `private.toml` that is not a regular file owned by y
 
 ### `herdarchy store init --target TARGET`
 
-TARGET must be the target that `deployment.local_target` names. The command creates the state root with mode `0700` if needed, builds the store with a new store ID, the target's machine ID and its expected peer routes, and makes it visible only once it is complete. Running it again for the same config prints the same store ID. A store enrolled for another machine, target or set of routes is refused: to change them, initialize a separate state root.
+TARGET must be the target that `deployment.local_target` names. The command creates the state root with mode `0700` if needed, builds the store with a new store ID, the target's machine ID and its expected peer routes, and makes it visible only once it is complete. Running it again for the same config prints the same store ID. It refuses to create a store while `state.sqlite3-wal`, `state.sqlite3-shm` or `state.sqlite3-journal` of a removed store remains in the state root, because SQLite would apply that journal to the new database. A store enrolled for another machine, target or set of routes is refused: to change them, initialize a separate state root.
 
 ```sh
 herdarchy store init --target lab
@@ -98,8 +98,8 @@ Every command takes `--json` and then writes one JSON document:
 | `schema_unsupported` | the store has a schema version this build does not support |
 | `store_corrupt` | the store cannot be read as a valid store |
 | `store_busy` | the store stayed locked past the command's lock deadline |
-| `store_unsafe_path` | the state root or a store file fails the ownership, mode or symbolic link checks |
-| `store_access_denied` | the operating system refused access to the store |
+| `store_unsafe_path` | the state root or a store file fails the ownership, mode or symbolic link checks, or `store init` found SQLite files of a removed store |
+| `store_access_denied` | the state root does not have mode `0700` or a store file does not have mode `0600`, or the operating system refused access to the store |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
 ## License

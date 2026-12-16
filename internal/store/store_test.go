@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -218,6 +219,67 @@ func TestConcurrentInitCreatesOneStore(t *testing.T) {
 		t.Fatalf("store holds %s, Init returned %s", id.StoreID, first)
 	}
 	assertOnlyDatabase(t, root)
+}
+
+// staleWAL returns the write-ahead log of a store whose writer committed a
+// transaction and stopped before any checkpoint.
+func staleWAL(t *testing.T) []byte {
+	t.Helper()
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	path := filepath.Join(root, store.FileName)
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`INSERT INTO targets (name, revision) VALUES ('stale', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := os.ReadFile(path + "-wal")
+	if err != nil || len(wal) == 0 {
+		t.Fatalf("WAL of the open store: %d bytes, %v", len(wal), err)
+	}
+	return wal
+}
+
+func TestInitRefusesLeftoverSidecars(t *testing.T) {
+	cases := map[string][]byte{
+		"-wal":     staleWAL(t),
+		"-shm":     []byte("left by a removed store"),
+		"-journal": []byte("left by a removed store"),
+	}
+	for suffix, data := range cases {
+		t.Run(suffix, func(t *testing.T) {
+			root := storetest.Root(t)
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			leftover := filepath.Join(root, store.FileName+suffix)
+			if err := os.WriteFile(leftover, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := store.Init(context.Background(), root, seed(), time.Now())
+			var e *store.Error
+			if !errors.As(err, &e) || e.Code != store.CodeUnsafePath || !strings.Contains(e.Next, store.FileName+suffix) {
+				t.Fatalf("Init = %v, want %s with a next action naming %s", err, store.CodeUnsafePath, store.FileName+suffix)
+			}
+			if _, err := os.Lstat(filepath.Join(root, store.FileName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("Init created a store next to the leftover: %v", err)
+			}
+			if got, err := os.ReadFile(leftover); err != nil || string(got) != string(data) {
+				t.Fatalf("Init changed the leftover: %v", err)
+			}
+			if err := os.Remove(leftover); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Init(context.Background(), root, seed(), time.Now()); err != nil {
+				t.Fatalf("Init after removing the leftover: %v", err)
+			}
+			assertOnlyDatabase(t, root)
+		})
+	}
 }
 
 func TestInitReplacesAnInterruptedInitialization(t *testing.T) {

@@ -18,11 +18,14 @@ import (
 )
 
 // The readers below show the stored inventory of the local store. They read
-// one snapshot and nothing else: no herdr call, no network and no write.
+// one snapshot and nothing else: no herdr call, no network and no change to
+// the store. SQLite creates the -wal and -shm files of the WAL database when
+// they are missing.
 
 const readersNote = `It reads one consistent snapshot of the local store and nothing else: no
-herdr call, no network access and no write. Stored observations and
-bindings are shown with their recorded state and time.`
+herdr call, no network access and no change to the store. When they are
+missing, SQLite creates the store's -wal and -shm files. Stored
+observations and bindings are shown with their recorded state and time.`
 
 // snapshot is what one read of the store returns.
 type snapshot struct {

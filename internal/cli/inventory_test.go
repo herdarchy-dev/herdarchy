@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -129,6 +131,7 @@ func TestStoreInitRefusals(t *testing.T) {
 		"no config":       {"", nil, []string{"--target", "lab"}, "config_missing"},
 		"no deployment":   {"[patrol]\nleads = [\"lead-a\"]\n", nil, []string{"--target", "lab"}, "config_missing"},
 		"invalid config":  {labConfig + "[targets.extra]\n", nil, []string{"--target", "lab"}, "config_invalid"},
+		"empty route ID":  {strings.ReplaceAll(labConfig, "route-1", `""`), nil, []string{"--target", "lab"}, "config_invalid"},
 		"unprotected config": {labConfig, func(h *harness) {
 			if err := os.Chmod(filepath.Join(h.configHome, "herdarchy", "private.toml"), 0o644); err != nil {
 				h.t.Fatal(err)
@@ -152,6 +155,63 @@ func TestStoreInitRefusals(t *testing.T) {
 				t.Fatalf("command = %v", doc["command"])
 			}
 			h.assertNoState()
+		})
+	}
+}
+
+func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		t.Run(suffix, func(t *testing.T) {
+			h := newHarness(t)
+			h.config(soloConfig)
+			if err := os.MkdirAll(h.storeRoot(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			name := "state.sqlite3" + suffix
+			if err := os.WriteFile(filepath.Join(h.storeRoot(), name), []byte("left by a removed store"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, doc := h.result("store", "init", "--target", "solo")
+			assertError(t, code, doc, ExitError, "store_unsafe_path")
+			next := doc["error"].(map[string]any)["next_action"].(string)
+			if !strings.Contains(next, name) || !strings.Contains(next, "store init") {
+				t.Fatalf("next_action = %q, want it to name %s and store init", next, name)
+			}
+			if _, err := os.Lstat(filepath.Join(h.storeRoot(), "state.sqlite3")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("store init created a store next to %s: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestOwnerAccessNextAction(t *testing.T) {
+	cases := map[string]struct {
+		path func(h *harness) string
+		mode os.FileMode
+		want string
+	}{
+		"root 0500":     {func(h *harness) string { return h.storeRoot() }, 0o500, "mode 0700"},
+		"database 0400": {func(h *harness) string { return filepath.Join(h.storeRoot(), "state.sqlite3") }, 0o400, "mode 0600"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.config(soloConfig)
+			h.init("solo")
+			for _, suffix := range []string{"-wal", "-shm"} {
+				if err := os.Remove(filepath.Join(h.storeRoot(), "state.sqlite3"+suffix)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(tc.path(h), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(h.storeRoot(), 0o700) })
+			code, doc := h.result("lead", "list")
+			assertError(t, code, doc, ExitError, "store_access_denied")
+			if next := doc["error"].(map[string]any)["next_action"].(string); !strings.Contains(next, tc.want) {
+				t.Fatalf("next_action = %q, want it to ask for %s", next, tc.want)
+			}
 		})
 	}
 }
