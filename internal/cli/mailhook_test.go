@@ -165,6 +165,13 @@ func (h *harness) heldAsk(role string) string {
 	return got[0]
 }
 
+// wakingMail returns the number of unread messages that wake w1: the mail
+// that its waiter wakes the session for when no turn runs.
+func (h *harness) wakingMail() string {
+	h.t.Helper()
+	return h.rows(`SELECT count(*) FROM messages WHERE recipient = 'w1' AND state = 'sent' AND wakes = 1`)[0]
+}
+
 // filedOnAsk is the part of a Stop block that names the ask a turn is filed on.
 func filedOnAsk(ask map[string]any, from string) string {
 	return "filed on ask " + ask["id"].(string) + " from " + from + "."
@@ -568,7 +575,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 	got := h.rows(`SELECT sender, recipient, kind, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"w1|lead|note|1|" + a["id"].(string) + "|w1 stopped on an API error: rate_limit\n" +
 		"Details: 429 Too Many Requests\nLast message: API Error: Rate limit reached\n" +
-		"Your ask " + a["id"].(string) + " is set aside: it is shown again at the next Stop of this session."}
+		"Your ask " + a["id"].(string) + " is set aside: it is shown again once no unread ask is left, after the next DONE of this session or at the first Stop of a later turn."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -613,7 +620,7 @@ func TestInterruptIsAQuietNoteOnTheHeldAsk(t *testing.T) {
 	}
 	got := h.rows(`SELECT recipient, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"lead|0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-		"Your ask " + a["id"].(string) + " is set aside: it is shown again at the next Stop of this session."}
+		"Your ask " + a["id"].(string) + " is set aside: it is shown again once no unread ask is left, after the next DONE of this session or at the first Stop of a later turn."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -639,7 +646,7 @@ func TestAnInterruptDoesNotCancelTheVerdictRequest(t *testing.T) {
 	got := h.rows(`SELECT wakes, re, body FROM messages WHERE recipient = 'meta' ORDER BY seq`)
 	want := []string{
 		"0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-			"Your ask " + a["id"].(string) + " is set aside: it is shown again at the next Stop of this session.",
+			"Your ask " + a["id"].(string) + " is set aside: it is shown again once no unread ask is left, after the next DONE of this session or at the first Stop of a later turn.",
 		"0|" + a["id"].(string) + "|I looked into it.",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -735,9 +742,9 @@ func TestAWokenTurnFilesNothing(t *testing.T) {
 }
 
 // After a QUESTION the ask is set aside. The asker answers with a new ask.
-// Each ask is answered by the turn it was shown to: the set-aside ask is
-// shown again at the first Stop of a later turn when no unread ask is
-// left, and an ask from another role is answered to that role.
+// Each ask is answered by the turn it was shown to: the DONE on the new ask
+// sends the set-aside ask back to unread mail, which is shown before a
+// later ask, and an ask from another role is answered to that role.
 func TestAQuestionSetsTheAskAside(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -757,18 +764,21 @@ func TestAQuestionSetsTheAskAside(t *testing.T) {
 	wake()
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(b, "meta"))
 	assertBlock(t, h.stopAgain(workerPane, "DONE: parser built on main.").stdout, "")
+	if got := h.stateOf(a); got != "sent" {
+		t.Fatalf("A is %s after the DONE on B, want unread", got)
+	}
 	c := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "C: lead asks for the lexer")
+	wake()
+	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "meta"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: the parser was built for B.").stdout, "")
 	wake()
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(c, "lead"))
 	assertBlock(t, h.stopAgain(workerPane, "DONE: lexer built.").stdout, "")
-	h.prompt(workerPane)
-	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "meta"))
-	assertBlock(t, h.stopAgain(workerPane, "DONE: the parser was built for B.").stdout, "")
 	got := h.rows(`SELECT m.recipient, a.body, m.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
 	want := []string{
 		"meta|B: use main, then go on|DONE: parser built on main.",
-		"lead|C: lead asks for the lexer|DONE: lexer built.",
 		"meta|A: build the parser|DONE: the parser was built for B.",
+		"lead|C: lead asks for the lexer|DONE: lexer built.",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("replies %q, want %q", got, want)
@@ -885,7 +895,7 @@ func TestAQuestionIsAskedOncePerAsk(t *testing.T) {
 
 // Answering an ask filed on BLOCKED or QUESTION makes the ask it was filed
 // on unread again, so the next Stop shows that ask, and not an older one
-// that was set aside too.
+// that was set aside too. The older one comes back after the DONE on it.
 func TestAnAnswerBringsBackTheAskItWasAbout(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -914,9 +924,14 @@ func TestAnAnswerBringsBackTheAskItWasAbout(t *testing.T) {
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "lead"))
 	h.stopAgain(workerPane, "DONE: pushed to main.")
 	got = h.rows(`SELECT state FROM messages WHERE message_id IN (?, ?) ORDER BY seq`, older["id"], a["id"])
-	if want := []string{"delivered", "answered"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"sent", "answered"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("asks %q, want %q", got, want)
 	}
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("wait after the DONE: %+v", r)
+	}
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(older, "meta"))
 }
 
 // An answer leaves an ask that a running turn holds alone: the end of
@@ -973,8 +988,9 @@ func TestCompactionShowsTheTurnsAskAgain(t *testing.T) {
 }
 
 // A set-aside ask is shown again at the first Stop of a later turn, and a
-// Stop that files shows no ask. A set-aside ask wakes nobody, so set-aside
-// asks never take turns without end.
+// Stop that files shows no ask. A set-aside ask wakes nobody, and a Stop
+// that files BLOCKED or QUESTION brings none back, so set-aside asks never
+// take turns without end.
 func TestSetAsideAsksAreShownAgainAtALaterStop(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -1003,6 +1019,101 @@ func TestSetAsideAsksAreShownAgainAtALaterStop(t *testing.T) {
 	}
 	if got := h.rows(`SELECT state FROM messages WHERE kind = 'ask' AND recipient = 'w1' ORDER BY seq`); !reflect.DeepEqual(got, []string{"delivered", "delivered"}) {
 		t.Fatalf("asks %v, want both set aside", got)
+	}
+}
+
+// A set-aside ask comes back after the next DONE. Here a StopFailure set
+// it aside, and the only other mail is one ask. The Stop that files the
+// DONE on that ask, with no unread ask left, sends the set-aside ask back
+// to unread mail; the waiter wakes a turn whose first Stop shows it, and
+// that turn answers it.
+func TestASetAsideAskComesBackAfterADone(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	z := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Z: build the parser")
+	h.showAsks(workerPane)
+	if r := h.endTurn(workerPane, "stopfailure", nil); r != (hookResult{}) {
+		t.Fatalf("stopfailure: %+v", r)
+	}
+	if got := h.stateOf(z); got != "delivered" || h.wakingMail() != "0" {
+		t.Fatalf("after the StopFailure Z is %s, want set aside and waking nobody", got)
+	}
+	x := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "X: fix the typo")
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for X")
+	}
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(x, "meta"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: typo fixed.").stdout, "")
+	if got := h.stateOf(z); got != "sent" {
+		t.Fatalf("Z is %s after the DONE on X, want unread", got)
+	}
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for Z")
+	}
+	h.prompt(workerPane)
+	zTurn := h.prompts[workerPane]
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(z, "meta"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: parser built.").stdout, "")
+	got := h.rows(`SELECT a.body, m.body FROM messages m JOIN messages a ON a.message_id = m.re WHERE m.kind = 'reply' ORDER BY m.seq`)
+	if want := []string{"X: fix the typo|DONE: typo fixed.", "Z: build the parser|DONE: parser built."}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("replies %q, want %q", got, want)
+	}
+	if got := h.rows(`SELECT prompt_id || ' ' || coalesce(filed, '-') FROM role_turns WHERE role = 'w1'`); got[0] != zTurn+" "+z["id"].(string) {
+		t.Fatalf("turn record %q, want Z filed by its own turn %s", got[0], zTurn)
+	}
+	if got := h.wakingMail(); got != "0" {
+		t.Fatalf("%s messages wake w1 with all its asks answered, want none", got)
+	}
+}
+
+// A set-aside ask comes back once for each DONE. Shown again, it ends
+// without a verdict and is set aside again: after one block that asks for
+// a verdict the first time, and with no block once the verdict was asked
+// for. Without another DONE nothing brings it back, so it cannot take turns
+// without end.
+func TestASetAsideAskComesBackOnlyAfterADone(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	z := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Z: build the parser")
+	h.showAsks(workerPane)
+	if r := h.endTurn(workerPane, "interrupt", nil); r != (hookResult{}) {
+		t.Fatalf("interrupt: %+v", r)
+	}
+	answer := func(body string) {
+		t.Helper()
+		a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", body)
+		if !h.waitWakes() {
+			t.Fatalf("the waiter did not wake the session for %s", body)
+		}
+		h.prompt(workerPane)
+		assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(a, "lead"))
+		assertBlock(t, h.stopAgain(workerPane, "DONE: "+body).stdout, "")
+	}
+	shownAgain := func() {
+		t.Helper()
+		if !h.waitWakes() {
+			t.Fatal("Z did not come back after the DONE")
+		}
+		h.prompt(workerPane)
+		assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(z, "meta"))
+	}
+	answer("X")
+	shownAgain()
+	assertBlock(t, h.stopAgain(workerPane, "Still looking.").stdout, "without a verdict")
+	assertBlock(t, h.stopAgain(workerPane, "Still looking.").stdout, "")
+	if got := h.stateOf(z); got != "delivered" || h.wakingMail() != "0" {
+		t.Fatalf("Z is %s, want set aside again and waking nobody", got)
+	}
+	answer("Y")
+	shownAgain()
+	assertBlock(t, h.stopAgain(workerPane, "Still looking.").stdout, "")
+	if got := h.stateOf(z); got != "delivered" || h.wakingMail() != "0" {
+		t.Fatalf("Z is %s, want set aside again and waking nobody", got)
+	}
+	got := h.rows(`SELECT state || ' ' || actor FROM message_events WHERE message_id = ? AND state = 'sent' ORDER BY event_id`, z["id"])
+	if want := []string{"sent mail send", "sent hook:stop", "sent hook:stop"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Z went back to unread %q, want once for each of the two DONEs", got)
 	}
 }
 

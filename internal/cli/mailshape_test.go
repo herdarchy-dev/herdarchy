@@ -554,7 +554,7 @@ func TestAnInterruptOfTheHeldTurnSetsTheAskAside(t *testing.T) {
 	}
 	got := h.rows(`SELECT recipient, re, body FROM messages WHERE sender = 'w1'`)
 	want := []string{"meta|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-		"Your ask " + a["id"].(string) + " is set aside: it is shown again at the next Stop of this session."}
+		"Your ask " + a["id"].(string) + " is set aside: it is shown again once no unread ask is left, after the next DONE of this session or at the first Stop of a later turn."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
