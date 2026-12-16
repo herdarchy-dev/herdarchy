@@ -131,20 +131,26 @@ Agents do not read mail or send reports themselves. Claude Code runs these steps
 
 | Event | Command | Effect |
 | --- | --- | --- |
-| `SessionStart` | `herdarchy mail hook start --host claude` | adds unread mail to the context |
-| `UserPromptSubmit` | `herdarchy mail hook prompt --host claude` | the same |
-| `Stop` | `herdarchy mail hook stop --host claude` | files the last message on the oldest ask the agent holds, then blocks with unread mail that wakes it |
-| `StopFailure` | `herdarchy mail hook stopfailure --host claude` | sends the API error to the parent in a note that wakes it |
-| `Interrupt` | `herdarchy mail hook interrupt --host claude` | sends a note that wakes nobody to the parent |
-| `SessionStart`, `Stop` | `herdarchy mail hook wait --host claude`, with `"asyncRewake": true` | waits for mail that wakes the agent, then exits 2 with it on standard error, which wakes an idle session |
+| `SessionStart` | `herdarchy mail hook start --host claude` | records the session with no turn running; adds unread replies and notes to the context |
+| `UserPromptSubmit` | `herdarchy mail hook prompt --host claude` | records that a turn runs; adds unread replies and notes to the context |
+| `Stop` | `herdarchy mail hook stop --host claude` | files the last message on the oldest ask the agent holds, then blocks with unread mail if some of it wakes the agent |
+| `StopFailure` | `herdarchy mail hook stopfailure --host claude` | records that no turn runs; sends the API error to the parent in a note that wakes it |
+| `Interrupt` | `herdarchy mail hook interrupt --host claude` | records that no turn runs; sends a note that wakes nobody to the parent |
+| `SessionStart`, `Stop` | `herdarchy mail hook wait --host claude`, with `"asyncRewake": true` | when no turn runs and unread mail wakes the agent, exits 2 with a short notice on standard error, which wakes the session |
 
-The Stop hook files the last message on the oldest ask the agent holds. When its first or last line starts with `DONE`, it is the reply and answers the ask; with `BLOCKED` or `QUESTION`, it is a note that wakes the asker. Other text goes to the asker as a note that wakes nobody, and the first time on an ask the hook also blocks the stop once to ask for one of these words. The hook keeps that count in the store rather than in `stop_hook_active`, which Claude Code also sets on turns that an `asyncRewake` hook starts. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns.
+Run each command directly, not through a shell such as `cd dir && herdarchy …`: `wait` exits when its parent process, the session, changes.
 
-`wait` keeps one waiter per pane, with a lock file in `waiters/` of the state root; a second one exits 0 at once. It reads the store every 2 seconds and exits 0 after `--for` (default 23h), so give the hook a longer `timeout`, such as `86400`.
+A turn's last message is filed only on an ask that the agent held when the turn began. Asks therefore reach an agent only when a turn ends: the Stop hook first files the turn, then shows the new mail as its block reason, which starts the next turn. `start` and `prompt` show replies and notes only. `wait` shows no mail at all: it wakes an idle session with a notice, and the Stop hook at the end of that turn shows the mail. The asks an agent holds therefore never change during a turn, whichever hook process writes first.
+
+The store keeps each role's Claude Code session and whether a turn of it runs: `prompt` starts a turn, a Stop that blocks keeps it running, and a Stop that does not block, `stopfailure`, `interrupt` and a new session end it. `wait` wakes only a session of its own that has no turn running, so it does not wake a turn that a prompt started, nor while a Stop is being handled. A turn that `wait` started was shown no mail, so only a verdict is filed from it.
+
+The Stop hook files the last message on the oldest ask the agent holds. When its first or last line starts with `DONE`, it is the reply and answers the ask; with `BLOCKED` or `QUESTION`, it is a note that wakes the asker. Other text goes to the asker as a note that wakes nobody, and the first time on an ask the hook also blocks the stop to ask for one of these words; the store records each such request. A role's parent is the sender of its oldest open ask, or `meta`. Meta files nothing at the end of its turns.
+
+`wait` keeps one waiter per session, with a lock file in `waiters/` of the state root; a second one exits 0 at once. It reads the store every 2 seconds and exits 0 after `--for` (default 23h), so give the hook a longer `timeout`, such as `86400`. It also exits 0 when another session of the agent starts.
 
 Mail longer than 9,000 characters is written in full to `mail/ID.md` in the state root, and the hook shows its first 8,000 characters and the path. Each delivery, answer and note is recorded in `message_events` with the step that made it.
 
-With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does nothing and exits 0. A fault, such as herdr not answering or the store still busy after 3 attempts, is one line on standard error and exit 1, and Claude Code goes on. Only `wait` exits 2.
+With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does nothing and exits 0. A fault, such as herdr not answering, a hook input with no `session_id` or the store still busy after 3 attempts, is one line on standard error and exit 1, and Claude Code goes on. Only `wait` exits 2.
 
 ### Exit status of `mail send`
 

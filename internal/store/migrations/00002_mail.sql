@@ -79,3 +79,34 @@ BEGIN
     SELECT RAISE(ABORT, 'a message state only moves forward');
 END;
 -- +goose StatementEnd
+
+-- The hooks keep, for each role, the Claude Code session they last ran in
+-- and where its turn stands: idle (no turn runs), woken (the wait hook woke
+-- the session with a notice that shows no mail) or busy (a turn runs).
+CREATE TABLE role_turns (
+    role       TEXT NOT NULL PRIMARY KEY CHECK (role <> ''),
+    session    TEXT NOT NULL CHECK (session <> ''),
+    turn       TEXT NOT NULL CHECK (turn IN ('idle', 'woken', 'busy')),
+    changed_at TEXT NOT NULL
+) STRICT;
+
+-- The Stop hook asks for a verdict on an ask at most once: each time it
+-- does is recorded here.
+CREATE TABLE verdict_requests (
+    message_id TEXT NOT NULL PRIMARY KEY REFERENCES messages (message_id),
+    at         TEXT NOT NULL
+) STRICT;
+
+-- +goose StatementBegin
+CREATE TRIGGER verdict_requests_append_only_update BEFORE UPDATE ON verdict_requests
+BEGIN
+    SELECT RAISE(ABORT, 'verdict_requests is append-only');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER verdict_requests_append_only_delete BEFORE DELETE ON verdict_requests
+BEGIN
+    SELECT RAISE(ABORT, 'verdict_requests is append-only');
+END;
+-- +goose StatementEnd

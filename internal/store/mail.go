@@ -124,7 +124,17 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 // Deliver returns the unread mail of role, oldest first, and marks it
 // delivered by actor.
 func (t *Tx) Deliver(role, actor string) ([]Message, error) {
-	msgs, err := t.messages(`WHERE recipient = ? AND state = 'sent' ORDER BY seq`, role)
+	return t.deliver(`WHERE recipient = ? AND state = 'sent' ORDER BY seq`, role, actor)
+}
+
+// DeliverNotes is Deliver for replies and notes only: asks and forwards
+// stay unread.
+func (t *Tx) DeliverNotes(role, actor string) ([]Message, error) {
+	return t.deliver(`WHERE recipient = ? AND state = 'sent' AND kind IN ('reply', 'note') ORDER BY seq`, role, actor)
+}
+
+func (t *Tx) deliver(where, role, actor string) ([]Message, error) {
+	msgs, err := t.messages(where, role)
 	if err != nil {
 		return nil, err
 	}
@@ -203,13 +213,55 @@ func (s *Snapshot) HeldAsk(role string) (*Message, error) {
 	return &msgs[0], nil
 }
 
-// QuietNoteOn reports whether role has sent a note that wakes nobody about
-// the message id.
-func (s *Snapshot) QuietNoteOn(role, id string) (bool, error) {
-	var n int
-	err := s.tx.QueryRowContext(s.ctx,
-		`SELECT count(*) FROM messages WHERE sender = ? AND re = ? AND kind = 'note' AND wakes = 0`, role, id).Scan(&n)
-	return n > 0, err
+// RequestVerdict records that the Stop hook asks for a verdict on the ask
+// id, and reports whether it had not asked before.
+func (t *Tx) RequestVerdict(id string) (bool, error) {
+	res, err := t.tx.ExecContext(t.ctx,
+		`INSERT INTO verdict_requests (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, stampOf(t.now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// Turn states of a role in its session.
+const (
+	// TurnIdle: no turn runs.
+	TurnIdle = "idle"
+	// TurnWoken: the wait hook woke the session with a notice that shows
+	// no mail.
+	TurnWoken = "woken"
+	// TurnBusy: a turn runs.
+	TurnBusy = "busy"
+)
+
+// RoleTurn is where the hooks of a role last saw its session.
+type RoleTurn struct {
+	// Session is the Claude Code session ID.
+	Session string
+	Turn    string
+}
+
+// SetTurn records rt for role.
+func (t *Tx) SetTurn(role string, rt RoleTurn) error {
+	_, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO role_turns (role, session, turn, changed_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (role) DO UPDATE SET
+			session = excluded.session, turn = excluded.turn, changed_at = excluded.changed_at`,
+		role, rt.Session, rt.Turn, stampOf(t.now))
+	return err
+}
+
+// Turn returns what SetTurn last recorded for role, or a zero RoleTurn.
+func (s *Snapshot) Turn(role string) (RoleTurn, error) {
+	var rt RoleTurn
+	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn FROM role_turns WHERE role = ?`, role).
+		Scan(&rt.Session, &rt.Turn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RoleTurn{}, nil
+	}
+	return rt, err
 }
 
 // ParentOf returns the role that role reports to: the sender of its oldest

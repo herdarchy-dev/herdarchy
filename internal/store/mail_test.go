@@ -347,38 +347,91 @@ func TestFileTurnEndFilesNothingWithoutAHeldAsk(t *testing.T) {
 	}
 }
 
-func TestQuietNoteOn(t *testing.T) {
+func TestRequestVerdictOnce(t *testing.T) {
 	root := mailStore(t)
-	a := send(t, root, ask("meta", "w1", "the task"))[0]
-	deliver(t, root, "w1")
-	check := func(want bool) {
+	msgs := send(t, root, ask("meta", "w1", "first"), ask("meta", "w1", "second"))
+	request := func(id string) bool {
 		t.Helper()
-		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
-			got, err := s.QuietNoteOn("w1", a.ID)
-			if err == nil && got != want {
-				t.Errorf("QuietNoteOn = %v, want %v", got, want)
-			}
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	file := func(verdict string) {
-		t.Helper()
+		var first bool
 		if err := write(root, mailClock, func(tx *store.Tx) error {
-			_, err := tx.FileTurnEnd("w1", verdict, "text", "hook:stop")
+			var err error
+			first, err = tx.RequestVerdict(id)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
+		return first
 	}
-	check(false)
-	send(t, root, store.Message{From: "w1", To: "meta", Kind: store.KindNote, Body: "unrelated", Re: &a.ID, Wakes: true})
-	file(store.VerdictBlocked)
-	check(false)
-	file("")
-	check(true)
+	if !request(msgs[0].ID) || request(msgs[0].ID) || !request(msgs[1].ID) {
+		t.Fatal("RequestVerdict is not true exactly once per ask")
+	}
+}
+
+func TestTurn(t *testing.T) {
+	root := mailStore(t)
+	turn := func(role string) store.RoleTurn {
+		t.Helper()
+		var rt store.RoleTurn
+		if err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			var err error
+			rt, err = s.Turn(role)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+	set := func(role string, rt store.RoleTurn) error {
+		return write(root, mailClock, func(tx *store.Tx) error { return tx.SetTurn(role, rt) })
+	}
+	if rt := turn("w1"); rt != (store.RoleTurn{}) {
+		t.Fatalf("Turn before any record = %+v", rt)
+	}
+	for _, rt := range []store.RoleTurn{
+		{Session: "s1", Turn: store.TurnBusy},
+		{Session: "s1", Turn: store.TurnIdle},
+		{Session: "s2", Turn: store.TurnWoken},
+	} {
+		if err := set("w1", rt); err != nil {
+			t.Fatal(err)
+		}
+		if got := turn("w1"); got != rt {
+			t.Fatalf("Turn = %+v, want %+v", got, rt)
+		}
+	}
+	if rt := turn("w2"); rt != (store.RoleTurn{}) {
+		t.Fatalf("another role = %+v", rt)
+	}
+	for _, rt := range []store.RoleTurn{
+		{Session: "", Turn: store.TurnIdle},
+		{Session: "s1", Turn: "asleep"},
+	} {
+		if err := set("w1", rt); err == nil {
+			t.Errorf("SetTurn accepted %+v", rt)
+		}
+	}
+}
+
+func TestDeliverNotesLeavesAsksUnread(t *testing.T) {
+	root := mailStore(t)
+	a := send(t, root, ask("meta", "w1", "the task"))[0]
+	send(t, root, note("lead", "w1", "a note", false))
+	reply := store.Message{From: "w2", To: "w1", Kind: store.KindReply, Re: &a.ID, Body: "an answer"}
+	send(t, root, reply)
+	var got []store.Message
+	if err := write(root, mailClock, func(tx *store.Tx) error {
+		var err error
+		got, err = tx.DeliverNotes("w1", "hook:test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if b := bodies(got); !reflect.DeepEqual(b, []string{"a note", "an answer"}) {
+		t.Fatalf("DeliverNotes = %v", b)
+	}
+	if b := bodies(deliver(t, root, "w1")); !reflect.DeepEqual(b, []string{"the task"}) {
+		t.Fatalf("left unread: %v, want the ask", b)
+	}
 }
 
 func TestParentOf(t *testing.T) {
@@ -444,6 +497,12 @@ func TestMailSchemaRejects(t *testing.T) {
 		`DELETE FROM message_events WHERE message_id = '` + a + `'`,
 		`INSERT INTO message_events (message_id, state, at, actor) VALUES ('` + a + `', 'read', 't', 'x')`,
 		`INSERT INTO message_events (message_id, state, at, actor) VALUES ('` + a + `', 'sent', 't', '')`,
+		`INSERT INTO verdict_requests (message_id, at) VALUES ('missing', 't')`,
+		`UPDATE verdict_requests SET at = 'later'`,
+		`DELETE FROM verdict_requests`,
+	}
+	if err := storetest.TryExec(root, `INSERT INTO verdict_requests (message_id, at) VALUES ('`+a+`', 't')`); err != nil {
+		t.Fatal(err)
 	}
 	for _, s := range bad {
 		if err := storetest.TryExec(root, s); err == nil {
