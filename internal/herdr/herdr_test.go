@@ -61,3 +61,61 @@ func TestAgentListUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestRolesFromAFakeHerdrList(t *testing.T) {
+	fake := runnerReturning([]byte(`{"result":{"agents":[
+		{"name":"w-working","agent_status":"working"},
+		{"name":"w-idle","agent_status":"idle"},
+		{"name":"w-done","agent_status":"done"},
+		{"name":"w-blocked","agent_status":"blocked"},
+		{"name":"w-unknown","agent_status":"unknown"},
+		{"agent_status":"idle"}
+	]}}`), nil)
+	agents, err := Client{Runner: fake}.AgentList(context.Background())
+	if err != nil {
+		t.Fatalf("AgentList: %v", err)
+	}
+	roles, err := RolesOf(agents)
+	if err != nil {
+		t.Fatalf("RolesOf: %v", err)
+	}
+	if len(roles) != 5 {
+		t.Fatalf("roles = %v, want the 5 named agents", roles)
+	}
+	cases := []struct {
+		role    string
+		state   State
+		waiting bool
+	}{
+		{"w-working", Working, false},
+		{"w-idle", Idle, true},
+		{"w-done", Done, true},
+		{"w-blocked", Blocked, true},
+		{"w-unknown", Unknown, false},
+		{"w-absent", Gone, false},
+		{"", Gone, false},
+	}
+	for _, c := range cases {
+		s := roles.State(c.role)
+		if s != c.state || s.Waiting() != c.waiting {
+			t.Errorf("State(%q) = %q (waiting %v), want %q (waiting %v)", c.role, s, s.Waiting(), c.state, c.waiting)
+		}
+	}
+}
+
+func TestRolesOfUnavailable(t *testing.T) {
+	cases := map[string][]Agent{
+		"undocumented status":          {{Name: "w1", Status: "starting"}},
+		"empty status":                 {{Name: "w1"}},
+		"undocumented status, no name": {{Status: "starting"}, {Name: "w1", Status: "idle"}},
+		"name listed twice":            {{Name: "w1", Status: "idle"}, {Name: "w1", Status: "working"}},
+	}
+	for name, agents := range cases {
+		t.Run(name, func(t *testing.T) {
+			roles, err := RolesOf(agents)
+			if !errors.Is(err, ErrUnavailable) || roles != nil {
+				t.Fatalf("RolesOf = %v, %v; want no roles and ErrUnavailable", roles, err)
+			}
+		})
+	}
+}
