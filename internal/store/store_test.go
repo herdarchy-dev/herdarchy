@@ -672,8 +672,7 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 func TestSnapshotOfTheExample(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
-	unreadAt := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-	storetest.Example(t, root, "mac", "local-research", unreadAt)
+	storetest.Example(t, root, "mac", "local-research", time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC))
 	var roles []store.Role
 	var sum store.Summary
 	var status map[string]string
@@ -695,8 +694,7 @@ func TestSnapshotOfTheExample(t *testing.T) {
 		roles[2].Worker.TaskState != "open" || roles[1].Worker != nil || roles[0].Binding != nil || roles[0].Observation != nil {
 		t.Fatalf("roles = %+v", roles)
 	}
-	want := store.Summary{Leads: 1, Workers: 1, Tasks: 1, Unread: 1, OldestUnread: &unreadAt,
-		OpenBlockers: []store.Blocker{{ID: storetest.BlockerID, Revision: 1}}, Health: map[string]store.Health{}}
+	want := store.Summary{Leads: 1, Workers: 1, Tasks: 1}
 	if !reflect.DeepEqual(sum, want) {
 		t.Fatalf("summary = %+v, want %+v", sum, want)
 	}

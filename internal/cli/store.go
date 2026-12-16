@@ -73,10 +73,10 @@ func (d deployment) seed() store.Seed {
 // storeNext is the next action for each store error code.
 var storeNext = map[string]string{
 	store.CodeMissing:            "Run 'herdarchy store init --target TARGET' for the local target.",
-	store.CodeUnenrolled:         "Initialize a separate state root; this store has no local enrollment.",
-	store.CodeEnrollmentMismatch: "Restore the configuration the store was enrolled with, or initialize a separate state root.",
+	store.CodeUnenrolled:         "Stop and report this to the user. Do not change private.toml or the state root.",
+	store.CodeEnrollmentMismatch: "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeSchemaUnsupported:  "Use a herdarchy build that supports this store's schema version.",
-	store.CodeCorrupt:            "Restore the store from a backup, or initialize a separate state root.",
+	store.CodeCorrupt:            "Stop and report this to the user. Do not change private.toml or the state root.",
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath:         "Make the state root a directory owned by you with mode 0700 and its files mode 0600, with no symbolic link on the path.",
 	store.CodeAccessDenied:       "Run as the user that owns the state root.",

@@ -288,6 +288,46 @@ func TestStoreInitRefusesAnotherEnrollment(t *testing.T) {
 	assertError(t, code, doc, ExitError, "store_enrollment_mismatch")
 }
 
+// A store that is not this machine's, or that cannot be read, is for the user
+// to look at: the next action says to stop and report, and never to change
+// private.toml or the state root.
+func TestStoreErrorsAskToStopAndReport(t *testing.T) {
+	const stop = "Stop and report this to the user. Do not change private.toml or the state root."
+	cases := map[string]struct {
+		setup func(h *harness)
+		args  []string
+		code  string
+	}{
+		"init over another enrollment": {func(h *harness) {
+			h.config(strings.Replace(labConfig, `machine_id = "host-a"`, `machine_id = "host-c"`, 1))
+		}, []string{"store", "init", "--target", "lab"}, "store_enrollment_mismatch"},
+		"read with another enrollment": {func(h *harness) {
+			h.config(strings.Replace(labConfig, `machine_id = "host-a"`, `machine_id = "host-c"`, 1))
+		}, []string{"status"}, "store_enrollment_mismatch"},
+		"unenrolled": {func(h *harness) {
+			storetest.Exec(h.t, h.storeRoot(), `DELETE FROM enrollment`)
+		}, []string{"lead", "list"}, "store_unenrolled"},
+		"empty database": {func(h *harness) {
+			if err := os.WriteFile(filepath.Join(h.storeRoot(), "state.sqlite3"), nil, 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+		}, []string{"worker", "list"}, "store_corrupt"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.config(labConfig)
+			h.init("lab")
+			tc.setup(h)
+			code, doc := h.result(tc.args...)
+			assertError(t, code, doc, ExitError, tc.code)
+			if next := doc["error"].(map[string]any)["next_action"]; next != stop {
+				t.Fatalf("next_action = %q, want %q", next, stop)
+			}
+		})
+	}
+}
+
 // role is the expected JSON of a role row without binding or observation.
 func role(id, kind, parent, project, task string, extra string) string {
 	quote := func(s string) string {
@@ -312,9 +352,7 @@ func TestReadersOfTheExampleStore(t *testing.T) {
 
 	identity := `"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
 		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}`
-	status := identity + `,"counts":{"leads":1,"workers":1,"tasks":1,"open_blockers":1,"unread":1},"oldest_unread_age_seconds":12,` +
-		`"open_blockers":[{"id":"` + storetest.BlockerID + `","revision":1}],` +
-		`"health":{"patrol":{"state":"unknown","sampled_at":null},"wake":{"state":"unknown","sampled_at":null},"import":{"state":"unknown","sampled_at":null}}`
+	status := identity + `,"counts":{"leads":1,"workers":1,"tasks":1}`
 	worker := role(storetest.WorkerID, "worker", storetest.LeadID, "proj-1", storetest.TaskID, workerFields)
 	lead := role(storetest.LeadID, "lead", storetest.MetaID, "proj-1", "", "")
 	tree := `[` + strings.TrimSuffix(role(storetest.MetaID, "meta", "", "", "", ""), "}") + `,"children":[` +
@@ -364,8 +402,7 @@ func TestReadersOfAnEmptyStore(t *testing.T) {
 	h.config(soloConfig)
 	id := h.init("solo")
 	identity := `"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}`
-	status := identity + `,"counts":{"leads":0,"workers":0,"tasks":0,"open_blockers":0,"unread":0},"oldest_unread_age_seconds":null,"open_blockers":[],` +
-		`"health":{"patrol":{"state":"unknown","sampled_at":null},"wake":{"state":"unknown","sampled_at":null},"import":{"state":"unknown","sampled_at":null}}`
+	status := identity + `,"counts":{"leads":0,"workers":0,"tasks":0}`
 	cases := []struct {
 		args    []string
 		outcome string
@@ -391,7 +428,7 @@ func TestReadersOfAnEmptyStore(t *testing.T) {
 	}
 }
 
-func TestReadersShowStoredBindingsObservationsAndHealth(t *testing.T) {
+func TestReadersShowStoredBindingsAndObservations(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -407,9 +444,6 @@ func TestReadersShowStoredBindingsObservationsAndHealth(t *testing.T) {
 		`INSERT INTO observations (binding_id, execution_state, complete, observed_at) VALUES ('b-1', 'running', 1, '2029-12-31T23:30:00Z'),
 			('b-2', 'unknown', 0, '2029-12-31T23:40:00Z')`,
 		`UPDATE workers SET execution_state = 'running'`,
-		`INSERT INTO health_samples (component, state, sampled_at) VALUES ('patrol', 'healthy', '2029-12-31T23:59:00Z')`,
-		`UPDATE queues SET ack_seq = 1`,
-		`UPDATE decisions SET open = 0`,
 	)
 	_, doc := h.result("worker", "list")
 	w := doc["data"].(map[string]any)["workers"].([]any)[0].(map[string]any)
@@ -427,11 +461,7 @@ func TestReadersShowStoredBindingsObservationsAndHealth(t *testing.T) {
 		!reflect.DeepEqual(l["observation"], map[string]any{"execution_state": "unknown"}) {
 		t.Errorf("lead = %v", l)
 	}
-	code, doc := h.result("status")
-	data := doc["data"].(map[string]any)
-	if code != ExitOK || doc["outcome"] != "ok" || data["oldest_unread_age_seconds"] != nil ||
-		!reflect.DeepEqual(data["open_blockers"], []any{}) ||
-		!reflect.DeepEqual(data["health"].(map[string]any)["patrol"], map[string]any{"state": "healthy", "sampled_at": "2029-12-31T23:59:00Z"}) {
+	if code, doc := h.result("status"); code != ExitOK || doc["outcome"] != "ok" {
 		t.Fatalf("status: exit %d, %v", code, doc)
 	}
 }
@@ -565,8 +595,7 @@ func TestReadersText(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"status", "--tree"}, []string{"store          " + id, "counts         leads 1, workers 1, tasks 1, open blockers 1, unread 1",
-			"oldest unread  90s", "open blockers  " + storetest.BlockerID + " (revision 1)", "health         patrol unknown, wake unknown, import unknown",
+		{[]string{"status", "--tree"}, []string{"store     " + id, "counts    leads 1, workers 1, tasks 1",
 			"tree\n  meta " + storetest.MetaID + " active\n    lead " + storetest.LeadID + " active project proj-1\n      worker " + storetest.WorkerID}},
 		{[]string{"lead", "list"}, []string{"ID", "PARENT", storetest.LeadID, "proj-1", "unverified", "absent"}},
 		{[]string{"worker", "list"}, []string{"TASK STATE", storetest.TaskID, "research", "pending"}},

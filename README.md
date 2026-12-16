@@ -54,7 +54,7 @@ The store commands refuse a `private.toml` that is not a regular file owned by y
 
 ### `herdarchy store init --target TARGET`
 
-TARGET must be the target that `deployment.local_target` names. The command creates the state root with mode `0700` if needed, builds the store with a new store ID, the target's machine ID and its expected peer routes, and makes it visible only once it is complete. Running it again for the same config prints the same store ID. It refuses to create a store while `state.sqlite3-wal`, `state.sqlite3-shm` or `state.sqlite3-journal` of a removed store remains in the state root, because SQLite would apply that journal to the new database. A store enrolled for another machine, target or set of routes is refused: to change them, initialize a separate state root.
+TARGET must be the target that `deployment.local_target` names. The command creates the state root with mode `0700` if needed, builds the store with a new store ID, the target's machine ID and its expected peer routes, and makes it visible only once it is complete. Running it again for the same config prints the same store ID. It refuses to create a store while `state.sqlite3-wal`, `state.sqlite3-shm` or `state.sqlite3-journal` of a removed store remains in the state root, because SQLite would apply that journal to the new database. A store enrolled for another machine, target or set of routes is refused, and the next action is to stop and report it to the user, not to change `private.toml` or the state root.
 
 ```sh
 herdarchy store init --target lab
@@ -64,7 +64,7 @@ herdarchy store init --target lab --json
 ### Reading the store
 
 ```sh
-herdarchy status            # counts, oldest unread entry, open blockers, health, coverage
+herdarchy status            # counts of Leads, Workers and tasks, and coverage
 herdarchy status --tree     # the same, plus the role tree
 herdarchy lead list         # Leads and sub-Leads
 herdarchy worker list       # Workers; --task TASK keeps one task's Workers
@@ -77,6 +77,8 @@ Every command takes `--json` and then writes one JSON document, as below. A comm
 ```
 
 `outcome` is `ok`, `empty` (no rows in the view), `partial` or `error`. Each expected peer route appears under `coverage.sources` with the status recorded for it, `missing` when none is. A route without usable evidence makes the result `partial`. Bindings and observations are shown as stored: `binding_state` is `verified` only with a recorded proof, and `observation_state` is `absent` until an observation is recorded.
+
+`status` shows only what a command records today. Open blockers, unread entries and health come back with the commands that record them.
 
 ### Exit status and error codes
 

@@ -33,7 +33,6 @@ type snapshot struct {
 	status  map[string]string
 	roles   []store.Role
 	summary store.Summary
-	readAt  time.Time
 }
 
 // readInventory opens the local store and reads its enrollment, route
@@ -43,7 +42,7 @@ func readInventory(ctx context.Context, env Env, withSummary bool) (snapshot, *f
 	if f != nil {
 		return snapshot{}, f
 	}
-	snap := snapshot{readAt: env.Now()}
+	var snap snapshot
 	err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		var err error
 		if snap.id, err = s.Enrollment(d.seed()); err != nil {
@@ -269,36 +268,17 @@ func newStatusCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 
+// statusJSON holds only what a command writes today. Open blockers, unread
+// entries and health samples come back with the commands that write them.
 type statusJSON struct {
 	identity
-	Counts                 countsJSON    `json:"counts"`
-	OldestUnreadAgeSeconds *int64        `json:"oldest_unread_age_seconds"`
-	OpenBlockers           []blockerJSON `json:"open_blockers"`
-	Health                 healthJSON    `json:"health"`
+	Counts countsJSON `json:"counts"`
 }
 
 type countsJSON struct {
-	Leads        int `json:"leads"`
-	Workers      int `json:"workers"`
-	Tasks        int `json:"tasks"`
-	OpenBlockers int `json:"open_blockers"`
-	Unread       int `json:"unread"`
-}
-
-type blockerJSON struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-}
-
-type healthJSON struct {
-	Patrol healthEntry `json:"patrol"`
-	Wake   healthEntry `json:"wake"`
-	Import healthEntry `json:"import"`
-}
-
-type healthEntry struct {
-	State     string  `json:"state"`
-	SampledAt *string `json:"sampled_at"`
+	Leads   int `json:"leads"`
+	Workers int `json:"workers"`
+	Tasks   int `json:"tasks"`
 }
 
 type treeJSON struct {
@@ -320,26 +300,8 @@ func runStatus(ctx context.Context, env Env, tree, asJSON bool) int {
 	sum := snap.summary
 	data := statusJSON{
 		identity: id,
-		Counts: countsJSON{Leads: sum.Leads, Workers: sum.Workers, Tasks: sum.Tasks,
-			OpenBlockers: len(sum.OpenBlockers), Unread: sum.Unread},
-		OpenBlockers: []blockerJSON{},
+		Counts:   countsJSON{Leads: sum.Leads, Workers: sum.Workers, Tasks: sum.Tasks},
 	}
-	if sum.OldestUnread != nil {
-		age := max(int64(snap.readAt.Sub(*sum.OldestUnread)/time.Second), 0)
-		data.OldestUnreadAgeSeconds = &age
-	}
-	for _, b := range sum.OpenBlockers {
-		data.OpenBlockers = append(data.OpenBlockers, blockerJSON{ID: b.ID, Revision: b.Revision})
-	}
-	health := func(name string) healthEntry {
-		h, ok := sum.Health[name]
-		if !ok {
-			return healthEntry{State: "unknown"}
-		}
-		at := stamp(h.SampledAt)
-		return healthEntry{State: h.State, SampledAt: &at}
-	}
-	data.Health = healthJSON{Patrol: health("patrol"), Wake: health("wake"), Import: health("import")}
 	if !tree {
 		return finish(env, asJSON, "status", data, cov, 1, func(w io.Writer) error { return writeStatus(w, data) })
 	}
@@ -395,24 +357,7 @@ func writeStatus(w io.Writer, d statusJSON) error {
 	fmt.Fprintf(tw, "machine\t%s\n", d.MachineID)
 	fmt.Fprintf(tw, "coverage\t%s\n", coverageText(d.Coverage))
 	c := d.Counts
-	fmt.Fprintf(tw, "counts\tleads %d, workers %d, tasks %d, open blockers %d, unread %d\n",
-		c.Leads, c.Workers, c.Tasks, c.OpenBlockers, c.Unread)
-	age := "-"
-	if d.OldestUnreadAgeSeconds != nil {
-		age = fmt.Sprintf("%ds", *d.OldestUnreadAgeSeconds)
-	}
-	fmt.Fprintf(tw, "oldest unread\t%s\n", age)
-	blockers := "-"
-	if len(d.OpenBlockers) > 0 {
-		var parts []string
-		for _, b := range d.OpenBlockers {
-			parts = append(parts, fmt.Sprintf("%s (revision %d)", b.ID, b.Revision))
-		}
-		blockers = strings.Join(parts, ", ")
-	}
-	fmt.Fprintf(tw, "open blockers\t%s\n", blockers)
-	h := d.Health
-	fmt.Fprintf(tw, "health\tpatrol %s, wake %s, import %s\n", healthText(h.Patrol), healthText(h.Wake), healthText(h.Import))
+	fmt.Fprintf(tw, "counts\tleads %d, workers %d, tasks %d\n", c.Leads, c.Workers, c.Tasks)
 	return tw.Flush()
 }
 
@@ -422,13 +367,6 @@ func coverageText(c coverageJSON) string {
 		parts = append(parts, id+" "+c.Sources[id].Status)
 	}
 	return strings.Join(parts, ", ")
-}
-
-func healthText(h healthEntry) string {
-	if h.SampledAt == nil {
-		return h.State
-	}
-	return h.State + " at " + *h.SampledAt
 }
 
 func writeTree(w io.Writer, nodes []treeNode) error {

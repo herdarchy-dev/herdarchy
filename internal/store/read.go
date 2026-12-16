@@ -245,107 +245,24 @@ func (s *Snapshot) evidenceRefs() (map[string][]string, error) {
 	return out, rows.Err()
 }
 
-// Summary holds the stored counts and health of the store.
+// Summary holds the stored counts of the store.
 type Summary struct {
-	Leads, Workers, Tasks, Unread int
-	// OldestUnread is the occurrence time of the oldest unread entry, or nil.
-	OldestUnread *time.Time
-	// OpenBlockers are ordered by ID.
-	OpenBlockers []Blocker
-	// Health has an entry for each sampled service.
-	Health map[string]Health
+	Leads, Workers, Tasks int
 }
 
-// Blocker is an open blocker.
-type Blocker struct {
-	ID       string
-	Revision int64
-}
-
-// Health is a stored health sample.
-type Health struct {
-	State     string
-	SampledAt time.Time
-}
-
-// HealthServices are the services with a health sample, in display order.
-var HealthServices = []string{"patrol", "wake", "import"}
-
-// Summary returns the counts, open blockers, unread entries and health.
-// Unread entries are entries above the acknowledged position of any local
-// queue.
+// Summary returns the counts of Leads, Workers and tasks.
 func (s *Snapshot) Summary() (Summary, error) {
 	var sum Summary
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT (SELECT count(*) FROM roles WHERE kind = 'lead'),
 		       (SELECT count(*) FROM roles WHERE kind = 'worker'),
-		       (SELECT count(*) FROM tasks),
-		       (SELECT count(*) FROM queue_entries e JOIN queues q ON q.queue_id = e.queue_id WHERE e.seq > q.ack_seq)`,
-	).Scan(&sum.Leads, &sum.Workers, &sum.Tasks, &sum.Unread)
+		       (SELECT count(*) FROM tasks)`,
+	).Scan(&sum.Leads, &sum.Workers, &sum.Tasks)
 	if err != nil {
 		return Summary{}, err
 	}
-	if sum.Unread > 0 {
-		var oldest string
-		// An unparsable time sorts first and fails to parse below.
-		err := s.tx.QueryRowContext(s.ctx, `
-			SELECT e.occurred_at FROM queue_entries e JOIN queues q ON q.queue_id = e.queue_id
-			WHERE e.seq > q.ack_seq ORDER BY julianday(e.occurred_at) LIMIT 1`).Scan(&oldest)
-		if err != nil {
-			return Summary{}, err
-		}
-		at, err := parseTime(oldest)
-		if err != nil {
-			return Summary{}, err
-		}
-		sum.OldestUnread = &at
-	}
-	if sum.OpenBlockers, err = s.openBlockers(); err != nil {
-		return Summary{}, err
-	}
-	sum.Health, err = s.health()
-	return sum, err
+	return sum, nil
 }
-
-func (s *Snapshot) openBlockers() ([]Blocker, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT decision_id, revision FROM decisions WHERE kind = 'blocker' AND open = 1 ORDER BY decision_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Blocker{}
-	for rows.Next() {
-		var b Blocker
-		if err := rows.Scan(&b.ID, &b.Revision); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
-}
-
-func (s *Snapshot) health() (map[string]Health, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT component, state, sampled_at FROM health_samples`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]Health{}
-	for rows.Next() {
-		var name, state, sampled string
-		if err := rows.Scan(&name, &state, &sampled); err != nil {
-			return nil, err
-		}
-		at, err := parseTime(sampled)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = Health{State: state, SampledAt: at}
-	}
-	return out, rows.Err()
-}
-
 func parseTime(s string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
