@@ -1,18 +1,10 @@
 # Herdarchy design
 
-This document describes what Herdarchy is for, how it divides work with herdr
-and with the agents it coordinates, and which design questions are still open.
-Sections marked *decided* describe agreed direction; sections marked *open*
-list options that have not been chosen yet.
+This document describes what Herdarchy is for, how it divides work with herdr and with the agents it coordinates, and which design questions are still open. Sections marked *decided* describe agreed direction; sections marked *open* list options that have not been chosen yet.
 
 ## Purpose
 
-Running several coding agents at once needs more than a terminal multiplexer.
-Someone has to hand out tasks and confirm they were received, notice an agent
-that stopped, collect finished work, check it independently, keep approvals
-tied to the exact commit they approved, and clean up afterwards. When these
-rules live in long prompts, ad hoc scripts and hooks, they drift apart and
-fail in ways that are hard to see.
+Running several coding agents at once needs more than a terminal multiplexer. Someone has to hand out tasks and confirm they were received, notice an agent that stopped, collect finished work, check it independently, keep approvals tied to the exact commit they approved, and clean up afterwards. When these rules live in long prompts, ad hoc scripts and hooks, they drift apart and fail in ways that are hard to see.
 
 Herdarchy moves the deterministic parts of that work into one CLI. Its rule is:
 
@@ -28,13 +20,9 @@ Herdarchy moves the deterministic parts of that work into one CLI. Its rule is:
 | Worker | Researches, implements, tests or drafts in its own environment; writes to GitHub only after approval |
 | Reviewer | A one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT` |
 
-The usual hierarchy is User → Meta → Lead → Worker. The User may talk to a
-Lead directly; a thread started that way stays between the two, and Meta does
-not copy or take it over.
+The usual hierarchy is User → Meta → Lead → Worker. The User may talk to a Lead directly; a thread started that way stays between the two, and Meta does not copy or take it over.
 
-Non-implementation Workers open as tabs in their parent's workspace.
-Implementation Workers that open pull requests get their own Git worktree
-workspace under the repository.
+Non-implementation Workers open as tabs in their parent's workspace. Implementation Workers that open pull requests get their own Git worktree workspace under the repository.
 
 ## Layers (decided)
 
@@ -47,35 +35,24 @@ workspace under the repository.
 
 ## Non-goals (decided)
 
-Past operation showed these mechanisms caused more harm than they prevented,
-so Herdarchy does not provide them:
+Past operation showed these mechanisms caused more harm than they prevented, so Herdarchy does not provide them:
 
-- Hooks that block an agent from ending its turn. Pending items are shown on
-  the next turn instead.
+- Hooks that block an agent from ending its turn. Pending items are shown on the next turn instead.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
-- Alerts for an idle Lead whose screen has not changed. Patrol reports
-  actionable symptoms only: `blocked`, unreachable machines, a passed `due`,
-  and a Lead that is idle with nothing to wait for.
-- Driving restarts or safety decisions from screen text or tab titles. State
-  comes from structured APIs and explicit state machines.
-- A background garbage collector that deletes without asking. Cleanup is an
-  explicit command with safety checks.
-- Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI
-  and in standard tools.
-- An external UI as the source of truth. An external UI may show Herdarchy's
-  state through an optional one-way adapter.
+- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: `blocked`, unreachable machines, a passed `due`, and a Lead that is idle with nothing to wait for.
+- Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
+- A background garbage collector that deletes without asking. Cleanup is an explicit command with safety checks.
+- Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
+- An external UI as the source of truth. An external UI may show Herdarchy's state through an optional one-way adapter.
 
 ## State and configuration (decided: D-6 option A)
 
 Configuration lives in `$XDG_CONFIG_HOME/herdarchy/`:
 
 - `herdarchy.toml` holds general values such as timeouts.
-- `private.toml` overrides it with environment-specific values: agent names,
-  model and budget settings, machine lists, probe commands and scanner
-  configuration. The public code carries no defaults for any of these.
+- `private.toml` overrides it with environment-specific values: agent names, model and budget settings, machine lists, probe commands and scanner configuration. The public code carries no defaults for any of these.
 
-State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one
-source of truth:
+State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one source of truth:
 
 | Information | Source of truth |
 | --- | --- |
@@ -88,36 +65,21 @@ There is no migration from earlier tools.
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM check that runs on a schedule. The current
-version covers Leads on the local machine:
+`herdarchy patrol` is a non-LLM check that runs on a schedule. The current version covers Leads on the local machine:
 
 - **`due_passed`**: the Lead's `due` token holds a UTC time that has passed.
-- **`stalled`**: the Lead is `idle` or `done`, records no waiting reason in a
-  configured token, and has no `due`.
-- **`invalid_due`**: the `due` token is not in the strict
-  `YYYY-MM-DDTHH:MM:SSZ` form. It is reported, never treated as a time.
+- **`stalled`**: the Lead is `idle` or `done`, records no waiting reason in a configured token, and has no `due`.
+- **`invalid_due`**: the `due` token is not in the strict `YYYY-MM-DDTHH:MM:SSZ` form. It is reported, never treated as a time.
 
-Each finding belongs to an episode keyed by machine, Lead and kind, plus the
-due value for due findings. An episode is notified once: a stalled Lead after a
-configurable number of passes in a row, the other kinds on the first pass. The
-episode closes on the first successful pass that no longer sees the
-condition, so a Lead that stalls again is notified again.
+Each finding belongs to an episode keyed by machine, Lead and kind, plus the due value for due findings. An episode is notified once: a stalled Lead after a configurable number of passes in a row, the other kinds on the first pass. The episode closes on the first successful pass that no longer sees the condition, so a Lead that stalls again is notified again.
 
-If herdr cannot be read, the pass changes nothing and exits with status 75. An
-episode is marked notified only after delivery succeeds, so a failed
-notification is retried on the next pass instead of being lost or repeated.
-Passes hold a lock on the patrol state file and never interleave.
+If herdr cannot be read, the pass changes nothing and exits with status 75. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on the patrol state file and never interleave.
 
-Later versions are expected to add the other symptoms the design calls for:
-`blocked` agents, budget or API limit stops, unreachable machines, warnings
-from registered connectivity probes, finished Workers that nobody collected,
-long-running sessions due for a handoff, and incompatible herdr versions on
-remote machines.
+Later versions are expected to add the other symptoms the design calls for: `blocked` agents, budget or API limit stops, unreachable machines, warnings from registered connectivity probes, finished Workers that nobody collected, long-running sessions due for a handoff, and incompatible herdr versions on remote machines.
 
 ## CLI shape (proposed)
 
-Commands take the form `herdarchy <resource> <action>` and accept `--json`.
-`--help` and argument errors never write files, databases or queues.
+Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues.
 
 | Exit code | Meaning | Caller's response |
 | --- | --- | --- |
@@ -131,50 +93,37 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`.
 
 ### D-1: Who may start more agents (open)
 
-- **A**: the data model is a general parent-child tree, but only a parent may
-  start a sub-Lead, explicitly. Workers cannot start children.
+- **A**: the data model is a general parent-child tree, but only a parent may start a sub-Lead, explicitly. Workers cannot start children.
 - **B**: a Worker may promote itself and start children.
 - **C**: fixed three levels, Meta → Lead → Worker, with no sub-Leads.
 
 ### D-2: Messaging and completion (open)
 
-- **A**: only downward prompts go into panes, through an empty-input guard.
-  Upward results are collected from transcripts or result files by `wait` or
-  an event queue.
-- **B**: as A, plus a report command that puts progress and urgent questions
-  on a queue.
+- **A**: only downward prompts go into panes, through an empty-input guard. Upward results are collected from transcripts or result files by `wait` or an event queue.
+- **B**: as A, plus a report command that puts progress and urgent questions on a queue.
 
 ### D-3: Command set (open)
 
-- **A**: few, atomic commands. `worker spawn --prompt-file` creates the pane,
-  waits for the shell, starts the agent, sends the first prompt and confirms
-  receipt. `send` covers follow-up prompts; `status --tree` shows the tree.
+- **A**: few, atomic commands. `worker spawn --prompt-file` creates the pane, waits for the shell, starts the agent, sends the first prompt and confirms receipt. `send` covers follow-up prompts; `status --tree` shows the tree.
 - **B**: separate commands for starting, first dispatch and follow-up.
 
 ### D-4: Handoff (open)
 
-- **A**: one `prepare → stage → commit → abort` state machine for both a Lead
-  changing agent engines and Meta's periodic rotation.
+- **A**: one `prepare → stage → commit → abort` state machine for both a Lead changing agent engines and Meta's periodic rotation.
 - **B**: a strict handoff for Leads and a lighter one for Meta.
 
 ### D-5: Collect and cleanup (open)
 
-- **A**: `collect` handles normal completion; `audit` finds orphaned
-  resources; `cleanup --dry-run` shows them before an explicit cleanup, with
-  low, medium and high risk tiers. High-risk items need a force flag or the
-  User's approval.
+- **A**: `collect` handles normal completion; `audit` finds orphaned resources; `cleanup --dry-run` shows them before an explicit cleanup, with low, medium and high risk tiers. High-risk items need a force flag or the User's approval.
 - **B**: one `collect --all` that also removes orphans.
 
 ### D-6: Where state lives (decided: A)
 
-Settings and state follow XDG; herdr is the source of truth for terminal
-state; Herdarchy's SQLite store holds the logical state and the patrol state
-file holds patrol's episodes. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
+Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store holds the logical state and the patrol state file holds patrol's episodes. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
 
 ### D-7: How it runs (open)
 
 Herdarchy is a standalone CLI in both options.
 
 - **A**: no herdr plugin. `wait` and a scheduled `patrol` only.
-- **B**: as A, plus an optional local herdr plugin that runs Herdarchy once
-  when an agent's state changes. Remote machines are still polled.
+- **B**: as A, plus an optional local herdr plugin that runs Herdarchy once when an agent's state changes. Remote machines are still polled.

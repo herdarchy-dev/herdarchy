@@ -4,21 +4,15 @@
 
 Hierarchical multi-agent orchestration powered by [herdr](https://github.com/herdrdev/herdr).
 
-Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta
-orchestrator, the Task Leads it oversees, and the Workers each Lead delegates
-to. Its rule is **LLM decides. Herdarchy enforces. herdr executes.** Agents
-make the judgment calls; Herdarchy runs the deterministic checks around them;
-herdr owns the terminals and agent processes. See [docs/design.md](docs/design.md).
+Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orchestrator, the Task Leads it oversees, and the Workers each Lead delegates to. Its rule is **LLM decides. Herdarchy enforces. herdr executes.** Agents make the judgment calls; Herdarchy runs the deterministic checks around them; herdr owns the terminals and agent processes. See [docs/design.md](docs/design.md).
 
 ## Status
 
-Pre-alpha. The only command is `herdarchy patrol`, which watches local Leads.
-The command line, config keys and file formats may change without notice.
+Pre-alpha. The only command is `herdarchy patrol`, which watches local Leads. The command line, config keys and file formats may change without notice.
 
 ## Build
 
-You need Go (the version in `go.mod`), and `herdr` on `PATH` at run time.
-Herdarchy runs on macOS and Linux.
+You need Go (the version in `go.mod`), and `herdr` on `PATH` at run time. Herdarchy runs on macOS and Linux.
 
 ```sh
 make build   # writes bin/herdarchy
@@ -35,10 +29,7 @@ One pass reads `herdr agent list` and checks each Lead named in the config:
 | `stalled` | the Lead is `idle` or `done`, sets no waiting token and has no `due` | after `confirm_passes` passes in a row |
 | `invalid_due` | the `due` token is not a UTC time like `2030-01-31T09:00:00Z` | on the first pass |
 
-Each finding is notified once per episode. An episode ends on the first
-successful pass that no longer sees it: the Lead starts working, records a
-waiting reason or sets a future `due`. A new `due` value starts a new episode.
-Configured Leads that are not running are listed as missing but not notified.
+Each finding is notified once per episode. An episode ends on the first successful pass that no longer sees it: the Lead starts working, records a waiting reason or sets a future `due`. A new `due` value starts a new episode. Configured Leads that are not running are listed as missing but not notified.
 
 ```sh
 herdarchy patrol            # check, notify, store episodes
@@ -46,8 +37,7 @@ herdarchy patrol --dry-run  # check and print only: no notification, no state wr
 herdarchy patrol --json     # print the result as JSON
 ```
 
-Run it on a schedule, for example every few minutes from launchd, a systemd
-timer or cron.
+Run it on a schedule, for example every few minutes from launchd, a systemd timer or cron.
 
 A Lead publishes its next due time as pane metadata, in UTC:
 
@@ -58,9 +48,7 @@ herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --clear-token due
 
 ### Configuration
 
-Settings are read from `$XDG_CONFIG_HOME/herdarchy/herdarchy.toml`, then from
-`private.toml` in the same directory, whose keys replace those of the first
-file. Keep environment-specific values such as agent names in `private.toml`.
+Settings are read from `$XDG_CONFIG_HOME/herdarchy/herdarchy.toml`, then from `private.toml` in the same directory, whose keys replace those of the first file. Keep environment-specific values such as agent names in `private.toml`.
 
 ```toml
 [patrol]
@@ -76,10 +64,7 @@ queue_command = ""        # if set, run `<cmd> add --kind <kind> --from herdarch
 
 ### State
 
-Patrol keeps its episodes in the patrol state file,
-`$XDG_STATE_HOME/herdarchy/patrol.json`. Each pass holds an exclusive lock on
-`patrol.lock` beside it and replaces the file by atomic rename. A state file
-that cannot be parsed stops the pass with exit status 1 and is left untouched.
+Patrol keeps its episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/patrol.json`. Each pass holds an exclusive lock on `patrol.lock` beside it and replaces the file by atomic rename. A state file that cannot be parsed stops the pass with exit status 1 and is left untouched.
 
 ### Exit status
 
