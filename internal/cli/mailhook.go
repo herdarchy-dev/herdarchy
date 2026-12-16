@@ -61,7 +61,8 @@ for the mail left.
                and sets the ask aside; other text goes to the asker as a
                note that wakes nobody, the first time on an ask with a
                block that asks for one of these words, later setting it
-               aside. A filed ask, and a reply to an ask from mail send
+               aside; at a Stop where it blocks no more, that first time
+               sends the ask back to unread mail instead. A filed ask, and a reply to an ask from mail send
                or a forward, is due 15 minutes after the turn ends. The
                answer to a filed ask makes the ask it was filed on unread
                again, unless a running turn holds it. When the ask was
@@ -597,9 +598,10 @@ func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string)
 // fileTurnEnd files last, the last message of the turn, on ask, the ask
 // the turn was shown. It reports whether the turn is to go on with the same
 // ask, to give a verdict: the first time a turn ends without one on the
-// ask, as the store records, when canBlock allows a block. When the ask was
-// answered or closed during the turn, last goes to the asker in a note that
-// wakes nobody.
+// ask, as the store records, when canBlock allows a block. When it does
+// not, that first time sends the ask back to unread mail instead, so that
+// wait wakes a turn that is shown it. When the ask was answered or closed
+// during the turn, last goes to the asker in a note that wakes nobody.
 func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again bool, err error) {
 	if strings.TrimSpace(last) == "" {
 		last = noText
@@ -610,10 +612,14 @@ func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, can
 		return false, err
 	}
 	verdict := verdictOf(last)
-	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil || verdict != "" || !canBlock {
+	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil || verdict != "" {
 		return false, err
 	}
-	return tx.RequestVerdict(ask.ID)
+	first, err := tx.RequestVerdict(ask.ID)
+	if err != nil || !first || canBlock {
+		return first, err
+	}
+	return false, tx.ReturnAsk(ask, "hook:stop")
 }
 
 // noteOnFiled sends last, the last message of a Stop of a turn that went

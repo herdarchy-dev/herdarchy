@@ -333,6 +333,46 @@ func TestALowerBlockCapFromTheEnvironment(t *testing.T) {
 	}
 }
 
+// At a Stop that cannot block, a turn end without a verdict takes the
+// place of the verdict request: the request is recorded, and the ask goes
+// back to unread mail, so that the waiter wakes a new turn that is shown
+// it. A second end without a verdict sets it aside. Here another Stop hook
+// blocks Stops 1 to 7, the ask comes before Stop 8, and Stop 9 ends
+// without a verdict. 9130c81 set the ask aside at Stop 9 without asking
+// for a verdict, and no waiter woke the role for it.
+func TestNoVerdictAtAStopThatCannotBlock(t *testing.T) {
+	fastWait(t)
+	events := recordedShape(t, "3a")
+	h := newMailHarness(t)
+	h.replay(workerPane, events[0], nil)
+	for _, ev := range events[1:8] {
+		h.replay(workerPane, ev, saying("Working."))
+	}
+	a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Build the parser.")
+	assertBlock(t, h.replay(workerPane, events[8], saying("Working.")).stdout, filedOnAsk(a, "meta"))
+	assertBlock(t, h.replay(workerPane, events[9], saying("I looked at the parser.")).stdout, "")
+	if got := h.stateOf(a); got != "sent" {
+		t.Fatalf("the ask is %s, want unread", got)
+	}
+	if got := h.rows(`SELECT count(*) FROM verdict_requests WHERE message_id = ?`, a["id"]); got[0] != "1" {
+		t.Fatalf("%s verdict requests, want 1", got[0])
+	}
+	if got := h.rows(`SELECT recipient, wakes, body FROM messages WHERE kind = 'note'`); !reflect.DeepEqual(got, []string{"meta|0|I looked at the parser."}) {
+		t.Fatalf("notes %q", got)
+	}
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for the ask")
+	}
+	woken := recordedShape(t, "11a")[2:]
+	h.replay(workerPane, woken[0], nil)
+	assertBlock(t, h.replay(workerPane, woken[1], saying("Woken.")).stdout, filedOnAsk(a, "meta"))
+	assertBlock(t, h.replay(workerPane, woken[1], saying("Still looking.")).stdout, "")
+	if got := h.stateOf(a); got != "delivered" {
+		t.Fatalf("the ask is %s, want set aside", got)
+	}
+	h.assertHeld("after the second end without a verdict", nil)
+}
+
 // Shapes 6b and 7b after another Stop hook kept a turn going past the
 // Stop that filed its end: Esc or an API error ends the turn with its
 // prompt ID. The StopFailure input is shape 7's, with the running turn's
