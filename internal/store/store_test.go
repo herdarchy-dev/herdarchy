@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -427,6 +428,12 @@ func TestReadRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, store.CodeCorrupt},
+		"rollback journal": {func(t *testing.T, root string) {
+			storetest.Init(t, root, seed())
+			if err := os.WriteFile(filepath.Join(root, store.FileName+"-journal"), []byte("left by another program"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, store.CodeUnsafePath},
 		"foreign database": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
 			storetest.Exec(t, root, `DROP TABLE goose_db_version`)
@@ -458,6 +465,36 @@ func TestReadRefusals(t *testing.T) {
 				t.Fatalf("Read changed the state root: %v -> %v", before, after)
 			}
 		})
+	}
+}
+
+// SQLite deletes the -wal when it opens an empty database, so a reader refuses
+// an empty database before opening it.
+func TestReadRefusesAnEmptyDatabase(t *testing.T) {
+	root := storetest.Root(t)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, store.FileName)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wal := staleWAL(t)
+	if err := os.WriteFile(path+"-wal", wal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := read(t, root)
+	if code(err) != store.CodeCorrupt {
+		t.Fatalf("Read = %v, want %s", err, store.CodeCorrupt)
+	}
+	if got, err := os.ReadFile(path + "-wal"); err != nil || !bytes.Equal(got, wal) {
+		t.Fatalf("Read changed the -wal beside the empty database: %v", err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
+		t.Fatalf("Read changed the empty database: %v", err)
+	}
+	if _, err := os.Lstat(path + "-shm"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Read created a -shm: %v", err)
 	}
 }
 

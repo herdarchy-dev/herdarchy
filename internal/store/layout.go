@@ -37,7 +37,33 @@ func checkLayout(root string) (string, error) {
 	if err := checkSidecars(path); err != nil {
 		return "", err
 	}
+	if err := refuseJournal(root, path); err != nil {
+		return "", err
+	}
+	// store init publishes a store only once its schema is written, so an
+	// empty file is not a store. Opening it would let SQLite delete a -wal
+	// beside it.
+	if fi.Size() == 0 {
+		return "", newError(CodeCorrupt, "%s is empty", path)
+	}
 	return path, nil
+}
+
+// refuseJournal refuses a store with a rollback journal beside it. The store
+// runs in WAL mode and never writes one, so the file was left by a removed
+// store or another program, and a read-only open cannot roll it back.
+func refuseJournal(root, path string) error {
+	journal := filepath.Base(path + "-journal")
+	_, err := os.Lstat(path + "-journal")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return pathError(err)
+	}
+	e := newError(CodeUnsafePath, "%s holds %s beside %s; the store never writes a rollback journal, so it belongs to a removed store or another program", root, journal, filepath.Base(path))
+	e.Next = fmt.Sprintf("Move %s out of the state root, then run the command again.", journal)
+	return e
 }
 
 // checkRoot checks that root exists, is owner-only with full access for the

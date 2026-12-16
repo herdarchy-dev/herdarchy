@@ -184,6 +184,25 @@ func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
 	}
 }
 
+// A rollback journal beside the store is a leftover, not an access problem.
+func TestReaderNamesALeftoverJournal(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	journal := filepath.Join(h.storeRoot(), "state.sqlite3-journal")
+	if err := os.WriteFile(journal, []byte("left by another program"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, doc := h.result("lead", "list")
+	assertError(t, code, doc, ExitError, "store_unsafe_path")
+	if next := doc["error"].(map[string]any)["next_action"].(string); !strings.Contains(next, "Move state.sqlite3-journal out of the state root") {
+		t.Fatalf("next_action = %q, want it to name the journal", next)
+	}
+	if got, err := os.ReadFile(journal); err != nil || string(got) != "left by another program" {
+		t.Fatalf("lead list changed the journal: %v", err)
+	}
+}
+
 func TestOwnerAccessNextAction(t *testing.T) {
 	cases := map[string]struct {
 		path func(h *harness) string

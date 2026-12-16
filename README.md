@@ -70,7 +70,7 @@ herdarchy lead list         # Leads and sub-Leads
 herdarchy worker list       # Workers; --task TASK keeps one task's Workers
 ```
 
-Every command takes `--json` and then writes one JSON document, as below. When the `--json` flag itself cannot be parsed (as in `--json=maybe`), the error goes to stderr only.
+Every command takes `--json` and then writes one JSON document, as below. A command line that cannot be parsed gives the error code `invalid_invocation`. Flags are read from left to right, so when `--json` itself cannot be parsed (as in `--json=maybe`) or a flag before it cannot (as in `status --bogus --json` or `status --tree=maybe --json`), `--json` is never read and the error goes to stderr only.
 
 ```json
 {"schema_version":1,"command":"lead list","outcome":"empty","data":{"store_id":"…","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}},"leads":[]},"operation_id":null,"error":null}
@@ -88,6 +88,7 @@ Every command takes `--json` and then writes one JSON document, as below. When t
 
 | Error code | Cause |
 | --- | --- |
+| `invalid_invocation` | the command line cannot be parsed: an unknown command, flag or argument, or a flag value of the wrong type |
 | `config_missing` | no `private.toml` or no `[deployment]` table |
 | `config_invalid` | malformed TOML, an unknown key or an invalid value |
 | `config_unprotected` | `private.toml` fails the ownership, mode or symbolic link checks, or cannot be read |
@@ -96,9 +97,9 @@ Every command takes `--json` and then writes one JSON document, as below. When t
 | `store_unenrolled` | the store has no local enrollment |
 | `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
 | `schema_unsupported` | the store has a schema version this build does not support |
-| `store_corrupt` | the store cannot be read as a valid store |
+| `store_corrupt` | the store cannot be read as a valid store, or `state.sqlite3` is empty |
 | `store_busy` | the store stayed locked past the command's lock deadline |
-| `store_unsafe_path` | the state root or a store file is not owned by you, gives any access to group or others, is not a directory or regular file, or has a symbolic link on its path; or `store init` found SQLite files of a removed store |
+| `store_unsafe_path` | the state root or a store file is not owned by you, gives any access to group or others, is not a directory or regular file, or has a symbolic link on its path; or `store init` found SQLite files of a removed store; or a reader found `state.sqlite3-journal` beside the store, which runs in WAL mode and never writes one |
 | `store_access_denied` | the state root or a store file is owned by you and gives no access to group or others, but its mode is not exactly `0700` (state root) or `0600` (store file); or the operating system refused access to the store |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
