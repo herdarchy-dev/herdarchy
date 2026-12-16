@@ -35,7 +35,12 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
-	root := t.TempDir()
+	// The store commands refuse paths through a symbolic link, and the
+	// system temporary directory can sit behind one.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := &harness{
 		t:          t,
 		configHome: filepath.Join(root, "config"),

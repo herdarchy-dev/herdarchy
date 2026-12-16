@@ -56,12 +56,14 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 
 | Information | Source of truth |
 | --- | --- |
-| Workspaces, tabs, panes, agent state | herdr on each machine; Herdarchy reads it each time |
+| Workspaces, tabs, panes, agent state | herdr on each machine; patrol reads it live, while `status`, `lead list` and `worker list` show only what the store recorded and when |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
 | Task tree, open blockers, parent-child links with machine ID, park state, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
 | Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
 
 There is no migration from earlier tools.
+
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects. `herdarchy store init` alone creates it, under an exclusive lock, and publishes it only once its schema and enrollment are written. The schema is versioned with migrations; every enumerated state column has a `CHECK` constraint, and later workflows add their states in their own migrations. Readers open one read-only snapshot, refuse a store whose schema version, enrollment or file permissions they do not accept, and never create state.
 
 ## Patrol
 

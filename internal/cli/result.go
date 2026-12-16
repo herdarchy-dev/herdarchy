@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -89,6 +91,57 @@ func commandName(cmd *cobra.Command) *string {
 	}
 	name := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" ")
 	return &name
+}
+
+// failure is a refusal or fault with a stable code.
+type failure struct {
+	code    string
+	scope   string
+	message string
+	next    string
+	exit    int
+}
+
+func (f *failure) info() *ErrorInfo {
+	if f == nil {
+		return nil
+	}
+	return &ErrorInfo{Code: f.code, Message: f.message, Scope: f.scope, NextAction: f.next}
+}
+
+// reply is what a command that writes a Result reports.
+type reply struct {
+	command string
+	outcome Outcome
+	// data is the JSON data; unused for OutcomeError.
+	data any
+	// failure is set for OutcomeError and OutcomePartial.
+	failure *failure
+	// human writes the result as text; unused for OutcomeError.
+	human func(w io.Writer) error
+}
+
+// report writes r: a Result with asJSON, otherwise text on stdout. A failure
+// is also written on stderr. It returns the exit code.
+func report(env Env, asJSON bool, r reply) int {
+	code := ExitOK
+	if f := r.failure; f != nil {
+		code = f.exit
+		fmt.Fprintf(env.Stderr, "herdarchy %s: %s\n%s\n", r.command, f.message, f.next)
+	}
+	if r.outcome == OutcomeError {
+		r.data, r.human = nil, nil
+	}
+	if asJSON {
+		return writeResult(env, Result{Command: &r.command, Outcome: r.outcome, Data: r.data, Error: r.failure.info()}, code)
+	}
+	if r.human != nil {
+		if err := r.human(env.Stdout); err != nil {
+			// Run reports the write error.
+			return ExitError
+		}
+	}
+	return code
 }
 
 // writeResult writes r as one JSON object and a newline. A failed write

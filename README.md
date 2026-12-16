@@ -8,7 +8,7 @@ Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orc
 
 ## Status
 
-Pre-alpha. The only command is `herdarchy patrol`, which watches local Leads. The command line, config keys and file formats may change without notice.
+Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
 
 ## Build
 
@@ -26,6 +26,81 @@ CI runs `make check` on Ubuntu. macOS is checked on a Mac with `make signoff`, w
 ## `herdarchy patrol`
 
 See [docs/patrol.md](docs/patrol.md).
+
+## The local store
+
+Each machine keeps one SQLite store, `state.sqlite3`, in the state root of its local target. Only `herdarchy store init` creates it. `status`, `lead list` and `worker list` read one consistent snapshot of it and nothing else: they make no herdr call, no network access and no write.
+
+### Deployment config
+
+The local target is set in `private.toml`, and only there:
+
+```toml
+[deployment]
+local_target = "lab"                  # the entry of [targets] this host runs
+
+[targets.lab]
+machine_id = "local"                  # the enrolled machine name, or "local" on a standalone host
+# state_root = "/var/lib/herdarchy/lab"   # optional absolute path
+expected_peer_routes = ["route-1"]    # routes this target expects evidence from; default []
+
+[peer_routes.route-1]
+machine_id = "host-b"
+store_id = "00000000-0000-4000-8000-000000000002"   # the peer store's ID
+coverage = ["reports"]                # any of "inventory", "reports", "observations"
+```
+
+The store commands refuse a `private.toml` that is not a regular file owned by you with mode `0600`, sits in a directory that others can write, or has a symbolic link on its path. The state root is `state_root` when set, otherwise `$XDG_STATE_HOME/herdarchy` (default `~/.local/state/herdarchy`). It must be a directory owned by you with mode `0700`, and the store files must have mode `0600`, with no symbolic link on the path.
+
+### `herdarchy store init --target TARGET`
+
+TARGET must be the target that `deployment.local_target` names. The command creates the state root with mode `0700` if needed, builds the store with a new store ID, the target's machine ID and its expected peer routes, and makes it visible only once it is complete. Running it again for the same config prints the same store ID. A store enrolled for another machine, target or set of routes is refused: to change them, initialize a separate state root.
+
+```sh
+herdarchy store init --target lab
+herdarchy store init --target lab --json
+```
+
+### Reading the store
+
+```sh
+herdarchy status            # counts, oldest unread entry, open blockers, health, coverage
+herdarchy status --tree     # the same, plus the role tree
+herdarchy lead list         # Leads and sub-Leads
+herdarchy worker list       # Workers; --task TASK keeps one task's Workers
+```
+
+Every command takes `--json` and then writes one JSON document:
+
+```json
+{"schema_version":1,"command":"lead list","outcome":"empty","data":{"store_id":"…","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}},"leads":[]},"operation_id":null,"error":null}
+```
+
+`outcome` is `ok`, `empty` (no rows in the view), `partial` or `error`. Each expected peer route appears under `coverage.sources` with the status recorded for it, `missing` when none is. A route without usable evidence makes the result `partial`. Bindings and observations are shown as stored: `binding_state` is `verified` only with a recorded proof, and `observation_state` is `absent` until an observation is recorded.
+
+### Exit status and error codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | `ok` or `empty` |
+| 1 | an error below other than `store_busy`, an invalid invocation, a failed write of the output, or a `partial` result with a route recorded as `incompatible` |
+| 75 | `store_busy`, or a `partial` result whose routes are `missing` or `unusable`; run again later |
+
+| Error code | Cause |
+| --- | --- |
+| `config_missing` | no `private.toml` or no `[deployment]` table |
+| `config_invalid` | malformed TOML, an unknown key or an invalid value |
+| `config_unprotected` | `private.toml` fails the ownership, mode or symbolic link checks, or cannot be read |
+| `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
+| `store_missing` | no store in the state root |
+| `store_unenrolled` | the store has no local enrollment |
+| `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
+| `schema_unsupported` | the store has a schema version this build does not support |
+| `store_corrupt` | the store cannot be read as a valid store |
+| `store_busy` | the store stayed locked past the command's lock deadline |
+| `store_unsafe_path` | the state root or a store file fails the ownership, mode or symbolic link checks |
+| `store_access_denied` | the operating system refused access to the store |
+| `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
 ## License
 
