@@ -139,7 +139,7 @@ type hookStep struct {
 var hookSteps = []hookStep{
 	{"start", "SessionStart: record the session; show replies and notes", startHook},
 	{"prompt", "UserPromptSubmit: start a turn; show replies and notes", promptHook},
-	{"stop", "Stop: file the last message on the turn's ask, then show mail and one ask", stopHook},
+	{"stop", "Stop: file the last message on the turn's ask, or else show mail and one ask", stopHook},
 	{"stopfailure", "StopFailure: end the turn; wake its asker with the API error", stopFailureHook},
 	{"interrupt", "Interrupt: end the turn; tell its asker in a quiet note", interruptHook},
 }
