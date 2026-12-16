@@ -503,6 +503,73 @@ func TestMailSweepReplayHerdrDownPastTheDue(t *testing.T) {
 	r.assertTimeline(want)
 }
 
+// A worker files DONE at 09:01, and meta reads it but leaves the reply
+// open. Meta sends a new ask at 09:05, and the worker stops on an API error
+// at 09:10 while it holds that ask. The worker is silent on the new ask at
+// 09:14, the same pass as when meta closes the reply: the reply it waits on
+// is older than the ask it holds.
+func TestMailSweepReplayDoneLeftOpenThenANewAsk(t *testing.T) {
+	for _, closed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("reply closed %v", closed), func(t *testing.T) {
+			r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			r.ask("Write the docs")
+			r.at = hm(t, "09:00:10")
+			r.showAsks(workerPane)
+			r.set("w1", "working")
+			r.do(hm(t, "09:01:00"))
+			r.stopAgain(workerPane, "DONE w1: the docs are written")
+			r.set("w1", "idle")
+			r.do(hm(t, "09:01:05"))
+			r.readMail()
+			if closed {
+				r.as("meta", "close", r.filedBy("w1", "reply"), "Thanks.")
+			}
+			r.do(hm(t, "09:05:00"))
+			r.ask("Then the tests")
+			r.at = hm(t, "09:05:10")
+			r.showAsks(workerPane)
+			r.set("w1", "working")
+			r.do(hm(t, "09:10:00"))
+			r.stopFailure("API Error: Connection lost")
+			r.set("w1", "idle")
+			r.do(hm(t, "09:10:05"))
+			r.readMail()
+			r.passTo(hm(t, "09:20:00"))
+			silent := " silent w1 is idle and has filed nothing on meta's ask: Then the tests"
+			want := []string{"09:02:00 -", "09:04:00 -", "09:06:00 -", "09:08:00 -", "09:10:00 -", "09:12:00 -", "09:14:00" + silent}
+			for _, at := range []string{"09:16:00", "09:18:00", "09:20:00"} {
+				if !closed {
+					want = append(want, at+" past_due meta has not acted on w1's DONE, due 09:16: DONE w1: the docs are written")
+				}
+				want = append(want, at+silent)
+			}
+			r.assertTimeline(want)
+		})
+	}
+}
+
+// A worker that holds an ask sends an ask of its own, on something else,
+// and waits on it. It is not silent on the older ask it holds while its
+// own ask is open, also once that is past due.
+func TestMailSweepWaitsOnItsOwnAskOverAnOlderAsk(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.set("meta", "working")
+	r.ask("Write the docs")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.do(hm(t, "09:01:00"))
+	r.as("w1", "send", "--to", "meta", "--ask", "--due", "+30m", "Which format do the docs use?")
+	r.passTo(hm(t, "09:36:00"))
+	var want []string
+	for at := hm(t, "09:02:00"); at.Before(hm(t, "09:31:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" -")
+	}
+	for _, at := range []string{"09:32:00", "09:34:00", "09:36:00"} {
+		want = append(want, at+" past_due meta has not answered w1's ask, due 09:31: Which format do the docs use?")
+	}
+	r.assertTimeline(want)
+}
+
 // passLines runs one pass at at and returns its lines as "cause title".
 func (r *replay) passLines(at time.Time) []string {
 	r.t.Helper()

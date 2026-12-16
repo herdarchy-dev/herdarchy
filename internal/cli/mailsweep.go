@@ -33,8 +33,9 @@ no longer holds.
             line for each role stands for all of it; for meta it says that
             meta is not listening.
   silent    A role other than meta that herdr shows idle, done or blocked,
-            and that waits on no open message of its own with a due time.
-            With an ask shown to it and no reply or open ask on that ask
+            and that waits on no open message of its own with a due time:
+            it stops waiting on that message once it is shown an ask sent
+            after it. With an ask shown to it and no reply or open ask on that ask
             since it was last shown, for 2 passes in a row; a note or an
             ask that its sender withdrew does not count. With no ask, 15
             minutes after its last turn changed, on the last ask it was
@@ -335,19 +336,35 @@ func (p *sweeper) unread(msgs []store.Message) error {
 }
 
 func (p *sweeper) silent(msgs []store.Message) error {
-	waits, unreadAsk := map[string]bool{}, map[string]bool{}
+	// msgs are in the order they were sent. own is the index of the newest
+	// open message with a due time that each role sent, and newest the
+	// index of the newest ask each role was shown and holds.
+	own, newest := map[string]int{}, map[string]int{}
+	unreadAsk := map[string]bool{}
 	shown := map[string][]*store.Message{}
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Due != nil {
-			waits[m.From] = true
+			own[m.From] = i
 		}
 		switch {
 		case m.Kind == store.KindAsk && m.State == store.StateSent:
 			unreadAsk[m.To] = true
 		case m.Kind == store.KindAsk && m.State == store.StateDelivered:
 			shown[m.To] = append(shown[m.To], m)
+			newest[m.To] = i
 		}
+	}
+	// A role waits on its own message, such as a BLOCKED ask or a DONE
+	// reply, until it is shown an ask sent after it: a reply left open does
+	// not hide the role's next ask.
+	waits := func(role string) bool {
+		i, ok := own[role]
+		if !ok {
+			return false
+		}
+		j, ok := newest[role]
+		return !ok || j < i
 	}
 	names := make([]string, 0, len(p.roles))
 	for role := range p.roles {
@@ -356,7 +373,7 @@ func (p *sweeper) silent(msgs []store.Message) error {
 	slices.Sort(names)
 	for _, role := range names {
 		state := p.roles.State(role)
-		if role == store.Meta || store.ValidRole(role) != nil || !state.Waiting() || waits[role] {
+		if role == store.Meta || store.ValidRole(role) != nil || !state.Waiting() || waits(role) {
 			continue
 		}
 		var err error
