@@ -1,5 +1,5 @@
-// Package inboxfeed writes the feed file through which Herdarchy mail shows
-// findings in the user's Inbox.
+// Package inboxfeed writes the Inbox feed file of the findings of the
+// Herdarchy mail sweep.
 //
 // Inbox reads each .json file in its feed directory as a whole snapshot of
 // one source and matches rows by key: a key in the snapshot opens or updates
@@ -30,8 +30,10 @@ const (
 	MaxRows = 40
 )
 
-// Limits that Inbox enforces on one feed file. It ignores a file over any of
-// them whole. Text lengths count UTF-16 code units, as JavaScript does.
+// Limits that Inbox enforces on one feed file. It ignores the whole file
+// when the file is too big or a key too long, and it cuts a longer title or
+// detail. Write cuts them itself, so that no cut falls inside a character.
+// Text lengths count UTF-16 code units, as JavaScript does.
 const (
 	maxKey    = 100
 	maxTitle  = 120

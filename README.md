@@ -8,7 +8,7 @@ Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orc
 
 ## Status
 
-Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. `herdarchy mail close` withdraws an ask, and `herdarchy mail sweep` shows in the Inbox the mail that no agent acts on. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
+Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. `herdarchy mail close` withdraws an ask, and `herdarchy mail sweep` writes the Inbox feed file of the mail that no agent acts on. Nothing runs `mail sweep` yet, and Inbox does not show its rows yet, so no person sees that mail yet. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
 
 ## Build
 
@@ -132,7 +132,7 @@ herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main bran
 herdarchy mail close 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Not needed any more."
 ```
 
-`mail close ID REASON` closes an open message without an answer and sends the reason to the other agent in a note on it. Only the sender closes an ask or a forward, which withdraws it, and the note wakes the recipient. The recipient of an ask cannot close it, also not to set it aside: it answers it with `mail send --re ID`. So an ask stays open, and keeps its line in the Inbox once it is past due, until it is answered or withdrawn. Only the recipient closes a reply or a note, and the note wakes nobody; on a reply this is what `mail send --re` does. Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
+`mail close ID REASON` closes an open message without an answer and sends the reason to the other agent in a note on it. Only the sender closes an ask or a forward, which withdraws it, and the note wakes the recipient. The recipient of an ask cannot close it, also not to set it aside: it answers it with `mail send --re ID`. So an ask stays open, and keeps its `past_due` line in the feed once it is past due, until it is answered or withdrawn. Only the recipient closes a reply or a note, and the note wakes nobody; on a reply this is what `mail send --re` does. Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
 
 ### Hooks
 
@@ -175,7 +175,9 @@ With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does not
 
 ### `herdarchy mail sweep`
 
-Run `herdarchy mail sweep` every 120 seconds, such as from a launchd agent. Each pass reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file `$HOME/.local/state/inbox/feeds/herdarchy-mail.json` as a whole, with mode `0600` in a directory of mode `0700`. Inbox reads that directory, not one under `XDG_STATE_HOME`. Each line of the feed is a row in the Inbox, keyed by the message and the cause. A line leaves the feed at the first pass in which its cause no longer holds, and Inbox closes the row.
+`herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file `$HOME/.local/state/inbox/feeds/herdarchy-mail.json` as a whole, with mode `0600` in a directory of mode `0700`. Inbox reads that directory, not one under `XDG_STATE_HOME`. Each line of the feed is keyed by the message and the cause. A line leaves the feed at the first pass in which its cause no longer holds.
+
+No person sees these lines yet. Nothing in this repository runs `mail sweep`: it is meant to run every 120 seconds, such as from a launchd agent. And Inbox reads a feed's rows as findings that it keeps out of its Asks tab and its count of what waits on the user, so it shows none of them there.
 
 | Cause | The line shows |
 | --- | --- |
