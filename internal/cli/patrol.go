@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -19,9 +19,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
-const patrolUsage = `Usage: herdarchy patrol [--dry-run] [--json]
-
-Check each Lead listed in patrol.leads once and report:
+const patrolLong = `Check each Lead listed in patrol.leads once and report:
   due_passed   its due token holds a time that has passed
   stalled      it is idle, done or blocked with no due time, or no live agent
                has its name (status missing)
@@ -29,11 +27,6 @@ Check each Lead listed in patrol.leads once and report:
 
 Each condition is notified once per episode. A stalled Lead is notified after
 patrol.confirm_passes passes; the other conditions on the first pass.
-
-Flags:
-  --dry-run  show what a pass would do, given the stored episodes:
-             no notification, no state written
-  --json     print the result as JSON
 
 Config: $XDG_CONFIG_HOME/herdarchy/herdarchy.toml, then private.toml.
 State:  $XDG_STATE_HOME/herdarchy/patrol.json (the patrol state file).
@@ -47,24 +40,23 @@ type output struct {
 	patrol.Report
 }
 
-func runPatrol(ctx context.Context, args []string, env Env) int {
-	fs := flag.NewFlagSet("patrol", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	dryRun := fs.Bool("dry-run", false, "")
-	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(env.Stdout, patrolUsage)
-			return ExitOK
-		}
-		fmt.Fprintf(env.Stderr, "herdarchy patrol: %v\n\n%s", err, patrolUsage)
-		return ExitError
+func newPatrolCmd(env Env) *cobra.Command {
+	var dryRun, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "patrol",
+		Short: "Check the configured Leads once and notify about what needs attention",
+		Long:  patrolLong,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runPatrol(cmd.Context(), env, dryRun, asJSON))
+		},
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(env.Stderr, "herdarchy patrol: unexpected argument %q\n\n%s", fs.Arg(0), patrolUsage)
-		return ExitError
-	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what a pass would do, given the stored episodes: no notification, no state written")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
+	return cmd
+}
 
+func runPatrol(ctx context.Context, env Env, dryRun, asJSON bool) int {
 	dir, err := xdg.ConfigDir(env.Getenv)
 	if err != nil {
 		return fail(env, ExitError, err)
@@ -85,7 +77,7 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 	}
 	state := patrol.StateFile{Dir: stateDir}
 	agents := herdr.Client{Runner: env.Runner}
-	if *dryRun {
+	if dryRun {
 		// The preview reads the stored episodes without the lock and writes nothing.
 		open, err := state.Read()
 		if err != nil {
@@ -97,7 +89,7 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 			return fail(env, ExitTempFail, err)
 		}
 		rep := patrol.Plan(cfg.Patrol, open, list, now)
-		return emit(env, output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}, *asJSON, ExitOK)
+		return emit(env, output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}, asJSON, ExitOK)
 	}
 
 	var notifier patrol.Notifier = notify.Herdr{Runner: env.Runner, Title: cfg.Notify.Title}
@@ -114,11 +106,11 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 	out := output{CheckedAt: checkedAt.UTC().Format(patrol.DueLayout), Report: rep}
 	switch {
 	case err == nil:
-		return emit(env, out, *asJSON, ExitOK)
+		return emit(env, out, asJSON, ExitOK)
 	case errors.Is(err, patrol.ErrDelivery):
 		// A failed write of the report (exit 1) takes precedence over the
 		// failed delivery (exit 75).
-		return fail(env, emit(env, out, *asJSON, ExitTempFail), err)
+		return fail(env, emit(env, out, asJSON, ExitTempFail), err)
 	case errors.Is(err, herdr.ErrUnavailable):
 		return fail(env, ExitTempFail, err)
 	default:
@@ -132,11 +124,14 @@ func fail(env Env, code int, err error) int {
 }
 
 func emit(env Env, out output, asJSON bool, code int) int {
+	// A failed write returns ExitError; Run reports the write error.
 	if asJSON {
-		enc := json.NewEncoder(env.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(out); err != nil {
+		data, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
 			return fail(env, ExitError, err)
+		}
+		if _, err := env.Stdout.Write(append(data, '\n')); err != nil {
+			return ExitError
 		}
 		return code
 	}
@@ -167,7 +162,7 @@ func emit(env Env, out output, asJSON bool, code int) int {
 		fmt.Fprintln(w, "nothing to report")
 	}
 	if err := w.Flush(); err != nil {
-		return fail(env, ExitError, err)
+		return ExitError
 	}
 	return code
 }

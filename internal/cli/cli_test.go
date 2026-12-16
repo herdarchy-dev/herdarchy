@@ -150,14 +150,59 @@ func (h *harness) storedEpisode(key string) patrol.Episode {
 }
 
 func TestHelpHasNoSideEffects(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"patrol", "--help"}, {"patrol", "-h"}, {"patrol", "--json", "--help"}} {
+	cases := []struct {
+		args  []string
+		usage string
+	}{
+		{nil, "herdarchy [command]"},
+		{[]string{"--help"}, "herdarchy [command]"},
+		{[]string{"-h"}, "herdarchy [command]"},
+		{[]string{"help"}, "herdarchy [command]"},
+		{[]string{"patrol", "--help"}, "herdarchy patrol"},
+		{[]string{"patrol", "-h"}, "herdarchy patrol"},
+		{[]string{"patrol", "--json", "--help"}, "herdarchy patrol"},
+		{[]string{"help", "patrol"}, "herdarchy patrol"},
+	}
+	for _, tc := range cases {
+		args, usage := tc.args, tc.usage
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := newHarness(t)
 			if code := h.run(args...); code != ExitOK {
 				t.Fatalf("exit = %d, want 0; stderr %q", code, h.stderr.String())
 			}
-			if !strings.HasPrefix(h.stdout.String(), "Usage: herdarchy") || h.stderr.Len() != 0 {
-				t.Fatalf("stdout %q, stderr %q; want usage on stdout only", h.stdout.String(), h.stderr.String())
+			if !strings.Contains(h.stdout.String(), "Usage:\n  "+usage) || h.stderr.Len() != 0 {
+				t.Fatalf("stdout %q, stderr %q; want the usage of %q on stdout only", h.stdout.String(), h.stderr.String(), usage)
+			}
+			h.assertNoSideEffects()
+		})
+	}
+}
+
+func TestVersionHasNoSideEffects(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"-v"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			if code := h.run(args...); code != ExitOK {
+				t.Fatalf("exit = %d, want 0; stderr %q", code, h.stderr.String())
+			}
+			if !strings.HasPrefix(h.stdout.String(), "herdarchy version ") || h.stderr.Len() != 0 {
+				t.Fatalf("stdout %q, stderr %q; want the version on stdout only", h.stdout.String(), h.stderr.String())
+			}
+			h.assertNoSideEffects()
+		})
+	}
+}
+
+func TestHelpWriteFailureFails(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"--version"}, {"patrol", "--help"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			h.out = failingWriter{}
+			if code := h.run(args...); code != ExitError {
+				t.Fatalf("exit = %d, want 1 when the output cannot be written", code)
+			}
+			if !strings.Contains(h.stderr.String(), "output closed") {
+				t.Fatalf("stderr = %q, want the write error", h.stderr.String())
 			}
 			h.assertNoSideEffects()
 		})
@@ -165,14 +210,24 @@ func TestHelpHasNoSideEffects(t *testing.T) {
 }
 
 func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
-	for _, args := range [][]string{{}, {"bogus"}, {"patrol", "--bogus"}, {"patrol", "extra"}, {"patrol", "--json=maybe"}} {
+	cases := []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"bogus"}, "herdarchy --help"},
+		{[]string{"patrol", "--bogus"}, "herdarchy patrol --help"},
+		{[]string{"patrol", "extra"}, "herdarchy patrol --help"},
+		{[]string{"patrol", "--json=maybe"}, "herdarchy patrol --help"},
+	}
+	for _, tc := range cases {
+		args, hint := tc.args, tc.hint
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := newHarness(t)
 			if code := h.run(args...); code != ExitError {
 				t.Fatalf("exit = %d, want 1", code)
 			}
-			if h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "Usage: herdarchy") {
-				t.Fatalf("stdout %q, stderr %q; want usage on stderr only", h.stdout.String(), h.stderr.String())
+			if h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "Run '"+hint+"' for usage.") {
+				t.Fatalf("stdout %q, stderr %q; want the error and a pointer to %q on stderr only", h.stdout.String(), h.stderr.String(), hint)
 			}
 			h.assertNoSideEffects()
 		})
