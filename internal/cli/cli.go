@@ -25,6 +25,7 @@ const (
 
 // Env is everything Run takes from the process.
 type Env struct {
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
 	Runner         command.Runner
@@ -123,7 +124,7 @@ func newRoot(env Env) *cobra.Command {
 		SilenceUsage:  true,
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newPatrolCmd(env), newStoreCmd(env), newStatusCmd(env))
+	root.AddCommand(newPatrolCmd(env), newStoreCmd(env), newStatusCmd(env), newMailCmd(env))
 	return root
 }
 

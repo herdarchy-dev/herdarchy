@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -80,9 +81,14 @@ var storeNext = map[string]string{
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath:         "Make the state root a directory owned by you with mode 0700 and its files mode 0600, with no symbolic link on the path.",
 	store.CodeAccessDenied:       "Run as the user that owns the state root.",
+	store.CodeMailRole:           "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' other than user and patrol; the caller's role is the herdr agent name of its pane.",
+	store.CodeMailToSelf:         "Send the mail to another role.",
+	store.CodeMailBody:           "Pass the body as arguments, or '-' and the body on standard input.",
+	store.CodeMailDue:            "Give an ask a --due time in the future, as +DURATION such as +30m or an RFC 3339 time.",
 }
 
-// storeFailure reports a store error.
+// storeFailure reports a store error: mail_* codes are refusals of the
+// mail, store_busy is temporary and the rest are errors.
 func storeFailure(err error) *failure {
 	var e *store.Error
 	if !errors.As(err, &e) {
@@ -92,8 +98,11 @@ func storeFailure(err error) *failure {
 	if e.Next != "" {
 		f.next = e.Next
 	}
-	if e.Code == store.CodeBusy {
+	switch {
+	case e.Code == store.CodeBusy:
 		f.exit = ExitTempFail
+	case strings.HasPrefix(e.Code, "mail_"):
+		f.scope, f.exit = "mail", ExitRefused
 	}
 	return f
 }

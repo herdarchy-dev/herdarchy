@@ -1,0 +1,8 @@
+{
+  "session_id": "00000000-0000-4000-8000-0000000000a1",
+  "transcript_path": "/home/user/.claude/projects/example/00000000-0000-4000-8000-0000000000a1.jsonl",
+  "cwd": "/home/user/src/example",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Example prompt."
+}

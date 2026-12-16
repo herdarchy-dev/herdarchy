@@ -1,0 +1,202 @@
+package cli
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
+)
+
+// Panes of mailAgents.
+const (
+	metaPane    = "w1:p1"
+	workerPane  = "w1:p2"
+	leadPane    = "w1:p3"
+	unnamedPane = "w1:p4"
+	userPane    = "w1:p5"
+)
+
+const mailAgents = `{"result":{"type":"agent_list","agents":[
+ {"name":"meta","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+ {"name":"w1","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"working"},
+ {"name":"lead","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"idle"},
+ {"name":null,"pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"idle"},
+ {"name":"user","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"idle"}]}}`
+
+// newMailHarness returns a harness with an initialized store whose herdr
+// lists mailAgents.
+func newMailHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	h.answer(mailAgents, nil)
+	return h
+}
+
+// send runs mail send from pane with args and --json, and returns the
+// stored message.
+func (h *harness) send(pane string, args ...string) map[string]any {
+	h.t.Helper()
+	h.env = map[string]string{"HERDR_PANE_ID": pane}
+	defer func() { h.env = nil }()
+	code, doc := h.result(append([]string{"mail", "send"}, args...)...)
+	if code != ExitOK || doc["outcome"] != "ok" {
+		h.t.Fatalf("mail send %v: exit %d, %v, stderr %q", args, code, doc, h.stderr.String())
+	}
+	return doc["data"].(map[string]any)
+}
+
+func (h *harness) rows(query string, args ...any) []string {
+	h.t.Helper()
+	return storetest.Rows(h.t, h.storeRoot(), query, args...)
+}
+
+func TestMailSendAsk(t *testing.T) {
+	h := newMailHarness(t)
+	data := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Build", "the", "thing.")
+	id, _ := data["id"].(string)
+	if _, err := uuid.Parse(id); err != nil {
+		t.Fatalf("id %q is not a UUID", id)
+	}
+	want := decode(t, `{"id":"`+id+`","from":"meta","to":"w1","kind":"ask","re":null,"wakes":true,
+		"due":"2030-01-01T09:30:00Z","state":"sent","sent_at":"2030-01-01T09:00:00Z"}`)
+	if !reflect.DeepEqual(any(data), want) {
+		t.Fatalf("data = %v, want %v", data, want)
+	}
+	got := h.rows(`SELECT sender, recipient, kind, body, wakes, due, state FROM messages`)
+	if want := []string{"meta|w1|ask|Build the thing.|1|2030-01-01T09:30:00Z|sent"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored %v, want %v", got, want)
+	}
+	if got := h.rows(`SELECT state, actor FROM message_events`); !reflect.DeepEqual(got, []string{"sent|mail send"}) {
+		t.Fatalf("events %v", got)
+	}
+	if calls := h.commands(); !reflect.DeepEqual(calls, []string{"herdr agent list"}) {
+		t.Fatalf("ran %v, want only herdr agent list", calls)
+	}
+}
+
+func TestMailSendNoteFromStandardInput(t *testing.T) {
+	h := newMailHarness(t)
+	h.env = map[string]string{"HERDR_PANE_ID": workerPane}
+	h.stdin = "\nA note\nover two lines.\n\n"
+	if code := h.run("mail", "send", "--to", "lead", "--note", "-"); code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	if !strings.HasPrefix(h.stdout.String(), "sent note ") || !strings.HasSuffix(h.stdout.String(), " from w1 to lead\n") {
+		t.Fatalf("stdout %q", h.stdout.String())
+	}
+	got := h.rows(`SELECT sender, recipient, kind, body, wakes, due FROM messages`)
+	if want := []string{"w1|lead|note|A note\nover two lines.|0|NULL"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored %q, want %q", got, want)
+	}
+}
+
+func TestMailSendDue(t *testing.T) {
+	cases := []struct {
+		due  string
+		exit int
+		want string
+	}{
+		{"+90m", ExitOK, "2030-01-01T10:30:00Z"},
+		{"2030-01-02T18:00:00+09:00", ExitOK, "2030-01-02T09:00:00Z"},
+		{"2030-01-01T09:00:01Z", ExitOK, "2030-01-01T09:00:01Z"},
+		{"2030-01-01T10:00:00+09:00", ExitRefused, "mail_invalid_due"},
+		{"+0s", ExitRefused, "mail_invalid_due"},
+		{"+-5m", ExitRefused, "mail_invalid_due"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.due, func(t *testing.T) {
+			h := newMailHarness(t)
+			h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+			code, doc := h.result("mail", "send", "--to", "w1", "--ask", "--due", tc.due, "x")
+			if tc.exit != ExitOK {
+				assertError(t, code, doc, tc.exit, tc.want)
+				return
+			}
+			if due := doc["data"].(map[string]any)["due"]; code != ExitOK || due != tc.want {
+				t.Fatalf("exit %d, due %v; want %s", code, due, tc.want)
+			}
+		})
+	}
+}
+
+func TestMailSendRefusals(t *testing.T) {
+	cases := map[string]struct {
+		pane  string
+		args  []string
+		stdin string
+		fail  error
+		exit  int
+		code  string
+	}{
+		"no pane":       {"", []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
+		"unknown pane":  {"w9:p9", []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
+		"unnamed agent": {unnamedPane, []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
+		"reserved name": {userPane, []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},
+		"herdr fails":   {metaPane, []string{"--to", "w1", "--note", "x"}, "", errors.New("herdr: exit status 1"), ExitTempFail, "herdr_unavailable"},
+		"to the user":   {metaPane, []string{"--to", "user", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},
+		"bad recipient": {metaPane, []string{"--to", "w/1", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},
+		"to self":       {metaPane, []string{"--to", "meta", "--note", "x"}, "", nil, ExitRefused, "mail_to_self"},
+		"empty body":    {metaPane, []string{"--to", "w1", "--note", "-"}, " \n", nil, ExitRefused, "mail_empty_body"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newMailHarness(t)
+			h.answer(mailAgents, tc.fail)
+			if tc.pane != "" {
+				h.env = map[string]string{"HERDR_PANE_ID": tc.pane}
+			}
+			h.stdin = tc.stdin
+			code, doc := h.result(append([]string{"mail", "send"}, tc.args...)...)
+			assertError(t, code, doc, tc.exit, tc.code)
+			if got := h.rows(`SELECT count(*) FROM messages`); got[0] != "0" {
+				t.Fatalf("a refused message was stored")
+			}
+		})
+	}
+}
+
+func TestMailSendStoreFailures(t *testing.T) {
+	t.Run("no store", func(t *testing.T) {
+		h := newHarness(t)
+		h.config(soloConfig)
+		h.answer(mailAgents, nil)
+		h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+		code, doc := h.result("mail", "send", "--to", "w1", "--note", "x")
+		assertError(t, code, doc, ExitError, "store_missing")
+	})
+	t.Run("locked store", func(t *testing.T) {
+		h := newMailHarness(t)
+		defer storetest.LockExclusive(t, h.storeRoot())()
+		h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+		code, doc := h.result("mail", "send", "--to", "w1", "--note", "x")
+		assertError(t, code, doc, ExitTempFail, "store_busy")
+	})
+}
+
+func TestMailSendBadArguments(t *testing.T) {
+	cases := [][]string{
+		{"--to", "w1", "x"},
+		{"--to", "w1", "--ask", "--note", "--due", "+1h", "x"},
+		{"--to", "w1", "--ask", "x"},
+		{"--to", "w1", "--note", "--due", "+1h", "x"},
+		{"--to", "w1", "--ask", "--due", "tomorrow", "x"},
+		{"--to", "w1", "--note"},
+		{"--note", "x"},
+		{"--to", "", "--note", "x"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+			code, doc := h.result(append([]string{"mail", "send"}, args...)...)
+			assertError(t, code, doc, ExitError, "invalid_invocation")
+			h.assertNoSideEffects()
+		})
+	}
+}

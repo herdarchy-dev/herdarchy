@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,10 @@ type harness struct {
 	stdout, stderr bytes.Buffer
 	// out replaces stdout as the CLI's standard output when set.
 	out io.Writer
+	// env adds variables to the CLI's environment.
+	env map[string]string
+	// stdin is the CLI's standard input.
+	stdin string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -81,11 +86,13 @@ func (h *harness) run(args ...string) int {
 	h.stdout.Reset()
 	h.stderr.Reset()
 	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
+	maps.Copy(env, h.env)
 	var stdout io.Writer = &h.stdout
 	if h.out != nil {
 		stdout = h.out
 	}
 	return Run(context.Background(), args, Env{
+		Stdin:  strings.NewReader(h.stdin),
 		Stdout: stdout,
 		Stderr: &h.stderr,
 		Getenv: func(k string) string { return env[k] },
