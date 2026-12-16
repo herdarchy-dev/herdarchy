@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -16,7 +17,7 @@ func pass(t *testing.T, root string, now time.Time, holding ...store.Finding) []
 	t.Helper()
 	var out []watched
 	err := write(root, now, func(tx *store.Tx) error {
-		got, err := tx.Watch(holding)
+		got, err := tx.Watch(store.Causes, holding)
 		for _, w := range got {
 			out = append(out, watched{w.MessageID, w.Cause, w.Passes})
 		}
@@ -77,7 +78,7 @@ func TestWatchRefusesAFindingListedTwice(t *testing.T) {
 	f := store.Finding{MessageID: a, Cause: store.CauseGone}
 	pass(t, root, mailClock, f)
 	err := write(root, mailClock.Add(time.Minute), func(tx *store.Tx) error {
-		_, err := tx.Watch([]store.Finding{f, f})
+		_, err := tx.Watch(store.Causes, []store.Finding{f, f})
 		return err
 	})
 	if err == nil {
@@ -85,6 +86,57 @@ func TestWatchRefusesAFindingListedTwice(t *testing.T) {
 	}
 	if rows := storetest.Rows(t, root, `SELECT passes FROM mail_watch`); !slices.Equal(rows, []string{"1"}) {
 		t.Fatalf("passes = %v, want 1: the refused pass must change nothing", rows)
+	}
+}
+
+// A pass that could not decide a cause, such as one with no herdr list,
+// leaves the counts of that cause as they are.
+func TestWatchLeavesTheCausesItDidNotDecide(t *testing.T) {
+	root := mailStore(t)
+	msgs := send(t, root, ask("meta", "w1", "build the parser"), ask("meta", "w2", "build the lexer"))
+	a, b := msgs[0].ID, msgs[1].ID
+	aSilent := store.Finding{MessageID: a, Cause: store.CauseSilent}
+	bGone := store.Finding{MessageID: b, Cause: store.CauseGone}
+	bPastDue := store.Finding{MessageID: b, Cause: store.CausePastDue}
+	aPastDue := store.Finding{MessageID: a, Cause: store.CausePastDue}
+	pass(t, root, mailClock, aSilent, bGone, bPastDue)
+	pastDueOnly := func(now time.Time, holding ...store.Finding) []watched {
+		t.Helper()
+		var out []watched
+		if err := write(root, now, func(tx *store.Tx) error {
+			got, err := tx.Watch([]store.Cause{store.CausePastDue}, holding)
+			for _, w := range got {
+				out = append(out, watched{w.MessageID, w.Cause, w.Passes})
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("Watch: %v", err)
+		}
+		return out
+	}
+	// b's past due is forgotten, a's starts, and silent and gone keep their
+	// counts.
+	if got := pastDueOnly(mailClock.Add(time.Minute), aPastDue); !slices.Equal(got, []watched{{a, store.CausePastDue, 1}}) {
+		t.Fatalf("past-due pass = %+v", got)
+	}
+	var counts map[store.Finding]int
+	snapshot(t, root, func(s *store.Snapshot) (err error) {
+		counts, err = s.Watching([]store.Cause{store.CauseGone, store.CauseSilent, store.CauseUnread})
+		return err
+	})
+	if want := map[store.Finding]int{aSilent: 1, bGone: 1}; !maps.Equal(counts, want) {
+		t.Fatalf("Watching = %v, want %v", counts, want)
+	}
+	// The next pass that decides every cause counts on from there.
+	if got := pass(t, root, mailClock.Add(2*time.Minute), aSilent); !slices.Equal(got, []watched{{a, store.CauseSilent, 2}}) {
+		t.Fatalf("full pass = %+v, want a silent at 2", got)
+	}
+	// A finding of a cause the pass did not decide is refused.
+	if err := write(root, mailClock.Add(3*time.Minute), func(tx *store.Tx) error {
+		_, err := tx.Watch([]store.Cause{store.CausePastDue}, []store.Finding{aSilent})
+		return err
+	}); err == nil {
+		t.Fatal("Watch took a finding of a cause it did not decide")
 	}
 }
 

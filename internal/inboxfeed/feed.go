@@ -147,6 +147,44 @@ func Write(dir string, now time.Time, rows []Row) error {
 	return replace(dir, data)
 }
 
+// Read returns the rows of the feed file in dir, in their order, without the
+// row that counts the rows not shown. A missing file has no rows. A file
+// reached through a symbolic link, or one that is not a feed that Write
+// made, is an error.
+func Read(dir string) ([]Row, error) {
+	path := filepath.Join(dir, FileName)
+	if err := safefs.NoSymlinks(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var doc document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("the feed %s: %w", path, err)
+	}
+	if doc.Version != 1 || doc.Source != Source {
+		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q", path, doc.Version, doc.Source, Source)
+	}
+	var rows []Row
+	for _, e := range doc.Entries {
+		if e.Key == MoreKey {
+			continue
+		}
+		parts := strings.Split(e.Key, "/")
+		if len(parts) != 3 || parts[0] != "mail" || parts[1] == "" || parts[2] == "" {
+			return nil, fmt.Errorf("the feed %s has the key %q, not mail/<message-id>/<cause>", path, e.Key)
+		}
+		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
+	}
+	return rows, nil
+}
+
 // privateDir creates dir with mode 0700 when it is missing, and checks that
 // it is reached without a symbolic link, is the user's own and is closed to
 // other users.

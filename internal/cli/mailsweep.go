@@ -44,15 +44,19 @@ Each message has at most one line: the first cause above that holds. herdr
 can show a role working long after it stopped, so its state holds back no
 past_due line. A status that herdr does not document counts as unknown, and
 so does a name that herdr lists twice: that role then gets no unread or
-silent line. When 'herdr agent list' fails, the pass fails and changes
-nothing.
+silent line.
+
+When 'herdr agent list' fails, the pass still writes the past_due lines,
+which need no herdr. It keeps the gone, unread and silent lines, and their
+counts, as the last pass that read herdr left them, also when their mail
+is answered meanwhile, and ends partial with herdr_unavailable.
 
 The store counts the passes in a row in which each cause holds. A pass that
 fails changes neither the counts nor the feed, so the feed's writtenAt is
-the time of the last pass that succeeded.
+the time of the last pass that wrote it.
 
-Exit status: 0 the pass ran, 1 error, 75 herdr unavailable or the store
-busy.`
+Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
+unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
 	var asJSON bool
@@ -100,36 +104,25 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		r.failure = feedFailure(err)
 		return report(env, asJSON, r)
 	}
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
-	if err != nil {
-		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
-			next: "Retry when 'herdr agent list' answers. The feed and the counts are as the last pass left them."}
-		return report(env, asJSON, r)
-	}
+	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
 	err = store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		found, err := sweepFindings(tx.Snapshot, herdr.RolesOf(agents), now)
+		var lines []sweepLineJSON
+		var err error
+		if herdrErr == nil {
+			lines, err = sweepPass(tx, herdr.RolesOf(agents), now)
+		} else {
+			lines, err = pastDuePass(tx, dir, now)
+		}
 		if err != nil {
 			return err
 		}
-		holding := make([]store.Finding, len(found))
-		for i, f := range found {
-			holding[i] = f.Finding
-		}
-		watched, err := tx.Watch(holding)
-		if err != nil {
-			return err
-		}
-		out.Lines = []sweepLineJSON{}
-		var rows []inboxfeed.Row
-		for i, w := range watched {
-			if f := found[i]; w.Passes >= f.after {
-				out.Lines = append(out.Lines, sweepLineJSON{MessageID: f.MessageID, Cause: string(f.Cause),
-					Passes: w.Passes, Title: f.title, Detail: f.detail})
-				rows = append(rows, inboxfeed.Row{MessageID: f.MessageID, Cause: string(f.Cause), Title: f.title, Detail: f.detail})
-			}
+		out.Lines = lines
+		rows := make([]inboxfeed.Row, len(lines))
+		for i, l := range lines {
+			rows[i] = inboxfeed.Row{MessageID: l.MessageID, Cause: l.Cause, Title: l.Title, Detail: l.Detail}
 		}
 		// The feed is written last, so that a failed write leaves the
 		// counts as they were.
@@ -145,6 +138,11 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	}
 	r.outcome, r.data = OutcomeOK, out
+	if herdrErr != nil {
+		r.outcome = OutcomePartial
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: herdrErr.Error(),
+			next: "Retry when 'herdr agent list' answers. This pass wrote the past_due lines; the gone, unread and silent lines are as the last pass that read herdr left them."}
+	}
 	r.human = func(w io.Writer) error {
 		if _, err := fmt.Fprintf(w, "%d line(s) in %s\n", len(out.Lines), out.Feed); err != nil {
 			return err
@@ -162,6 +160,88 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 func feedFailure(err error) *failure {
 	return &failure{code: "feed_unwritable", scope: "feed", exit: ExitError, message: err.Error(),
 		next: "Make $HOME/.local/state/inbox/feeds a directory owned by you with mode 0700, with no symbolic link on the path."}
+}
+
+// sweepPass runs a pass on the agent list roles: it finds every cause,
+// counts the findings and returns the lines of those that have held long
+// enough, in the order of the causes.
+func sweepPass(tx *store.Tx, roles herdr.Roles, now time.Time) ([]sweepLineJSON, error) {
+	found, err := sweepFindings(tx.Snapshot, roles, now)
+	if err != nil {
+		return nil, err
+	}
+	return watch(tx, store.Causes, found)
+}
+
+// herdrCauses are the causes that need the agent list.
+var herdrCauses = []store.Cause{store.CauseGone, store.CauseUnread, store.CauseSilent}
+
+// pastDuePass runs a pass with no agent list. It finds past_due, which needs
+// none, and keeps the lines of the other causes that the feed in dir shows
+// and the store still counts, with their counts, as the last pass that read
+// the list left them. The causes keep their order: a kept gone line takes
+// its message before past_due does, and past_due takes its message before a
+// kept unread or silent line. A feed that cannot be read keeps no line.
+func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, error) {
+	counts, err := tx.Watching(herdrCauses)
+	if err != nil {
+		return nil, err
+	}
+	rows, _ := inboxfeed.Read(dir)
+	kept := map[store.Cause][]sweepLineJSON{}
+	taken := map[string]bool{}
+	for _, row := range rows {
+		f := store.Finding{MessageID: row.MessageID, Cause: store.Cause(row.Cause)}
+		if n, ok := counts[f]; ok {
+			kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n, Title: row.Title, Detail: row.Detail})
+			if f.Cause == store.CauseGone {
+				taken[f.MessageID] = true
+			}
+		}
+	}
+	msgs, err := tx.SweepMessages()
+	if err != nil {
+		return nil, err
+	}
+	p := &sweeper{s: tx.Snapshot, now: now, taken: taken}
+	if err := p.pastDue(msgs); err != nil {
+		return nil, err
+	}
+	pastDue, err := watch(tx, []store.Cause{store.CausePastDue}, p.found)
+	if err != nil {
+		return nil, err
+	}
+	lines := kept[store.CauseGone]
+	lines = append(lines, pastDue...)
+	for _, c := range []store.Cause{store.CauseUnread, store.CauseSilent} {
+		for _, l := range kept[c] {
+			if !p.taken[l.MessageID] {
+				lines = append(lines, l)
+			}
+		}
+	}
+	return lines, nil
+}
+
+// watch counts the findings of a pass that decided the causes in decided,
+// and returns the lines of those that have held for their passes.
+func watch(tx *store.Tx, decided []store.Cause, found []sweepFinding) ([]sweepLineJSON, error) {
+	holding := make([]store.Finding, len(found))
+	for i, f := range found {
+		holding[i] = f.Finding
+	}
+	watched, err := tx.Watch(decided, holding)
+	if err != nil {
+		return nil, err
+	}
+	lines := []sweepLineJSON{}
+	for i, w := range watched {
+		if f := found[i]; w.Passes >= f.after {
+			lines = append(lines, sweepLineJSON{MessageID: f.MessageID, Cause: string(f.Cause),
+				Passes: w.Passes, Title: f.title, Detail: f.detail})
+		}
+	}
+	return lines, nil
 }
 
 // sweepFinding is a cause that holds for a message in a pass, and the line

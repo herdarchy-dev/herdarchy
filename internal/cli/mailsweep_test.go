@@ -45,6 +45,8 @@ type replay struct {
 	timeline []string
 	// last has the lines of the last pass that passTo ran.
 	last []sweepLine
+	// down: herdr does not answer.
+	down bool
 }
 
 const pass = 120 * time.Second
@@ -56,8 +58,12 @@ func newReplay(t *testing.T, start, firstPass time.Time) *replay {
 	return r
 }
 
+// list makes herdr list the roles in status, unless herdr is down.
 func (r *replay) list() {
 	r.t.Helper()
+	if r.down {
+		return
+	}
 	var agents []map[string]any
 	for _, role := range slices.Sorted(func(yield func(string) bool) {
 		for role := range r.status {
@@ -86,6 +92,18 @@ func (r *replay) set(role, status string) {
 	r.list()
 }
 
+// herdrDown makes 'herdr agent list' fail until herdrUp.
+func (r *replay) herdrDown() {
+	r.down = true
+	r.answer("", fmt.Errorf("herdr: no server"))
+}
+
+// herdrUp makes herdr answer again, with the roles in status.
+func (r *replay) herdrUp() {
+	r.down = false
+	r.list()
+}
+
 // home is HOME of the sweep: the Inbox feed is under it.
 func (h *harness) home() string { return filepath.Join(filepath.Dir(h.stateHome), "home") }
 
@@ -110,13 +128,18 @@ func (h *harness) sweep() (int, map[string]any) {
 	return h.result("mail", "sweep")
 }
 
-// sweepLines runs a pass that must succeed and returns its lines, after
-// checking that the feed file holds the same lines, stamped with the pass.
-func (h *harness) sweepLines() []sweepLine {
+// sweepLines runs a pass and returns its lines, after checking that the
+// feed file holds the same lines, stamped with the pass. The pass must
+// succeed, or, while herdr is down, end partial with herdr_unavailable.
+func (r *replay) sweepLines() []sweepLine {
+	h := r.harness
 	h.t.Helper()
 	code, doc := h.sweep()
-	if code != ExitOK || doc["outcome"] != "ok" {
-		h.t.Fatalf("mail sweep: exit %d, %v, stderr %q", code, doc, h.stderr.String())
+	switch {
+	case !r.down && code == ExitOK && doc["outcome"] == "ok":
+	case r.down && code == ExitTempFail && doc["outcome"] == "partial" && doc["error"].(map[string]any)["code"] == "herdr_unavailable":
+	default:
+		h.t.Fatalf("mail sweep with herdr down %v: exit %d, %v, stderr %q", r.down, code, doc, h.stderr.String())
 	}
 	data, err := json.Marshal(doc["data"].(map[string]any)["lines"])
 	if err != nil {
@@ -162,11 +185,15 @@ func (r *replay) passTo(end time.Time) {
 		r.at = r.next
 		lines := r.sweepLines()
 		r.last = lines
+		at := r.at.Format("15:04:05")
+		if r.down {
+			at += " (no herdr)"
+		}
 		if len(lines) == 0 {
-			r.timeline = append(r.timeline, r.at.Format("15:04:05")+" -")
+			r.timeline = append(r.timeline, at+" -")
 		}
 		for _, l := range lines {
-			r.timeline = append(r.timeline, r.at.Format("15:04:05")+" "+l.Cause+" "+l.Title)
+			r.timeline = append(r.timeline, at+" "+l.Cause+" "+l.Title)
 		}
 		r.next = r.next.Add(pass)
 	}
@@ -433,6 +460,49 @@ func TestMailSweepReplayHerdrShowsAStoppedWorkerWorking(t *testing.T) {
 	}
 }
 
+// herdr stops answering while a stopped worker holds an ask: from 09:05 to
+// 09:21, and again from 09:49 to 10:03, across the ask's due at 10:00. The
+// silent line stays while herdr is down and goes on with its count when
+// herdr is back, and the past_due line shows at the first pass after the
+// due, with herdr down.
+func TestMailSweepReplayHerdrDownPastTheDue(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.ask("Review the parser")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:01:00"))
+	r.stopFailure("API Error: Connection lost")
+	r.set("w1", "idle")
+	r.do(hm(t, "09:01:05"))
+	r.readMail()
+	r.do(hm(t, "09:05:00"))
+	r.herdrDown()
+	r.do(hm(t, "09:21:00"))
+	r.herdrUp()
+	r.do(hm(t, "09:49:00"))
+	r.herdrDown()
+	r.do(hm(t, "10:03:00"))
+	r.herdrUp()
+	r.passTo(hm(t, "10:06:00"))
+	silent := " silent w1 is idle and has filed nothing on meta's ask: Review the parser"
+	pastDue := " past_due w1 has not answered meta's ask, due 10:00: Review the parser"
+	want := []string{"09:02:00 -", "09:04:00" + silent}
+	for at := hm(t, "09:06:00"); !at.After(hm(t, "10:06:00")); at = at.Add(pass) {
+		stamp := at.Format("15:04:05")
+		if down := at.After(hm(t, "09:05:00")) && at.Before(hm(t, "09:21:00")) ||
+			at.After(hm(t, "09:49:00")) && at.Before(hm(t, "10:03:00")); down {
+			stamp += " (no herdr)"
+		}
+		line := silent
+		if !at.Before(hm(t, "10:00:00")) {
+			line = pastDue
+		}
+		want = append(want, stamp+line)
+	}
+	r.assertTimeline(want)
+}
+
 // passLines runs one pass at at and returns its lines as "cause title".
 func (r *replay) passLines(at time.Time) []string {
 	r.t.Helper()
@@ -609,35 +679,56 @@ func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 	}
 }
 
+// When herdr does not answer, a pass keeps the lines that need herdr as
+// the last pass that read it left them, with their counts, and writes the
+// past_due lines. A gone line keeps its message from past_due.
 func TestMailSweepHerdrUnavailable(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
-	r.set("w1", "")
-	r.passLines(clock.Add(pass))
-	feed, err := os.ReadFile(r.feedPath())
-	if err != nil {
-		t.Fatal(err)
+	r.showAsks(workerPane)
+	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
+	r.sweepLinesAt(clock.Add(pass))
+	shown := r.sweepLinesAt(clock.Add(2 * pass))
+	var titles []string
+	for _, l := range shown {
+		titles = append(titles, l.Cause+" "+l.Title)
 	}
-	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch`)
-	for _, list := range []string{"", `{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_status":"idle"}`} {
-		r.answer(list, fmt.Errorf("herdr: no server"))
-		if list != "" {
-			r.answer(list, nil)
+	if want := []string{
+		"gone lead is gone, with meta's ask open: Plan the release",
+		"silent w1 is idle and has filed nothing on meta's ask: Write the docs",
+	}; !slices.Equal(titles, want) {
+		t.Fatalf("lines with herdr = %q, want %q", titles, want)
+	}
+	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch ORDER BY 1, 2`)
+	for i, fail := range []func(){
+		r.herdrDown,
+		func() { r.down = true; r.answer(`{"result":{"agents":[{"name":"w1"`, nil) },
+	} {
+		fail()
+		got := r.sweepLinesAt(clock.Add(time.Duration(3+i) * pass))
+		if !reflect.DeepEqual(got, shown) {
+			t.Fatalf("lines with no herdr = %+v, want %+v", got, shown)
 		}
-		r.at = clock.Add(2 * pass)
-		code, doc := r.sweep()
-		assertError(t, code, doc, ExitTempFail, "herdr_unavailable")
-		after, err := os.ReadFile(r.feedPath())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(after, feed) {
-			t.Fatalf("the feed changed on a failed pass")
-		}
-		if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !reflect.DeepEqual(got, watch) {
-			t.Fatalf("mail_watch = %q after a failed pass, want %q", got, watch)
+		if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch ORDER BY 1, 2`); !reflect.DeepEqual(got, watch) {
+			t.Fatalf("mail_watch = %q with no herdr, want %q", got, watch)
 		}
 	}
+	// Past their due, lead's ask keeps its gone line, and w1's ask gets a
+	// past_due line in place of its silent one.
+	if got := r.passLines(clock.Add(time.Hour)); !slices.Equal(got, []string{
+		"gone lead is gone, with meta's ask open: Plan the release",
+		"past_due w1 has not answered meta's ask, due 10:00: Write the docs",
+	}) {
+		t.Fatalf("lines past the due with no herdr = %q", got)
+	}
+}
+
+// sweepLinesAt runs one pass at at and returns its lines.
+func (r *replay) sweepLinesAt(at time.Time) []sweepLine {
+	r.t.Helper()
+	r.at = at
+	r.last = r.sweepLines()
+	return r.last
 }
 
 // An odd agent list changes only the role it is odd about. An agent with a

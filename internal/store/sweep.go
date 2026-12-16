@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -37,27 +38,37 @@ type Watched struct {
 	Passes int
 }
 
-// Watch records one sweep pass. Each finding in
-// holding gains a pass, and one that did not hold in the last recorded pass
-// starts at 1. A finding left out of holding is forgotten, so it starts
-// again at 1 when it next holds. Watch returns the findings of holding with
-// their counts, in the order of holding.
+// Causes is every cause, in the order in which they take a message: a
+// message has a finding of the first cause that holds for it.
+var Causes = []Cause{CauseGone, CausePastDue, CauseUnread, CauseSilent}
+
+// Watch records one sweep pass that decided the causes in decided. Each
+// finding in holding gains a pass, and one that did not hold in the last
+// recorded pass starts at 1. A finding of a decided cause that is left out
+// of holding is forgotten, so it starts again at 1 when it next holds. The
+// findings of the other causes keep their counts: the pass could not tell
+// whether they hold. Watch returns the findings of holding with their
+// counts, in the order of holding.
 //
-// Call it once a pass with every finding that holds: a pass recorded twice
-// counts twice. A finding listed twice is an error.
-func (t *Tx) Watch(holding []Finding) ([]Watched, error) {
+// Call it once a pass with every finding of the decided causes that holds:
+// a pass recorded twice counts twice. A finding listed twice, or of a cause
+// that is not decided, is an error.
+func (t *Tx) Watch(decided []Cause, holding []Finding) ([]Watched, error) {
 	keep := map[Finding]bool{}
 	for _, f := range holding {
-		if keep[f] {
+		switch {
+		case !slices.Contains(decided, f.Cause):
+			return nil, fmt.Errorf("the finding %s on %s is of a cause the pass did not decide", f.Cause, f.MessageID)
+		case keep[f]:
 			return nil, fmt.Errorf("the finding %s on %s is listed twice", f.Cause, f.MessageID)
 		}
 		keep[f] = true
 	}
-	stale, err := t.watchedFindings()
+	stale, err := t.Watching(decided)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range stale {
+	for f := range stale {
 		if keep[f] {
 			continue
 		}
@@ -81,19 +92,24 @@ func (t *Tx) Watch(holding []Finding) ([]Watched, error) {
 	return out, nil
 }
 
-func (t *Tx) watchedFindings() ([]Finding, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT message_id, cause FROM mail_watch`)
+// Watching returns the recorded findings of the causes, with the passes in
+// a row in which each has held.
+func (s *Snapshot) Watching(causes []Cause) (map[Finding]int, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT message_id, cause, passes FROM mail_watch`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Finding
+	out := map[Finding]int{}
 	for rows.Next() {
 		var f Finding
-		if err := rows.Scan(&f.MessageID, &f.Cause); err != nil {
+		var passes int
+		if err := rows.Scan(&f.MessageID, &f.Cause, &passes); err != nil {
 			return nil, err
 		}
-		out = append(out, f)
+		if slices.Contains(causes, f.Cause) {
+			out[f] = passes
+		}
 	}
 	return out, rows.Err()
 }

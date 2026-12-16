@@ -186,15 +186,17 @@ No person sees these lines yet. Nothing in this repository runs `mail sweep`: it
 | `unread` | at the second pass in a row in which an agent that herdr shows idle, done or blocked has unread mail that wakes it and is not past due. One line for each agent stands for all of it; for meta it says that meta is not listening |
 | `silent` | for an agent other than meta that herdr shows idle, done or blocked, and that waits on no open message of its own with a due time. When it holds an ask it was shown, at the second pass in a row with no reply or open ask on that ask since it was last shown: a note, such as a status report or the note after a StopFailure, does not count, nor does an ask that its sender withdrew with `mail close`. When it holds no ask, 15 minutes after its last turn changed, on the last ask it was sent; an agent that was never sent an ask gets no line |
 
-A status that herdr does not document counts as `unknown`, and so does a name that herdr lists twice, since the list then cannot tell which agent it is. That agent gets no `unread` or `silent` line, and every other line shows as usual. When `herdr agent list` fails, the pass fails with `herdr_unavailable` and changes nothing.
+A status that herdr does not document counts as `unknown`, and so does a name that herdr lists twice, since the list then cannot tell which agent it is. That agent gets no `unread` or `silent` line, and every other line shows as usual.
+
+When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr: a `past_due` line shows at the first pass after the due also while herdr does not answer. It keeps the `gone`, `unread` and `silent` lines, and their counts in `mail_watch`, as the last pass that read herdr left them, also when their mail is answered meanwhile. The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line. The result is `partial`, with `herdr_unavailable`.
 
 Each message has at most one line: the first cause in the table that holds. The title names the agents, the cause and the start of the message, and the detail adds the times, in the machine's local time, and the start of the agent's last note. A line shows no message ID: IDs are taken out of the text it quotes, and only the row's key, which Inbox does not show, names the message. Every line is in the state `blocked`, and every line carries the time of the pass, so that Inbox does not drop a line that holds for more than 6 hours. Over 40 lines, the 40th line counts the lines that are not shown.
 
-The store counts in `mail_watch` the passes in a row in which each cause holds. A pass writes the counts and the feed together: when herdr does not answer, the store is busy or the feed cannot be written, it changes neither. The feed's `writtenAt` is therefore the time of the last pass that succeeded, and the store records no other time of a pass. With `--json` the result data is the feed path and its lines: `message_id`, `cause`, `passes`, `title` and `detail`.
+The store counts in `mail_watch` the passes in a row in which each cause holds. A pass writes the counts and the feed together: when the store is busy or the feed cannot be written, it changes neither. The feed's `writtenAt` is therefore the time of the last pass that wrote it, and the store records no other time of a pass. With `--json` the result data is the feed path and its lines: `message_id`, `cause`, `passes`, `title` and `detail`.
 
 ### Exit status of the `mail` commands
 
-`mail send` and `mail close` exit 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`. `mail sweep` exits 0 when the pass ran, 1 on the errors of the store commands and on `feed_unwritable`, and 75 for `store_busy` or `herdr_unavailable`.
+`mail send` and `mail close` exit 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`. `mail sweep` exits 0 when the pass ran, 1 on the errors of the store commands and on `feed_unwritable`, and 75 for `store_busy`, or for `herdr_unavailable` after a `partial` pass.
 
 | Error code | Cause |
 | --- | --- |
@@ -205,7 +207,7 @@ The store counts in `mail_watch` the passes in a row in which each cause holds. 
 | `mail_invalid_due` | the due time is not in the future |
 | `mail_invalid_re` | `--re` names no open ask or reply to the caller |
 | `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
-| `herdr_unavailable` | `herdr agent list` failed |
+| `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, on a `partial` result |
 | `feed_unwritable` | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |
 
 ## License

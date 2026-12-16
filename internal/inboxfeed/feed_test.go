@@ -254,6 +254,66 @@ func TestWriteRefusesAnUnsafeDirectory(t *testing.T) {
 	})
 }
 
+func TestReadReturnsTheRowsWritten(t *testing.T) {
+	dir := feedDir(t)
+	if rows, err := Read(dir); err != nil || rows != nil {
+		t.Fatalf("Read of no feed = %v, %v; want no rows", rows, err)
+	}
+	want := []Row{row("m1", "gone", "w1 is gone"), row("m2", "silent", "w2 is idle")}
+	if err := Write(dir, clock, want); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := Read(dir); err != nil || !slices.Equal(rows, want) {
+		t.Fatalf("Read = %v, %v; want %v", rows, err, want)
+	}
+	// The row that counts the rows not shown is not a row of a message.
+	var many []Row
+	for i := range MaxRows + 2 {
+		many = append(many, row(fmt.Sprintf("m%d", i), "silent", "title"))
+	}
+	if err := Write(dir, clock, many); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := Read(dir); err != nil || !slices.Equal(rows, many[:MaxRows-1]) {
+		t.Fatalf("Read of a folded feed = %d rows, %v; want the %d shown", len(rows), err, MaxRows-1)
+	}
+}
+
+func TestReadRefusesAnotherFile(t *testing.T) {
+	for name, doc := range map[string]string{
+		"not JSON":       `{`,
+		"another source": `{"version":1,"source":"herdr-meta-patrol","writtenAt":1,"entries":[]}`,
+		"another key":    `{"version":1,"source":"herdarchy-mail","writtenAt":1,"entries":[{"key":"patrol/x","state":"blocked","title":"t","detail":"","at":1}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := feedDir(t)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := Read(dir); err == nil {
+				t.Fatalf("Read = %v, want an error", rows)
+			}
+		})
+	}
+	dir := feedDir(t)
+	other := filepath.Join(filepath.Dir(dir), "other.json")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte(`{"version":1,"source":"herdarchy-mail","writtenAt":1,"entries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(dir, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := Read(dir); err == nil {
+		t.Fatalf("Read through a symbolic link = %v, want an error", rows)
+	}
+}
+
 func TestDir(t *testing.T) {
 	env := func(vars map[string]string) func(string) string { return func(k string) string { return vars[k] } }
 	got, err := Dir(env(map[string]string{"HOME": "/home/u", "XDG_STATE_HOME": "/xdg"}))
