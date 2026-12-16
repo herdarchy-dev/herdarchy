@@ -19,6 +19,10 @@ make build   # writes bin/herdarchy
 make check   # gofmt, go vet, go test -race
 ```
 
+## Development
+
+CI runs `make check` on Ubuntu. macOS is checked on a Mac with `make signoff`, which needs the [gh-signoff](https://github.com/basecamp/gh-signoff) extension (`gh extension install basecamp/gh-signoff`). It refuses a dirty worktree or a HEAD that is not the pushed head of its upstream branch on `origin`, runs `make check`, and records the result as the `signoff/local` commit status of that commit. A pull request is ready to merge when CI passes and `signoff/local` is success, both on its exact head commit.
+
 ## `herdarchy patrol`
 
 One pass reads `herdr agent list` and checks each Lead named in the config:
