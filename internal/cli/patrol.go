@@ -30,7 +30,8 @@ Each condition is notified once per episode. A stalled Lead is notified after
 patrol.confirm_passes passes in a row; the other conditions on the first pass.
 
 Flags:
-  --dry-run  print the findings only: no notification, no stored state
+  --dry-run  show what a pass would do, given the stored episodes:
+             no notification, no state written
   --json     print the result as JSON
 
 Config: $XDG_CONFIG_HOME/herdarchy/herdarchy.toml, then private.toml.
@@ -77,26 +78,32 @@ func runPatrol(ctx context.Context, args []string, env Env) int {
 		return ExitOK
 	}
 
+	stateDir, err := xdg.StateDir(env.Getenv)
+	if err != nil {
+		return fail(env, ExitError, err)
+	}
+	state := patrol.StateFile{Dir: stateDir}
 	agents := herdr.Client{Runner: env.Runner}
 	if *dryRun {
+		// The preview reads the stored episodes without the lock and writes nothing.
+		open, err := state.Read()
+		if err != nil {
+			return fail(env, ExitError, fmt.Errorf("cannot preview without the stored episodes: %w", err))
+		}
 		now := env.Now()
 		list, err := agents.AgentList(ctx)
 		if err != nil {
 			return fail(env, ExitTempFail, err)
 		}
-		rep := patrol.Report{Result: patrol.Evaluate(cfg.Patrol, list, now)}
+		rep := patrol.Plan(cfg.Patrol, open, list, now)
 		return emit(env, output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}, *asJSON, ExitOK)
 	}
 
-	stateDir, err := xdg.StateDir(env.Getenv)
-	if err != nil {
-		return fail(env, ExitError, err)
-	}
 	var notifier patrol.Notifier = notify.Herdr{Runner: env.Runner, Title: cfg.Notify.Title}
 	if cfg.Notify.QueueCommand != "" {
 		notifier = notify.Queue{Runner: env.Runner, Command: cfg.Notify.QueueCommand}
 	}
-	p := patrol.Patrol{Config: cfg.Patrol, Agents: agents, Store: patrol.StateFile{Dir: stateDir}, Notifier: notifier}
+	p := patrol.Patrol{Config: cfg.Patrol, Agents: agents, Store: state, Notifier: notifier}
 	// The pass reads the clock once it holds the state lock.
 	var checkedAt time.Time
 	rep, err := p.Pass(ctx, func() time.Time {
@@ -137,9 +144,7 @@ func emit(env Env, out output, asJSON bool, code int) int {
 		if f.Due != "" {
 			cols = append(cols, "due="+f.Due)
 		}
-		if !out.DryRun {
-			cols = append(cols, out.Episodes[i].Outcome)
-		}
+		cols = append(cols, out.Episodes[i].Outcome)
 		fmt.Fprintln(w, strings.Join(cols, "\t"))
 	}
 	for _, name := range out.MissingLeads {

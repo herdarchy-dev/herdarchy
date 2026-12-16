@@ -172,7 +172,7 @@ func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
 	}
 }
 
-func TestPatrolDryRunPrintsFindingsOnly(t *testing.T) {
+func TestPatrolDryRunPreviewsWithoutSideEffects(t *testing.T) {
 	h := newHarness(t)
 	h.config(`[patrol]
 leads = ["lead-a", "lead-b"]
@@ -191,6 +191,12 @@ leads = ["lead-a", "lead-b"]
 			"kind": "stalled", "lead": "lead-a", "pane_id": "w1:p1", "status": "idle",
 		}},
 		"missing_leads": []any{"lead-b"},
+		"episodes": []any{map[string]any{
+			"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a",
+			"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z",
+			"passes": 1, "outcome": "pending",
+		}},
+		"closed": []any{},
 	}
 	if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
 		t.Fatalf("output = %s\nwant %s", gotJSON, wantJSON)
@@ -207,7 +213,7 @@ func TestPatrolDryRunText(t *testing.T) {
 	if code := h.run("patrol", "--dry-run"); code != ExitOK {
 		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
 	}
-	want := "stalled  lead-a  w1:p1  idle\nmissing  lead-b\n"
+	want := "stalled  lead-a  w1:p1  idle  pending\nmissing  lead-b\n"
 	if h.stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 	}
@@ -353,6 +359,130 @@ func TestPatrolCorruptStateFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(h.statePath()); string(data) != "not json" {
 		t.Fatalf("state file = %q, want it kept", data)
+	}
+}
+
+// writeState stores episodes as the state file, without a lock file.
+func (h *harness) writeState(episodes ...patrol.Episode) []byte {
+	h.t.Helper()
+	data, err := json.Marshal(map[string]any{"episodes": episodes})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(h.statePath()), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(h.statePath(), data, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	return data
+}
+
+// assertStateUntouched checks that the state directory still holds only the
+// state file, with the given content: no lock file, no rewrite.
+func (h *harness) assertStateUntouched(want []byte) {
+	h.t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(h.statePath()))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != patrol.StateFileName {
+		h.t.Fatalf("state directory holds %v, want only %s", entries, patrol.StateFileName)
+	}
+	if got, _ := os.ReadFile(h.statePath()); !bytes.Equal(got, want) {
+		h.t.Fatalf("state file = %s, want it unchanged: %s", got, want)
+	}
+}
+
+func TestPatrolDryRunUsesStoredEpisodes(t *testing.T) {
+	earlier := clock.Add(-5 * time.Minute)
+	cases := []struct {
+		name    string
+		stored  patrol.Episode
+		outcome string
+	}{
+		{
+			name:    "second pass of an unnotified stall",
+			stored:  patrol.Episode{Key: "local/lead-a/stalled", Kind: patrol.Stalled, Lead: "lead-a", FirstSeen: earlier, LastChecked: earlier, Passes: 1},
+			outcome: patrol.WouldNotify,
+		},
+		{
+			name:    "stall notified before",
+			stored:  patrol.Episode{Key: "local/lead-a/stalled", Kind: patrol.Stalled, Lead: "lead-a", FirstSeen: earlier, LastChecked: earlier, Passes: 2, NotifiedAt: earlier},
+			outcome: patrol.NotifiedBefore,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.config("[patrol]\nleads = [\"lead-a\"]\n")
+			gone := patrol.Episode{Key: "local/lead-z/stalled", Kind: patrol.Stalled, Lead: "lead-z", FirstSeen: earlier, LastChecked: earlier, Passes: 1}
+			stored := h.writeState(tc.stored, gone)
+
+			if code := h.run("patrol", "--dry-run", "--json"); code != ExitOK {
+				t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
+			}
+			var got struct {
+				DryRun   bool                   `json:"dry_run"`
+				Episodes []patrol.EpisodeReport `json:"episodes"`
+				Closed   []string               `json:"closed"`
+			}
+			if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+				t.Fatalf("stdout is not JSON: %v\n%s", err, h.stdout.String())
+			}
+			if !got.DryRun || len(got.Episodes) != 1 {
+				t.Fatalf("output = %s, want a dry run with one episode", h.stdout.String())
+			}
+			ep := got.Episodes[0]
+			if ep.Outcome != tc.outcome || ep.Passes != tc.stored.Passes+1 || !ep.FirstSeen.Equal(earlier) {
+				t.Fatalf("episode = %+v, want outcome %s on top of the stored episode", ep, tc.outcome)
+			}
+			if !slices.Equal(got.Closed, []string{"local/lead-z/stalled"}) {
+				t.Fatalf("closed = %v, want the stored episode that is no longer seen", got.Closed)
+			}
+			if calls := h.commands(); !slices.Equal(calls, []string{"herdr agent list"}) {
+				t.Fatalf("ran %v, want only herdr agent list: no notification", calls)
+			}
+			h.assertStateUntouched(stored)
+
+			if code := h.run("patrol", "--dry-run"); code != ExitOK {
+				t.Fatalf("text exit = %d, stderr %q", code, h.stderr.String())
+			}
+			want := "stalled  lead-a  w1:p1  idle  " + tc.outcome + "\nclosed   local/lead-z/stalled\n"
+			if h.stdout.String() != want {
+				t.Fatalf("text stdout = %q, want %q", h.stdout.String(), want)
+			}
+			h.assertStateUntouched(stored)
+		})
+	}
+}
+
+func TestPatrolDryRunUnreadableStateFails(t *testing.T) {
+	for _, args := range [][]string{{"patrol", "--dry-run"}, {"patrol", "--dry-run", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			h.config("[patrol]\nleads = [\"lead-a\"]\n")
+			if err := os.MkdirAll(filepath.Dir(h.statePath()), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			corrupt := []byte(`{"episodes": [`)
+			if err := os.WriteFile(h.statePath(), corrupt, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code := h.run(args...); code != ExitError {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if h.stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want no preview without the stored episodes", h.stdout.String())
+			}
+			if s := h.stderr.String(); !strings.Contains(s, "cannot preview") || !strings.Contains(s, "not a valid patrol state file") {
+				t.Fatalf("stderr = %q, want it to say the stored episodes could not be read", s)
+			}
+			if calls := h.commands(); len(calls) != 0 {
+				t.Fatalf("ran %v, want nothing", calls)
+			}
+			h.assertStateUntouched(corrupt)
+		})
 	}
 }
 

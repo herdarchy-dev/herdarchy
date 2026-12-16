@@ -65,7 +65,7 @@ func newRig(t *testing.T, leads ...string) *rig {
 // open returns the episodes stored in the state file.
 func (r *rig) open(t *testing.T) map[string]Episode {
 	t.Helper()
-	open, err := r.state.read()
+	open, err := r.state.Read()
 	if err != nil {
 		t.Fatal(err)
 	}

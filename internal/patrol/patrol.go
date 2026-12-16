@@ -74,10 +74,10 @@ type EpisodeReport struct {
 // Report is the result of one pass, or of Plan.
 type Report struct {
 	Result
-	// Episodes and Closed are nil when the report comes from Evaluate alone.
-	Episodes []EpisodeReport `json:"episodes,omitzero"`
+	// Episodes holds one entry per finding, in the same order.
+	Episodes []EpisodeReport `json:"episodes"`
 	// Closed are the keys of episodes whose condition no longer holds.
-	Closed []string `json:"closed,omitzero"`
+	Closed []string `json:"closed"`
 }
 
 // Patrol runs passes.

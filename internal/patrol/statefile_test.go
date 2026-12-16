@@ -29,6 +29,39 @@ func TestStateFileMissingStartsEmpty(t *testing.T) {
 	}
 }
 
+func TestStateFileReadCreatesNothing(t *testing.T) {
+	s := newStateFile(t)
+	open, err := s.Read()
+	if err != nil || len(open) != 0 {
+		t.Fatalf("Read = %v, %v; want no episodes and no error", open, err)
+	}
+	if _, err := os.Stat(s.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Read created %s (err %v)", s.Dir, err)
+	}
+
+	content := []byte(`{"episodes": [{"key": "local/lead-a/stalled", "kind": "stalled", "lead": "lead-a", "passes": 1}]}`)
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Path(), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open, err = s.Read()
+	if err != nil || open["local/lead-a/stalled"].Passes != 1 {
+		t.Fatalf("Read = %v, %v; want the stored episode", open, err)
+	}
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != StateFileName {
+		t.Fatalf("state directory holds %v after Read, want only %s", entries, StateFileName)
+	}
+	if got, _ := os.ReadFile(s.Path()); !bytes.Equal(got, content) {
+		t.Fatalf("state file = %q after Read, want it unchanged", got)
+	}
+}
+
 func TestStateFileRoundTrip(t *testing.T) {
 	s := newStateFile(t)
 	b := Episode{Key: "local/lead-b/stalled", Kind: Stalled, Lead: "lead-b", FirstSeen: now, LastChecked: now, Passes: 2, NotifiedAt: now}
@@ -166,7 +199,7 @@ func TestStateFileSerializesUpdates(t *testing.T) {
 			t.Fatalf("Update: %v", err)
 		}
 	}
-	open, err := StateFile{Dir: dir}.read()
+	open, err := StateFile{Dir: dir}.Read()
 	if err != nil {
 		t.Fatal(err)
 	}

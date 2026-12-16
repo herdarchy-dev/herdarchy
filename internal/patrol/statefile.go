@@ -55,7 +55,7 @@ func (s StateFile) Update(_ context.Context, fn func(open map[string]Episode) er
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock %s: %w", lock.Name(), err)
 	}
-	open, err := s.read()
+	open, err := s.Read()
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,12 @@ func (s StateFile) Update(_ context.Context, fn func(open map[string]Episode) er
 	return s.write(open)
 }
 
-func (s StateFile) read() (map[string]Episode, error) {
+// Read returns the stored episodes without taking the lock and without
+// creating or writing anything. A missing state file reads as no episodes.
+// Because Update replaces the file by atomic rename, Read sees either the
+// state before an update or the state after it, never a mix. A state file
+// that cannot be parsed is an error.
+func (s StateFile) Read() (map[string]Episode, error) {
 	path := s.Path()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
