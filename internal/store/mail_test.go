@@ -279,6 +279,29 @@ func TestWakingAndNextAsk(t *testing.T) {
 	send(t, root, note("meta", "w1", "loud", true))
 	check("w1", true, "newer ask")
 	check("w2", false, "")
+	// A set-aside ask that waits on an open ask filed on it is skipped until
+	// that ask is answered.
+	deliver(t, root, "w1")
+	check("w1", false, "older ask")
+	var q *store.Message
+	if err := write(root, mailClock, func(tx *store.Tx) error {
+		shown, err := tx.ShownAsks("w1")
+		if err != nil {
+			return err
+		}
+		q, err = tx.FileTurnEnd("w1", &shown[0], store.VerdictQuestion, "QUESTION: which one?", "hook:stop")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("w1", false, "newer ask")
+	if err := write(root, mailClock, func(tx *store.Tx) error {
+		_, err := tx.SendOn("meta", q.ID, "this one", "mail send")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("w1", true, "older ask")
 }
 
 func TestFileTurnEnd(t *testing.T) {

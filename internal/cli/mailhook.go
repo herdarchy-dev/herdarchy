@@ -57,25 +57,25 @@ for the mail left.
                answer, and its asker is told. Else file the last message
                on the ask the turn was shown:
                DONE makes it the reply, which answers the ask, and when no
-               unread ask is left sends the oldest set-aside ask back to
-               unread mail, so that wait wakes a turn that is shown it;
-               BLOCKED or QUESTION makes it an ask to the asker, once for
-               each ask, and sets the ask aside; other text goes to the
-               asker as a note that wakes nobody, the first time on an ask
-               with a block that asks for one of these words, later
-               setting it aside; at a Stop where it blocks no more, that
-               first time sends the ask back to unread mail instead. A
-               filed ask, and a reply to an ask from mail send or a
-               forward, is due 15 minutes after the turn ends. The answer
-               to a filed ask makes the ask it was filed on unread again,
-               unless a running turn holds it. When the ask was answered
-               or closed during the turn, the last message goes to its
-               asker in a note that wakes nobody.
+               unread ask is left sends the oldest set-aside ask that
+               waits on no answer back to unread mail, so that wait wakes
+               a turn that is shown it; BLOCKED or QUESTION makes it an
+               ask to the asker, once for each ask, and sets the ask
+               aside; other text goes to the asker as a note that wakes
+               nobody, the first time on an ask with a block that asks for
+               one of these words, later setting it aside; at a Stop where
+               it blocks no more, that first time sends the ask back to
+               unread mail instead. A filed ask, and a reply to an ask
+               from mail send or a forward, is due 15 minutes after the
+               turn ends. The answer to a filed ask makes the ask it was
+               filed on unread again, unless a running turn holds it. When
+               the ask was answered or closed during the turn, the last
+               message goes to its asker in a note that wakes nobody.
                A later Stop of a turn that filed its end sends its last
                message to the asker in a note on that ask that wakes
                nobody. Else, when the turn holds no ask, block with unread
                replies and notes and one ask: the oldest unread one, or
-               else one set aside.
+               else the oldest set-aside one that waits on no answer.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
                API error to its asker, or else to the asker of the ask it
                filed its end on, or else to the role's parent, in a note
@@ -97,14 +97,16 @@ for the mail left.
                to 30 seconds for the start hook to record its session.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
-when no unread ask is left sends the oldest one back to unread mail, so
-that wait wakes a turn whose first Stop shows it. The first Stop of a
-later turn of the session, such as a typed one, also shows it when no
-unread ask is left. Each DONE brings back at most one, and one shown again
-that ends without a verdict is set aside again, so set-aside asks come
-back no more often than the role answers asks. When another session of the
-role starts, every ask shown to the old one goes back to unread, and its
-asker is told.
+when no unread ask is left sends the oldest set-aside ask that waits on no
+answer back to unread mail, so that wait wakes a turn whose first Stop
+shows it. The first Stop of a later turn of the session, such as a typed
+one, also shows that ask when no unread ask is left. An ask waits on an
+answer while an ask filed on it for its BLOCKED or QUESTION is open; that
+answer makes it unread again. Each DONE brings back at most one, and one
+shown again that ends without a verdict is set aside again, so set-aside
+asks come back no more often than the role answers asks. When another
+session of the role starts, every ask shown to the old one goes back to
+unread, and its asker is told.
 
 The role is the herdr agent name of the pane that HERDR_PANE_ID names. Its
 parent is the sender of its oldest open ask, or meta. Meta files nothing
@@ -603,17 +605,17 @@ func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string)
 	return deliver(role, "hook:stop")
 }
 
-// fileTurnEnd files last, the last message of the turn, on ask, the ask
-// the turn was shown. It reports whether the turn is to go on with the same
+// fileTurnEnd files last, the last message of the turn, on ask, the ask the
+// turn was shown. It reports whether the turn is to go on with the same
 // ask, to give a verdict: the first time a turn ends without one on the
 // ask, as the store records, when canBlock allows a block. When it does
 // not, that first time sends the ask back to unread mail instead, so that
 // wait wakes a turn that is shown it. After DONE, when role has no unread
-// ask, the oldest ask it set aside goes back to unread mail, so that wait
-// wakes a turn that is shown it: one for each DONE, so a set-aside ask
-// comes back no more often than role answers asks. When the ask was
-// answered or closed during the turn, last goes to the asker in a note that
-// wakes nobody.
+// ask, the oldest ask it set aside that waits on no answer goes back to
+// unread mail, so that wait wakes a turn that is shown it: one for each
+// DONE, so a set-aside ask comes back no more often than role answers asks.
+// When the ask was answered or closed during the turn, last goes to the
+// asker in a note that wakes nobody.
 func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again bool, err error) {
 	if strings.TrimSpace(last) == "" {
 		last = noText
@@ -740,7 +742,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wa
 			}
 			m.To, m.Re = ask.From, &ask.ID
 			if on == rt.Ask {
-				m.Body += fmt.Sprintf("\nYour ask %s is set aside: it is shown again once no unread ask is left, after the next DONE of this session or at the first Stop of a later turn.", ask.ID)
+				m.Body += fmt.Sprintf("\nYour ask %s is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back.", ask.ID)
 			}
 		} else if m.To, err = tx.ParentOf(h.role); err != nil {
 			return err

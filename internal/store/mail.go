@@ -330,9 +330,12 @@ func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
 
 // NextAsk returns the ask or forward to show role next, or nil: the oldest
 // unread one, else the oldest one that role was shown and has not answered
-// or closed.
+// or closed, other than one that waits on an open ask filed on it. Answering
+// that filed ask makes it unread again.
 func (s *Snapshot) NextAsk(role string) (*Message, error) {
-	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND state IN ('sent', 'delivered')
+	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
+		OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
+			WHERE f.re = messages.message_id AND f.kind = 'ask' AND f.state IN ('sent', 'delivered')))
 		ORDER BY state = 'delivered', seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
 		return nil, err
