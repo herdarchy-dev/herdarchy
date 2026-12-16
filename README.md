@@ -8,7 +8,7 @@ Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orc
 
 ## Status
 
-Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. `herdarchy mail close` withdraws an ask. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
+Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. `herdarchy mail close` withdraws an ask, and `herdarchy mail sweep` shows in the Inbox the mail that no agent acts on. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
 
 ## Build
 
@@ -132,7 +132,7 @@ herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main bran
 herdarchy mail close 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Not needed any more."
 ```
 
-`mail close ID REASON` closes an open message without an answer and sends the reason to the other agent in a note on it. Only the sender closes an ask or a forward, which withdraws it, and the note wakes the recipient. The recipient of an ask cannot close it, also not to set it aside: it answers it with `mail send --re ID`. So an ask stays open until it is answered or withdrawn. Only the recipient closes a reply or a note, and the note wakes nobody; on a reply this is what `mail send --re` does. Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
+`mail close ID REASON` closes an open message without an answer and sends the reason to the other agent in a note on it. Only the sender closes an ask or a forward, which withdraws it, and the note wakes the recipient. The recipient of an ask cannot close it, also not to set it aside: it answers it with `mail send --re ID`. So an ask stays open, and keeps its line in the Inbox once it is past due, until it is answered or withdrawn. Only the recipient closes a reply or a note, and the note wakes nobody; on a reply this is what `mail send --re` does. Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
 
 ### Hooks
 
@@ -173,9 +173,24 @@ Each message in a hook's output starts with a line `--- KIND ID from SENDER`, an
 
 With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does nothing and exits 0. A fault, such as herdr not answering, a hook input with no `session_id`, a Stop, StopFailure or Interrupt input with no `prompt_id`, or the store still busy after 3 attempts, is one line on standard error and exit 1, and Claude Code goes on. Only `wait` exits 2.
 
+### `herdarchy mail sweep`
+
+Run `herdarchy mail sweep` every 120 seconds, such as from a launchd agent. Each pass reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file `$HOME/.local/state/inbox/feeds/herdarchy-mail.json` as a whole, with mode `0600` in a directory of mode `0700`. Inbox reads that directory, not one under `XDG_STATE_HOME`. Each line of the feed is a row in the Inbox, keyed by the message and the cause. A line leaves the feed at the first pass in which its cause no longer holds, and Inbox closes the row.
+
+| Cause | The line shows |
+| --- | --- |
+| `gone` | at once, when an open ask or forward is to an agent that herdr does not list |
+| `past_due` | at once, when an open message is past its due time: an ask or a forward that is not answered, or a reply that its recipient has not closed. herdr can show an agent working long after it stopped, so its state holds back no `past_due` line |
+| `unread` | at the second pass in a row in which an agent that herdr shows idle, done or blocked has unread mail that wakes it and is not past due. One line for each agent stands for all of it; for meta it says that meta is not listening |
+| `silent` | for an agent other than meta that herdr shows idle, done or blocked, and that waits on no open message of its own with a due time. When it holds an ask it was shown, at the second pass in a row with no reply or ask on that ask since it was last shown: a note, such as a status report or the note after a StopFailure, does not count. When it holds no ask, 15 minutes after its last turn changed, on the last ask it was sent; an agent that was never sent an ask gets no line |
+
+Each message has at most one line: the first cause in the table that holds. The title names the agents, the cause and the start of the message, and the detail adds the times, in the machine's local time, and the start of the agent's last note. Every line is in the state `blocked`, and every line carries the time of the pass, so that Inbox does not drop a line that holds for more than 6 hours. Over 40 lines, the 40th line counts the lines that are not shown.
+
+The store counts in `mail_watch` the passes in a row in which each cause holds. A pass writes the counts and the feed together: when herdr does not answer, the store is busy or the feed cannot be written, it changes neither. The feed's `writtenAt` is therefore the time of the last pass that succeeded, and the store records no other time of a pass. With `--json` the result data is the feed path and its lines: `message_id`, `cause`, `passes`, `title` and `detail`.
+
 ### Exit status of the `mail` commands
 
-`mail send` and `mail close` exit 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`.
+`mail send` and `mail close` exit 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`. `mail sweep` exits 0 when the pass ran, 1 on the errors of the store commands and on `feed_unwritable`, and 75 for `store_busy` or `herdr_unavailable`.
 
 | Error code | Cause |
 | --- | --- |
@@ -187,6 +202,7 @@ With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does not
 | `mail_invalid_re` | `--re` names no open ask or reply to the caller |
 | `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
 | `herdr_unavailable` | `herdr agent list` failed |
+| `feed_unwritable` | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |
 
 ## License
 

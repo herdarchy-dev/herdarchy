@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -109,4 +111,161 @@ func TestMailWatchSchemaRejects(t *testing.T) {
 			t.Errorf("refused cause %s: %v", c, err)
 		}
 	}
+}
+
+// at writes fn at now and fails the test on an error.
+func at(t *testing.T, root string, now time.Time, fn func(tx *store.Tx) error) {
+	t.Helper()
+	if err := write(root, now, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// snapshot reads fn and fails the test on an error.
+func snapshot(t *testing.T, root string, fn func(s *store.Snapshot) error) {
+	t.Helper()
+	if err := store.Read(context.Background(), root, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSweepMessages(t *testing.T) {
+	root := mailStore(t)
+	a1 := ask("meta", "w1", "unread ask")
+	a2 := ask("meta", "w2", "shown ask")
+	send(t, root, a1, note("meta", "w2", "shown waking note", true), note("meta", "w2", "quiet note", false), a2)
+	deliver(t, root, "w2")
+	send(t, root, note("meta", "w2", "unread waking note", true), note("meta", "w2", "unread quiet note", false))
+	a3 := send(t, root, ask("meta", "w3", "withdrawn ask"))[0]
+	a4 := send(t, root, ask("w3", "w4", "answered ask"))[0]
+	at(t, root, mailClock, func(tx *store.Tx) error {
+		if _, err := tx.Close("meta", a3.ID, "withdrawn", "test"); err != nil {
+			return err
+		}
+		_, err := tx.SendOn("w4", a4.ID, "reply with a due", "test")
+		return err
+	})
+	// A reply to an ask filed on a verdict has no due: once shown, the
+	// sweep leaves it.
+	filed := ask("w4", "w3", "QUESTION: which one?")
+	filed.Re = &a4.ID
+	q := send(t, root, filed)[0]
+	at(t, root, mailClock, func(tx *store.Tx) error {
+		if _, err := tx.SendOn("w3", q.ID, "reply with no due", "test"); err != nil {
+			return err
+		}
+		_, err := tx.Deliver("w4", "test")
+		return err
+	})
+	var got []string
+	snapshot(t, root, func(s *store.Snapshot) error {
+		msgs, err := s.SweepMessages()
+		got = bodies(msgs)
+		return err
+	})
+	want := []string{"unread ask", "shown ask", "unread waking note", "withdrawn", "reply with a due"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SweepMessages = %q, want %q", got, want)
+	}
+}
+
+func TestShown(t *testing.T) {
+	root := mailStore(t)
+	a := send(t, root, ask("meta", "w1", "the task"))[0]
+	show := func(now time.Time) {
+		at(t, root, now, func(tx *store.Tx) error {
+			m, err := tx.Message(a.ID)
+			if err != nil {
+				return err
+			}
+			return tx.ShowAsk(m, "test")
+		})
+	}
+	file := func(now time.Time, m store.Message) {
+		m.Re = &a.ID
+		at(t, root, now, func(tx *store.Tx) error {
+			_, err := tx.Send(m, "test")
+			return err
+		})
+	}
+	check := func(wantAt time.Time, wantFiled bool) {
+		t.Helper()
+		snapshot(t, root, func(s *store.Snapshot) error {
+			got, filed, err := s.Shown(a.ID)
+			if err == nil && (!got.Equal(wantAt) || filed != wantFiled) {
+				t.Fatalf("Shown = %s, %v, want %s, %v", got, filed, wantAt, wantFiled)
+			}
+			return err
+		})
+	}
+	t1, t2, t3, t4, t5 := mailClock.Add(time.Minute), mailClock.Add(2*time.Minute), mailClock.Add(3*time.Minute),
+		mailClock.Add(4*time.Minute), mailClock.Add(5*time.Minute)
+	show(t1)
+	check(t1, false)
+	// A note on the ask, such as the one a StopFailure sends, is not filed.
+	file(t2, note("w1", "meta", "w1 stopped on an API error", true))
+	check(t1, false)
+	show(t3)
+	check(t3, false)
+	// An ask on it, as BLOCKED files, is.
+	due := t4.Add(store.FiledDue)
+	file(t4, store.Message{From: "w1", To: "meta", Kind: store.KindAsk, Body: "BLOCKED", Due: &due})
+	check(t3, true)
+	// Shown again after it: nothing is filed since.
+	show(t5)
+	check(t5, false)
+	at(t, root, t5.Add(time.Minute), func(tx *store.Tx) error {
+		_, err := tx.SendOn("w1", a.ID, "DONE", "test")
+		return err
+	})
+	check(t5, true)
+}
+
+func TestLastAskAndLastNote(t *testing.T) {
+	root := mailStore(t)
+	last := func(role string) (askBody, noteBody string) {
+		snapshot(t, root, func(s *store.Snapshot) error {
+			a, err := s.LastAsk(role)
+			if err != nil {
+				return err
+			}
+			n, err := s.LastNote(role)
+			if a != nil {
+				askBody = a.Body
+			}
+			if n != nil {
+				noteBody = n.Body
+			}
+			return err
+		})
+		return askBody, noteBody
+	}
+	if a, n := last("w1"); a != "" || n != "" {
+		t.Fatalf("before any mail: %q, %q", a, n)
+	}
+	send(t, root, ask("meta", "w1", "first ask"), note("w1", "meta", "first note", false), ask("lead", "w1", "last ask"),
+		ask("w1", "meta", "an ask w1 sent"), note("w1", "lead", "last note", true), note("meta", "w1", "a note to w1", true))
+	if a, n := last("w1"); a != "last ask" || n != "last note" {
+		t.Fatalf("LastAsk, LastNote = %q, %q, want the last ask to w1 and the last note w1 sent", a, n)
+	}
+}
+
+func TestTurnChange(t *testing.T) {
+	root := mailStore(t)
+	check := func(want *time.Time, wantIdle bool) {
+		t.Helper()
+		snapshot(t, root, func(s *store.Snapshot) error {
+			got, idle, err := s.TurnChange("w1")
+			if err == nil && (!reflect.DeepEqual(got, want) || idle != wantIdle) {
+				t.Fatalf("TurnChange = %v, %v, want %v, %v", got, idle, want, wantIdle)
+			}
+			return err
+		})
+	}
+	check(nil, false)
+	t1, t2 := mailClock.Add(time.Minute), mailClock.Add(2*time.Minute)
+	at(t, root, t1, func(tx *store.Tx) error { return tx.SetTurn("w1", store.RoleTurn{Session: "s1", Turn: store.TurnBusy}) })
+	check(&t1, false)
+	at(t, root, t2, func(tx *store.Tx) error { return tx.SetTurn("w1", store.RoleTurn{Session: "s1", Turn: store.TurnIdle}) })
+	check(&t2, true)
 }

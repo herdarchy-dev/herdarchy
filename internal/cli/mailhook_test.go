@@ -76,7 +76,7 @@ func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 		Stderr: &stderr,
 		Getenv: func(k string) string { return env[k] },
 		Runner: h.runner,
-		Now:    func() time.Time { return clock },
+		Now:    h.now,
 	})
 	return hookResult{code, stdout.String(), stderr.String()}
 }

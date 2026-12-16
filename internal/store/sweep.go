@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -101,4 +103,67 @@ func (t *Tx) watchedFindings() ([]Finding, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// SweepMessages returns the messages the sweep looks at, oldest first:
+// every open message with a due time, which includes every open ask, and all unread mail that wakes.
+func (s *Snapshot) SweepMessages() ([]Message, error) {
+	return s.messages(`WHERE state IN ('sent', 'delivered') AND (due IS NOT NULL OR state = 'sent' AND wakes = 1) ORDER BY seq`)
+}
+
+// Shown returns when the ask id was last shown, and whether a
+// reply or an ask on it has been sent since. A note on it does not count.
+// The message must have been shown.
+func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
+	var event int64
+	var stamp string
+	if err := s.tx.QueryRowContext(s.ctx, `
+		SELECT event_id, at FROM message_events WHERE message_id = ? AND state = 'delivered'
+		ORDER BY event_id DESC LIMIT 1`, id).Scan(&event, &stamp); err != nil {
+		return time.Time{}, false, err
+	}
+	if at, err = parseTime(stamp); err != nil {
+		return time.Time{}, false, err
+	}
+	err = s.tx.QueryRowContext(s.ctx, `
+		SELECT EXISTS (SELECT 1 FROM messages m JOIN message_events e ON e.message_id = m.message_id
+		               WHERE m.re = ? AND m.kind IN ('reply', 'ask') AND e.state = 'sent' AND e.event_id > ?)`,
+		id, event).Scan(&filed)
+	return at, filed, err
+}
+
+// LastAsk returns the last ask sent to role, or nil.
+func (s *Snapshot) LastAsk(role string) (*Message, error) {
+	return s.last(`WHERE recipient = ? AND kind = 'ask' ORDER BY seq DESC LIMIT 1`, role)
+}
+
+// LastNote returns the last note that role sent, or nil.
+func (s *Snapshot) LastNote(role string) (*Message, error) {
+	return s.last(`WHERE sender = ? AND kind = 'note' ORDER BY seq DESC LIMIT 1`, role)
+}
+
+func (s *Snapshot) last(where string, args ...any) (*Message, error) {
+	msgs, err := s.messages(where, args...)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return &msgs[0], nil
+}
+
+// TurnChange returns when the hooks last recorded a change of role's turn,
+// or nil when no hook has run for role, and whether no turn runs since.
+func (s *Snapshot) TurnChange(role string) (at *time.Time, idle bool, err error) {
+	var turn, stamp string
+	err = s.tx.QueryRowContext(s.ctx, `SELECT turn, changed_at FROM role_turns WHERE role = ?`, role).Scan(&turn, &stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	t, err := parseTime(stamp)
+	if err != nil {
+		return nil, false, err
+	}
+	return &t, turn == TurnIdle, nil
 }

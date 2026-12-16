@@ -1,0 +1,618 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
+)
+
+// tokyo is the zone of the replays, which is not UTC, so that a line
+// shows its times in the zone of the pass.
+var tokyo = time.FixedZone("JST", 9*60*60)
+
+// hm returns the time hh:mm:ss on the replay day.
+func hm(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := time.ParseInLocation("2006-01-02 15:04:05", "2030-01-01 "+s, tokyo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// panes are the panes of the roles a replay lists.
+var panes = map[string]string{"meta": metaPane, "w1": workerPane, "lead": leadPane}
+
+// replay drives the hooks, mail and sweep passes of one role setup over
+// time, with a fake herdr.
+type replay struct {
+	*harness
+	// status is the agent_status that herdr lists for each role; a role
+	// that is not in it is not listed.
+	status map[string]string
+	// next is the time of the next sweep pass; passes are pass apart.
+	next time.Time
+	// timeline has one entry for each line of each pass, or "-" for a pass
+	// with no line: "hh:mm:ss cause title".
+	timeline []string
+}
+
+const pass = 120 * time.Second
+
+func newReplay(t *testing.T, start, firstPass time.Time) *replay {
+	r := &replay{harness: newMailHarness(t), status: map[string]string{"meta": "idle", "w1": "idle"}, next: firstPass}
+	r.at = start
+	r.list()
+	return r
+}
+
+func (r *replay) list() {
+	r.t.Helper()
+	var agents []map[string]any
+	for _, role := range slices.Sorted(func(yield func(string) bool) {
+		for role := range r.status {
+			if !yield(role) {
+				return
+			}
+		}
+	}) {
+		agents = append(agents, map[string]any{"name": role, "pane_id": panes[role], "tab_id": "w1:t1", "agent_status": r.status[role]})
+	}
+	data, err := json.Marshal(map[string]any{"result": map[string]any{"type": "agent_list", "agents": agents}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.answer(string(data), nil)
+}
+
+// set makes herdr list role with status from now on, or not list it when
+// status is "".
+func (r *replay) set(role, status string) {
+	if status == "" {
+		delete(r.status, role)
+	} else {
+		r.status[role] = status
+	}
+	r.list()
+}
+
+// home is HOME of the sweep: the Inbox feed is under it.
+func (h *harness) home() string { return filepath.Join(filepath.Dir(h.stateHome), "home") }
+
+func (h *harness) feedPath() string {
+	return filepath.Join(h.home(), ".local", "state", "inbox", "feeds", inboxfeed.FileName)
+}
+
+// sweepLine is one line of a mail sweep result.
+type sweepLine struct {
+	MessageID string `json:"message_id"`
+	Cause     string `json:"cause"`
+	Passes    int    `json:"passes"`
+	Title     string `json:"title"`
+	Detail    string `json:"detail"`
+}
+
+// sweep runs mail sweep --json and returns its exit code and result.
+func (h *harness) sweep() (int, map[string]any) {
+	h.t.Helper()
+	h.env = map[string]string{"HOME": h.home()}
+	defer func() { h.env = nil }()
+	return h.result("mail", "sweep")
+}
+
+// sweepLines runs a pass that must succeed and returns its lines, after
+// checking that the feed file holds the same lines, stamped with the pass.
+func (h *harness) sweepLines() []sweepLine {
+	h.t.Helper()
+	code, doc := h.sweep()
+	if code != ExitOK || doc["outcome"] != "ok" {
+		h.t.Fatalf("mail sweep: exit %d, %v, stderr %q", code, doc, h.stderr.String())
+	}
+	data, err := json.Marshal(doc["data"].(map[string]any)["lines"])
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var lines []sweepLine
+	if err := json.Unmarshal(data, &lines); err != nil {
+		h.t.Fatal(err)
+	}
+	var feed struct {
+		Source    string `json:"source"`
+		WrittenAt int64  `json:"writtenAt"`
+		Entries   []struct {
+			Key, State, Title, Detail string
+			At                        int64
+		} `json:"entries"`
+	}
+	data, err = os.ReadFile(h.feedPath())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &feed); err != nil {
+		h.t.Fatal(err)
+	}
+	at := h.now().UnixMilli()
+	if feed.Source != inboxfeed.Source || feed.WrittenAt != at || len(feed.Entries) != len(lines) {
+		h.t.Fatalf("feed %s at %d with %d entries, want %d lines at %d", feed.Source, feed.WrittenAt, len(feed.Entries), len(lines), at)
+	}
+	for i, e := range feed.Entries {
+		l := lines[i]
+		if e.Key != "mail/"+l.MessageID+"/"+l.Cause || e.State != "blocked" || e.Title != l.Title || e.Detail != l.Detail || e.At != at {
+			h.t.Fatalf("feed entry %+v, want the line %+v at %d", e, l, at)
+		}
+	}
+	return lines
+}
+
+// passTo runs the sweep passes due up to end, each at its time, and adds
+// their lines to the timeline.
+func (r *replay) passTo(end time.Time) {
+	r.t.Helper()
+	for !r.next.After(end) {
+		r.at = r.next
+		lines := r.sweepLines()
+		if len(lines) == 0 {
+			r.timeline = append(r.timeline, r.at.Format("15:04:05")+" -")
+		}
+		for _, l := range lines {
+			r.timeline = append(r.timeline, r.at.Format("15:04:05")+" "+l.Cause+" "+l.Title)
+		}
+		r.next = r.next.Add(pass)
+	}
+}
+
+// do runs passes up to at, then sets the clock to at for what follows.
+func (r *replay) do(at time.Time) {
+	r.t.Helper()
+	r.passTo(at)
+	r.at = at
+}
+
+// as runs mail args from the pane of role with --json.
+func (r *replay) as(role string, args ...string) (int, map[string]any) {
+	r.t.Helper()
+	r.env = map[string]string{"HERDR_PANE_ID": panes[role]}
+	defer func() { r.env = nil }()
+	return r.result(append([]string{"mail"}, args...)...)
+}
+
+// ask sends an ask from meta to w1, due in an hour, and returns its ID.
+func (r *replay) ask(body string) string {
+	r.t.Helper()
+	return r.send(metaPane, "--to", "w1", "--ask", "--due", "+60m", body)["id"].(string)
+}
+
+// readMail runs a turn of meta, as its waiter does, whose Stop shows meta
+// its mail.
+func (r *replay) readMail() {
+	r.t.Helper()
+	r.prompt(metaPane)
+	if res := r.stop(metaPane, "Read."); res.code != ExitOK {
+		r.t.Fatalf("meta's Stop: %+v", res)
+	}
+}
+
+// stopFailure ends the turn of w1 on an API error.
+func (r *replay) stopFailure(message string) {
+	r.t.Helper()
+	in := map[string]any{"error": "unknown", "error_details": message, "last_assistant_message": nil}
+	if res := r.endTurn(workerPane, "stopfailure", in); res.code != ExitOK {
+		r.t.Fatalf("StopFailure: %+v", res)
+	}
+}
+
+// filedBy returns the ID of the one message that role sent of kind.
+func (r *replay) filedBy(role, kind string) string {
+	r.t.Helper()
+	ids := r.rows(`SELECT message_id FROM messages WHERE sender = ? AND kind = ?`, role, kind)
+	if len(ids) != 1 {
+		r.t.Fatalf("%s sent %d messages of kind %s, want 1", role, len(ids), kind)
+	}
+	return ids[0]
+}
+
+func (r *replay) assertTimeline(want []string) {
+	r.t.Helper()
+	if !slices.Equal(r.timeline, want) {
+		r.t.Fatalf("timeline:\n%s\nwant:\n%s", strings.Join(r.timeline, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A worker stops on an API error while it holds an ask, and nothing
+// restarts it. The line shows by 21:04.
+func TestMailSweepReplayStopOnAPIError(t *testing.T) {
+	r := newReplay(t, hm(t, "20:50:00"), hm(t, "20:52:30"))
+	r.ask("Build the CLI parser")
+	r.at = hm(t, "20:50:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "21:00:00"))
+	r.stopFailure("API Error: Connection lost")
+	r.set("w1", "idle")
+	r.do(hm(t, "21:00:05"))
+	r.readMail()
+	r.passTo(hm(t, "21:04:30"))
+	silent := "silent w1 is idle and has filed nothing on meta's ask: Build the CLI parser"
+	r.assertTimeline([]string{
+		"20:52:30 -", "20:54:30 -", "20:56:30 -", "20:58:30 -",
+		"21:00:30 -",
+		"21:02:30 " + silent,
+		"21:04:30 " + silent,
+	})
+	lines := r.sweepLines()
+	want := "The ask was shown at 20:50, and no reply or ask on it was sent since. Its last turn ended at 21:00. " +
+		"Last note from w1, at 21:00: w1 stopped on an API error: unknown Details: API Error: Connection lost " +
+		"Your ask " + lines[0].MessageID + " is set aside: after a DONE of this session, or at the first Stop of a later turn,…"
+	if lines[0].Detail != want {
+		t.Fatalf("detail %q, want %q", lines[0].Detail, want)
+	}
+}
+
+// A worker sends a STATUS note, then stops on an API error at
+// 22:08. The note does not hold the line back: it shows by 22:12.
+func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
+	r := newReplay(t, hm(t, "21:50:00"), hm(t, "21:52:20"))
+	r.ask("Fix the failing CI")
+	r.at = hm(t, "21:50:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "21:55:06"))
+	r.send(workerPane, "--to", "meta", "--note", "STATUS w1: the tests pass locally")
+	r.do(hm(t, "22:08:00"))
+	r.stopFailure("API Error: Connection lost")
+	r.set("w1", "idle")
+	r.do(hm(t, "22:08:05"))
+	r.readMail()
+	r.passTo(hm(t, "22:12:00"))
+	silent := "silent w1 is idle and has filed nothing on meta's ask: Fix the failing CI"
+	want := []string{}
+	for at := hm(t, "21:52:20"); at.Before(hm(t, "22:10:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" -")
+	}
+	r.assertTimeline(append(want, "22:10:20 "+silent))
+}
+
+// A worker ends its turn BLOCKED, which asks meta due 15
+// minutes later, and meta holds the ask. One line shows by 22:03 and stays
+// while the ask is open. Meta cannot close it; it leaves one pass after
+// meta answers it.
+func TestMailSweepReplayBlockedAskHeldByMeta(t *testing.T) {
+	r := newReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
+	r.ask("Open the PR for the parser")
+	r.at = hm(t, "21:30:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "21:46:00"))
+	r.stopAgain(workerPane, "BLOCKED w1: the reviewer refuses long lines; waiting")
+	r.set("w1", "idle")
+	r.do(hm(t, "21:46:05"))
+	r.readMail()
+	q1 := r.filedBy("w1", "ask")
+	r.do(hm(t, "22:06:00"))
+	code, doc := r.as("meta", "close", q1, "parked until the reviewer is back")
+	assertError(t, code, doc, ExitRefused, "mail_cannot_close")
+	if next := doc["error"].(map[string]any)["next_action"]; next != "Answer it with 'herdarchy mail send --re "+q1+" BODY'." {
+		t.Fatalf("next action %q", next)
+	}
+	r.do(hm(t, "22:08:00"))
+	r.as("meta", "send", "--re", q1, "Split the long lines and push again.")
+	r.do(hm(t, "22:09:40"))
+	// The answer makes the ask w1 set aside unread again; w1's waiter wakes
+	// it, and its Stop shows the answer and the ask.
+	r.set("w1", "working")
+	r.showAsks(workerPane)
+	r.passTo(hm(t, "22:11:30"))
+	pastDue := "past_due meta has not answered w1's ask, due 22:01: BLOCKED w1: the reviewer refuses long lines; waiting"
+	want := []string{}
+	for at := hm(t, "21:31:30"); at.Before(hm(t, "22:01:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" -")
+	}
+	r.assertTimeline(append(want,
+		"22:01:30 "+pastDue,
+		"22:03:30 "+pastDue,
+		"22:05:30 "+pastDue,
+		"22:07:30 "+pastDue,
+		"22:09:30 -",
+		"22:11:30 -",
+	))
+}
+
+// A worker ends its turn DONE, and meta holds the reply.
+// One line shows by 22:05. Once meta closes the reply, the idle worker
+// that holds no ask shows instead.
+func TestMailSweepReplayDoneHeldByMeta(t *testing.T) {
+	r := newReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
+	r.ask("Open the PR for the lexer")
+	r.at = hm(t, "21:30:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "21:48:00"))
+	r.stopAgain(workerPane, "DONE w1: PR ready")
+	r.set("w1", "idle")
+	r.do(hm(t, "21:48:05"))
+	r.readMail()
+	reply := r.filedBy("w1", "reply")
+	r.do(hm(t, "22:06:00"))
+	if code, doc := r.as("meta", "close", reply, "Merged."); code != ExitOK {
+		t.Fatalf("meta's close of the reply: exit %d, %v", code, doc)
+	}
+	r.passTo(hm(t, "22:09:30"))
+	pastDue := "past_due meta has not acted on w1's DONE, due 22:03: DONE w1: PR ready"
+	silent := "silent w1 is idle and holds no ask"
+	want := []string{}
+	for at := hm(t, "21:31:30"); at.Before(hm(t, "22:03:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" -")
+	}
+	r.assertTimeline(append(want,
+		"22:03:30 "+pastDue,
+		"22:05:30 "+pastDue,
+		"22:07:30 "+silent,
+		"22:09:30 "+silent,
+	))
+}
+
+// A stale herdr: a worker stops on an API error, and herdr keeps showing it
+// working for 3 hours. The ask to it shows one pass after its due and stays,
+// also once herdr shows the worker idle.
+func TestMailSweepReplayHerdrShowsAStoppedWorkerWorking(t *testing.T) {
+	r := newReplay(t, hm(t, "18:00:00"), hm(t, "18:01:00"))
+	r.ask("Rebase the store branch")
+	r.at = hm(t, "18:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "18:05:00"))
+	r.stopFailure("API Error: Connection lost")
+	r.do(hm(t, "18:05:05"))
+	r.readMail()
+	r.do(hm(t, "21:02:00"))
+	r.set("w1", "idle")
+	r.passTo(hm(t, "21:05:00"))
+	want := []string{}
+	for at := hm(t, "18:01:00"); !at.After(hm(t, "21:05:00")); at = at.Add(pass) {
+		line := "-"
+		if !at.Before(hm(t, "19:00:00")) {
+			line = "past_due w1 has not answered meta's ask, due 19:00: Rebase the store branch"
+		}
+		want = append(want, at.Format("15:04:05")+" "+line)
+	}
+	r.assertTimeline(want)
+	if want[30] != "19:01:00 past_due w1 has not answered meta's ask, due 19:00: Rebase the store branch" {
+		t.Fatalf("the first line is %q, want it at 19:01:00", want[30])
+	}
+}
+
+// passLines runs one pass at at and returns its lines as "cause title".
+func (r *replay) passLines(at time.Time) []string {
+	r.t.Helper()
+	r.at = at
+	out := []string{}
+	for _, l := range r.sweepLines() {
+		out = append(out, l.Cause+" "+l.Title)
+	}
+	return out
+}
+
+func TestMailSweepGone(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.set("w1", "")
+	want := []string{"gone w1 is gone, with meta's ask open: Write the docs"}
+	if got := r.passLines(clock.Add(pass)); !slices.Equal(got, want) {
+		t.Fatalf("pass 1 = %q, want %q", got, want)
+	}
+	// Past due too, the ask keeps its one line.
+	if got := r.passLines(clock.Add(time.Hour)); !slices.Equal(got, want) {
+		t.Fatalf("past due = %q, want %q", got, want)
+	}
+	// Back, and busy: the line leaves.
+	r.set("w1", "working")
+	if got := r.passLines(clock.Add(time.Hour + pass)); !slices.Equal(got, []string{"past_due w1 has not answered meta's ask, due 10:00: Write the docs"}) {
+		t.Fatalf("back = %q, want the past_due line alone", got)
+	}
+}
+
+// Meta is never silent: an ask to it shows only once it is past due.
+func TestMailSweepMetaIsNeverSilent(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.set("lead", "working")
+	r.send(leadPane, "--to", "meta", "--ask", "--due", "+60m", "Approve the plan")
+	r.readMail()
+	for _, after := range []time.Duration{pass, 2 * pass, 3 * pass, 20 * time.Minute, 59 * time.Minute} {
+		if got := r.passLines(clock.Add(after)); len(got) != 0 {
+			t.Fatalf("%s after = %q, want no line", after, got)
+		}
+	}
+	want := []string{"past_due meta has not answered lead's ask, due 10:00: Approve the plan"}
+	if got := r.passLines(clock.Add(time.Hour)); !slices.Equal(got, want) {
+		t.Fatalf("at the due time = %q, want %q", got, want)
+	}
+}
+
+func TestMailSweepSilentWithNoAsk(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.set("lead", "idle")
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	// lead runs its hooks but is never sent an ask: there is nothing to
+	// key a line on.
+	r.prompt(leadPane)
+	r.stop(leadPane, "Nothing to do.")
+	if r.turn("lead") == "" {
+		t.Fatal("the hooks of lead recorded no turn")
+	}
+	r.stopAgain(workerPane, "DONE w1: the docs are written")
+	r.readMail()
+	r.as("meta", "close", r.filedBy("w1", "reply"), "Thanks.")
+	silent := []string{"silent w1 is idle and holds no ask"}
+	for _, s := range []struct {
+		after time.Duration
+		want  []string
+	}{
+		{14*time.Minute + 59*time.Second, nil},
+		{15 * time.Minute, silent},
+		{2 * time.Hour, silent},
+	} {
+		if got := r.passLines(clock.Add(s.after)); !slices.Equal(got, s.want) && !(len(got) == 0 && s.want == nil) {
+			t.Fatalf("%s after the turn ended = %q, want %q", s.after, got, s.want)
+		}
+	}
+	lines := r.sweepLines()
+	if want := "Its last ask, from meta, is answered: Write the docs. Its last turn ended at 09:00."; lines[0].Detail != want {
+		t.Fatalf("detail %q, want %q", lines[0].Detail, want)
+	}
+	// A new ask ends it: w1 is busy with it.
+	r.ask("Then the tests")
+	r.set("w1", "working")
+	if got := r.passLines(clock.Add(2*time.Hour + pass)); len(got) != 0 {
+		t.Fatalf("with a new ask = %q, want no line", got)
+	}
+}
+
+func TestMailSweepUnread(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.send(metaPane, "--to", "w1", "--ask", "--due", "+2h", "Then the tests")
+	r.set("w1", "working")
+	// Busy: the Stop of its turn will show it.
+	for i := 1; i <= 3; i++ {
+		if got := r.passLines(clock.Add(time.Duration(i) * pass)); len(got) != 0 {
+			t.Fatalf("pass %d with w1 working = %q", i, got)
+		}
+	}
+	r.set("w1", "idle")
+	if got := r.passLines(clock.Add(4 * pass)); len(got) != 0 {
+		t.Fatalf("first idle pass = %q", got)
+	}
+	want := []string{"unread w1 has not read 2 message(s) since 09:00"}
+	if got := r.passLines(clock.Add(5 * pass)); !slices.Equal(got, want) {
+		t.Fatalf("second idle pass = %q, want %q", got, want)
+	}
+	// The first ask is past due: it has a line of its own at once, and
+	// the unread line stands for the rest, counted again from 1.
+	pastDue := "past_due w1 has not answered meta's ask, due 10:00: Write the docs"
+	for i, want := range [][]string{
+		{pastDue},
+		{pastDue, "unread w1 has not read 1 message(s) since 09:00"},
+	} {
+		if got := r.passLines(clock.Add(time.Hour + time.Duration(i)*pass)); !slices.Equal(got, want) {
+			t.Fatalf("pass %d past due = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func TestMailSweepMetaNotListening(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	r.stopFailure("API Error: Connection lost")
+	r.set("meta", "blocked")
+	r.passLines(clock.Add(pass))
+	got := r.passLines(clock.Add(2 * pass))
+	want := []string{
+		"unread meta is not listening: 1 message(s) unread since 09:00",
+		"silent w1 is idle and has filed nothing on meta's ask: Write the docs",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+}
+
+func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	for i, s := range []struct {
+		status string
+		want   []string
+	}{
+		{"idle", nil},
+		{"working", nil},
+		{"idle", nil},
+		{"done", []string{"silent w1 is done and has filed nothing on meta's ask: Write the docs"}},
+		{"unknown", nil},
+		{"blocked", nil},
+		{"blocked", []string{"silent w1 is blocked and has filed nothing on meta's ask: Write the docs"}},
+	} {
+		r.set("w1", s.status)
+		if got := r.passLines(clock.Add(time.Duration(i+1) * pass)); !slices.Equal(got, s.want) && !(len(got) == 0 && s.want == nil) {
+			t.Fatalf("pass %d, w1 %s = %q, want %q", i+1, s.status, got, s.want)
+		}
+	}
+	// An ask filed on the ask ends it: w1 waits on meta, which has read the
+	// ask, until it is past due.
+	r.set("w1", "idle")
+	if r.at != clock.Add(7*pass) {
+		t.Fatalf("the QUESTION is at %s, want 09:14", r.at)
+	}
+	r.stopAgain(workerPane, "QUESTION w1: which format?")
+	r.readMail()
+	for i := 8; i <= 15; i++ {
+		want := []string{}
+		if i == 15 {
+			want = []string{"past_due meta has not answered w1's ask, due 09:29: QUESTION w1: which format?"}
+		}
+		if got := r.passLines(clock.Add(time.Duration(i) * pass)); !slices.Equal(got, want) {
+			t.Fatalf("pass at %s after QUESTION = %q, want %q", r.at.Format("15:04"), got, want)
+		}
+	}
+}
+
+func TestMailSweepHerdrUnavailable(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.set("w1", "")
+	r.passLines(clock.Add(pass))
+	feed, err := os.ReadFile(r.feedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`)
+	for _, list := range []string{"", `{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_status":"stalled"}]}}`} {
+		r.answer(list, fmt.Errorf("herdr: no server"))
+		if list != "" {
+			r.answer(list, nil)
+		}
+		r.at = clock.Add(2 * pass)
+		code, doc := r.sweep()
+		assertError(t, code, doc, ExitTempFail, "herdr_unavailable")
+		after, err := os.ReadFile(r.feedPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(after, feed) {
+			t.Fatalf("the feed changed on a failed pass")
+		}
+		if got := r.rows(`SELECT message_id, cause, first_seen, passes FROM mail_watch`); !reflect.DeepEqual(got, watch) {
+			t.Fatalf("mail_watch = %q after a failed pass, want %q", got, watch)
+		}
+	}
+}
+
+func TestMailSweepFeedUnwritable(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.set("w1", "")
+	dir := filepath.Dir(r.feedPath())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, doc := r.sweep()
+	assertError(t, code, doc, ExitError, "feed_unwritable")
+	if got := r.rows(`SELECT count(*) FROM mail_watch`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("mail_watch has %s rows after a failed pass, want 0", got)
+	}
+	if _, err := os.Stat(r.feedPath()); !os.IsNotExist(err) {
+		t.Fatalf("feed file: %v, want none", err)
+	}
+}

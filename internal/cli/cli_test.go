@@ -43,6 +43,16 @@ type harness struct {
 	turns   int
 	// hookEnv adds variables to the environment of the mail hooks.
 	hookEnv map[string]string
+	// at is the CLI's clock when set; clock otherwise.
+	at time.Time
+}
+
+// now returns the CLI's clock.
+func (h *harness) now() time.Time {
+	if h.at.IsZero() {
+		return clock
+	}
+	return h.at
 }
 
 func newHarness(t *testing.T) *harness {
@@ -103,7 +113,7 @@ func (h *harness) run(args ...string) int {
 		Stderr: &h.stderr,
 		Getenv: func(k string) string { return env[k] },
 		Runner: h.runner,
-		Now:    func() time.Time { return clock },
+		Now:    h.now,
 	})
 }
 
