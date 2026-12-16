@@ -55,6 +55,9 @@ const (
 	// CodeMailRe: the message that mail is sent on is not an open ask or
 	// reply to the sender.
 	CodeMailRe = "mail_invalid_re"
+	// CodeMailClose: the message is not open, or the caller may not close
+	// it.
+	CodeMailClose = "mail_cannot_close"
 )
 
 // Error is a refusal with a stable code.

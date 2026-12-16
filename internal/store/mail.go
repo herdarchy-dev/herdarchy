@@ -271,6 +271,47 @@ func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
 	return Message{}, newError(CodeMailRe, "%s is a %s: only an ask or a reply can be answered or closed", id, on.Kind)
 }
 
+// Close closes the open message id for role, by actor, and sends reason to
+// the other role in a note on it, which it returns:
+//   - Only the sender closes an ask, which withdraws it. The
+//     note wakes the recipient, who answers an ask with SendOn instead.
+//   - Only the recipient closes a reply or a note. The note wakes nobody.
+//
+// Anything else is refused with mail_cannot_close.
+func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
+	if reason == "" {
+		return Message{}, newError(CodeMailBody, "the close has no reason")
+	}
+	m, err := t.Message(id)
+	switch {
+	case err != nil:
+		return Message{}, err
+	case m == nil:
+		return Message{}, newError(CodeMailClose, "there is no message %s", id)
+	case m.State != StateSent && m.State != StateDelivered:
+		return Message{}, newError(CodeMailClose, "%s %s is %s already", m.Kind, id, m.State)
+	}
+	note := Message{From: role, Kind: KindNote, Re: &m.ID, Body: reason}
+	switch {
+	case m.Kind == KindAsk && m.From == role:
+		note.To, note.Wakes = m.To, true
+	case m.Kind == KindAsk:
+		e := newError(CodeMailClose, "%s %s is from %s to %s: only its sender can close it", m.Kind, id, m.From, m.To)
+		if m.To == role {
+			e.Next = "Answer it with 'herdarchy mail send --re " + id + " BODY'."
+		}
+		return Message{}, e
+	case m.To == role:
+		note.To = m.From
+	default:
+		return Message{}, newError(CodeMailClose, "%s %s is from %s to %s: only its recipient can close it", m.Kind, id, m.From, m.To)
+	}
+	if err := t.setState(m, StateClosed, actor); err != nil {
+		return Message{}, err
+	}
+	return t.Send(note, actor)
+}
+
 // filedOnVerdict reports whether FileTurnEnd filed the ask m on
 // VerdictBlocked or VerdictQuestion: an ask with re set. An ask from mail
 // send has none.

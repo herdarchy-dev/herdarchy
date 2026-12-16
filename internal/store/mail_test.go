@@ -767,3 +767,159 @@ func TestSendOn(t *testing.T) {
 		})
 	}
 }
+
+func TestClose(t *testing.T) {
+	type closed struct {
+		// to and wakes describe the note with the reason; events are the
+		// states of the closed message in the order the events record them.
+		to     string
+		wakes  bool
+		events string
+	}
+	reply := func(from, to string) store.Message {
+		due := mailClock.Add(store.FiledDue)
+		return store.Message{From: from, To: to, Kind: store.KindReply, Body: "done", Due: &due}
+	}
+	// replyOn sends an ask from to to from, then from's reply to it.
+	replyOn := func(t *testing.T, root, from, to string) string {
+		a := send(t, root, ask(to, from, "a task"))[0]
+		r := reply(from, to)
+		r.Re = &a.ID
+		return send(t, root, r)[0].ID
+	}
+	cases := map[string]struct {
+		// setup sends what the case needs and returns the ID that w1 closes.
+		setup  func(t *testing.T, root string) string
+		reason string
+		want   *closed
+		code   string
+		// next is a part of the refusal's next action.
+		next string
+	}{
+		"an unread ask w1 sent": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, ask("w1", "w2", "x"))[0].ID },
+			reason: "not needed any more",
+			want:   &closed{"w2", true, "sent,closed"},
+		},
+		"a shown ask w1 sent": {
+			setup: func(t *testing.T, root string) string {
+				send(t, root, ask("w1", "w2", "x"))
+				return deliver(t, root, "w2")[0].ID
+			},
+			reason: "not needed any more",
+			want:   &closed{"w2", true, "sent,delivered,closed"},
+		},
+		"a reply to w1": {
+			setup:  func(t *testing.T, root string) string { return replyOn(t, root, "w2", "w1") },
+			reason: "merged",
+			want:   &closed{"w2", false, "sent,closed"},
+		},
+		"a note to w1": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, note("w2", "w1", "x", true))[0].ID },
+			reason: "seen",
+			want:   &closed{"w2", false, "sent,closed"},
+		},
+		"an unread ask to w1": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, ask("meta", "w1", "x"))[0].ID },
+			reason: "parked", code: store.CodeMailClose, next: "mail send --re",
+		},
+		"a shown ask to w1": {
+			setup: func(t *testing.T, root string) string {
+				send(t, root, ask("meta", "w1", "x"))
+				return deliver(t, root, "w1")[0].ID
+			},
+			reason: "parked", code: store.CodeMailClose, next: "mail send --re",
+		},
+		"an ask filed on a verdict to w1": {
+			setup: func(t *testing.T, root string) string {
+				first := send(t, root, ask("w1", "w2", "a task"))[0]
+				filed := ask("w2", "w1", "BLOCKED: the reviewer refuses long lines")
+				filed.Re = &first.ID
+				return send(t, root, filed)[0].ID
+			},
+			reason: "parked", code: store.CodeMailClose, next: "mail send --re",
+		},
+		"an ask between other roles": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, ask("meta", "w2", "x"))[0].ID },
+			reason: "x", code: store.CodeMailClose,
+		},
+		"a reply w1 sent": {
+			setup:  func(t *testing.T, root string) string { return replyOn(t, root, "w1", "meta") },
+			reason: "x", code: store.CodeMailClose,
+		},
+		"a note w1 sent": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, note("w1", "w2", "x", true))[0].ID },
+			reason: "x", code: store.CodeMailClose,
+		},
+		"an answered ask w1 sent": {
+			setup: func(t *testing.T, root string) string {
+				id := send(t, root, ask("w1", "w2", "x"))[0].ID
+				if err := write(root, mailClock, func(tx *store.Tx) error {
+					_, err := tx.SendOn("w2", id, "the answer", "test")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			},
+			reason: "x", code: store.CodeMailClose,
+		},
+		"a closed ask w1 sent": {
+			setup: func(t *testing.T, root string) string {
+				id := send(t, root, ask("w1", "w2", "x"))[0].ID
+				if err := write(root, mailClock, func(tx *store.Tx) error {
+					_, err := tx.Close("w1", id, "first", "test")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			},
+			reason: "second", code: store.CodeMailClose,
+		},
+		"no such message": {
+			setup:  func(*testing.T, string) string { return "missing" },
+			reason: "x", code: store.CodeMailClose,
+		},
+		"an empty reason": {
+			setup:  func(t *testing.T, root string) string { return send(t, root, ask("w1", "w2", "x"))[0].ID },
+			reason: "", code: store.CodeMailBody,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := mailStore(t)
+			id := tc.setup(t, root)
+			before := storetest.Rows(t, root, `SELECT message_id, state FROM messages ORDER BY seq`)
+			var sent store.Message
+			err := write(root, mailClock, func(tx *store.Tx) error {
+				var err error
+				sent, err = tx.Close("w1", id, tc.reason, "mail close")
+				return err
+			})
+			if code(err) != tc.code {
+				t.Fatalf("Close = %v, want code %q", err, tc.code)
+			}
+			if tc.want == nil {
+				var e *store.Error
+				if errors.As(err, &e); !strings.Contains(e.Next, tc.next) || tc.next == "" && e.Next != "" {
+					t.Errorf("next = %q, want %q", e.Next, tc.next)
+				}
+				if got := storetest.Rows(t, root, `SELECT message_id, state FROM messages ORDER BY seq`); !reflect.DeepEqual(got, before) {
+					t.Fatalf("a refused close changed the messages: %q, want %q", got, before)
+				}
+				return
+			}
+			w := tc.want
+			if sent.From != "w1" || sent.To != w.to || sent.Kind != store.KindNote || sent.Wakes != w.wakes ||
+				sent.Re == nil || *sent.Re != id || sent.Body != tc.reason || sent.Due != nil {
+				t.Fatalf("sent %+v, want a note to %s that wakes: %v", sent, w.to, w.wakes)
+			}
+			got := storetest.Rows(t, root, `SELECT state, (SELECT group_concat(state) FROM (SELECT state FROM message_events
+				WHERE message_id = m.message_id ORDER BY event_id)) FROM messages m WHERE message_id = ?`, id)
+			if want := []string{"closed|" + w.events}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the closed message: %q, want %q", got, want)
+			}
+		})
+	}
+}

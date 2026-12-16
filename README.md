@@ -8,7 +8,7 @@ Herdarchy coordinates teams of coding agents that run in herdr panes: a Meta orc
 
 ## Status
 
-Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
+Pre-alpha. `herdarchy patrol` watches local Leads. `herdarchy store init` creates the local store, and `herdarchy status`, `herdarchy lead list` and `herdarchy worker list` show what it records. `herdarchy mail send` and the `herdarchy mail hook` steps carry asks and their answers between Claude Code agents on one machine. `herdarchy mail close` withdraws an ask. No command records roles, tasks or observations yet. The command line, config keys and file formats may change without notice.
 
 ## Build
 
@@ -113,7 +113,7 @@ Mail goes between roles in the local store. A role is the herdr agent name of a 
 | --- | --- | --- |
 | ask | `mail send --ask`; the Stop hook, on BLOCKED or QUESTION, to the asker of the ask the turn was shown. It needs an answer by its due time | yes |
 | reply | the Stop hook, on DONE; `mail send --re` on an open ask. It answers the ask | yes |
-| note | `mail send --note`; `mail send --re` on an open reply, which it closes; the Stop hook, on other text or on an ask that was answered or closed during the turn; the StopFailure and Interrupt hooks; the hooks that show an ask again | when sent after a StopFailure |
+| note | `mail send --note`; `mail send --re` on an open reply, which it closes; `mail close`; the Stop hook, on other text or on an ask that was answered or closed during the turn; the StopFailure and Interrupt hooks; the hooks that show an ask again | when sent after a StopFailure, or by `mail close` on an ask or a forward |
 
 ### `herdarchy mail send`
 
@@ -125,6 +125,14 @@ herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main bran
 ```
 
 `--re ID` sends on a message to the caller, to that message's sender. On an open ask, the body is the reply and the ask is answered, with the same due time as a reply filed on `DONE`. On an open reply, the body is a note that wakes nobody, and the reply is closed. Any other ID is refused with `mail_invalid_re`. `--re` takes no `--to`, `--ask`, `--note` or `--due`, and no command moves a due time. `--due` is `+DURATION` or an RFC 3339 time in the future. The body is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the stored message: `id`, `from`, `to`, `kind`, `re`, `wakes`, `due`, `state` and `sent_at`.
+
+### `herdarchy mail close`
+
+```sh
+herdarchy mail close 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Not needed any more."
+```
+
+`mail close ID REASON` closes an open message without an answer and sends the reason to the other agent in a note on it. Only the sender closes an ask or a forward, which withdraws it, and the note wakes the recipient. The recipient of an ask cannot close it, also not to set it aside: it answers it with `mail send --re ID`. So an ask stays open until it is answered or withdrawn. Only the recipient closes a reply or a note, and the note wakes nobody; on a reply this is what `mail send --re` does. Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
 
 ### Hooks
 
@@ -151,7 +159,7 @@ Claude Code follows a Stop block after at most 8 continuations in a row that cal
 
 When the Stop hook fails, such as on a store that stays busy, the store keeps what the hook before it wrote: a running turn that holds an ask. The role stays recorded as running, holding the ask, until the Stop of a later turn, which returns the ask to unread and shows it again, or a session start. `wait` does not wake a session while a turn of it runs, so nothing wakes the role meanwhile. The hook's error shows in the pane; the only other signs are the ask's due time passing and the role's unread mail, which a later patrol sweep is to report.
 
-When the last message's first or last line starts with `DONE`, it is the reply and answers the ask. With `BLOCKED` or `QUESTION`, it is an ask to the asker, with `re` naming the ask the turn was shown, and the ask is set aside. Both are due 15 minutes after the turn ends: the asker is to act on them by then. A reply has no due time when the ask it answers was itself filed on `BLOCKED` or `QUESTION`, since its asker is the agent that waits for it. A reply stays open until `mail send --re` closes it. `BLOCKED` or `QUESTION` files an ask once for each ask. A later `BLOCKED` or `QUESTION` on the same ask, or one on an ask that was itself filed on `BLOCKED` or `QUESTION`, is filed as a note that wakes nobody, so two agents cannot trade asks and replies without end. The ask stays open with its due time. When an ask filed on `BLOCKED` or `QUESTION` is answered, by `DONE` or by `mail send --re`, the ask it was filed on becomes unread again, unless a running turn holds it, so the agent that asked is shown it next, after the answer, and not an older ask that was set aside. Other text goes to the asker as a note that wakes nobody: the first time on an ask, the hook blocks the stop to ask for one of these words, and the store records that request; after that, the ask is set aside. At a Stop where the hook blocks no more, past the first 8 of the turn, that first time records the request and sends the ask back to unread instead, so that `wait` wakes a new turn that is shown it.
+When the last message's first or last line starts with `DONE`, it is the reply and answers the ask. With `BLOCKED` or `QUESTION`, it is an ask to the asker, with `re` naming the ask the turn was shown, and the ask is set aside. Both are due 15 minutes after the turn ends: the asker is to act on them by then. A reply has no due time when the ask it answers was itself filed on `BLOCKED` or `QUESTION`, since its asker is the agent that waits for it. A reply stays open until its recipient closes it, with `mail send --re` or `mail close`. `BLOCKED` or `QUESTION` files an ask once for each ask. A later `BLOCKED` or `QUESTION` on the same ask, or one on an ask that was itself filed on `BLOCKED` or `QUESTION`, is filed as a note that wakes nobody, so two agents cannot trade asks and replies without end. The ask stays open with its due time. When an ask filed on `BLOCKED` or `QUESTION` is answered, by `DONE` or by `mail send --re`, the ask it was filed on becomes unread again, unless a running turn holds it, so the agent that asked is shown it next, after the answer, and not an older ask that was set aside. Other text goes to the asker as a note that wakes nobody: the first time on an ask, the hook blocks the stop to ask for one of these words, and the store records that request; after that, the ask is set aside. At a Stop where the hook blocks no more, past the first 8 of the turn, that first time records the request and sends the ask back to unread instead, so that `wait` wakes a new turn that is shown it.
 
 A set-aside ask stays delivered, is not answered, and wakes nobody. When a Stop files `DONE` and the agent has no unread ask left, it sends the oldest set-aside ask that waits on no answer back to unread, so that `wait` wakes a new turn whose first Stop shows it. The first Stop of any later turn of the same session, such as one the user types or one a task notification starts, also shows that ask when no unread ask is left. A set-aside ask waits on an answer while the ask its `BLOCKED` or `QUESTION` filed is open: shown again, it could only be refused again, and the answer brings it back by itself. Each `DONE` brings back at most one set-aside ask. Shown again, a set-aside ask that ends without a verdict is set aside again, after a block that asks for a verdict only when none was asked for before. So set-aside asks come back no more often than the agent answers asks, and never take turns without end. An Interrupt or a StopFailure also sets the turn's ask aside, and its asker gets a note that names the ask. The note after a StopFailure says that the agent stopped on an error, and it wakes the asker. After a turn filed its end, the note goes to the asker of that ask and sets nothing aside. A set-aside ask is not made unread at once, which would wake the session and undo the user's Esc: it comes back after a later `DONE`, after the older set-aside asks that wait on no answer, or at the first Stop of a later turn.
 
@@ -165,9 +173,9 @@ Each message in a hook's output starts with a line `--- KIND ID from SENDER`, an
 
 With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does nothing and exits 0. A fault, such as herdr not answering, a hook input with no `session_id`, a Stop, StopFailure or Interrupt input with no `prompt_id`, or the store still busy after 3 attempts, is one line on standard error and exit 1, and Claude Code goes on. Only `wait` exits 2.
 
-### Exit status of `mail send`
+### Exit status of the `mail` commands
 
-`mail send` exits 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`.
+`mail send` and `mail close` exit 0 when sent, 1 on the errors of the store commands, 2 when the mail is refused, and 75 for `store_busy` or `herdr_unavailable`.
 
 | Error code | Cause |
 | --- | --- |
@@ -177,6 +185,7 @@ With no `HERDR_PANE_ID`, deployment config, store or agent name, a hook does not
 | `mail_empty_body` | the body is empty |
 | `mail_invalid_due` | the due time is not in the future |
 | `mail_invalid_re` | `--re` names no open ask or reply to the caller |
+| `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
 | `herdr_unavailable` | `herdr agent list` failed |
 
 ## License

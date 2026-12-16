@@ -326,3 +326,35 @@ func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
 		t.Fatalf("next_action = %q, want %q", next, want)
 	}
 }
+
+func TestMailClose(t *testing.T) {
+	h := newMailHarness(t)
+	first := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Write the docs")["id"].(string)
+	second := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Then the tests")["id"].(string)
+
+	// The recipient cannot close an ask: it answers it.
+	h.env = map[string]string{"HERDR_PANE_ID": workerPane}
+	code, doc := h.result("mail", "close", second, "parked")
+	assertError(t, code, doc, ExitRefused, "mail_cannot_close")
+	if next := doc["error"].(map[string]any)["next_action"]; next != "Answer it with 'herdarchy mail send --re "+second+" BODY'." {
+		t.Fatalf("next_action = %q", next)
+	}
+
+	// Its sender withdraws it, with a note that wakes the recipient.
+	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+	defer func() { h.env = nil }()
+	if code := h.run("mail", "close", first, "Not", "needed."); code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	notes := h.rows(`SELECT message_id FROM messages WHERE kind = 'note'`)
+	if want := "closed " + first + "; sent note " + notes[0] + " from meta to w1\n"; h.stdout.String() != want {
+		t.Fatalf("stdout %q, want %q", h.stdout.String(), want)
+	}
+	got := h.rows(`SELECT message_id, state FROM messages WHERE kind = 'ask' ORDER BY seq`)
+	if want := []string{first + "|closed", second + "|sent"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("asks %q, want %q", got, want)
+	}
+	if got := h.rows(`SELECT body, wakes, re FROM messages WHERE kind = 'note'`); !reflect.DeepEqual(got, []string{"Not needed.|1|" + first}) {
+		t.Fatalf("note %q", got)
+	}
+}
