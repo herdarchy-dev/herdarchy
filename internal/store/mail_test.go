@@ -242,25 +242,27 @@ func TestDeliverReturnsUnreadMailOldestFirst(t *testing.T) {
 	}
 }
 
-func TestWakingAndHeldAsk(t *testing.T) {
+func TestWakingAndNextAsk(t *testing.T) {
 	root := mailStore(t)
-	check := func(role string, wantWaking bool, wantHeld string) {
+	check := func(role string, wantWaking bool, wantNext, wantNextAside string) {
 		t.Helper()
 		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
 			waking, err := s.Waking(role)
 			if err != nil {
 				return err
 			}
-			held, err := s.HeldAsk(role)
-			if err != nil {
-				return err
+			var got [2]string
+			for i, aside := range []bool{false, true} {
+				next, err := s.NextAsk(role, aside)
+				if err != nil {
+					return err
+				}
+				if next != nil {
+					got[i] = next.Body
+				}
 			}
-			got := ""
-			if held != nil {
-				got = held.Body
-			}
-			if waking != wantWaking || got != wantHeld {
-				t.Errorf("%s: Waking %v, HeldAsk %q; want %v, %q", role, waking, got, wantWaking, wantHeld)
+			if waking != wantWaking || got != [2]string{wantNext, wantNextAside} {
+				t.Errorf("%s: Waking %v, NextAsk %q; want %v, %q, %q", role, waking, got, wantWaking, wantNext, wantNextAside)
 			}
 			return nil
 		})
@@ -269,13 +271,16 @@ func TestWakingAndHeldAsk(t *testing.T) {
 		}
 	}
 	send(t, root, note("meta", "w1", "quiet", false))
-	check("w1", false, "")
-	send(t, root, ask("meta", "w1", "older ask"), ask("lead", "w1", "newer ask"))
-	check("w1", true, "")
+	check("w1", false, "", "")
+	send(t, root, ask("meta", "w1", "older ask"))
+	check("w1", true, "older ask", "older ask")
 	deliver(t, root, "w1")
-	check("w1", false, "older ask")
+	check("w1", false, "", "older ask")
+	send(t, root, ask("lead", "w1", "newer ask"))
+	check("w1", true, "newer ask", "newer ask")
 	send(t, root, note("meta", "w1", "loud", true))
-	check("w1", true, "older ask")
+	check("w1", true, "newer ask", "newer ask")
+	check("w2", false, "", "")
 }
 
 func TestFileTurnEnd(t *testing.T) {
@@ -293,12 +298,12 @@ func TestFileTurnEnd(t *testing.T) {
 	for _, tc := range cases {
 		t.Run("verdict "+tc.verdict, func(t *testing.T) {
 			root := mailStore(t)
-			a := send(t, root, ask("lead", "w1", "the task"))[0]
-			deliver(t, root, "w1")
+			send(t, root, ask("lead", "w1", "the task"))
+			a := deliver(t, root, "w1")[0]
 			var filed *store.Message
 			err := write(root, mailClock, func(tx *store.Tx) error {
 				var err error
-				filed, err = tx.FileTurnEnd("w1", tc.verdict, "the report", "hook:stop")
+				filed, err = tx.FileTurnEnd("w1", &a, tc.verdict, "the report", "hook:stop")
 				return err
 			})
 			if err != nil {
@@ -316,34 +321,47 @@ func TestFileTurnEnd(t *testing.T) {
 	}
 }
 
-func TestFileTurnEndFilesNothingWithoutAHeldAsk(t *testing.T) {
+func TestShowAndReturnAsk(t *testing.T) {
 	root := mailStore(t)
-	file := func() *store.Message {
+	msgs := send(t, root, ask("meta", "w1", "the task"))
+	a := &msgs[0]
+	shownAsks := func() []string {
 		t.Helper()
-		var filed *store.Message
-		err := write(root, mailClock, func(tx *store.Tx) error {
+		var got []store.Message
+		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
 			var err error
-			filed, err = tx.FileTurnEnd("w1", store.VerdictDone, "DONE", "hook:stop")
+			got, err = s.ShownAsks("w1")
 			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return filed
+		return bodies(got)
 	}
-	send(t, root, ask("meta", "w1", "undelivered"))
-	if filed := file(); filed != nil {
-		t.Fatalf("filed %+v on an undelivered ask", filed)
+	steps := []struct {
+		do    func(*store.Tx) error
+		state string
+		shown []string
+	}{
+		{func(tx *store.Tx) error { return tx.ShowAsk(a, "hook:stop") }, store.StateDelivered, []string{"the task"}},
+		{func(tx *store.Tx) error { return tx.ShowAsk(a, "hook:stop") }, store.StateDelivered, []string{"the task"}},
+		{func(tx *store.Tx) error { return tx.ReturnAsk(a, "hook:start") }, store.StateSent, []string{}},
 	}
-	deliver(t, root, "w1")
-	if filed := file(); filed == nil {
-		t.Fatal("filed nothing on a held ask")
+	for i, step := range steps {
+		if err := write(root, mailClock, step.do); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if state := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id = ?`, a.ID); state[0] != step.state || a.State != step.state {
+			t.Fatalf("step %d: state %s (%s), want %s", i, state[0], a.State, step.state)
+		}
+		if got := shownAsks(); len(got) != len(step.shown) || len(got) > 0 && !reflect.DeepEqual(got, step.shown) {
+			t.Fatalf("step %d: ShownAsks %v, want %v", i, got, step.shown)
+		}
 	}
-	if filed := file(); filed != nil {
-		t.Fatalf("a second DONE filed %+v after the ask was answered", filed)
-	}
-	if got := storetest.Rows(t, root, `SELECT kind FROM messages ORDER BY seq`); !reflect.DeepEqual(got, []string{"ask", "reply"}) {
-		t.Fatalf("messages = %v", got)
+	events := storetest.Rows(t, root, `SELECT state, actor FROM message_events ORDER BY event_id`)
+	want := []string{"sent|test", "delivered|hook:stop", "delivered|hook:stop", "sent|hook:start"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events %v, want %v", events, want)
 	}
 }
 
@@ -369,6 +387,7 @@ func TestRequestVerdictOnce(t *testing.T) {
 
 func TestTurn(t *testing.T) {
 	root := mailStore(t)
+	a := send(t, root, ask("meta", "w1", "the task"))[0]
 	turn := func(role string) store.RoleTurn {
 		t.Helper()
 		var rt store.RoleTurn
@@ -390,7 +409,7 @@ func TestTurn(t *testing.T) {
 	for _, rt := range []store.RoleTurn{
 		{Session: "s1", Turn: store.TurnBusy},
 		{Session: "s1", Turn: store.TurnIdle},
-		{Session: "s2", Turn: store.TurnWoken},
+		{Session: "s2", Turn: store.TurnBusy, Ask: a.ID},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
@@ -404,7 +423,9 @@ func TestTurn(t *testing.T) {
 	}
 	for _, rt := range []store.RoleTurn{
 		{Session: "", Turn: store.TurnIdle},
-		{Session: "s1", Turn: "asleep"},
+		{Session: "s1", Turn: "woken"},
+		{Session: "s1", Turn: store.TurnIdle, Ask: a.ID},
+		{Session: "s1", Turn: store.TurnBusy, Ask: "missing"},
 	} {
 		if err := set("w1", rt); err == nil {
 			t.Errorf("SetTurn accepted %+v", rt)
@@ -456,9 +477,9 @@ func TestParentOf(t *testing.T) {
 	if p := parent("w1"); p != "lead-a" {
 		t.Fatalf("ParentOf = %s, want the sender of the oldest open ask", p)
 	}
-	deliver(t, root, "w1")
+	first := deliver(t, root, "w1")[1]
 	err := write(root, mailClock, func(tx *store.Tx) error {
-		_, err := tx.FileTurnEnd("w1", store.VerdictDone, "done", "hook:stop")
+		_, err := tx.FileTurnEnd("w1", &first, store.VerdictDone, "done", "hook:stop")
 		return err
 	})
 	if err != nil {
@@ -471,8 +492,8 @@ func TestParentOf(t *testing.T) {
 
 func TestMailSchemaRejects(t *testing.T) {
 	root := mailStore(t)
-	msgs := send(t, root, ask("meta", "w1", "the task"), note("meta", "w1", "a note", false))
-	a, n := msgs[0].ID, msgs[1].ID
+	msgs := send(t, root, ask("meta", "w1", "the task"), note("meta", "w1", "a note", false), note("meta", "w1", "another", false))
+	a, n, n2 := msgs[0].ID, msgs[1].ID, msgs[2].ID
 	insert := func(values string) string {
 		return `INSERT INTO messages (message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at) VALUES ` + values
 	}
@@ -500,6 +521,9 @@ func TestMailSchemaRejects(t *testing.T) {
 		`INSERT INTO verdict_requests (message_id, at) VALUES ('missing', 't')`,
 		`UPDATE verdict_requests SET at = 'later'`,
 		`DELETE FROM verdict_requests`,
+		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'idle', '` + a + `', 't')`,
+		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'busy', 'missing', 't')`,
+		`INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES ('w1', 's1', 'woken', NULL, 't')`,
 	}
 	if err := storetest.TryExec(root, `INSERT INTO verdict_requests (message_id, at) VALUES ('`+a+`', 't')`); err != nil {
 		t.Fatal(err)
@@ -512,8 +536,11 @@ func TestMailSchemaRejects(t *testing.T) {
 	good := []string{
 		`UPDATE messages SET due = '2030-01-01T11:00:00Z' WHERE message_id = '` + a + `'`,
 		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'sent' WHERE message_id = '` + a + `'`,
+		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + a + `'`,
 		`UPDATE messages SET state = 'answered' WHERE message_id = '` + a + `'`,
 		`UPDATE messages SET state = 'closed' WHERE message_id = '` + n + `'`,
+		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + n2 + `'`,
 	}
 	for _, s := range good {
 		if err := storetest.TryExec(root, s); err != nil {
@@ -523,6 +550,7 @@ func TestMailSchemaRejects(t *testing.T) {
 	for _, s := range []string{
 		`UPDATE messages SET state = 'closed' WHERE message_id = '` + a + `'`,
 		`UPDATE messages SET state = 'delivered' WHERE message_id = '` + n + `'`,
+		`UPDATE messages SET state = 'sent' WHERE message_id = '` + n2 + `'`,
 	} {
 		if err := storetest.TryExec(root, s); err == nil {
 			t.Errorf("accepted a move back: %s", s)

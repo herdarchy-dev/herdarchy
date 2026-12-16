@@ -23,35 +23,46 @@ import (
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook input
 as JSON on standard input.
 
-A turn's last message is filed only on an ask that the role held when the
-turn began. So asks and forwards reach a role only when a turn ends: the
-Stop hook files the turn, then shows the new mail in its block reason,
-which starts the next turn. The store keeps each role's session and
-whether a turn runs.
+An ask is answered only by the end of the turn it was shown to. Only the
+Stop hook shows asks, one per block, and the store records the ask with
+the session and its running turn; the next Stop of that session files the
+turn's last message on that ask and on no other. A turn that was shown no
+ask, such as one the user typed or one that wait woke, files nothing.
 
   start        SessionStart: record the session, no turn running; add
-               unread replies and notes to the context.
-  prompt       UserPromptSubmit: a turn starts; add unread replies and
-               notes to the context. Claude Code also runs it on a turn
-               that wait woke: that turn stays woken unless mail is shown.
-  stop         Stop: file the last message on the oldest ask the role
-               holds: DONE answers it, BLOCKED or QUESTION wakes the
-               asker, and other text goes to the asker as a note that wakes
-               nobody, the first time on an ask with a block that asks for
-               one of these words. Then block with unread mail if some of
-               it wakes the role.
-  stopfailure  StopFailure: the turn ended; send the API error to the
-               role's parent in a note that wakes it.
-  interrupt    Interrupt: the turn ended; tell the role's parent in a note
-               that wakes nobody.
-  wait         Run with asyncRewake: when no turn runs and unread mail
-               wakes the role, print a notice on standard error and exit 2
-               to wake the session. The notice shows no mail, so a woken
-               turn files only a verdict; its Stop shows the mail.
+               unread replies and notes to the context. A session resumed
+               after its turn was cut gets that turn's ask again.
+  prompt       UserPromptSubmit: a turn runs; add unread replies and notes
+               to the context.
+  stop         Stop: file the last message on the ask the turn was shown:
+               DONE answers it; BLOCKED or QUESTION wakes the asker and
+               sets the ask aside; other text goes to the asker as a note
+               that wakes nobody, the first time on an ask with a block
+               that asks for one of these words, later setting it aside.
+               Then, when the turn holds no ask, block with unread replies
+               and notes and one ask: the oldest unread one, or one set
+               aside, unless this turn set one aside without DONE.
+  stopfailure  StopFailure: the turn ended; set its ask aside and send the
+               API error to its asker, or else to the role's parent, in a
+               note that wakes them.
+  interrupt    Interrupt: the turn ended; set its ask aside and tell its
+               asker, or else the role's parent, in a note that wakes
+               nobody.
+  wait         Run with asyncRewake at SessionStart, UserPromptSubmit and
+               Stop: when no turn runs and unread mail wakes the role,
+               print a notice on standard error and exit 2 to wake the
+               session. The notice shows no mail: the Stop of
+               the woken turn shows it. At its limit it wakes an idle
+               session once, so that the Stop of that turn starts a new
+               waiter.
+
+A set-aside ask stays delivered and wakes nobody; a later Stop of the
+session shows it again. When another session of the role starts, every
+ask shown to the old one goes back to unread, and its asker is told.
 
 The role is the herdr agent name of the pane that HERDR_PANE_ID names. Its
-parent is the sender of its oldest open ask, or meta. Meta files nothing at
-the end of its turns.
+parent is the sender of its oldest open ask, or meta. Meta files nothing
+at the end of its turns and is shown all its mail at once.
 
 With no HERDR_PANE_ID, deployment config, store or agent name, a hook does
 nothing and exits 0. A fault is reported on standard error with exit 1, and
@@ -88,9 +99,9 @@ type hookStep struct {
 var hookSteps = []hookStep{
 	{"start", "SessionStart: record the session; show replies and notes", startHook},
 	{"prompt", "UserPromptSubmit: start a turn; show replies and notes", promptHook},
-	{"stop", "Stop: file the last message, then show mail that wakes", stopHook},
-	{"stopfailure", "StopFailure: end the turn; wake the parent with the API error", stopFailureHook},
-	{"interrupt", "Interrupt: end the turn; tell the parent in a quiet note", interruptHook},
+	{"stop", "Stop: file the last message on the turn's ask, then show mail and one ask", stopHook},
+	{"stopfailure", "StopFailure: end the turn; wake its asker with the API error", stopFailureHook},
+	{"interrupt", "Interrupt: end the turn; tell its asker in a quiet note", interruptHook},
 }
 
 func newMailHookCmd(env Env) *cobra.Command {
@@ -253,61 +264,106 @@ func hookExit(env Env, step string, err error) int {
 	return ExitError
 }
 
-// startHook records the session of the role with no turn running, unless
-// a waiter of the session has woken it already, and adds unread replies and
-// notes to the context. After compaction, which can happen during a turn,
-// it does nothing.
+// enterSession returns the role's turn record for session. When the record
+// names another session, or fresh is set, that session has gone: every ask
+// it was shown goes back to unread mail, and its asker is told. The record
+// then names session, with no turn running.
+func enterSession(tx *store.Tx, h hook, session string, fresh bool, actor string) (store.RoleTurn, error) {
+	rt, err := tx.Turn(h.role)
+	if err != nil || rt.Session == session && !fresh {
+		return rt, err
+	}
+	if h.role != store.Meta {
+		shown, err := tx.ShownAsks(h.role)
+		if err != nil {
+			return rt, err
+		}
+		for i := range shown {
+			if err := requeue(tx, h.role, &shown[i], "the session it was shown to has gone", actor); err != nil {
+				return rt, err
+			}
+		}
+	}
+	rt = store.RoleTurn{Session: session, Turn: store.TurnIdle}
+	return rt, tx.SetTurn(h.role, rt)
+}
+
+// requeue puts ask back as unread mail of role and tells its asker why, in
+// a note that wakes nobody.
+func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) error {
+	if err := tx.ReturnAsk(ask, actor); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("%s: your ask %s is shown again, because %s.", role, ask.ID, why)
+	_, err := tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, actor)
+	return err
+}
+
+// startHook records the session of the role with no turn running and adds
+// unread replies and notes to the context. A session that is resumed with
+// a turn recorded as running lost that turn: its ask goes back to unread
+// mail. After compaction, which can happen during a turn, it does nothing.
+// After /clear the session starts again with nothing shown.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
 		return nil
 	}
 	return h.write(ctx, env, func(tx *store.Tx) error {
-		rt, err := tx.Turn(h.role)
+		rt, err := enterSession(tx, h, in.SessionID, in.Source == "clear", "hook:start")
 		if err != nil {
 			return err
 		}
-		if rt.Session != in.SessionID || rt.Turn == store.TurnBusy {
+		if rt.Ask != "" {
+			ask, err := tx.Message(rt.Ask)
+			if err != nil {
+				return err
+			}
+			if ask.State == store.StateDelivered {
+				if err := requeue(tx, h.role, ask, "the turn it was shown to ended without a Stop", "hook:start"); err != nil {
+					return err
+				}
+			}
+		}
+		if rt.Turn != store.TurnIdle {
 			if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}); err != nil {
 				return err
 			}
 		}
-		_, err = showNotes(tx, env, h, "hook:start")
-		return err
+		return showNotes(tx, env, h, "hook:start")
 	})
 }
 
-// promptHook records that a turn starts and adds unread replies and notes
-// to the context. Asks wait for the end of the turn. Claude Code also runs
-// it when a waiter wakes the session: that turn stays woken unless it shows
-// mail here.
+// promptHook records that a turn runs and adds unread replies and notes to
+// the context. Claude Code also runs it on a turn that wait woke.
 func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	return h.write(ctx, env, func(tx *store.Tx) error {
-		rt, err := tx.Turn(h.role)
+		rt, err := enterSession(tx, h, in.SessionID, false, "hook:prompt")
 		if err != nil {
 			return err
 		}
-		shown, err := showNotes(tx, env, h, "hook:prompt")
-		if err != nil || shown == 0 && rt.Session == in.SessionID && rt.Turn == store.TurnWoken {
-			return err
+		if rt.Turn == store.TurnIdle {
+			if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnBusy}); err != nil {
+				return err
+			}
 		}
-		return tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnBusy})
+		return showNotes(tx, env, h, "hook:prompt")
 	})
 }
 
 // showNotes prints the role's unread replies and notes, which Claude Code
-// adds to the context, and returns how many it printed. They are printed
-// before the transaction commits, so a failed write loses none.
-func showNotes(tx *store.Tx, env Env, h hook, actor string) (int, error) {
+// adds to the context. They are printed before the transaction commits, so
+// a failed write loses none.
+func showNotes(tx *store.Tx, env Env, h hook, actor string) error {
 	msgs, err := tx.DeliverNotes(h.role, actor)
 	if err != nil || len(msgs) == 0 {
-		return 0, err
+		return err
 	}
-	text, err := deliverText(h.d.root, msgs)
+	text, err := deliverText(h.d.root, msgs, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	_, err = io.WriteString(env.Stdout, text)
-	return len(msgs), err
+	return err
 }
 
 // stopDecision is the Stop hook output that keeps the turn going.
@@ -334,41 +390,73 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		last = *in.LastAssistantMessage
 	}
 	return h.write(ctx, env, func(tx *store.Tx) error {
-		rt, err := tx.Turn(h.role)
+		rt, err := enterSession(tx, h, in.SessionID, false, "hook:stop")
 		if err != nil {
 			return err
 		}
-		woken := rt.Session == in.SessionID && rt.Turn == store.TurnWoken
-		var ask *store.Message
-		if h.role != store.Meta {
-			if ask, err = fileTurnEnd(tx, h.role, last, woken); err != nil {
-				return err
-			}
-		}
+		// held is the ask the next turn is filed on; setAside says whether
+		// an ask set aside before may be shown again now.
+		var held *store.Message
+		setAside := true
 		reason := ""
-		if ask != nil {
-			reason = fmt.Sprintf("Your last message went to %s as a note on its ask %s, without a verdict. "+
-				"End the turn with a line that starts with DONE (finished; this answers the ask), "+
-				"BLOCKED (cannot go on) or QUESTION (needs an answer).", ask.From, ask.ID)
-		}
-		waking, err := tx.Waking(h.role)
-		if err != nil {
-			return err
-		}
-		if waking {
-			msgs, err := tx.Deliver(h.role, "hook:stop")
+		if rt.Ask != "" {
+			ask, err := tx.Message(rt.Ask)
 			if err != nil {
 				return err
 			}
-			text, err := deliverText(h.d.root, msgs)
+			again, answered, err := fileTurnEnd(tx, h.role, ask, last)
 			if err != nil {
 				return err
 			}
-			reason = strings.TrimSpace(text + "\n" + reason)
+			if again {
+				held = ask
+				reason = fmt.Sprintf("Your last message went to %s as a note on its ask %s, without a verdict.", ask.From, ask.ID)
+			}
+			setAside = answered
+		}
+		var shown []store.Message
+		if h.role == store.Meta {
+			if shown, err = deliverIfWaking(tx, h.role, tx.Deliver); err != nil {
+				return err
+			}
+		} else {
+			var next *store.Message
+			if held == nil {
+				if next, err = tx.NextAsk(h.role, setAside); err != nil {
+					return err
+				}
+			}
+			waking, err := tx.Waking(h.role)
+			if err != nil {
+				return err
+			}
+			if next != nil || waking || held != nil {
+				if shown, err = tx.DeliverNotes(h.role, "hook:stop"); err != nil {
+					return err
+				}
+			}
+			if next != nil {
+				if err := tx.ShowAsk(next, "hook:stop"); err != nil {
+					return err
+				}
+				shown, held = append(shown, *next), next
+			}
+		}
+		if len(shown) > 0 {
+			text, err := deliverText(h.d.root, shown, held)
+			if err != nil {
+				return err
+			}
+			reason = strings.TrimSpace(reason + "\n\n" + text)
+		} else if held != nil {
+			reason += " " + filedOn(held)
 		}
 		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}
 		if reason != "" {
 			next.Turn = store.TurnBusy
+		}
+		if held != nil {
+			next.Ask = held.ID
 		}
 		if err := tx.SetTurn(h.role, next); err != nil || reason == "" {
 			return err
@@ -377,35 +465,44 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	})
 }
 
-// fileTurnEnd files last on the ask that role holds, and returns that ask
-// when the stop is to be blocked to ask for a verdict: the first time a
-// turn ends without one on the ask, as the store records. It files nothing
-// for a role that holds no ask, and only a verdict for a woken turn, which
-// was shown no mail.
-func fileTurnEnd(tx *store.Tx, role, last string, woken bool) (*store.Message, error) {
-	held, err := tx.HeldAsk(role)
-	if err != nil || held == nil {
+// deliverIfWaking delivers the unread mail of role with deliver when some
+// of it wakes the role.
+func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string) ([]store.Message, error)) ([]store.Message, error) {
+	waking, err := tx.Waking(role)
+	if err != nil || !waking {
 		return nil, err
 	}
-	verdict := verdictOf(last)
-	if verdict == "" && woken {
-		return nil, nil
+	return deliver(role, "hook:stop")
+}
+
+// fileTurnEnd files last, the last message of the turn, on ask, the ask
+// the turn was shown. It reports whether the turn is to go on with the same
+// ask, to give a verdict: the first time a turn ends without one on the
+// ask, as the store records. It also reports whether the ask is answered.
+func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string) (again, answered bool, err error) {
+	if ask.State != store.StateDelivered {
+		return false, false, nil
 	}
+	verdict := verdictOf(last)
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
-	if _, err := tx.FileTurnEnd(role, verdict, last, "hook:stop"); err != nil || verdict != "" {
-		return nil, err
+	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil || verdict != "" {
+		return false, verdict == store.VerdictDone, err
 	}
-	first, err := tx.RequestVerdict(held.ID)
-	if err != nil || !first {
-		return nil, err
-	}
-	return held, nil
+	first, err := tx.RequestVerdict(ask.ID)
+	return first, false, err
+}
+
+// filedOn tells the turn which ask its last message is filed on.
+func filedOn(ask *store.Message) string {
+	return fmt.Sprintf("The last message of this turn is filed on ask %s from %s. "+
+		"Start its first or last line with DONE (finished; this answers the ask), "+
+		"BLOCKED (cannot go on) or QUESTION (needs an answer).", ask.ID, ask.From)
 }
 
 func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
-	body := fmt.Sprintf("%s: the turn ended on an API error: %s", h.role, orUnknown(in.Error))
+	body := fmt.Sprintf("%s stopped on an API error: %s", h.role, orUnknown(in.Error))
 	if in.ErrorDetails != nil {
 		details, ok := in.ErrorDetails.(string)
 		if !ok {
@@ -439,26 +536,30 @@ func orUnknown(s string) string {
 }
 
 // endTurn records that no turn runs and, for a role other than Meta, sends
-// body to the role's parent as a note about the ask the role holds, if any.
+// body in a note to the asker of the ask the turn was shown, which is set
+// aside, or else to the role's parent.
 func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wakes bool, actor string) error {
 	return h.write(ctx, env, func(tx *store.Tx) error {
+		rt, err := enterSession(tx, h, in.SessionID, false, actor)
+		if err != nil {
+			return err
+		}
 		if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}); err != nil {
 			return err
 		}
 		if h.role == store.Meta {
 			return nil
 		}
-		parent, err := tx.ParentOf(h.role)
-		if err != nil {
+		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: wakes}
+		if rt.Ask != "" {
+			ask, err := tx.Message(rt.Ask)
+			if err != nil {
+				return err
+			}
+			m.To, m.Re = ask.From, &ask.ID
+			m.Body += fmt.Sprintf("\nYour ask %s is set aside: it is shown again at the next Stop of this session.", ask.ID)
+		} else if m.To, err = tx.ParentOf(h.role); err != nil {
 			return err
-		}
-		held, err := tx.HeldAsk(h.role)
-		if err != nil {
-			return err
-		}
-		m := store.Message{From: h.role, To: parent, Kind: store.KindNote, Body: body, Wakes: wakes}
-		if held != nil {
-			m.Re = &held.ID
 		}
 		_, err = tx.Send(m, actor)
 		return err
@@ -495,18 +596,16 @@ func verdictOf(text string) string {
 	return ""
 }
 
-// deliverText renders msgs, oldest first. When the text is longer than
+// deliverText renders msgs, oldest first, and says that the turn's last
+// message is filed on held, when it is not nil. Body lines are indented, so
+// that no body can pass for a message header. When the text is longer than
 // mailInlineLimit characters, it is written in full to the mail directory
 // of root, named after the first message, and only its start is returned.
-func deliverText(root string, msgs []store.Message) (string, error) {
+func deliverText(root string, msgs []store.Message, held *store.Message) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Herdarchy mail: %d message(s), oldest first.\n", len(msgs))
-	for _, m := range msgs {
-		if m.Kind == store.KindAsk || m.Kind == store.KindForward {
-			b.WriteString("The last message of your turn is filed on the oldest ask you hold. " +
-				"Start its first or last line with DONE (finished), BLOCKED (cannot go on) or QUESTION (needs an answer).\n")
-			break
-		}
+	fmt.Fprintf(&b, "Herdarchy mail: %d message(s), oldest first. Each starts with a line \"--- KIND ID from SENDER\"; its body lines are indented by two spaces.\n", len(msgs))
+	if held != nil {
+		b.WriteString(filedOn(held) + " Other asks are shown one at a time, after this one.\n")
 	}
 	for _, m := range msgs {
 		fmt.Fprintf(&b, "\n--- %s %s from %s", m.Kind, m.ID, m.From)
@@ -516,7 +615,10 @@ func deliverText(root string, msgs []store.Message) (string, error) {
 		if m.Due != nil {
 			fmt.Fprintf(&b, ", due %s", stamp(*m.Due))
 		}
-		fmt.Fprintf(&b, ", sent %s\n%s\n", stamp(m.SentAt), m.Body)
+		fmt.Fprintf(&b, ", sent %s\n", stamp(m.SentAt))
+		for line := range strings.Lines(m.Body) {
+			b.WriteString("  " + strings.TrimSuffix(line, "\n") + "\n")
+		}
 	}
 	text := b.String()
 	n := utf8.RuneCountInString(text)
@@ -557,16 +659,23 @@ func writePrivateFile(path, text string) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-// wakeNotice is all that wait prints: the mail itself is shown by the
-// Stop hook when the woken turn ends.
+// wakeNotice is what wait prints when mail wakes the role: the mail
+// itself is shown by the Stop hook when the woken turn ends.
 const wakeNotice = "Herdarchy: new mail for %s. It is shown when this turn ends.\n"
+
+// rearmNotice is what wait prints when it wakes an idle session at its
+// limit: the Stop hook of that turn starts a new waiter.
+const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limit. This turn only starts a new one: end it.\n"
 
 // runWait waits until no turn of its session runs and the role has unread
 // mail that wakes it, then prints wakeNotice on standard error and returns
-// ExitRefused, which tells Claude Code to wake the session. It returns
-// ExitOK at once when another waiter holds its session, and without waking
-// after limit, on a signal, or when its session has gone: its parent
-// process changed, or another session of the role started.
+// ExitRefused, which tells Claude Code to wake the session. At limit it
+// wakes an idle session in the same way with rearmNotice. It returns ExitOK
+// at once when another waiter holds its session, and without waking on a
+// signal, at limit when a turn runs, or when its session has gone: its
+// parent process changed, or another session of the role started. A store
+// fault on the first read is reported with exit 1; later ones are waited
+// out.
 func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	parent := parentPID()
 	in, err := readHookInput(env.Stdin)
@@ -597,23 +706,29 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
 	w := waiter{h: h, session: in.SessionID}
-	for {
+	for first := true; ; first = false {
 		if parentPID() != parent {
 			return ExitOK
 		}
-		woke, err := w.once(ctx, env)
+		woke, err := w.once(ctx, env, false)
 		switch {
 		case woke:
 			return ExitRefused
 		case w.gone:
 			return ExitOK
-		case err != nil && !isStoreCode(err, store.CodeBusy):
+		case err != nil && first && !isStoreCode(err, store.CodeBusy):
 			return hookExit(env, "wait", err)
 		}
 		select {
 		case <-ctx.Done():
 			return ExitOK
 		case <-deadline.C:
+			if parentPID() != parent {
+				return ExitOK
+			}
+			if woke, _ := w.once(ctx, env, true); woke {
+				return ExitRefused
+			}
 			return ExitOK
 		case <-time.After(waitPoll):
 		}
@@ -630,16 +745,16 @@ type waiter struct {
 	gone bool
 }
 
-// once wakes the session when it is ready. A read finds out first, so an
-// idle wait takes no write lock.
-func (w *waiter) once(ctx context.Context, env Env) (bool, error) {
+// once wakes the session when it is ready; at limit, when no turn of it
+// runs. A read finds out first, so an idle wait takes no write lock.
+func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 	var ready bool
 	err := store.Read(ctx, w.h.d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(w.h.d.seed()); err != nil {
 			return err
 		}
 		var err error
-		ready, err = w.ready(s)
+		ready, err = w.ready(s, limit)
 		return err
 	})
 	if err != nil || !ready {
@@ -648,13 +763,21 @@ func (w *waiter) once(ctx context.Context, env Env) (bool, error) {
 	var woke bool
 	err = w.h.write(ctx, env, func(tx *store.Tx) error {
 		woke = false
-		if ready, err := w.ready(tx.Snapshot); err != nil || !ready {
+		waking, err := tx.Waking(w.h.role)
+		if err != nil {
 			return err
 		}
-		if err := tx.SetTurn(w.h.role, store.RoleTurn{Session: w.session, Turn: store.TurnWoken}); err != nil {
+		if ready, err := w.ready(tx.Snapshot, limit); err != nil || !ready {
 			return err
 		}
-		if _, err := fmt.Fprintf(env.Stderr, wakeNotice, w.h.role); err != nil {
+		if err := tx.SetTurn(w.h.role, store.RoleTurn{Session: w.session, Turn: store.TurnBusy}); err != nil {
+			return err
+		}
+		notice := wakeNotice
+		if !waking {
+			notice = rearmNotice
+		}
+		if _, err := fmt.Fprintf(env.Stderr, notice, w.h.role); err != nil {
 			return err
 		}
 		woke = true
@@ -664,10 +787,10 @@ func (w *waiter) once(ctx context.Context, env Env) (bool, error) {
 }
 
 // ready reports whether the role's session is this one, no turn of it
-// runs, and the role has unread mail that wakes it. Until a hook of the
-// session records it, the waiter waits; once one has, a record of another
-// session means that this one has gone.
-func (w *waiter) ready(s *store.Snapshot) (bool, error) {
+// runs, and the role has unread mail that wakes it or limit is set. Until a
+// hook of the session records it, the waiter waits; once one has, a record
+// of another session means that this one has gone.
+func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 	rt, err := s.Turn(w.h.role)
 	if err != nil {
 		return false, err
@@ -679,6 +802,9 @@ func (w *waiter) ready(s *store.Snapshot) (bool, error) {
 	w.seen = true
 	if rt.Turn != store.TurnIdle {
 		return false, nil
+	}
+	if limit {
+		return true, nil
 	}
 	return s.Waking(w.h.role)
 }

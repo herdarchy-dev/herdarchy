@@ -29,6 +29,8 @@ CREATE TABLE messages (
 CREATE INDEX messages_unread ON messages (recipient) WHERE state = 'sent';
 CREATE INDEX messages_open ON messages (recipient) WHERE state IN ('sent', 'delivered') AND kind IN ('ask', 'forward');
 
+-- Every state change of a message, and every time an ask that was set aside
+-- is shown again.
 CREATE TABLE message_events (
     event_id   INTEGER PRIMARY KEY,
     message_id TEXT    NOT NULL REFERENCES messages (message_id),
@@ -70,24 +72,28 @@ END;
 -- +goose StatementEnd
 
 -- A message is delivered before it is answered, and an answered or closed
--- message stays so.
+-- message stays so. A delivered ask or forward goes back to sent when the
+-- session it was shown to has gone.
 -- +goose StatementBegin
 CREATE TRIGGER messages_state_moves_forward BEFORE UPDATE OF state ON messages
 WHEN NOT ((OLD.state = 'sent' AND NEW.state IN ('delivered', 'closed'))
-       OR (OLD.state = 'delivered' AND NEW.state IN ('answered', 'closed')))
+       OR (OLD.state = 'delivered' AND NEW.state IN ('answered', 'closed'))
+       OR (OLD.state = 'delivered' AND NEW.state = 'sent' AND OLD.kind IN ('ask', 'forward')))
 BEGIN
     SELECT RAISE(ABORT, 'a message state only moves forward');
 END;
 -- +goose StatementEnd
 
--- The hooks keep, for each role, the Claude Code session they last ran in
--- and where its turn stands: idle (no turn runs), woken (the wait hook woke
--- the session with a notice that shows no mail) or busy (a turn runs).
+-- The hooks keep, for each role, the Claude Code session they last ran in,
+-- whether a turn of it runs, and the one ask that a Stop block showed the
+-- turn: the end of that turn is filed on that ask and on no other.
 CREATE TABLE role_turns (
     role       TEXT NOT NULL PRIMARY KEY CHECK (role <> ''),
     session    TEXT NOT NULL CHECK (session <> ''),
-    turn       TEXT NOT NULL CHECK (turn IN ('idle', 'woken', 'busy')),
-    changed_at TEXT NOT NULL
+    turn       TEXT NOT NULL CHECK (turn IN ('idle', 'busy')),
+    ask        TEXT REFERENCES messages (message_id),
+    changed_at TEXT NOT NULL,
+    CHECK (ask IS NULL OR turn = 'busy')
 ) STRICT;
 
 -- The Stop hook asks for a verdict on an ask at most once: each time it

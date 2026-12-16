@@ -153,22 +153,17 @@ const (
 	VerdictQuestion = "QUESTION"
 )
 
-// FileTurnEnd files text, the last message of a turn of role, on the ask
-// that role holds, and returns the filed message. With VerdictDone the text
-// is the reply and the ask is answered; with VerdictBlocked or
-// VerdictQuestion it is a note that wakes the asker; with any other verdict
-// it is a note that does not. When role holds no ask, nothing is filed and
-// the result is nil.
-func (t *Tx) FileTurnEnd(role, verdict, text, actor string) (*Message, error) {
-	held, err := t.HeldAsk(role)
-	if err != nil || held == nil {
-		return nil, err
-	}
-	m := Message{From: role, To: held.From, Kind: KindNote, Re: &held.ID, Body: text}
+// FileTurnEnd files text, the last message of a turn of role, on ask, the
+// ask that the turn was shown, and returns the filed message. With
+// VerdictDone the text is the reply and the ask is answered; with
+// VerdictBlocked or VerdictQuestion it is a note that wakes the asker; with
+// any other verdict it is a note that does not.
+func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
+	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
 	switch verdict {
 	case VerdictDone:
 		m.Kind = KindReply
-		if err := t.setState(held, StateAnswered, actor); err != nil {
+		if err := t.setState(ask, StateAnswered, actor); err != nil {
 			return nil, err
 		}
 	case VerdictBlocked, VerdictQuestion:
@@ -179,6 +174,21 @@ func (t *Tx) FileTurnEnd(role, verdict, text, actor string) (*Message, error) {
 		return nil, err
 	}
 	return &sent, nil
+}
+
+// ShowAsk records that actor shows role the ask m: an unread ask becomes
+// delivered, and showing again an ask that was set aside is appended to its
+// events.
+func (t *Tx) ShowAsk(m *Message, actor string) error {
+	if m.State == StateSent {
+		return t.setState(m, StateDelivered, actor)
+	}
+	return t.event(m.ID, StateDelivered, actor)
+}
+
+// ReturnAsk puts the delivered ask m back as unread mail of its recipient.
+func (t *Tx) ReturnAsk(m *Message, actor string) error {
+	return t.setState(m, StateSent, actor)
 }
 
 func (t *Tx) setState(m *Message, state, actor string) error {
@@ -203,10 +213,22 @@ func (s *Snapshot) Waking(role string) (bool, error) {
 	return n > 0, err
 }
 
-// HeldAsk returns the oldest ask or forward that role has been delivered and
-// not yet answered or closed, or nil.
-func (s *Snapshot) HeldAsk(role string) (*Message, error) {
-	msgs, err := s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq LIMIT 1`, role)
+// ShownAsks returns the asks and forwards that role was shown and has not
+// answered or closed, oldest first.
+func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq`, role)
+}
+
+// NextAsk returns the ask or forward to show role next, or nil: the oldest
+// unread one, else, when setAside is true, the oldest one that role was
+// shown and has not answered or closed.
+func (s *Snapshot) NextAsk(role string, setAside bool) (*Message, error) {
+	states := `('sent')`
+	if setAside {
+		states = `('sent', 'delivered')`
+	}
+	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND state IN `+states+`
+		ORDER BY state = 'delivered', seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
 		return nil, err
 	}
@@ -229,9 +251,6 @@ func (t *Tx) RequestVerdict(id string) (bool, error) {
 const (
 	// TurnIdle: no turn runs.
 	TurnIdle = "idle"
-	// TurnWoken: the wait hook woke the session with a notice that shows
-	// no mail.
-	TurnWoken = "woken"
 	// TurnBusy: a turn runs.
 	TurnBusy = "busy"
 )
@@ -241,26 +260,35 @@ type RoleTurn struct {
 	// Session is the Claude Code session ID.
 	Session string
 	Turn    string
+	// Ask is the ID of the ask that a Stop block showed the running turn,
+	// or "". The end of the turn is filed on it.
+	Ask string
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
+	var ask *string
+	if rt.Ask != "" {
+		ask = &rt.Ask
+	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO role_turns (role, session, turn, changed_at) VALUES (?, ?, ?, ?)
+		INSERT INTO role_turns (role, session, turn, ask, changed_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
-			session = excluded.session, turn = excluded.turn, changed_at = excluded.changed_at`,
-		role, rt.Session, rt.Turn, stampOf(t.now))
+			session = excluded.session, turn = excluded.turn, ask = excluded.ask, changed_at = excluded.changed_at`,
+		role, rt.Session, rt.Turn, ask, stampOf(t.now))
 	return err
 }
 
 // Turn returns what SetTurn last recorded for role, or a zero RoleTurn.
 func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
-	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn FROM role_turns WHERE role = ?`, role).
-		Scan(&rt.Session, &rt.Turn)
+	var ask sql.NullString
+	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn, ask FROM role_turns WHERE role = ?`, role).
+		Scan(&rt.Session, &rt.Turn, &ask)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
+	rt.Ask = ask.String
 	return rt, err
 }
 

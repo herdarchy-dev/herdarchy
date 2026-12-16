@@ -2,12 +2,14 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
@@ -198,5 +200,20 @@ func TestMailSendBadArguments(t *testing.T) {
 			assertError(t, code, doc, ExitError, "invalid_invocation")
 			h.assertNoSideEffects()
 		})
+	}
+}
+
+// A store of an older schema, such as one made by a build without mail, is
+// not migrated: the next action is to move it aside and make a new one.
+func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	storetest.Exec(t, h.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion))
+	code, doc := h.result("status")
+	assertError(t, code, doc, ExitError, "schema_unsupported")
+	next := doc["error"].(map[string]any)["next_action"].(string)
+	if !strings.Contains(next, "Move the store files out of the state root") || !strings.Contains(next, "herdarchy store init") {
+		t.Fatalf("next_action = %q, want it to move the store aside and run store init", next)
 	}
 }
