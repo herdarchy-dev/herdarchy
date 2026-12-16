@@ -280,20 +280,99 @@ func TestCorruptStateFileIsReportedAndKept(t *testing.T) {
 	}
 }
 
-func TestMissingLeadKeepsItsEpisodesWithoutNotifying(t *testing.T) {
+func TestMissingLeadClosesItsEpisodesWithoutNotifying(t *testing.T) {
 	r := newRig(t, "lead-a")
 	r.agents.agents = []herdr.Agent{lead("lead-a", "idle", nil)}
 	r.mustPass(t)
 	r.agents.agents = nil
 	rep := r.mustPass(t)
-	if !reflect.DeepEqual(rep.MissingLeads, []string{"lead-a"}) || len(rep.Closed) != 0 {
-		t.Fatalf("report = %+v, want lead-a missing and nothing closed", rep)
-	}
-	if _, ok := r.open(t)["local/lead-a/stalled"]; !ok {
-		t.Fatal("the missing Lead's episode was not kept")
+	if !reflect.DeepEqual(rep.MissingLeads, []string{"lead-a"}) || !reflect.DeepEqual(rep.Closed, []string{"local/lead-a/stalled"}) {
+		t.Fatalf("report = %+v, want lead-a missing and its episode closed", rep)
 	}
 	if len(r.notifier.sent) != 0 {
 		t.Fatalf("sent %+v, want nothing", r.notifier.sent)
+	}
+}
+
+// A missing pass breaks the passes in a row: a Lead that is idle for one pass,
+// goes missing and comes back idle starts counting again.
+func TestStalledPassesInARowRestartAfterAMissingPass(t *testing.T) {
+	r := newRig(t, "lead-a") // confirm_passes = 2
+	idle := []herdr.Agent{lead("lead-a", "idle", nil)}
+	r.agents.agents = idle
+	r.mustPass(t)
+	r.agents.agents = nil
+	r.mustPass(t)
+	r.agents.agents = idle
+	rep := r.mustPass(t)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != Pending || rep.Episodes[0].Passes != 1 {
+		t.Fatalf("episodes = %+v, want pending on the first pass back", rep.Episodes)
+	}
+	if len(r.notifier.sent) != 0 {
+		t.Fatalf("sent %+v, want nothing before two passes in a row", r.notifier.sent)
+	}
+	r.mustPass(t)
+	if len(r.notifier.sent) != 1 {
+		t.Fatalf("sent %d notifications, want 1 after two passes in a row", len(r.notifier.sent))
+	}
+}
+
+// A Lead whose stall was notified, that goes missing and comes back idle, is
+// in a new stall: it is notified again, not reported as notified before.
+func TestStallAfterAMissingPassIsANewEpisode(t *testing.T) {
+	r := newRig(t, "lead-a")
+	idle := []herdr.Agent{lead("lead-a", "idle", nil)}
+	r.agents.agents = idle
+	r.mustPass(t)
+	r.mustPass(t)
+	if len(r.notifier.sent) != 1 {
+		t.Fatalf("sent %d notifications, want 1", len(r.notifier.sent))
+	}
+	r.agents.agents = nil
+	r.mustPass(t)
+	r.agents.agents = idle
+	rep := r.mustPass(t)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != Pending {
+		t.Fatalf("episodes = %+v, want a new pending episode", rep.Episodes)
+	}
+	r.mustPass(t)
+	if len(r.notifier.sent) != 2 {
+		t.Fatalf("sent %d notifications, want 2 for two stalls", len(r.notifier.sent))
+	}
+}
+
+// Episodes of a Lead removed from the config close on the next pass.
+func TestRemovedLeadClosesItsEpisodes(t *testing.T) {
+	r := newRig(t, "lead-a")
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", map[string]string{"due": "2030-01-01T08:00:00Z"})}
+	r.mustPass(t)
+	r.patrol.Config = rules("lead-b")
+	rep := r.mustPass(t)
+	if !reflect.DeepEqual(rep.Closed, []string{"local/lead-a/due_passed/2030-01-01T08:00:00Z"}) {
+		t.Fatalf("closed = %v, want the removed Lead's episode", rep.Closed)
+	}
+}
+
+// A clock set back between passes must not make the state file unreadable.
+func TestClockSetBackKeepsPatrolWorking(t *testing.T) {
+	r := newRig(t, "lead-a")
+	r.agents.agents = []herdr.Agent{lead("lead-a", "idle", nil)}
+	r.mustPass(t)
+	r.clock = r.clock.Add(-time.Hour)
+	r.mustPass(t)
+	if len(r.notifier.sent) != 1 {
+		t.Fatalf("sent %d notifications, want 1 after two passes in a row", len(r.notifier.sent))
+	}
+	ep := r.open(t)["local/lead-a/stalled"]
+	if !ep.LastChecked.Before(ep.FirstSeen) {
+		t.Fatalf("episode = %+v, want last_checked as the clock said it, before first_seen", ep)
+	}
+	r.clock = r.clock.Add(-time.Hour)
+	if _, err := r.pass(t); err != nil {
+		t.Fatalf("a later pass failed: %v", err)
+	}
+	if _, err := r.state.Read(); err != nil {
+		t.Fatalf("Read: %v", err)
 	}
 }
 

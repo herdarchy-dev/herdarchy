@@ -71,7 +71,7 @@ There is no migration from earlier tools.
 - **`stalled`**: the Lead is `idle` or `done`, records no waiting reason in a configured token, and has no `due`.
 - **`invalid_due`**: the `due` token is not in the strict `YYYY-MM-DDTHH:MM:SSZ` form. It is reported, never treated as a time.
 
-Each finding belongs to an episode keyed by machine, Lead and kind, plus the due value for due findings. An episode is notified once: a stalled Lead after a configurable number of passes in a row, the other kinds on the first pass. The episode closes on the first successful pass that sees the Lead without the condition, so a Lead that stalls again is notified again. A pass that finds the Lead missing keeps its episodes open: it cannot tell whether the condition still holds, and closing them would notify the same due again when the Lead comes back.
+Each finding belongs to an episode keyed by machine, Lead and kind, plus the due value for due findings. An episode is notified once: a stalled Lead after a configurable number of passes in a row, the other kinds on the first pass. The episode closes on the first successful pass that sees the Lead without the condition, so a Lead that stalls again is notified again. A pass that finds the Lead missing keeps its due episodes open, because closing them would notify the same due again when the Lead comes back, and closes its stalled episode, because a missing pass breaks the passes in a row that a stall needs. The episodes of a Lead removed from the configured Leads close on the next successful pass.
 
 If herdr cannot be read, the pass leaves the patrol state file unchanged and exits with status 75; it only creates the state directory and `patrol.lock` when they are missing. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on the patrol state file and never interleave.
 
@@ -79,7 +79,7 @@ Later versions are expected to add the other symptoms the design calls for: `blo
 
 ## CLI shape (proposed)
 
-Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues.
+Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues. Help (`help`, `-h` or `--help`) prints to standard output and exits 0, also when other words that are not flags follow it: asking for help is not an error, and the extra words change nothing. Without a help request, an unknown command, flag or argument exits 1.
 
 | Exit code | Meaning | Caller's response |
 | --- | --- | --- |

@@ -33,7 +33,7 @@ One pass reads `herdr agent list` and checks each Lead named in the config:
 | `stalled` | the Lead is `idle` or `done`, sets no waiting token and has no `due` | after `confirm_passes` passes in a row |
 | `invalid_due` | the `due` token is not a UTC time like `2030-01-31T09:00:00Z` | on the first pass |
 
-Each finding is notified once per episode. An episode ends on the first successful pass that sees the Lead without it: the Lead starts working, records a waiting reason or sets a future `due`. A new `due` value starts a new episode. Configured Leads that are not running are listed as missing but not notified, and their episodes stay open, so a Lead that comes back with the same condition is not notified again.
+Each finding is notified once per episode. An episode ends on the first successful pass that sees the Lead without it: the Lead starts working, records a waiting reason or sets a future `due`. A new `due` value starts a new episode. Configured Leads that are not running are listed as missing but not notified. A missing Lead's `due_passed` and `invalid_due` episodes stay open, so the same `due` is not notified again when the Lead comes back; its `stalled` episode ends, so the passes in a row start again from its first pass back. The episodes of a Lead removed from `patrol.leads` end on the next successful pass.
 
 ```sh
 herdarchy patrol            # check, notify, store episodes
@@ -75,10 +75,10 @@ Patrol keeps its episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/p
 | Code | Meaning |
 | --- | --- |
 | 0 | done, or no Leads configured |
-| 1 | bad arguments, bad config, unreadable state file, or the report could not be written |
+| 1 | bad arguments, bad config, unreadable state file, the report could not be written, or SIGINT or SIGTERM while waiting for another pass's lock |
 | 75 | herdr could not be read, or a notification failed; run again later |
 
-`--help` and argument errors write no files. A help request (`help`, `-h` or `--help`) exits 0 even when other words follow it, as Cobra's standard help does.
+`--help` and argument errors write no files. Help (`help`, `-h` or `--help`) prints to standard output and exits 0, also when other words that are not flags follow it: asking for help is not an error. See the command line conventions in `docs/design.md`.
 
 ## License
 

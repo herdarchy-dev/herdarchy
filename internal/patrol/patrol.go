@@ -12,8 +12,9 @@ import (
 )
 
 // Episode is a condition on one Lead, open from the first pass that sees it
-// until the first successful pass that sees the Lead without it. Passes that
-// find the Lead missing leave the episode open.
+// until the first successful pass that sees the Lead without it. A pass that
+// finds the Lead missing leaves a due episode open and closes a stalled one; a
+// pass after the Lead is removed from the config closes its episodes.
 type Episode struct {
 	Key         string    `json:"key"`
 	Kind        Kind      `json:"kind"`
@@ -77,8 +78,7 @@ type Report struct {
 	Result
 	// Episodes holds one entry per finding, in the same order.
 	Episodes []EpisodeReport `json:"episodes"`
-	// Closed are the keys of episodes whose Lead this pass saw without the
-	// condition.
+	// Closed are the keys of the episodes that end in this pass: see Episode.
 	Closed []string `json:"closed"`
 }
 
@@ -120,15 +120,16 @@ func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now 
 		}
 		rep.Episodes = append(rep.Episodes, er)
 	}
-	// A missing Lead is not seen, so the pass cannot tell whether its
-	// conditions still hold: its episodes stay open, and a Lead that comes
-	// back with the same condition is not notified again.
+	// A missing Lead is not seen. Its due episodes stay open: their key holds
+	// the due value, so a Lead that comes back with the same due is not
+	// notified again. A stalled episode closes, because a pass that does not
+	// see the Lead breaks the passes in a row that a stall needs.
 	missing := make(map[string]bool, len(res.MissingLeads))
 	for _, lead := range res.MissingLeads {
 		missing[lead] = true
 	}
 	for key, ep := range open {
-		if !current[key] && !missing[ep.Lead] {
+		if !current[key] && !(missing[ep.Lead] && ep.Kind != Stalled) {
 			rep.Closed = append(rep.Closed, key)
 		}
 	}

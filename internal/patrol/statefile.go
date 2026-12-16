@@ -156,8 +156,10 @@ func (ep Episode) check() error {
 	if want := (Finding{Kind: ep.Kind, Lead: ep.Lead, Due: ep.Due}).Key(); ep.Key != want {
 		return fmt.Errorf("key %q does not match its kind, lead and due (%q)", ep.Key, want)
 	}
-	if ep.FirstSeen.IsZero() || ep.LastChecked.IsZero() || ep.LastChecked.Before(ep.FirstSeen) {
-		return errors.New("first_seen and last_checked must be set, last_checked not before first_seen")
+	// The times are not compared: they are what the clock said, and a clock
+	// set back makes last_checked earlier than first_seen.
+	if ep.FirstSeen.IsZero() || ep.LastChecked.IsZero() {
+		return errors.New("first_seen and last_checked must be set")
 	}
 	if ep.Passes < 1 {
 		return errors.New("passes must be at least 1")
