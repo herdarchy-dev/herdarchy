@@ -1,0 +1,346 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+)
+
+var clock = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+
+const idleLeadList = `{"result":{"type":"agent_list","agents":[
+ {"name":"lead-a","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+ {"name":null,"pane_id":"w1:p2","tab_id":"w1:t1","agent_status":"idle"}]}}`
+
+// harness runs the CLI with fake commands and temporary XDG directories.
+type harness struct {
+	t              *testing.T
+	configHome     string
+	stateHome      string
+	runner         *commandtest.Fake
+	stdout, stderr bytes.Buffer
+}
+
+func newHarness(t *testing.T) *harness {
+	root := t.TempDir()
+	h := &harness{
+		t:          t,
+		configHome: filepath.Join(root, "config"),
+		stateHome:  filepath.Join(root, "state"),
+		runner:     &commandtest.Fake{},
+	}
+	h.answer(idleLeadList, nil)
+	return h
+}
+
+// answer makes `herdr agent list` print list, or fail with err.
+// Every other command succeeds with no output.
+func (h *harness) answer(list string, err error) {
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			return []byte(list), err
+		}
+		return nil, nil
+	}
+}
+
+func (h *harness) config(text string) {
+	h.t.Helper()
+	dir := filepath.Join(h.configHome, "herdarchy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "private.toml"), []byte(text), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) statePath() string {
+	return filepath.Join(h.stateHome, "herdarchy", patrol.StateFileName)
+}
+
+func (h *harness) run(args ...string) int {
+	h.stdout.Reset()
+	h.stderr.Reset()
+	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
+	return Run(context.Background(), args, Env{
+		Stdout: &h.stdout,
+		Stderr: &h.stderr,
+		Getenv: func(k string) string { return env[k] },
+		Runner: h.runner,
+		Now:    func() time.Time { return clock },
+	})
+}
+
+// commands returns the recorded commands as "name arg1 arg2 ...".
+func (h *harness) commands() []string {
+	var out []string
+	for _, c := range h.runner.Calls() {
+		out = append(out, strings.Join(append([]string{c.Name}, c.Args...), " "))
+	}
+	return out
+}
+
+func (h *harness) assertNoState() {
+	h.t.Helper()
+	if _, err := os.Stat(h.stateHome); !errors.Is(err, os.ErrNotExist) {
+		h.t.Fatalf("%s exists (err %v), want no state written", h.stateHome, err)
+	}
+}
+
+// assertNoSideEffects checks that nothing ran and no directory was created.
+func (h *harness) assertNoSideEffects() {
+	h.t.Helper()
+	if calls := h.commands(); len(calls) != 0 {
+		h.t.Fatalf("ran %v, want no commands", calls)
+	}
+	if _, err := os.Stat(h.configHome); !errors.Is(err, os.ErrNotExist) {
+		h.t.Fatalf("%s exists (err %v), want nothing created", h.configHome, err)
+	}
+	h.assertNoState()
+}
+
+func (h *harness) storedEpisode(key string) patrol.Episode {
+	h.t.Helper()
+	data, err := os.ReadFile(h.statePath())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var doc struct{ Episodes []patrol.Episode }
+	if err := json.Unmarshal(data, &doc); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, ep := range doc.Episodes {
+		if ep.Key == key {
+			return ep
+		}
+	}
+	h.t.Fatalf("no episode %q in %s", key, data)
+	return patrol.Episode{}
+}
+
+func TestHelpHasNoSideEffects(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"patrol", "--help"}, {"patrol", "-h"}, {"patrol", "--json", "--help"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			if code := h.run(args...); code != ExitOK {
+				t.Fatalf("exit = %d, want 0; stderr %q", code, h.stderr.String())
+			}
+			if !strings.HasPrefix(h.stdout.String(), "Usage: herdarchy") || h.stderr.Len() != 0 {
+				t.Fatalf("stdout %q, stderr %q; want usage on stdout only", h.stdout.String(), h.stderr.String())
+			}
+			h.assertNoSideEffects()
+		})
+	}
+}
+
+func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
+	for _, args := range [][]string{{}, {"bogus"}, {"patrol", "--bogus"}, {"patrol", "extra"}, {"patrol", "--json=maybe"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			if code := h.run(args...); code != ExitError {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "Usage: herdarchy") {
+				t.Fatalf("stdout %q, stderr %q; want usage on stderr only", h.stdout.String(), h.stderr.String())
+			}
+			h.assertNoSideEffects()
+		})
+	}
+}
+
+func TestPatrolDryRunPrintsFindingsOnly(t *testing.T) {
+	h := newHarness(t)
+	h.config(`[patrol]
+leads = ["lead-a", "lead-b"]
+`)
+	if code := h.run("patrol", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, h.stdout.String())
+	}
+	want := map[string]any{
+		"checked_at": "2030-01-01T09:00:00Z",
+		"dry_run":    true,
+		"findings": []any{map[string]any{
+			"kind": "stalled", "lead": "lead-a", "pane_id": "w1:p1", "status": "idle",
+		}},
+		"missing_leads": []any{"lead-b"},
+	}
+	if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
+		t.Fatalf("output = %s\nwant %s", gotJSON, wantJSON)
+	}
+	if calls := h.commands(); !slices.Equal(calls, []string{"herdr agent list"}) {
+		t.Fatalf("ran %v, want only herdr agent list", calls)
+	}
+	h.assertNoState()
+}
+
+func TestPatrolDryRunText(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = [\"lead-a\", \"lead-b\"]\n")
+	if code := h.run("patrol", "--dry-run"); code != ExitOK {
+		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
+	}
+	want := "stalled  lead-a  w1:p1  idle\nmissing  lead-b\n"
+	if h.stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
+	}
+	h.assertNoState()
+}
+
+func TestPatrolWithoutLeads(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("patrol"); code != ExitOK {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(h.stderr.String(), "patrol.leads") {
+		t.Fatalf("stderr = %q, want a hint about patrol.leads", h.stderr.String())
+	}
+	h.assertNoSideEffects()
+}
+
+func TestPatrolBadConfig(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = \"lead-a\"\n")
+	if code := h.run("patrol"); code != ExitError {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if calls := h.commands(); len(calls) != 0 {
+		t.Fatalf("ran %v, want nothing", calls)
+	}
+	h.assertNoState()
+}
+
+func TestPatrolHerdrUnavailable(t *testing.T) {
+	for _, args := range [][]string{{"patrol"}, {"patrol", "--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := newHarness(t)
+			h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n")
+			h.answer("", errors.New("exit status 1: server not running"))
+			if code := h.run(args...); code != ExitTempFail {
+				t.Fatalf("exit = %d, want 75", code)
+			}
+			if h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "server not running") {
+				t.Fatalf("stdout %q, stderr %q; want the reason on stderr only", h.stdout.String(), h.stderr.String())
+			}
+			h.assertNoState()
+		})
+	}
+}
+
+func TestPatrolNotifiesThroughHerdr(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n\n[notify]\ntitle = \"example title\"\n")
+	for range 2 {
+		if code := h.run("patrol"); code != ExitOK {
+			t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
+		}
+	}
+	var shows [][]string
+	for _, c := range h.runner.Calls() {
+		if c.Name == "herdr" && c.Args[0] == "notification" {
+			shows = append(shows, c.Args)
+		}
+	}
+	if len(shows) != 1 {
+		t.Fatalf("notification calls = %v, want exactly 1 over 2 passes", shows)
+	}
+	if args := shows[0]; args[2] != "example title" || args[3] != "--body" || !strings.Contains(args[4], "lead-a is stalled") {
+		t.Fatalf("notification args = %v", args)
+	}
+	if want := "stalled  lead-a  w1:p1  idle  notified_before\n"; h.stdout.String() != want {
+		t.Fatalf("second pass stdout = %q, want %q", h.stdout.String(), want)
+	}
+	if ep := h.storedEpisode("local/lead-a/stalled"); ep.Passes != 2 || !ep.NotifiedAt.Equal(clock) {
+		t.Fatalf("stored episode = %+v", ep)
+	}
+}
+
+func TestPatrolNotifiesThroughQueueCommand(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n\n[notify]\nqueue_command = \"/usr/local/bin/example-queue\"\n")
+	if code := h.run("patrol", "--json"); code != ExitOK {
+		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
+	}
+	calls := h.commands()
+	if len(calls) != 2 || !strings.HasPrefix(calls[1], "/usr/local/bin/example-queue add --kind stalled --from herdarchy -- lead-a is stalled") {
+		t.Fatalf("ran %v, want agent list then the queue command", calls)
+	}
+	var got struct {
+		Episodes []struct {
+			Outcome string `json:"outcome"`
+		} `json:"episodes"`
+		Closed []string `json:"closed"`
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Episodes) != 1 || got.Episodes[0].Outcome != patrol.Notified || got.Closed == nil {
+		t.Fatalf("output = %s, want one notified episode and an empty closed list", h.stdout.String())
+	}
+}
+
+func TestPatrolDeliveryFailureIsTemporary(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if args[0] == "agent" {
+			return []byte(idleLeadList), nil
+		}
+		return nil, errors.New("exit status 1")
+	}
+	if code := h.run("patrol"); code != ExitTempFail {
+		t.Fatalf("exit = %d, want 75", code)
+	}
+	if !strings.Contains(h.stdout.String(), "failed") || !strings.Contains(h.stderr.String(), "notification delivery failed") {
+		t.Fatalf("stdout %q, stderr %q", h.stdout.String(), h.stderr.String())
+	}
+	if ep := h.storedEpisode("local/lead-a/stalled"); ep.Passes != 1 || !ep.NotifiedAt.IsZero() {
+		t.Fatalf("stored episode = %+v, want it kept unnotified for a retry", ep)
+	}
+}
+
+func TestPatrolCorruptStateFile(t *testing.T) {
+	h := newHarness(t)
+	h.config("[patrol]\nleads = [\"lead-a\"]\nconfirm_passes = 1\n")
+	if err := os.MkdirAll(filepath.Dir(h.statePath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.statePath(), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("patrol"); code != ExitError {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "not a valid patrol state file") {
+		t.Fatalf("stderr = %q", h.stderr.String())
+	}
+	if calls := h.commands(); len(calls) != 1 {
+		t.Fatalf("ran %v, want only the agent list", calls)
+	}
+	if data, _ := os.ReadFile(h.statePath()); string(data) != "not json" {
+		t.Fatalf("state file = %q, want it kept", data)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

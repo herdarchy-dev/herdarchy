@@ -1,0 +1,152 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/herdarchy-dev/herdarchy/internal/config"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/notify"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
+)
+
+const patrolUsage = `Usage: herdarchy patrol [--dry-run] [--json]
+
+Check each Lead listed in patrol.leads once and report:
+  due_passed   its due token holds a time that has passed
+  stalled      it is idle or done, with no waiting token and no due time
+  invalid_due  its due token is not a UTC time like 2030-01-31T09:00:00Z
+
+Each condition is notified once per episode. A stalled Lead is notified after
+patrol.confirm_passes passes in a row; the other conditions on the first pass.
+
+Flags:
+  --dry-run  print the findings only: no notification, no stored state
+  --json     print the result as JSON
+
+Config: $XDG_CONFIG_HOME/herdarchy/herdarchy.toml, then private.toml.
+State:  $XDG_STATE_HOME/herdarchy/patrol.json (the patrol state file).
+Exit status: 0 done, 1 error, 75 herdr unavailable or a notification failed.
+`
+
+// output is the --json document.
+type output struct {
+	CheckedAt string `json:"checked_at"`
+	DryRun    bool   `json:"dry_run"`
+	patrol.Report
+}
+
+func runPatrol(ctx context.Context, args []string, env Env) int {
+	fs := flag.NewFlagSet("patrol", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dryRun := fs.Bool("dry-run", false, "")
+	asJSON := fs.Bool("json", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(env.Stdout, patrolUsage)
+			return ExitOK
+		}
+		fmt.Fprintf(env.Stderr, "herdarchy patrol: %v\n\n%s", err, patrolUsage)
+		return ExitError
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(env.Stderr, "herdarchy patrol: unexpected argument %q\n\n%s", fs.Arg(0), patrolUsage)
+		return ExitError
+	}
+
+	dir, err := xdg.ConfigDir(env.Getenv)
+	if err != nil {
+		return fail(env, ExitError, err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		return fail(env, ExitError, err)
+	}
+	if len(cfg.Patrol.Leads) == 0 {
+		fmt.Fprintf(env.Stderr, "herdarchy patrol: no Leads to check; list agent names in patrol.leads in %s\n",
+			filepath.Join(dir, config.PrivateFile))
+		return ExitOK
+	}
+
+	now := env.Now()
+	agents := herdr.Client{Runner: env.Runner}
+	if *dryRun {
+		list, err := agents.AgentList(ctx)
+		if err != nil {
+			return fail(env, ExitTempFail, err)
+		}
+		rep := patrol.Report{Result: patrol.Evaluate(cfg.Patrol, list, now)}
+		return emit(env, output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}, *asJSON, ExitOK)
+	}
+
+	stateDir, err := xdg.StateDir(env.Getenv)
+	if err != nil {
+		return fail(env, ExitError, err)
+	}
+	var notifier patrol.Notifier = notify.Herdr{Runner: env.Runner, Title: cfg.Notify.Title}
+	if cfg.Notify.QueueCommand != "" {
+		notifier = notify.Queue{Runner: env.Runner, Command: cfg.Notify.QueueCommand}
+	}
+	p := patrol.Patrol{Config: cfg.Patrol, Agents: agents, Store: patrol.StateFile{Dir: stateDir}, Notifier: notifier}
+	rep, err := p.Pass(ctx, now)
+	out := output{CheckedAt: now.UTC().Format(patrol.DueLayout), Report: rep}
+	switch {
+	case err == nil:
+		return emit(env, out, *asJSON, ExitOK)
+	case errors.Is(err, patrol.ErrDelivery):
+		emit(env, out, *asJSON, ExitTempFail)
+		return fail(env, ExitTempFail, err)
+	case errors.Is(err, herdr.ErrUnavailable):
+		return fail(env, ExitTempFail, err)
+	default:
+		return fail(env, ExitError, err)
+	}
+}
+
+func fail(env Env, code int, err error) int {
+	fmt.Fprintf(env.Stderr, "herdarchy patrol: %v\n", err)
+	return code
+}
+
+func emit(env Env, out output, asJSON bool, code int) int {
+	if asJSON {
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			return fail(env, ExitError, err)
+		}
+		return code
+	}
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	for i, f := range out.Findings {
+		cols := []string{string(f.Kind), f.Lead, f.PaneID, f.Status}
+		if f.Due != "" {
+			cols = append(cols, "due="+f.Due)
+		}
+		if !out.DryRun {
+			cols = append(cols, out.Episodes[i].Outcome)
+		}
+		fmt.Fprintln(w, strings.Join(cols, "\t"))
+	}
+	for _, name := range out.MissingLeads {
+		fmt.Fprintf(w, "missing\t%s\n", name)
+	}
+	for _, key := range out.Closed {
+		fmt.Fprintf(w, "closed\t%s\n", key)
+	}
+	if len(out.Findings)+len(out.MissingLeads)+len(out.Closed) == 0 {
+		fmt.Fprintln(w, "nothing to report")
+	}
+	if err := w.Flush(); err != nil {
+		return fail(env, ExitError, err)
+	}
+	return code
+}
