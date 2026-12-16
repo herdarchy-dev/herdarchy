@@ -298,7 +298,8 @@ func TestFileTurnEnd(t *testing.T) {
 		"DONE on a filed ask":       {store.VerdictDone, true, store.KindReply, true, nil, store.StateAnswered},
 		"BLOCKED":                   {store.VerdictBlocked, false, store.KindAsk, true, &due, store.StateDelivered},
 		"QUESTION":                  {store.VerdictQuestion, false, store.KindAsk, true, &due, store.StateDelivered},
-		"QUESTION on a filed ask":   {store.VerdictQuestion, true, store.KindAsk, true, &due, store.StateDelivered},
+		"QUESTION on a filed ask":   {store.VerdictQuestion, true, store.KindNote, false, nil, store.StateDelivered},
+		"BLOCKED on a filed ask":    {store.VerdictBlocked, true, store.KindNote, false, nil, store.StateDelivered},
 		"no verdict":                {"", false, store.KindNote, false, nil, store.StateDelivered},
 		"no verdict on a filed ask": {"", true, store.KindNote, false, nil, store.StateDelivered},
 	}

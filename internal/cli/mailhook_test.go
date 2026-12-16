@@ -761,6 +761,39 @@ func TestAQuestionIsAnAskToTheAsker(t *testing.T) {
 	}
 }
 
+// A BLOCKED or QUESTION on an ask that was itself filed on one is a note
+// that wakes nobody. Without this bound two agents traded asks for as long
+// as they ran.
+func TestTwoAgentsCannotTradeAsksWithoutEnd(t *testing.T) {
+	h := newMailHarness(t)
+	h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "count to 800")
+	h.showAsks(workerPane)
+	h.stopAgain(workerPane, "BLOCKED: I stopped at 156 because the user told me to.")
+	h.prompt(leadPane)
+	h.stop(leadPane, "A lead turn ends.")
+	h.stopAgain(leadPane, "QUESTION: did you start the count at all?")
+	got := h.rows(`SELECT sender, recipient, kind, wakes, coalesce(due, '-') FROM messages ORDER BY seq`)
+	want := []string{"lead|w1|ask|1|2030-01-01T10:00:00Z", "w1|lead|ask|1|2030-01-01T09:15:00Z", "lead|w1|note|0|-"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("messages %q, want %q", got, want)
+	}
+	if got := h.rows(`SELECT count(*) FROM messages WHERE state = 'sent' AND wakes = 1`); got[0] != "0" {
+		t.Fatalf("%s messages still wake an agent, want none", got[0])
+	}
+	// The lead is shown the ask again at the Stop of a later turn. Another
+	// QUESTION is again a quiet note, and the ask stays open with its due.
+	h.prompt(leadPane)
+	h.stop(leadPane, "A typed turn ends.")
+	h.stopAgain(leadPane, "BLOCKED: I still need to know.")
+	got = h.rows(`SELECT kind, wakes FROM messages WHERE sender = 'lead' ORDER BY seq`)
+	if want := []string{"ask|1", "note|0", "note|0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("messages from the lead %q, want %q", got, want)
+	}
+	if got := h.rows(`SELECT state, due FROM messages WHERE sender = 'w1' AND kind = 'ask'`); got[0] != "delivered|2030-01-01T09:15:00Z" {
+		t.Fatalf("the worker's ask %q, want it open with its due", got)
+	}
+}
+
 // A set-aside ask is shown again at a later Stop, but not at a Stop that
 // set an ask aside without DONE, so set-aside asks never take turns
 // without end.

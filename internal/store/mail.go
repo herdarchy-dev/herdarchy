@@ -164,21 +164,23 @@ const FiledDue = 15 * time.Minute
 //     reply stays open until it is closed. It has no due time when the ask
 //     was itself filed on VerdictBlocked or VerdictQuestion: its asker is
 //     the role that waits for the answer.
-//   - With VerdictBlocked or VerdictQuestion it is an ask to the asker.
+//   - With VerdictBlocked or VerdictQuestion it is an ask to the asker. On
+//     an ask that was itself filed so, it is a note that wakes nobody, so
+//     that two roles cannot trade asks without end.
 //   - With any other verdict it is a note that wakes nobody.
 func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
 	due := t.now.Add(FiledDue)
-	switch verdict {
-	case VerdictDone:
+	switch {
+	case verdict == VerdictDone:
 		m.Kind = KindReply
-		if ask.Kind == KindForward || ask.Re == nil {
+		if !filedOnVerdict(ask) {
 			m.Due = &due
 		}
 		if err := t.setState(ask, StateAnswered, actor); err != nil {
 			return nil, err
 		}
-	case VerdictBlocked, VerdictQuestion:
+	case (verdict == VerdictBlocked || verdict == VerdictQuestion) && !filedOnVerdict(ask):
 		m.Kind, m.Due = KindAsk, &due
 	}
 	sent, err := t.Send(m, actor)
@@ -187,6 +189,11 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 	}
 	return &sent, nil
 }
+
+// filedOnVerdict reports whether FileTurnEnd filed the ask m on
+// VerdictBlocked or VerdictQuestion: an ask with re set. An ask from mail
+// send has none, and a forward is not an ask.
+func filedOnVerdict(m *Message) bool { return m.Kind == KindAsk && m.Re != nil }
 
 // ShowAsk records that actor shows role the ask m: an unread ask becomes
 // delivered, and showing again an ask that was set aside is appended to its
