@@ -66,7 +66,8 @@ type Message struct {
 	// Wakes says whether an idle recipient is woken for the message. Asks,
 	// forwards and replies always wake.
 	Wakes bool
-	// Due is set for asks and forwards only.
+	// Due is set for asks and forwards, may be set for replies, and is nil
+	// for notes.
 	Due    *time.Time
 	State  string
 	SentAt time.Time
