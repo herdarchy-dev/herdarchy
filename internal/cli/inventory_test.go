@@ -312,6 +312,15 @@ func TestStoreErrorsAskToStopAndReport(t *testing.T) {
 				h.t.Fatal(err)
 			}
 		}, []string{"worker", "list"}, "store_corrupt"},
+		"empty database beside a journal": {func(h *harness) {
+			path := filepath.Join(h.storeRoot(), "state.sqlite3")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+			if err := os.WriteFile(path+"-journal", []byte("left by another program"), 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+		}, []string{"status"}, "store_corrupt"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

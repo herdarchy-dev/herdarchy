@@ -38,58 +38,77 @@ func checkLayout(root string) (string, error) {
 	if err := checkSidecars(path); err != nil {
 		return "", err
 	}
-	if err := refuseNonWAL(root, path); err != nil {
+	if err := checkFormat(path, fi.Size()); err != nil {
 		return "", err
 	}
-	// store init publishes a store only once its schema is written, so an
-	// empty file is not a store. Opening it would let SQLite delete a -wal
-	// beside it.
-	if fi.Size() == 0 {
-		return "", newError(CodeCorrupt, "%s is empty", path)
+	if err := refuseNonWAL(root, path); err != nil {
+		return "", err
 	}
 	return path, nil
 }
 
-// sqliteMagic begins the header of every SQLite database file.
-const sqliteMagic = "SQLite format 3\x00"
-
-// refuseNonWAL refuses a store that is not in WAL mode. The store runs in WAL
-// mode and never writes a rollback journal, so a database header that says
-// rollback journal mode, or a non-empty -journal beside the store, means that
-// another program opened it in rollback journal mode.
+// checkFormat refuses a store file that is not a SQLite database in a file
+// format that SQLite writes. It runs before the WAL check, because the next
+// action of that check opens the store read-write: SQLite then deletes the
+// -wal and the -journal beside an empty file, and the -journal beside a file
+// that is not a database, and the store stays unreadable.
 //
-// SQLite treats a non-empty journal as hot: it holds the pages that undo an
-// interrupted write. A read-only open cannot roll it back, and moving or
-// deleting it would leave that write half done. A database header that says
-// WAL mode cannot show that a journal is not hot, because switching a store
-// into WAL mode writes those header bytes in a rollback journal transaction.
-// So every refusal has one next action: one sqlite3 call that opens the store
-// read-write and runs quick_check, then journal_mode=WAL. WAL mode can only
-// be set after the rollback. SQLite rolls back a hot journal when a
-// connection first uses the database, before that use, so the first
-// statement rolls back the interrupted write and the switch to WAL mode then
-// writes to the restored store. Setting WAL mode with the journal moved away
-// would instead keep the half written store.
-//
-// An empty journal is not hot: SQLite ignores it, and so does this check.
-func refuseNonWAL(root, path string) error {
-	journal := filepath.Base(path + "-journal")
-	fi, err := os.Lstat(path + "-journal")
-	hot := err == nil && fi.Size() > 0
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return pathError(err)
+// store init publishes a store only once its schema is written, so an empty
+// file is not a store. SQLite writes header bytes 18 and 19 as 1 and 1 in
+// rollback journal mode and 2 and 2 in WAL mode, and never other values.
+func checkFormat(path string, size int64) error {
+	if size == 0 {
+		return newError(CodeCorrupt, "%s is empty", path)
 	}
 	isSQLite, write, read, err := header(path)
 	if err != nil {
 		return pathError(err)
 	}
+	if !isSQLite {
+		return newError(CodeCorrupt, "%s is not a SQLite database: it does not begin with the SQLite header", path)
+	}
+	if write != read || (write != 1 && write != 2) {
+		return newError(CodeCorrupt, "%s has file format version bytes %d and %d; SQLite writes 1 and 1 or 2 and 2", path, write, read)
+	}
+	return nil
+}
+
+// sqliteMagic begins the header of every SQLite database file.
+const sqliteMagic = "SQLite format 3\x00"
+
+// refuseNonWAL refuses a store that is not in WAL mode. checkFormat has
+// accepted its header. The store runs in WAL mode and never writes a
+// rollback journal, so a database header that says rollback journal mode, or
+// a hot -journal beside the store, means that another program opened it in
+// rollback journal mode.
+//
+// A hot journal holds the pages that undo an interrupted write. A read-only
+// open cannot roll it back, and moving or deleting it would leave that write
+// half done. A database header that says WAL mode cannot show that a journal
+// is not hot, because switching a store into WAL mode writes those header
+// bytes in a rollback journal transaction. So every refusal has one next
+// action: one sqlite3 call that opens the store read-write and runs
+// quick_check, then journal_mode=WAL. WAL mode can only be set after the
+// rollback. SQLite rolls back a hot journal when a connection first uses the
+// database, before that use, so the first statement rolls back the
+// interrupted write and the switch to WAL mode then writes to the restored
+// store. Setting WAL mode with the journal moved away would instead keep the
+// half written store.
+func refuseNonWAL(root, path string) error {
+	journal := filepath.Base(path + "-journal")
+	hot, err := hotJournal(path + "-journal")
+	if err != nil {
+		return pathError(err)
+	}
+	_, write, read, err := header(path)
+	if err != nil {
+		return pathError(err)
+	}
 	var e *Error
 	switch {
-	case isSQLite && (write > 2 || read > 2 || write == 0 || read == 0):
-		return newError(CodeCorrupt, "%s has file format version bytes %d and %d; SQLite writes 1 or 2", path, write, read)
-	case isSQLite && (write != 2 || read != 2) && hot:
+	case write == 1 && hot:
 		e = newError(CodeUnsafePath, "%s holds %s beside %s: another program took the store out of WAL mode and an interrupted write left it; a read-only open cannot roll it back", root, journal, filepath.Base(path))
-	case isSQLite && (write != 2 || read != 2):
+	case write == 1:
 		e = newError(CodeUnsafePath, "%s is in rollback journal mode (header bytes 18 and 19 are %d and %d): another program took the store out of WAL mode", path, write, read)
 	case hot:
 		e = newError(CodeUnsafePath, "%s holds %s beside %s: an interrupted write left it; a read-only open cannot roll it back", root, journal, filepath.Base(path))
@@ -98,6 +117,29 @@ func refuseNonWAL(root, path string) error {
 	}
 	e.Next = fmt.Sprintf("Do not move or delete %s if it is there: SQLite needs it to undo an interrupted write. Run sqlite3 %s 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL': its read-write open rolls back any interrupted write, then the store goes back to WAL mode, and it prints ok and then wal. Then run the command again.", journal, shellQuote(path))
 	return e
+}
+
+// hotJournal reports whether the journal at path is one that SQLite treats as
+// hot and rolls back: it exists and its first byte is not zero. SQLite ignores
+// an empty journal and one whose header is zeroed, and leaves both in place,
+// so a reader ignores them too.
+func hotJournal(path string) (bool, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var b [1]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return b[0] != 0, nil
 }
 
 // header reads the SQLite header of the database at path: whether it begins

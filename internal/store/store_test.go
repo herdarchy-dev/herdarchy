@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
@@ -567,24 +568,93 @@ func TestReadRefusesAStoreOutOfWALUntilRestored(t *testing.T) {
 	}
 }
 
-// SQLite writes only 1 or 2 in header bytes 18 and 19; other values are not a
-// store that the next action could put back in WAL mode.
+// SQLite writes header bytes 18 and 19 only as 1 and 1 or 2 and 2; other
+// values are not a store that the next action could put back in WAL mode.
+// With bytes 1 and 2, SQLite opens the store in WAL mode and leaves the header
+// as it is, so the next action would not change it.
 func TestReadRefusesUnknownFormatVersions(t *testing.T) {
+	for _, v := range [][2]byte{{3, 3}, {0, 2}, {1, 2}, {2, 1}} {
+		t.Run(fmt.Sprintf("%d %d", v[0], v[1]), func(t *testing.T) {
+			root := storetest.Root(t)
+			storetest.Init(t, root, seed())
+			f, err := os.OpenFile(filepath.Join(root, store.FileName), os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteAt(v[:], 18)
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = read(t, root)
+			var e *store.Error
+			want := fmt.Sprintf("file format version bytes %d and %d", v[0], v[1])
+			if !errors.As(err, &e) || e.Code != store.CodeCorrupt || !strings.Contains(e.Error(), want) {
+				t.Fatalf("Read = %v, want %s naming the version bytes", err, store.CodeCorrupt)
+			}
+		})
+	}
+}
+
+// SQLite rolls back a journal only when its first byte is not zero. A journal
+// whose header is zeroed is not hot: SQLite leaves it in place and ignores it,
+// and so does a reader.
+func TestReadIgnoresAZeroedJournal(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
-	f, err := os.OpenFile(filepath.Join(root, store.FileName), os.O_WRONLY, 0)
-	if err != nil {
+	journal := filepath.Join(root, store.FileName+"-journal")
+	zeroed := make([]byte, 512)
+	if err := os.WriteFile(journal, zeroed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.WriteAt([]byte{3, 3}, 18)
-	f.Close()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := read(t, root); err != nil {
+		t.Fatalf("Read: %v", err)
 	}
-	_, err = read(t, root)
-	var e *store.Error
-	if !errors.As(err, &e) || e.Code != store.CodeCorrupt || !strings.Contains(e.Error(), "file format version bytes 3 and 3") {
-		t.Fatalf("Read = %v, want %s naming the version bytes", err, store.CodeCorrupt)
+	if got, err := os.ReadFile(journal); err != nil || !bytes.Equal(got, zeroed) {
+		t.Fatalf("Read changed the zeroed journal: %v", err)
+	}
+}
+
+// A journal beside a store file that is empty or is not a SQLite database
+// does not make the store one to put back in WAL mode: opening it read-write
+// would let SQLite delete the -wal and the -journal. The store is corrupt, and
+// a reader leaves every file as it was.
+func TestReadRefusesAJournalBesideAFileThatIsNotAStore(t *testing.T) {
+	cases := map[string][]byte{
+		"empty file":     nil,
+		"not a database": bytes.Repeat([]byte("not a database "), 300),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, store.FileName)
+			files := map[string][]byte{
+				path:              content,
+				path + "-wal":     staleWAL(t),
+				path + "-journal": []byte("left by another program"),
+			}
+			for p, b := range files {
+				if err := os.WriteFile(p, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := read(t, root)
+			var e *store.Error
+			if !errors.As(err, &e) || e.Code != store.CodeCorrupt || e.Next != "" {
+				t.Fatalf("Read = %v, want %s without a next action of its own", err, store.CodeCorrupt)
+			}
+			for p, b := range files {
+				if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, b) {
+					t.Fatalf("Read changed %s: %v", filepath.Base(p), err)
+				}
+			}
+			if _, err := os.Lstat(path + "-shm"); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("Read created a -shm: %v", err)
+			}
+		})
 	}
 }
 
