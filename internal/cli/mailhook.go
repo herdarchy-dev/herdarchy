@@ -123,12 +123,14 @@ The role is the herdr agent name of the pane that HERDR_PANE_ID names. Its
 parent is the sender of its oldest open ask, or meta. Meta files nothing
 at the end of its turns and is shown all its mail at once.
 
-With no HERDR_PANE_ID, deployment config, store or agent name, a hook does
-nothing and exits 0. A fault is reported on standard error, followed by
-the next action that a command prints for it, if any, with exit 1, and
-Claude Code goes on. Only wait exits 2. After a fault of the Stop hook the
-role stays recorded as running, holding its ask, until a later Stop of the
-session or a session start; wait does not wake it meanwhile.`
+With no HERDR_PANE_ID, deployment config or agent name, a hook does
+nothing and exits 0. A missing store, and an agent name that is not a
+role name, such as user or patrol, are faults. A fault is reported on
+standard error, followed by the next action that a command prints for
+it, if any, with exit 1, and Claude Code goes on. Only wait exits 2.
+After a fault of the Stop hook the role stays recorded as running,
+holding its ask, until a later Stop of the session or a session start;
+wait does not wake it meanwhile.`
 
 // Hook limits.
 var (
