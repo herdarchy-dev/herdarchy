@@ -399,31 +399,6 @@ func TestStatusOfASoloStore(t *testing.T) {
 	}
 }
 
-func TestStatusCoverage(t *testing.T) {
-	cases := []struct {
-		status  string
-		exit    int
-		outcome string
-	}{
-		{"available", ExitOK, "ok"},
-		{"unusable", ExitTempFail, "partial"},
-		{"incompatible", ExitError, "partial"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.status, func(t *testing.T) {
-			h := newHarness(t)
-			h.config(labConfig)
-			h.init("lab")
-			storetest.Exec(t, h.storeRoot(), `INSERT INTO peer_route_status (route_id, status, sampled_at) VALUES ('route-1', '`+tc.status+`', '2029-12-31T00:00:00Z')`)
-			code, doc := h.result("status")
-			source := doc["data"].(map[string]any)["coverage"].(map[string]any)["sources"].(map[string]any)["route-1"].(map[string]any)
-			if code != tc.exit || doc["outcome"] != tc.outcome || source["status"] != tc.status {
-				t.Fatalf("exit %d, result %v; want %s with exit %d", code, doc, tc.outcome, tc.exit)
-			}
-		})
-	}
-}
-
 func TestStatusRefusals(t *testing.T) {
 	cases := map[string]struct {
 		setup func(h *harness)

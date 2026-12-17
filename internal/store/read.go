@@ -83,22 +83,3 @@ func (s *Snapshot) Enrollment(seed Seed) (Identity, error) {
 	}
 	return id, nil
 }
-
-// RouteStatus returns the last recorded coverage status of each peer route
-// that has one.
-func (s *Snapshot) RouteStatus() (map[string]string, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT route_id, status FROM peer_route_status`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var id, status string
-		if err := rows.Scan(&id, &status); err != nil {
-			return nil, err
-		}
-		out[id] = status
-	}
-	return out, rows.Err()
-}

@@ -84,36 +84,3 @@ func LockExclusive(t *testing.T, root string) func() {
 	}
 	return func() { db.Close() }
 }
-
-// IDs used by Example.
-const (
-	MetaID    = "00000000-0000-4000-8000-000000000003"
-	LeadID    = "00000000-0000-4000-8000-000000000004"
-	WorkerID  = "00000000-0000-4000-8000-000000000005"
-	TaskID    = "00000000-0000-4000-8000-000000000006"
-	QueueID   = "00000000-0000-4000-8000-000000000007"
-	BlockerID = "00000000-0000-4000-8000-000000000008"
-)
-
-// Example adds a Meta, a Lead under it and a research Worker under the
-// Lead, all placed on target at revision 1 of machine, with one open
-// blocker and one unread entry that occurred at unreadAt.
-func Example(t *testing.T, root, machine, target string, unreadAt time.Time) {
-	t.Helper()
-	role := func(id, kind, parent, project string) string {
-		return `INSERT INTO roles (role_id, kind, parent_id, project_id, machine_id, target, target_revision, generation, revision, phase)
-			VALUES ('` + id + `', '` + kind + `', ` + parent + `, ` + project + `, '` + machine + `', '` + target + `', 1, 1, 1, 'active')`
-	}
-	Exec(t, root,
-		role(MetaID, "meta", "NULL", "NULL"),
-		role(LeadID, "lead", "'"+MetaID+"'", "'proj-1'"),
-		role(WorkerID, "worker", "'"+LeadID+"'", "'proj-1'"),
-		`INSERT INTO tasks (task_id, parent_role_id, task_state) VALUES ('`+TaskID+`', '`+LeadID+`', 'open')`,
-		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
-			VALUES ('`+WorkerID+`', 'research', '`+TaskID+`', 1, 1, 'unknown', 'none', 'pending')`,
-		`INSERT INTO decisions (decision_id, kind, revision, open) VALUES ('`+BlockerID+`', 'blocker', 1, 1)`,
-		`INSERT INTO queues (queue_id, receiver_role_id, ack_seq) VALUES ('`+QueueID+`', '`+LeadID+`', 0)`,
-		`INSERT INTO queue_entries (queue_id, seq, source_store_id, origin_id, occurred_at)
-			VALUES ('`+QueueID+`', 1, 'source', 'origin-1', '`+unreadAt.UTC().Format(time.RFC3339Nano)+`')`,
-	)
-}

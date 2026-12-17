@@ -146,12 +146,6 @@ func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 	if err != nil || mode != "wal" || target != 1 || route != 1 {
 		t.Fatalf("journal %q, target revision %d, route revision %d, %v; want wal, 1, 1", mode, target, route, err)
 	}
-	var rows int
-	err = db.QueryRow(`SELECT (SELECT count(*) FROM roles) + (SELECT count(*) FROM queues) + (SELECT count(*) FROM bindings)
-		+ (SELECT count(*) FROM observations) + (SELECT count(*) FROM queue_entries)`).Scan(&rows)
-	if err != nil || rows != 0 {
-		t.Fatalf("seeded %d role, queue, binding, observation or entry rows, %v; want none", rows, err)
-	}
 }
 
 func TestInitRetry(t *testing.T) {
@@ -561,7 +555,7 @@ func TestReadRefusesAStoreOutOfWALUntilRestored(t *testing.T) {
 			}
 			defer db.Close()
 			var n int
-			if err := db.QueryRow(`SELECT count(*) FROM evidence WHERE evidence_id LIKE 'hot-%'`).Scan(&n); err != nil || n != 0 {
+			if err := db.QueryRow(`SELECT count(*) FROM targets WHERE name LIKE 'hot-%'`).Scan(&n); err != nil || n != 0 {
 				t.Fatalf("rows of the interrupted write: %d, %v; want 0", n, err)
 			}
 		})
@@ -739,43 +733,11 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 	}
 }
 
-func TestSnapshotOfANewStore(t *testing.T) {
-	root := storetest.Root(t)
-	storetest.Init(t, root, seed())
-	var status map[string]string
-	err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
-		var err error
-		status, err = s.RouteStatus()
-		return err
-	})
-	if err != nil {
-		t.Fatalf("Read: %v", err)
-	}
-	if len(status) != 0 {
-		t.Fatalf("route status = %v, want none", status)
-	}
-}
-
 func TestSchemaRejectsValuesOutsideTheSets(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
-	storetest.Example(t, root, "mac", "local-research", time.Now())
 	bad := []string{
-		`UPDATE roles SET phase = 'paused' WHERE role_id = '` + storetest.MetaID + `'`,
-		`UPDATE roles SET kind = 'reviewer' WHERE role_id = '` + storetest.MetaID + `'`,
-		`UPDATE workers SET mode = 'review'`,
-		`UPDATE workers SET execution_state = 'idle'`,
-		`UPDATE workers SET report_state = 'sent'`,
-		`UPDATE workers SET collection_state = 'removed'`,
-		`UPDATE tasks SET task_state = 'failed'`,
-		`INSERT INTO health_samples (component, state, sampled_at) VALUES ('patrol', 'ok', '2026-01-01T00:00:00Z')`,
-		`INSERT INTO peer_route_status (route_id, status, sampled_at) VALUES ('peer-a', 'stale', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO peer_route_kinds (route_id, kind) VALUES ('peer-a', 'events')`,
-		`INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
-			VALUES ('` + storetest.LeadID + `', 'research', '` + storetest.TaskID + `', 2, 0, 'unknown', 'none', 'pending')`,
-		`INSERT INTO roles (role_id, kind, machine_id, generation, revision, phase) VALUES ('w2', 'worker', 'mac', 1, 1, 'active');
-		 INSERT INTO workers (role_id, mode, task_id, epoch, current, execution_state, report_state, collection_state)
-			VALUES ('w2', 'research', '` + storetest.TaskID + `', 2, 1, 'unknown', 'none', 'pending')`,
 	}
 	for _, s := range bad {
 		if err := storetest.TryExec(root, s); err == nil {

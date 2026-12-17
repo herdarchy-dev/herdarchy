@@ -46,8 +46,8 @@ func CrashInRollbackMode(t *testing.T, root string) []byte {
 		t.Fatal(err)
 	}
 	for i := range 2000 {
-		if _, err := tx.Exec(`INSERT INTO evidence (evidence_id, scope, locator, digest) VALUES (?, 's', ?, 'd')`,
-			fmt.Sprintf("hot-%d", i), strings.Repeat("x", 200)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO targets (name, revision) VALUES (?, 1)`,
+			fmt.Sprintf("hot-%d-%s", i, strings.Repeat("x", 200))); err != nil {
 			t.Fatal(err)
 		}
 	}
