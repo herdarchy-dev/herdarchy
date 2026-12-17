@@ -99,39 +99,18 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 
 The sections below give each step in full. Claude Code 2.1.347 is the version they are tested with.
 
-### Install the hooks
+### Enable the plugin
 
-In the Claude Code settings of the agents, with `herdarchy` on `PATH`:
+This repository is a Claude Code plugin marketplace. Its plugin, `herdarchy`, holds the hooks in [`hooks/hooks.json`](../hooks/hooks.json). In Claude Code, with `herdarchy` on `PATH`:
 
-```json
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [
-      {"type": "command", "command": "herdarchy mail hook start"},
-      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
-    ]}],
-    "UserPromptSubmit": [{"hooks": [
-      {"type": "command", "command": "herdarchy mail hook prompt"},
-      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
-    ]}],
-    "Stop": [{"hooks": [
-      {"type": "command", "command": "herdarchy mail hook stop"},
-      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
-    ]}],
-    "StopFailure": [{"hooks": [
-      {"type": "command", "command": "herdarchy mail hook stopfailure"}
-    ]}],
-    "Interrupt": [{"hooks": [
-      {"type": "command", "command": "herdarchy mail hook interrupt"}
-    ]}]
-  }
-}
+```text
+/plugin marketplace add herdarchy-dev/herdarchy
+/plugin install herdarchy@herdarchy
 ```
 
-- Run each command directly, not through a shell line such as `cd dir && herdarchy …`. `wait` exits when its parent process, the session, changes.
-- Install each hook once. The same hook under two command strings, such as two paths to the binary, runs twice for one event. Two `stop` runs both count the Stop and file the turn's last message twice.
-- Give `wait` a long `timeout`, such as `86400` seconds. Its own limit, `--for`, is 23 hours by default, and must stay below the hook's timeout.
-- Run `wait` only at `SessionStart`, `UserPromptSubmit` and `Stop`, as above.
+A local clone works too: give its path to `/plugin marketplace add`. `/hooks` then lists the 8 hooks with the plugin as their source.
+
+Remove any `herdarchy mail hook` entries from your Claude Code settings. A hook in both the settings and the plugin runs twice for one event, and two `stop` runs file the turn's last message twice.
 
 A hook does nothing and exits 0 when the pane does not use Herdarchy: there is no `HERDR_PANE_ID`, no `private.toml`, a `private.toml` with no `[deployment]` table, or no named agent in the pane. A config file that is not protected or not valid is a fault, also with no `[deployment]` table.
 

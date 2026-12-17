@@ -61,7 +61,7 @@ What works now:
 
 - `herdarchy patrol` checks the Leads on this machine that its config names, and notifies you of a Lead that is stalled or past its `due`.
 - `herdarchy store init` creates the local store, and `herdarchy status` reads it.
-- `herdarchy mail send`, `herdarchy mail close` and the `herdarchy mail hook` steps carry asks, replies and notes between Claude Code agents on one machine.
+- `herdarchy mail send`, `herdarchy mail close` and the `herdarchy mail hook` steps carry asks, replies and notes between Claude Code agents on one machine. The hooks come as a Claude Code plugin in this repository: [enable it](docs/mail.md#enable-the-plugin).
 - `herdarchy mail sweep` finds the mail that no agent acts on and writes it to an Inbox feed file.
 
 Not yet:
