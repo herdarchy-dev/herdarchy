@@ -215,7 +215,7 @@ An Interrupt or a StopFailure ends the turn and sends a note. The note after a S
 - Otherwise the note goes to the role's parent.
 - Meta's own Interrupt or StopFailure sends no note.
 
-Each StopFailure or Interrupt also marks the agent's unread mail. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark. A Stop of the agent clears the mark, and so does a new session. So an API error that comes back at every turn, or an Esc on a woken turn, does not wake the agent again for the same mail. When the agent has unread mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop, and that new mail does.
+Each StopFailure or Interrupt also marks the agent's unread mail. A StopFailure marks the mail that was unread when its turn started, and an Interrupt the mail that is unread when the turn ends; so does a StopFailure of a turn whose start no hook recorded. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark, such as mail sent while the failed turn ran. A Stop of the agent clears the mark, and so does a new session. So an API error that comes back at every turn, or an Esc on a woken turn, does not wake the agent again for the same mail. When the agent has marked mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop, and that mail sent since the mark does.
 
 Only the first StopFailure since the agent's last Stop sends a note that wakes its recipient. Later ones send notes that wake nobody. An Interrupt between them does not change this.
 

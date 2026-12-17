@@ -362,11 +362,24 @@ func (t *Tx) event(id, state, actor string) error {
 // became unread after the message event after: after it was put back as
 // unread, if it was. With after 0 all such mail counts.
 func (s *Snapshot) Waking(role string, after int64) (bool, error) {
+	return s.wakingMail(role, ">", after)
+}
+
+// Silenced reports whether role has unread mail that wakes it and that
+// became unread at or before the message event mark: the mail that a mark
+// keeps from waking it.
+func (s *Snapshot) Silenced(role string, mark int64) (bool, error) {
+	return s.wakingMail(role, "<=", mark)
+}
+
+// wakingMail reports whether role has unread mail that wakes it and whose
+// last event that made it unread compares with event as cmp says.
+func (s *Snapshot) wakingMail(role, cmp string, event int64) (bool, error) {
 	var n int
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT count(*) FROM messages m WHERE recipient = ? AND state = 'sent' AND wakes = 1
-		AND (SELECT max(event_id) FROM message_events e WHERE e.message_id = m.message_id AND e.state = 'sent') > ?`,
-		role, after).Scan(&n)
+		AND (SELECT max(event_id) FROM message_events e WHERE e.message_id = m.message_id AND e.state = 'sent') `+cmp+` ?`,
+		role, event).Scan(&n)
 	return n > 0, err
 }
 
@@ -435,10 +448,12 @@ type RoleTurn struct {
 	// Filed is the ID of the ask that the turn with prompt ID Prompt filed
 	// its end on, or "". It is never Ask.
 	Filed string
-	// WakeAfterEvent is the last message event when a turn of the session
-	// last ended on an API error or an Interrupt, while no turn of it has
-	// ended with a Stop since, or 0. Mail that became unread at or before it
-	// does not wake the role.
+	// WakeAfterEvent is the mark that the last turn of the session that
+	// ended on an API error or an Interrupt set, while no turn of it has
+	// ended with a Stop since, or 0: StartEvent of a turn that ended on an
+	// API error, and the last message event at an Interrupt or at an API
+	// error with no StartEvent recorded. Mail that became unread at or
+	// before it does not wake the role.
 	WakeAfterEvent int64
 	// APIError says that a turn of the session ended on an API error since
 	// one last ended with a Stop.
@@ -446,14 +461,16 @@ type RoleTurn struct {
 	// StartEvent is the last message event when the running turn started,
 	// or 0 while no turn runs. A turn that ends on an API error sets
 	// WakeAfterEvent to it, so that mail sent while it ran still wakes the
-	// role.
+	// role. A turn that started with no hook to record it has the last
+	// message event of its first Stop that blocked.
 	StartEvent int64
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event, changed_at)
+		INSERT INTO role_turns (
+			role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event, changed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask, prompt_id = excluded.prompt_id,

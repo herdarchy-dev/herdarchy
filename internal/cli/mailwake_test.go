@@ -76,7 +76,7 @@ func TestAnAPIErrorEpisodeWakesTheAskerOnce(t *testing.T) {
 	assertAsleep(t, waiter, "the waiter woke the role again for A and B after the second API error")
 	got := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1' AND kind = 'note' ORDER BY seq`)
 	body := "w1 stopped on an API error: rate_limit\nDetails: 429 Too Many Requests\nLast message: API Error: Rate limit reached" +
-		fmt.Sprintf(silencedNote, "w1")
+		fmt.Sprintf(silencedNote, "w1", markAtStart)
 	if want := []string{"lead|1|" + body, "lead|0|" + body}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want one that wakes the asker, then one that wakes nobody: %q", got, want)
 	}
@@ -135,6 +135,58 @@ func TestAFailedWokenTurnIsNotWokenAgainForItsMail(t *testing.T) {
 	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms")
 	if want := (hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}); r != want {
 		t.Fatalf("the waiter after the failed woken turn: %+v, want only the wake at its limit %+v", r, want)
+	}
+}
+
+// An API error marks the mail that was unread when its turn started: that
+// mail does not wake the role again, and the note says so. Mail sent while
+// the turn ran wakes the role, and the note says nothing of it. A Stop that
+// keeps the turn going keeps its start. When no start of the turn was
+// recorded, the mark is taken at the error.
+func TestAnAPIErrorMarksTheMailOfItsTurnsStart(t *testing.T) {
+	rearm := hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}
+	woken := hookResult{ExitRefused, "", fmt.Sprintf(wakeNotice, "w1")}
+	ask := func(h *harness, body string) map[string]any {
+		return h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", body)
+	}
+	for _, c := range []struct {
+		name     string
+		run      func(h *harness)
+		silenced bool
+		want     hookResult
+	}{
+		{"mail sent while the turn ran", func(h *harness) {
+			h.prompt(workerPane)
+			ask(h, "B: mid-turn mail")
+		}, false, woken},
+		{"mail older than a typed turn", func(h *harness) {
+			ask(h, "A: older mail")
+			h.prompt(workerPane)
+		}, true, rearm},
+		{"mail older than a turn that a Stop kept going", func(h *harness) {
+			a := ask(h, "A: older mail")
+			ask(h, "C: older mail")
+			h.prompt(workerPane)
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+		}, true, rearm},
+		{"no recorded start of the turn", func(h *harness) {
+			ask(h, "A: older mail")
+		}, true, rearm},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fastWait(t)
+			h := newMailHarness(t)
+			h.start(workerPane)
+			c.run(h)
+			h.endTurn(workerPane, "stopfailure", nil)
+			note := h.rows(`SELECT body FROM messages WHERE sender = 'w1' AND kind = 'note' ORDER BY seq DESC LIMIT 1`)[0]
+			if got := strings.Contains(note, "is not woken again"); got != c.silenced {
+				t.Fatalf("the note %q says that unread mail does not wake w1: %v, want %v", note, got, c.silenced)
+			}
+			if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms"); r != c.want {
+				t.Fatalf("the waiter after the API error: %+v, want %+v", r, c.want)
+			}
+		})
 	}
 }
 
