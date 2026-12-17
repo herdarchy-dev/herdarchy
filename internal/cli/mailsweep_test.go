@@ -230,11 +230,27 @@ func (r *replay) readMail() {
 	}
 }
 
-// stopFailure ends the turn of w1 on an API error.
-func (r *replay) stopFailure(message string) {
+// apiError is the error line that Claude Code 2.1.347 put in a StopFailure
+// after a 500, without the sentence after it, which names the proxy that
+// the measurement ran through.
+const apiError = "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment."
+
+// stopFailure ends the turn of w1 on an API error, with the input that
+// Claude Code 2.1.347 gave the StopFailure hook after a 529 or a 500: error
+// server_error, no error_details, and the error line as the last message.
+func (r *replay) stopFailure() {
 	r.t.Helper()
-	in := map[string]any{"error": "unknown", "error_details": message, "last_assistant_message": nil}
-	if res := r.endTurn(workerPane, "stopfailure", in); res.code != ExitOK {
+	var in map[string]any
+	set := map[string]any{"error": "server_error", "last_assistant_message": apiError}
+	if err := json.Unmarshal([]byte(r.turnInput(workerPane, fixtureOf["stopfailure"], set)), &in); err != nil {
+		r.t.Fatal(err)
+	}
+	delete(in, "error_details")
+	data, err := json.Marshal(in)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if res := r.hook(workerPane, "stopfailure", string(data)); res.code != ExitOK {
 		r.t.Fatalf("StopFailure: %+v", res)
 	}
 }
@@ -265,14 +281,14 @@ func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 	r.showAsks(workerPane)
 	r.set("w1", "working")
 	r.do(hm(t, "21:00:00"))
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.set("w1", "idle")
 	r.do(hm(t, "21:00:05"))
 	r.readMail()
 	r.passTo(hm(t, "21:04:30"))
 	want := "The ask was shown at 20:50, and no reply or open ask on it was sent since. Its last turn ended at 21:00. " +
-		"Last note from w1, at 21:00: w1 stopped on an API error: unknown Details: API Error: Connection lost " +
-		"Your ask is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the olde…"
+		"Last note from w1, at 21:00: w1 stopped on an API error: server_error Last message: " + apiError +
+		" Your ask is set aside: after a DON…"
 	if len(r.last) != 1 || r.last[0].Detail != want {
 		t.Fatalf("lines %+v at 21:04:30, want one with the detail %q", r.last, want)
 	}
@@ -297,7 +313,7 @@ func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
 	r.do(hm(t, "21:55:06"))
 	r.send(workerPane, "--to", "meta", "--note", "STATUS w1: the tests pass locally")
 	r.do(hm(t, "22:08:00"))
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.set("w1", "idle")
 	r.do(hm(t, "22:08:05"))
 	r.readMail()
@@ -338,7 +354,7 @@ func TestMailSweepReplayStopAfterAWithdrawnAsk(t *testing.T) {
 	r.do(hm(t, "09:02:05"))
 	r.readMail()
 	r.do(hm(t, "09:03:00"))
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.set("w1", "idle")
 	r.do(hm(t, "09:03:05"))
 	r.readMail()
@@ -440,7 +456,7 @@ func TestMailSweepReplayHerdrShowsAStoppedWorkerWorking(t *testing.T) {
 	r.showAsks(workerPane)
 	r.set("w1", "working")
 	r.do(hm(t, "18:05:00"))
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.do(hm(t, "18:05:05"))
 	r.readMail()
 	r.do(hm(t, "21:02:00"))
@@ -472,7 +488,7 @@ func TestMailSweepReplayHerdrDownPastTheDue(t *testing.T) {
 	r.showAsks(workerPane)
 	r.set("w1", "working")
 	r.do(hm(t, "09:01:00"))
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.set("w1", "idle")
 	r.do(hm(t, "09:01:05"))
 	r.readMail()
@@ -530,7 +546,7 @@ func TestMailSweepReplayDoneLeftOpenThenANewAsk(t *testing.T) {
 			r.showAsks(workerPane)
 			r.set("w1", "working")
 			r.do(hm(t, "09:10:00"))
-			r.stopFailure("API Error: Connection lost")
+			r.stopFailure()
 			r.set("w1", "idle")
 			r.do(hm(t, "09:10:05"))
 			r.readMail()
@@ -693,7 +709,7 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
-	r.stopFailure("API Error: Connection lost")
+	r.stopFailure()
 	r.set("meta", "blocked")
 	r.passLines(clock.Add(pass))
 	got := r.passLines(clock.Add(2 * pass))
