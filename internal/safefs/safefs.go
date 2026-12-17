@@ -68,6 +68,27 @@ func Owned(path string, fi fs.FileInfo, dir bool, forbidden fs.FileMode) error {
 	return nil
 }
 
+// PrivateDir creates dir, and any missing parent, with mode 0700 when it is
+// missing. It returns an error unless dir is reached without a symbolic
+// link, is a directory owned by the effective user and is closed to other
+// users.
+func PrivateDir(dir string) error {
+	if err := NoSymlinks(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := NoSymlinks(dir); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	return Owned(dir, fi, true, 0o077)
+}
+
 // IsUnsafe reports whether err is an UnsafeError.
 func IsUnsafe(err error) bool {
 	var u *UnsafeError

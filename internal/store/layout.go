@@ -327,14 +327,7 @@ func PrivateDir(root, name string) (string, error) {
 		return "", newError(CodeUnsafePath, "%q is not one path element", name)
 	}
 	dir := filepath.Join(root, name)
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", pathError(err)
-	}
-	fi, err := os.Lstat(dir)
-	if err == nil {
-		err = safefs.Owned(dir, fi, true, ownerOnly)
-	}
-	if err != nil {
+	if err := safefs.PrivateDir(dir); err != nil {
 		return "", pathError(err)
 	}
 	return dir, nil

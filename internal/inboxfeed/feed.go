@@ -141,7 +141,7 @@ func Write(dir string, now time.Time, rows []Row) error {
 	if len(data) > maxBytes {
 		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
 	}
-	if err := privateDir(dir); err != nil {
+	if err := safefs.PrivateDir(dir); err != nil {
 		return err
 	}
 	return replace(dir, data)
@@ -183,26 +183,6 @@ func Read(dir string) ([]Row, error) {
 		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
 	}
 	return rows, nil
-}
-
-// privateDir creates dir with mode 0700 when it is missing, and checks that
-// it is reached without a symbolic link, is the user's own and is closed to
-// other users.
-func privateDir(dir string) error {
-	if err := safefs.NoSymlinks(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := safefs.NoSymlinks(dir); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	return safefs.Owned(dir, fi, true, 0o077)
 }
 
 // replace writes data to a new mode 0600 file in dir and renames it to
