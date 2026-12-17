@@ -74,7 +74,7 @@ Not yet:
 
 ## Install
 
-You need Go (the version in `go.mod`) to build, and `herdr` on `PATH` to run. Herdarchy runs on macOS and Linux.
+You need Go (the version in `go.mod`) to build, and `herdr` on `PATH` to run. Herdarchy runs on macOS and Linux. To repair a store that another program left out of WAL mode, you also need the `sqlite3` command-line shell; the error names the command to run.
 
 ```sh
 git clone https://github.com/herdarchy-dev/herdarchy
