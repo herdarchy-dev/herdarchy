@@ -55,9 +55,10 @@ When 'herdr agent list' fails, the pass still writes the past_due lines,
 which need no herdr. It keeps the gone, unread and silent lines that the
 feed shows, and their counts, as the last pass that read herdr left them,
 also when their mail is answered meanwhile, and ends partial with
-herdr_unavailable. Over 40 lines, the feed shows 39 and a row that counts
-the rest: those are not kept, and a feed that cannot be read keeps none.
-The feed then starts with a row that says the sweep cannot read herdr.
+herdr_unavailable. The feed then starts with a row that says the sweep
+cannot read herdr. That row takes the place of no line: the feed shows at
+most 39 lines, and over 39 it shows 38 and a row that counts the rest.
+Those are not kept, and a feed that cannot be read keeps none.
 
 The store counts the passes in a row in which each cause holds. A pass that
 fails on the config or the store changes no count. It rewrites the feed

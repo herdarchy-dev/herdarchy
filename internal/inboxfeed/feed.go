@@ -28,6 +28,10 @@ const (
 	Source = "herdarchy-mail"
 	// MaxRows is the most rows Inbox takes from one feed file.
 	MaxRows = 40
+	// MaxFindings is the most rows of findings in one feed file. One of
+	// the MaxRows is kept for a row about the sweep, so that a pass that
+	// adds one shows the same findings.
+	MaxFindings = MaxRows - 1
 )
 
 // Limits that Inbox enforces on one feed file. It ignores the whole file
@@ -41,7 +45,8 @@ const (
 	maxBytes  = 256 * 1024
 )
 
-// MoreKey is the key of the row that stands for the rows over MaxRows.
+// MoreKey is the key of the row that stands for the findings over
+// MaxFindings.
 const MoreKey = "mail/more"
 
 // SweepID stands in the place of a message ID in the key of a row about
@@ -96,15 +101,18 @@ type document struct {
 //
 // Every row is stamped with now: Inbox closes a row whose time is six hours
 // old, so a finding that holds that long must not keep its first time.
-// Rows keep their order. When there are more than MaxRows, the rows from
-// MaxRows on are folded into one row with key MoreKey that says how many
-// are not shown. Text over Inbox's limits is cut short.
+// A row about the sweep, with SweepID for its message id, goes first; a
+// feed has at most one. The rows of findings keep their order. When there
+// are more than MaxFindings, those from MaxFindings on are folded into one
+// row with key MoreKey that says how many are not shown. Text over Inbox's
+// limits is cut short.
 //
 // Every row is blocked: each finding waits on someone.
 //
 // It returns an error, and leaves the old file as it was, when a row has an
 // empty title, a message id or cause that is empty or
-// holds a slash, or a key that another row has.
+// holds a slash, or a key that another row has, or when a second row is
+// about the sweep.
 func Write(dir string, now time.Time, rows []Row) error {
 	at := now.UnixMilli()
 	if at < 0 {
@@ -112,6 +120,7 @@ func Write(dir string, now time.Time, rows []Row) error {
 	}
 	doc := document{Version: 1, Source: Source, WrittenAt: at, Entries: []entry{}}
 	keys := map[string]bool{}
+	var found []entry
 	for _, r := range rows {
 		key := r.Key()
 		switch {
@@ -123,21 +132,28 @@ func Write(dir string, now time.Time, rows []Row) error {
 			return fmt.Errorf("feed row %q: the key is listed twice", key)
 		case strings.TrimSpace(r.Title) == "":
 			return fmt.Errorf("feed row %q: the title is empty", key)
+		case r.MessageID == SweepID && len(doc.Entries) > 0:
+			return fmt.Errorf("feed row %q: the feed has another row about the sweep", key)
 		}
 		keys[key] = true
-		doc.Entries = append(doc.Entries, entry{Key: key, State: blocked,
-			Title: clip(r.Title, maxTitle), Detail: clip(r.Detail, maxDetail), At: at})
+		e := entry{Key: key, State: blocked, Title: clip(r.Title, maxTitle), Detail: clip(r.Detail, maxDetail), At: at}
+		if r.MessageID == SweepID {
+			doc.Entries = append(doc.Entries, e)
+		} else {
+			found = append(found, e)
+		}
 	}
-	if n := len(doc.Entries); n > MaxRows {
-		more := n - (MaxRows - 1)
-		doc.Entries = append(doc.Entries[:MaxRows-1], entry{
+	if n := len(found); n > MaxFindings {
+		more := n - (MaxFindings - 1)
+		found = append(found[:MaxFindings-1], entry{
 			Key:    MoreKey,
 			State:  blocked,
 			Title:  fmt.Sprintf("%d more mail findings are not shown", more),
-			Detail: fmt.Sprintf("Inbox takes at most %d rows from one feed. The %d others appear here as the rows above close.", MaxRows, more),
+			Detail: fmt.Sprintf("Inbox takes at most %d rows from one feed, one of them kept for a row about the sweep. The %d others appear here as the rows above close.", MaxRows, more),
 			At:     at,
 		})
 	}
+	doc.Entries = append(doc.Entries, found...)
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return err

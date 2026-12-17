@@ -1118,8 +1118,54 @@ func (r *replay) feedKeys() []string {
 	return keys
 }
 
-// A pass with no herdr keeps the lines that the feed shows. Over 40 lines,
-// the feed shows 39 and a row that counts the rest, so those are not kept.
+// findingKeys returns the keys of the feed rows that show findings: not
+// the row about the sweep, nor the row that counts the rows not shown.
+func (r *replay) findingKeys() []string {
+	r.t.Helper()
+	var keys []string
+	for _, k := range r.feedKeys() {
+		if k != inboxfeed.MoreKey && !strings.HasPrefix(k, "mail/"+inboxfeed.SweepID+"/") {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// The row that says the sweep cannot read herdr takes the place of no
+// finding: every pass with no herdr shows the findings that the last pass
+// that read herdr showed, under that row, within the rows Inbox takes.
+func TestMailSweepHerdrDownShowsTheFindingsOfTheLastHerdrPass(t *testing.T) {
+	for _, n := range []int{inboxfeed.MaxRows - 1, inboxfeed.MaxRows, inboxfeed.MaxRows + 1} {
+		t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
+			r := newReplay(t, clock, clock)
+			for i := range n {
+				r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
+			}
+			r.at = clock.Add(pass)
+			if code, doc := r.sweep(); code != ExitOK {
+				t.Fatalf("pass with herdr: exit %d, %v", code, doc)
+			}
+			shown := r.findingKeys()
+			r.herdrDown()
+			for k := 2; k <= 3; k++ {
+				r.at = clock.Add(time.Duration(k) * pass)
+				if code, doc := r.sweep(); code != ExitTempFail {
+					t.Fatalf("pass %d with no herdr: exit %d, %v", k, code, doc)
+				}
+				keys := r.feedKeys()
+				if len(keys) > inboxfeed.MaxRows || keys[0] != "mail/"+inboxfeed.SweepID+"/herdr_unavailable" {
+					t.Fatalf("pass %d with no herdr: %d rows starting with %q, want at most %d, the herdr row first", k, len(keys), keys[0], inboxfeed.MaxRows)
+				}
+				if got := r.findingKeys(); !slices.Equal(got, shown) {
+					t.Fatalf("pass %d with no herdr shows %d findings, want the %d that the pass with herdr showed", k, len(got), len(shown))
+				}
+			}
+		})
+	}
+}
+
+// A pass with no herdr keeps the lines that the feed shows. Over 39 lines,
+// the feed shows 38 and a row that counts the rest, so those are not kept.
 func TestMailSweepHerdrDownKeepsOnlyTheLinesTheFeedShows(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	n := inboxfeed.MaxRows + 1
@@ -1134,8 +1180,8 @@ func TestMailSweepHerdrDownKeepsOnlyTheLinesTheFeedShows(t *testing.T) {
 	if got := len(doc["data"].(map[string]any)["lines"].([]any)); got != n {
 		t.Fatalf("%d lines with herdr, want %d", got, n)
 	}
-	if keys := r.feedKeys(); len(keys) != inboxfeed.MaxRows || keys[len(keys)-1] != inboxfeed.MoreKey {
-		t.Fatalf("feed keys %q, want %d rows ending with %s", keys, inboxfeed.MaxRows, inboxfeed.MoreKey)
+	if keys := r.feedKeys(); len(keys) != inboxfeed.MaxFindings || keys[len(keys)-1] != inboxfeed.MoreKey {
+		t.Fatalf("feed keys %q, want %d rows ending with %s", keys, inboxfeed.MaxFindings, inboxfeed.MoreKey)
 	}
 	r.herdrDown()
 	var titles []string
@@ -1143,7 +1189,7 @@ func TestMailSweepHerdrDownKeepsOnlyTheLinesTheFeedShows(t *testing.T) {
 		titles = append(titles, l.Cause+" "+l.Title)
 	}
 	var want []string
-	for i := range inboxfeed.MaxRows - 1 {
+	for i := range inboxfeed.MaxFindings - 1 {
 		want = append(want, fmt.Sprintf("gone lead is gone, with meta's ask open: Plan step %d", i+1))
 	}
 	if !slices.Equal(titles, want) {

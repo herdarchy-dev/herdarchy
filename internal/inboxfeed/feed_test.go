@@ -136,7 +136,7 @@ func TestWriteStampsEveryRowWithThePass(t *testing.T) {
 }
 
 func TestWriteFoldsRowsOverTheLimit(t *testing.T) {
-	for _, n := range []int{MaxRows, MaxRows + 1, MaxRows + 5} {
+	for _, n := range []int{MaxFindings, MaxFindings + 1, MaxFindings + 5} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			dir := feedDir(t)
 			var rows []Row
@@ -147,26 +147,59 @@ func TestWriteFoldsRowsOverTheLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := read(t, dir)
-			if len(f.Entries) != min(n, MaxRows) {
-				t.Fatalf("%d entries, want %d", len(f.Entries), min(n, MaxRows))
+			if len(f.Entries) != min(n, MaxFindings) {
+				t.Fatalf("%d entries, want %d", len(f.Entries), min(n, MaxFindings))
 			}
-			if n == MaxRows {
-				if last := f.Entries[MaxRows-1].Key; last != rows[MaxRows-1].Key() {
-					t.Fatalf("last key = %q, want %q", last, rows[MaxRows-1].Key())
+			if n == MaxFindings {
+				if last := f.Entries[MaxFindings-1].Key; last != rows[MaxFindings-1].Key() {
+					t.Fatalf("last key = %q, want %q", last, rows[MaxFindings-1].Key())
 				}
 				return
 			}
-			for i, e := range f.Entries[:MaxRows-1] {
+			for i, e := range f.Entries[:MaxFindings-1] {
 				if e.Key != rows[i].Key() {
 					t.Fatalf("entry %d = %q, want %q: rows keep their order", i, e.Key, rows[i].Key())
 				}
 			}
-			more := f.Entries[MaxRows-1]
-			wantTitle := fmt.Sprintf("%d more mail findings are not shown", n-MaxRows+1)
+			more := f.Entries[MaxFindings-1]
+			wantTitle := fmt.Sprintf("%d more mail findings are not shown", n-MaxFindings+1)
 			if more.Key != MoreKey || more.State != "blocked" || more.Title != wantTitle {
 				t.Fatalf("last entry = %+v, want key %q and title %q", more, MoreKey, wantTitle)
 			}
 		})
+	}
+}
+
+// A row about the sweep goes first and takes the place of no finding: the
+// feed shows the same rows of findings with it as without it, within the
+// rows Inbox takes.
+func TestWriteKeepsARowForTheSweep(t *testing.T) {
+	sweep := Row{MessageID: SweepID, Cause: "herdr_unavailable", Title: "The mail sweep cannot read herdr"}
+	for _, n := range []int{MaxFindings - 1, MaxFindings, MaxFindings + 1, MaxRows + 5} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var rows []Row
+			for i := range n {
+				rows = append(rows, row(fmt.Sprintf("m%02d", i), "gone", fmt.Sprintf("w%02d is gone", i)))
+			}
+			without, with := feedDir(t), feedDir(t)
+			if err := Write(without, clock, rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := Write(with, clock, append(rows[:n:n], sweep)); err != nil {
+				t.Fatal(err)
+			}
+			plain, swept := read(t, without).Entries, read(t, with).Entries
+			if len(swept) > MaxRows || swept[0].Key != sweep.Key() {
+				t.Fatalf("%d entries starting with %q, want at most %d, the row about the sweep first", len(swept), swept[0].Key, MaxRows)
+			}
+			if !slices.Equal(swept[1:], plain) {
+				t.Fatalf("with a row about the sweep the feed shows %d other rows, want the %d it shows without", len(swept)-1, len(plain))
+			}
+		})
+	}
+	second := Row{MessageID: SweepID, Cause: "failed", Title: "The mail sweep fails"}
+	if err := Write(feedDir(t), clock, []Row{sweep, row("m1", "gone", "w1 is gone"), second}); err == nil {
+		t.Fatal("Write took a second row about the sweep")
 	}
 }
 
@@ -274,8 +307,8 @@ func TestReadReturnsTheRowsWritten(t *testing.T) {
 	if err := Write(dir, clock, many); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := Read(dir); err != nil || !slices.Equal(rows, many[:MaxRows-1]) {
-		t.Fatalf("Read of a folded feed = %d rows, %v; want the %d shown", len(rows), err, MaxRows-1)
+	if rows, err := Read(dir); err != nil || !slices.Equal(rows, many[:MaxFindings-1]) {
+		t.Fatalf("Read of a folded feed = %d rows, %v; want the %d shown", len(rows), err, MaxFindings-1)
 	}
 }
 
