@@ -143,7 +143,7 @@ Each message in a hook's output starts with a header line, and its body lines ar
   Build the parser.
 ```
 
-`start` and `prompt` show unread replies and notes, which Claude Code adds to the context. Only the Stop hook shows asks: it blocks the stop and puts the ask in the reason of the block, and Claude Code goes on with the turn on that reason.
+`start` and `prompt` show unread replies and notes, which Claude Code adds to the context. Only the Stop hook shows a turn its ask: it blocks the stop and puts the ask in the reason of the block, and Claude Code goes on with the turn on that reason. After compaction, `start` shows that ask again.
 
 When the output is longer than 9,000 characters, the hook writes it in full to `mail/ID.md` in the state root, where ID is the first message's. It then shows the first 8,000 characters and the path.
 
@@ -172,7 +172,7 @@ The verdict is the word that starts the last or the first non-empty line of the 
 - **`BLOCKED` or `QUESTION`**: the message is an ask to the asker, with `re` naming the ask the turn was shown, and that ask is set aside.
 - **Other text**: the message goes to the asker in a note that wakes nobody. The first time on an ask, the hook blocks the stop once to ask for one of the three words, and the store records that request in `verdict_requests`. After that, the ask is set aside.
 
-A reply filed on `DONE` and an ask filed on `BLOCKED` or `QUESTION` are both due 15 minutes after the turn ends: the asker is to act on them by then. A turn that ends with no text files "(The turn ended with no text.)".
+A reply filed on `DONE` and an ask filed on `BLOCKED` or `QUESTION` are both due 15 minutes after the turn ends: the asker is to act on them by then. A reply has no due time when the ask it answers was itself filed on `BLOCKED` or `QUESTION`. A turn that ends with no text files "(The turn ended with no text.)".
 
 `BLOCKED` or `QUESTION` files an ask once for each ask. A later `BLOCKED` or `QUESTION` on the same ask, or one on an ask that was itself filed on `BLOCKED` or `QUESTION`, is filed as a note that wakes nobody. So two agents cannot trade asks and replies without end. The ask stays open with its due time.
 
@@ -333,7 +333,7 @@ The feed file is `$HOME/.local/state/inbox/feeds/herdarchy-mail.json`. Inbox rea
 Inbox reads the file as a whole snapshot, and matches its rows by key. Each line's key is `mail/<message-id>/<cause>`.
 
 - The title names the agents and the cause, and quotes the start of the message. The `unread` title, and the `silent` title of an agent that holds no ask, quote none.
-- The detail adds the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
+- The title or the detail gives the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
 - A line shows no message ID: IDs are taken out of the text it quotes, and only the key, which Inbox does not show, names the message.
 - Every line is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a line that holds for more than 6 hours.
 - Inbox takes at most 40 rows from a feed. Over 40 lines, the 40th row counts the lines that are not shown.

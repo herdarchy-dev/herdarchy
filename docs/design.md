@@ -39,7 +39,7 @@ Past operation showed these mechanisms caused more harm than they prevented, so 
 
 - Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows, and at most twice for one ask: to show it, and to ask once for a verdict. <!-- TODO-after-fix (verdict-less end): the block that asks for a verdict. -->
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
-- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed `due`, and a Lead that is idle, done or blocked with nothing to wait for. Later versions add unreachable machines.
+- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, and a Lead that no live agent has the name of. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
 - A background garbage collector that deletes without asking. Cleanup is an explicit command with safety checks.
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
@@ -71,7 +71,7 @@ The SQLite store is `state.sqlite3` in the state root of the machine's local tar
 
 - `herdarchy store init` alone creates it. It holds an exclusive lock while it builds the store in a private file, and publishes the store only once its schema and enrollment are written.
 - It refuses to create a store next to the `-wal`, `-shm` or `-journal` file of a removed one, which SQLite would apply to the new database.
-- The schema is versioned with migrations. Every table is `STRICT`, every enumerated column has a `CHECK` constraint, and later workflows add their tables in migrations of their own.
+- The schema is versioned with migrations. Every Herdarchy table is `STRICT`, every enumerated column has a `CHECK` constraint, and later workflows add their tables in migrations of their own.
 - A store at another schema version is refused as `schema_unsupported`. This build does not migrate an older store.
 
 Every command that uses the store first reads it through one read-only snapshot, and refuses a store whose schema version, enrollment or file permissions it does not accept. `status` stops there and never changes the store. The `mail` commands and hooks then write in one transaction each.
@@ -105,7 +105,7 @@ Opening a WAL database creates its `-wal` and `-shm` files when they are missing
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM check that runs on a schedule. The current version covers Leads on the local machine:
+`herdarchy patrol` is a non-LLM check. Each run is one pass, meant to be run on a schedule. The current version covers Leads on the local machine:
 
 - **`due_passed`**: the Lead's `due` token holds a UTC time that has passed.
 - **`stalled`**: the Lead is `idle`, `done` or `blocked` and has no `due`, or no live agent has its name. A Lead that waits sets a `due`; there is no other way to mark it as waiting.
