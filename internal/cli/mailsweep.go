@@ -59,8 +59,10 @@ herdr_unavailable. Over 40 lines, the feed shows 39 and a row that counts
 the rest: those are not kept, and a feed that cannot be read keeps none.
 
 The store counts the passes in a row in which each cause holds. A pass that
-fails changes neither the counts nor the feed, so the feed's writtenAt is
-the time of the last pass that wrote it.
+fails changes neither the counts nor the feed, with one exception: when
+the store fails to commit after the feed was written, the feed shows that
+pass's lines while the counts stay as they were, until the next pass. The
+feed's writtenAt is the time of the last pass that wrote it.
 
 Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
@@ -132,7 +134,8 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 			rows[i] = inboxfeed.Row{MessageID: l.MessageID, Cause: l.Cause, Title: l.Title, Detail: l.Detail}
 		}
 		// The feed is written last, so that a failed write leaves the
-		// counts as they were.
+		// counts as they were. A commit that fails after it leaves the
+		// feed one pass ahead of the counts, until the next pass.
 		feedErr = inboxfeed.Write(dir, now, rows)
 		return feedErr
 	})
