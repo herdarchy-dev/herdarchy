@@ -1,6 +1,8 @@
 # Patrol
 
-`herdarchy patrol` checks the Leads on this machine and tells you which need attention. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks each Lead named in the config, and notifies once about each new problem. Run it on a schedule.
+`herdarchy patrol` checks the Leads on this machine and tells you which need attention. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks each Lead named in the config, and notifies once about each new problem.
+
+Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a schedule](#run-on-a-schedule).
 
 ## Terms
 
@@ -13,14 +15,16 @@
 
 | Finding | When | Notified |
 | --- | --- | --- |
-| `due_passed` | the due token holds a time that has passed | on the first pass |
+| `due_passed` | the due token holds a time that is now or earlier | on the first pass |
 | `stalled` | the Lead is `idle`, `done` or `blocked` and has no due token | after `confirm_passes` passes |
 | `stalled`, status `missing` | no live agent has the Lead's name | after `confirm_passes` passes |
 | `invalid_due` | the due token is not in the form above, for example with an offset or fractional seconds | on the first pass |
 
+The due findings do not depend on the status: a Lead that is `working` past its due time is reported too.
+
 A Lead that waits for something sets a due time for when it expects to move on. Nothing else keeps an idle Lead from being reported as stalled.
 
-A Lead that lost its name, stopped or finished looks the same: no live agent has its name. Its notification lists the panes of agents with no name, where a Lead that lost its name may be, and asks to remove a finished Lead from `patrol.leads`.
+A Lead that lost its name, stopped or finished looks the same: no live agent has its name. Its notification lists the panes of agents with no name, where a Lead that lost its name may be. It also asks you to remove a finished Lead from `patrol.leads`.
 
 ## Episodes
 
@@ -39,13 +43,17 @@ herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --token due=2030-0
 herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --clear-token due
 ```
 
+Patrol reads the token from the Lead's entry in `herdr agent list`. An empty value counts as no due token.
+
 ## Configure
 
-Patrol reads `$XDG_CONFIG_HOME/herdarchy/herdarchy.toml`, then `private.toml` in the same directory, whose keys replace those of the first file. Keep environment-specific values such as agent names in `private.toml`.
+Patrol reads `herdarchy.toml` in the config directory, `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`). Then it reads `private.toml` in the same directory, whose keys replace those of the first file. Either file may be missing. Keep environment-specific values such as agent names in `private.toml`.
+
+Every key and its default:
 
 ```toml
 [patrol]
-leads = ["lead-a"]        # agent names to check; empty means nothing to do
+leads = []                # agent names to check; empty means nothing to do
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # passes that must see a stall before it is notified
 
@@ -54,7 +62,7 @@ title = "herdarchy"       # title of the herdr notification
 queue_command = ""        # if set, run `<cmd> add --kind <kind> --from herdarchy -- <text>` instead
 ```
 
-An unknown key or an invalid value stops patrol with exit status 1.
+An unknown key or an invalid value stops patrol with exit status 1, such as `confirm_passes = 0` or an empty `due_token`. The same holds for the `[deployment]`, `[targets]` and `[peer_routes]` tables of the [local store](store.md#deployment-config), which patrol checks too.
 
 ## Run a pass
 
@@ -64,9 +72,17 @@ herdarchy patrol            # check, notify, store episodes
 herdarchy patrol --json     # print the result as JSON
 ```
 
-With no Leads configured, patrol says so on standard error and exits 0 without calling herdr.
+With no Leads configured, patrol says so on standard error and exits 0 without calling herdr:
 
-For example, with `leads = ["lead-a", "lead-b", "lead-c"]` and the default `confirm_passes = 2`: `lead-a` is idle with a due time that has passed, `lead-b` is idle with no due time, and no live agent is named `lead-c`, while an agent with no name runs in pane `w1:p3`.
+```text
+herdarchy patrol: no Leads to check; list agent names in patrol.leads in /home/you/.config/herdarchy/private.toml
+```
+
+For an example, take `leads = ["lead-a", "lead-b", "lead-c"]` and the default `confirm_passes = 2`:
+
+- `lead-a` is idle with a due time that has passed.
+- `lead-b` is idle with no due time.
+- No live agent is named `lead-c`, while an agent with no name runs in pane `w1:p3`.
 
 ```console
 $ herdarchy patrol --dry-run
@@ -99,31 +115,54 @@ A line `closed KEY` reports an episode that ended in this pass. A pass with noth
 
 Lead names, statuses and pane IDs that hold control characters, such as a newline or a terminal escape, are printed and notified as quoted strings.
 
+## JSON output
+
+`--json` prints one JSON object instead of the lines:
+
+- `checked_at`: the time of the pass, in the due time form.
+- `dry_run`: `true` for `--dry-run`.
+- `findings`: one object per finding, with `kind`, `lead`, `pane_id`, `status` and, for the due findings, `due`.
+- `missing_leads`: the configured Leads that no live agent has the name of.
+- `unnamed_panes`: the panes of live agents with no name.
+- `episodes`: one object per finding, in the same order. Each has `key`, `kind`, `lead`, `first_seen`, `last_checked`, `passes`, `outcome` and, for the due findings, `due`. It also has `notified_at` once it was notified, and `error` when its notification failed.
+- `closed`: the keys of the episodes that ended in this pass.
+
+An episode's key is `local/LEAD/KIND`, followed by `/DUE` for the due findings and by `/missing` for a missing Lead.
+
 ## Notifications
 
-By default each notification is shown with `herdr notification show TITLE --body TEXT`, where TITLE is `notify.title`. The notifications of the third pass above:
+By default each notification is shown with `herdr notification show TITLE --body TEXT`, where TITLE is `notify.title`. These are the notifications of the two passes above, run five minutes apart:
 
 ```text
-lead-b is stalled: status idle and no due time. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:18:20Z.
-lead-c is missing: no live agent has that name. Panes of agents with no name: w1:p3. If lead-c has finished, remove it from patrol.leads. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:18:20Z.
+lead-a passed its due time 2024-01-31T09:00:00Z (status idle). First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:18:20Z.
+lead-b is stalled: status idle and no due time. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
+lead-c is missing: no live agent has that name. Panes of agents with no name: w1:p3. If lead-c has finished, remove it from patrol.leads. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
+```
+
+An `invalid_due` notification quotes the value:
+
+```text
+lead-x has an invalid due value "2030-01-31T09:00:00+09:00"; expected a UTC time like 2030-01-31T09:00:00Z. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:18:20Z.
 ```
 
 When `notify.queue_command` is set, patrol runs `<queue_command> add --kind <finding> --from herdarchy -- <text>` instead. `queue_command` names one program, a path or a name on `PATH`. Patrol starts it directly with these arguments, not through a shell.
 
 An episode is marked notified only after delivery succeeds. A failed notification is retried on the next pass, and the error names how many of the notifications of the pass failed.
 
+Each call to `herdr` or to the queue command is stopped after 40 seconds and counts as failed.
+
 ## Run on a schedule
 
-Run `herdarchy patrol` every few minutes, for example from launchd, a systemd timer or cron. The job needs `herdr` on its `PATH`, and the same `XDG_CONFIG_HOME` and `XDG_STATE_HOME` as your shell if you set them.
+Run `herdarchy patrol` every few minutes, for example from launchd, a systemd timer or cron. The job needs `herdr` on its `PATH`. It also needs the same `XDG_CONFIG_HOME` and `XDG_STATE_HOME` as your shell, if you set them.
 
 ## State
 
-Patrol keeps its open episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/patrol.json`.
+Patrol keeps its open episodes in the patrol state file, `$XDG_STATE_HOME/herdarchy/patrol.json` (default `~/.local/state/herdarchy/patrol.json`). A `state_root` in the [deployment config](store.md#deployment-config) moves the store, not this file.
 
 - A pass creates the directory with mode `0700` if needed.
 - Each pass holds an exclusive lock on `patrol.lock` beside the file, so passes never interleave. A pass that waits for another pass's lock stops on an interrupt.
 - A pass replaces the file by atomic rename.
-- A state file that cannot be parsed, or that lacks the `episodes` list or a field a pass always writes, stops the pass with exit status 1 and is left untouched.
+- A state file that cannot be parsed, or that lacks the `episodes` list or a field a pass always writes, stops the pass with exit status 1 and is left untouched. The error names the file: fix it or remove it.
 - If herdr cannot be read, the pass leaves the state file unchanged.
 
 ## Exit status
@@ -131,7 +170,18 @@ Patrol keeps its open episodes in the patrol state file, `$XDG_STATE_HOME/herdar
 | Code | Meaning |
 | --- | --- |
 | 0 | done, or no Leads configured |
-| 1 | bad arguments, bad config, unreadable state file, the report could not be written, or SIGINT or SIGTERM while waiting for another pass's lock |
+| 1 | an error, listed below |
 | 75 | herdr could not be read, or a notification failed; run again later |
+
+Exit status 1 means one of these:
+
+- bad arguments;
+- bad config;
+- no config or state directory: neither `XDG_CONFIG_HOME` (or `XDG_STATE_HOME`) nor `HOME` is an absolute path;
+- the state file could not be read, parsed or written;
+- the report could not be written;
+- SIGINT or SIGTERM while waiting for another pass's lock.
+
+After a failed notification, patrol still prints the report and stores the episodes.
 
 `--help` and argument errors write no files. Help (`help`, `-h` or `--help`) prints to standard output and exits 0, also when other words that are not flags follow it. See the command line conventions in [design.md](design.md).
