@@ -322,9 +322,13 @@ An agent that does not wait is silent in one of two ways:
 
 When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
 
-The pass keeps the `gone`, `unread` and `silent` lines, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile. The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line. A feed that cannot be read keeps no line.
+The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile.
 
-The result is then `partial`, with the error code `herdr_unavailable`, and the command exits 75.
+- The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line.
+- Over 40 rows, the feed shows 39 and a row that counts the rest: the lines in that count are not kept.
+- A feed that cannot be read keeps no line.
+
+The feed then starts with a row that says that the sweep cannot read herdr, titled "The mail sweep cannot read herdr: it finds no new gone, unread or silent mail". The result is `partial`, with the error code `herdr_unavailable`, and the command exits 75.
 
 ### The feed
 
@@ -332,15 +336,23 @@ The feed file is `$HOME/.local/state/inbox/feeds/herdarchy-mail.json`. Inbox rea
 
 Inbox reads the file as a whole snapshot, and matches its rows by key. Each line's key is `mail/<message-id>/<cause>`.
 
+Rows about the sweep itself come first, keyed `mail/sweep/herdr_unavailable` and `mail/sweep/failed`. They are not about a message, and they are not in the `lines` of the JSON result. The lines about messages follow them:
+
 - The title names the agents and the cause, and quotes the start of the message. The `unread` title, and the `silent` title of an agent that holds no ask, quote none.
 - The title or the detail gives the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
 - A line shows no message ID: IDs are taken out of the text it quotes, and only the key, which Inbox does not show, names the message.
-- Every line is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a line that holds for more than 6 hours.
-- Inbox takes at most 40 rows from a feed. Over 40 lines, the 40th row counts the lines that are not shown.
+
+Every row is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a row that holds for more than 6 hours. Inbox takes at most 40 rows from a feed: over 40 rows, the feed shows 39, and a 40th row counts the rest.
 
 ### Counts
 
-The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message. A pass writes the counts and the feed together: when the store is busy or the feed cannot be written, it changes neither. So the feed's `writtenAt` is the time of the last pass that wrote it, and the store records no other time of a pass.
+The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message.
+
+A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail". The rows that the feed already shows follow it.
+
+- When the store fails to commit after the feed was written, those rows are that pass's lines, one pass ahead of the counts.
+- A row about the sweep leaves the feed at the next pass that reads herdr, or that runs.
+- When the feed cannot be written, the exit status and standard error are all there is. Inbox closes the feed's rows 6 hours after the last pass that wrote them.
 
 With `--json` the result data is the feed path, `feed`, and its lines, `lines`. Each line has `message_id`, `cause`, `passes`, `title` and `detail`.
 
