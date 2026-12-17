@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -609,14 +610,26 @@ func TestReadIgnoresAZeroedJournal(t *testing.T) {
 	}
 }
 
-// A journal beside a store file that is empty or is not a SQLite database
-// does not make the store one to put back in WAL mode: opening it read-write
-// would let SQLite delete the -wal and the -journal. The store is corrupt, and
-// a reader leaves every file as it was.
+// A journal beside a store file that is empty, is not a SQLite database, or
+// is a store cut short or with a page size SQLite does not write, does not
+// make the store one to put back in WAL mode: opening it read-write would let
+// SQLite delete the -wal and the -journal, and would not make the store
+// readable. The store is corrupt, and a reader leaves every file as it was.
 func TestReadRefusesAJournalBesideAFileThatIsNotAStore(t *testing.T) {
+	whole := storeFile(t)
+	pageSize := int(binary.BigEndian.Uint16(whole[16:18]))
+	if len(whole) < 2*pageSize {
+		t.Fatalf("the store file is %d bytes, want at least two %d-byte pages", len(whole), pageSize)
+	}
+	badPageSize := bytes.Clone(whole)
+	binary.BigEndian.PutUint16(badPageSize[16:18], 1000)
 	cases := map[string][]byte{
-		"empty file":     nil,
-		"not a database": bytes.Repeat([]byte("not a database "), 300),
+		"empty file":             nil,
+		"not a database":         bytes.Repeat([]byte("not a database "), 300),
+		"cut inside the header":  whole[:60],
+		"cut at a page boundary": whole[:pageSize],
+		"cut inside a page":      whole[:pageSize+100],
+		"page size 1000":         badPageSize,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -649,6 +662,86 @@ func TestReadRefusesAJournalBesideAFileThatIsNotAStore(t *testing.T) {
 				t.Fatalf("Read created a -shm: %v", err)
 			}
 		})
+	}
+}
+
+// storeFile returns the database file of a new store.
+func storeFile(t *testing.T) []byte {
+	t.Helper()
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	b, err := os.ReadFile(filepath.Join(root, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A store in rollback journal mode with no journal must be whole as it is:
+// one with fewer pages than its header counts is corrupt, and gets no next
+// action.
+func TestReadRefusesARollbackModeStoreCutShort(t *testing.T) {
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	storetest.LeaveWAL(t, root)
+	path := filepath.Join(root, store.FileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := b[:binary.BigEndian.Uint16(b[16:18])]
+	if err := os.WriteFile(path, cut, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = read(t, root)
+	var e *store.Error
+	if !errors.As(err, &e) || e.Code != store.CodeCorrupt || e.Next != "" || !strings.Contains(e.Error(), "its header counts") {
+		t.Fatalf("Read = %v, want %s naming the page count, without a next action of its own", err, store.CodeCorrupt)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, cut) {
+		t.Fatalf("Read changed the database: %v", err)
+	}
+}
+
+// SQLite commits page 1 before the pages after it, so a commit interrupted in
+// rollback journal mode can leave the page count in the header ahead of the
+// file. The hot journal holds page 1 as it was, so the store still gets the
+// next action, and the next action restores it.
+func TestReadGivesTheNextActionWhenACommitLeftThePageCountAhead(t *testing.T) {
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	storetest.CrashInRollbackMode(t, root)
+	path := filepath.Join(root, store.FileName)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h [100]byte
+	_, err = f.ReadAt(h[:], 0)
+	if err == nil {
+		fi, _ := f.Stat()
+		pages := uint32(fi.Size()/int64(binary.BigEndian.Uint16(h[16:18]))) + 10
+		binary.BigEndian.PutUint32(h[28:32], pages)
+		copy(h[92:96], h[24:28])
+		_, err = f.WriteAt(h[24:96], 24)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = read(t, root)
+	var e *store.Error
+	if !errors.As(err, &e) || e.Code != store.CodeUnsafePath || !strings.HasPrefix(e.Next, "Do not move or delete state.sqlite3-journal") {
+		t.Fatalf("Read = %v, want %s with the next action", err, store.CodeUnsafePath)
+	}
+	if out := storetest.SQLite3(t, nextCommand(t, e.Next)); strings.Join(out, " ") != "ok wal" {
+		t.Fatalf("the next action printed %q, want ok and wal", out)
+	}
+	if _, err := read(t, root); err != nil {
+		t.Fatalf("Read after the next action: %v", err)
 	}
 }
 
