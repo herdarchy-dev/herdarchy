@@ -71,9 +71,9 @@ fails on the config or the store changes no count. It rewrites the feed
 with a row that says the sweep fails and why, followed by the rows that
 the feed already shows, the row that counts the rest included. When
 another pass wrote the feed while it ran, it leaves that feed as it is.
-When the store fails to commit after the pass wrote the feed, the feed
-keeps that pass's lines, one pass ahead of the counts, with no row that
-says the sweep fails. A row about the sweep stays until the feed is
+When the store fails to commit after the pass wrote the feed, the row
+that says the sweep fails goes above that pass's lines, which are one
+pass ahead of the counts. A row about the sweep stays until the feed is
 written again, and a pass that reads herdr writes none. When the feed
 cannot be written, the exit status and standard error are all there is,
 and Inbox closes the feed's rows 6 hours after the last pass that wrote
