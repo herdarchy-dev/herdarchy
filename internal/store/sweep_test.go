@@ -278,6 +278,67 @@ func TestShown(t *testing.T) {
 	check(t5, true)
 }
 
+// ShownSince counts an ask that the role holds and was shown after its own
+// message was first sent, whenever the ask was sent, and nothing else.
+func TestShownSince(t *testing.T) {
+	root := mailStore(t)
+	msgs := send(t, root, ask("meta", "w1", "the docs"), ask("meta", "w1", "the tests"))
+	docs, tests := &msgs[0], &msgs[1]
+	t1, t2, t3, t4, t5 := mailClock.Add(time.Minute), mailClock.Add(2*time.Minute), mailClock.Add(3*time.Minute),
+		mailClock.Add(4*time.Minute), mailClock.Add(5*time.Minute)
+	do := func(now time.Time, fn func(tx *store.Tx) error) {
+		t.Helper()
+		at(t, root, now, fn)
+	}
+	var own store.Message
+	check := func(step string, want bool) {
+		t.Helper()
+		snapshot(t, root, func(s *store.Snapshot) error {
+			got, err := s.ShownSince("w1", own.ID)
+			if err == nil && got != want {
+				t.Fatalf("%s: ShownSince = %v, want %v", step, got, want)
+			}
+			return err
+		})
+	}
+	do(t1, func(tx *store.Tx) error { return tx.ShowAsk(docs, "test") })
+	do(t2, func(tx *store.Tx) (err error) {
+		own, err = tx.Send(ask("w1", "meta", "Which format?"), "test")
+		return err
+	})
+	check("an ask shown before the own message", false)
+	// Shown in the same instant as the send, but after it.
+	do(t2, func(tx *store.Tx) error { return tx.ShowAsk(tests, "test") })
+	check("an ask sent before the own message and shown after it", true)
+	do(t3, func(tx *store.Tx) error { return tx.ReturnAsk(tests, "test") })
+	check("an ask shown after the own message and back to unread", false)
+	do(t4, func(tx *store.Tx) error { return tx.ShowAsk(docs, "test") })
+	check("an older ask shown again", true)
+	// The own message counts from its first send, also once it is sent back
+	// to its recipient's unread mail.
+	do(t4, func(tx *store.Tx) error {
+		if err := tx.ShowAsk(&own, "test"); err != nil {
+			return err
+		}
+		return tx.ReturnAsk(&own, "test")
+	})
+	check("the own message unread again", true)
+	do(t5, func(tx *store.Tx) error {
+		_, err := tx.SendOn("w1", docs.ID, "DONE", "test")
+		return err
+	})
+	check("that ask answered", false)
+	// Another role's ask counts for nothing.
+	do(t5, func(tx *store.Tx) error {
+		m, err := tx.Send(ask("meta", "w2", "the lexer"), "test")
+		if err != nil {
+			return err
+		}
+		return tx.ShowAsk(&m, "test")
+	})
+	check("w2's ask", false)
+}
+
 func TestLastAskAndLastNote(t *testing.T) {
 	root := mailStore(t)
 	last := func(role string) (askBody, noteBody string) {

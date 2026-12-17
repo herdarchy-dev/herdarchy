@@ -143,6 +143,23 @@ func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	return at, filed, err
 }
 
+// ShownSince says whether role holds an ask that it was shown
+// after the message id was first sent: one that it holds now, delivered and
+// not answered or closed, with a display after that send. Events are
+// compared in the order they were written, so a display in the same instant
+// as the send is still before or after it.
+func (s *Snapshot) ShownSince(role, id string) (bool, error) {
+	var shown bool
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT EXISTS (SELECT 1 FROM messages m JOIN message_events e ON e.message_id = m.message_id
+		               WHERE m.recipient = ? AND m.kind = 'ask' AND m.state = 'delivered'
+		                 AND e.state = 'delivered'
+		                 AND e.event_id > (SELECT MIN(event_id) FROM message_events
+		                                   WHERE message_id = ? AND state = 'sent'))`,
+		role, id).Scan(&shown)
+	return shown, err
+}
+
 // LastAsk returns the last ask sent to role, or nil.
 func (s *Snapshot) LastAsk(role string) (*Message, error) {
 	return s.last(`WHERE recipient = ? AND kind = 'ask' ORDER BY seq DESC LIMIT 1`, role)

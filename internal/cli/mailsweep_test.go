@@ -586,6 +586,108 @@ func TestMailSweepWaitsOnItsOwnAskOverAnOlderAsk(t *testing.T) {
 	r.assertTimeline(want)
 }
 
+// Meta sends two asks at once. A Stop shows one ask, so the worker is
+// shown the second in the turn after its DONE on the first, which meta
+// reads and leaves open. The worker stops on an API error at 09:10 and is
+// silent on the second ask at 09:14, the 2nd pass after the stop, though
+// that ask was sent before the DONE.
+func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.ask("Write the docs")
+	r.ask("Then the tests")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:01:00"))
+	r.stopAgain(workerPane, "DONE w1: the docs are written")
+	r.do(hm(t, "09:01:05"))
+	r.readMail()
+	// The worker's waiter wakes a new turn for the second ask.
+	r.do(hm(t, "09:01:10"))
+	if shown := r.showAsks(workerPane); !strings.Contains(shown, "Then the tests") {
+		t.Fatalf("the second turn showed %q", shown)
+	}
+	r.do(hm(t, "09:10:00"))
+	r.stopFailure()
+	r.set("w1", "idle")
+	r.do(hm(t, "09:10:05"))
+	r.readMail()
+	r.passTo(hm(t, "09:20:00"))
+	silent := " silent w1 is idle and has filed nothing on meta's ask: Then the tests"
+	pastDue := " past_due meta has not acted on w1's DONE, due 09:16: DONE w1: the docs are written"
+	r.assertTimeline([]string{
+		"09:02:00 -", "09:04:00 -", "09:06:00 -", "09:08:00 -", "09:10:00 -", "09:12:00 -",
+		"09:14:00" + silent,
+		"09:16:00" + pastDue, "09:16:00" + silent,
+		"09:18:00" + pastDue, "09:18:00" + silent,
+		"09:20:00" + pastDue, "09:20:00" + silent,
+	})
+}
+
+// A worker stops on an API error on an ask, which is set aside. Its DONE on
+// a newer ask, which meta reads and leaves open, brings the set-aside ask
+// back, and the worker stops on it again at 09:06. It is silent on it at
+// 09:10, the 2nd pass after the stop.
+func TestMailSweepReplaySetAsideAskBackAfterADoneLeftOpen(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.ask("Fix the CI")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:01:00"))
+	r.stopFailure()
+	r.set("w1", "idle")
+	r.do(hm(t, "09:01:05"))
+	r.readMail()
+	r.do(hm(t, "09:02:30"))
+	r.ask("Write the docs")
+	r.at = hm(t, "09:02:40")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:03:00"))
+	r.stopAgain(workerPane, "DONE w1: the docs are written")
+	r.do(hm(t, "09:03:05"))
+	r.readMail()
+	// The DONE sent the set-aside ask back to unread; the waiter wakes a
+	// new turn for it.
+	r.do(hm(t, "09:03:10"))
+	if shown := r.showAsks(workerPane); !strings.Contains(shown, "Fix the CI") {
+		t.Fatalf("the third turn showed %q", shown)
+	}
+	r.do(hm(t, "09:06:00"))
+	r.stopFailure()
+	r.set("w1", "idle")
+	r.do(hm(t, "09:06:05"))
+	r.readMail()
+	r.passTo(hm(t, "09:20:00"))
+	silent := " silent w1 is idle and has filed nothing on meta's ask: Fix the CI"
+	pastDue := " past_due meta has not acted on w1's DONE, due 09:18: DONE w1: the docs are written"
+	r.assertTimeline([]string{
+		"09:02:00 -", "09:04:00 -", "09:06:00 -", "09:08:00 -",
+		"09:10:00" + silent, "09:12:00" + silent, "09:14:00" + silent, "09:16:00" + silent,
+		"09:18:00" + pastDue, "09:18:00" + silent,
+		"09:20:00" + pastDue, "09:20:00" + silent,
+	})
+}
+
+// A worker that holds an ask and waits on an ask of its own is not silent
+// on the older ask when an ask it has not read yet comes after its own:
+// only an ask it was shown ends the wait. The unread ask gets its line.
+func TestMailSweepAnUnreadAskDoesNotEndTheWait(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.set("meta", "working")
+	r.ask("Write the docs")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.do(hm(t, "09:01:00"))
+	r.as("w1", "send", "--to", "meta", "--ask", "--due", "+30m", "Which format do the docs use?")
+	r.do(hm(t, "09:01:30"))
+	r.ask("Then the tests")
+	r.passTo(hm(t, "09:08:00"))
+	unread := " unread w1 has not read 1 message(s) since 09:01"
+	r.assertTimeline([]string{"09:02:00 -", "09:04:00" + unread, "09:06:00" + unread, "09:08:00" + unread})
+}
+
 // passLines runs one pass at at and returns its lines as "cause title".
 func (r *replay) passLines(at time.Time) []string {
 	r.t.Helper()
