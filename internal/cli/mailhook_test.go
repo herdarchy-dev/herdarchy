@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
@@ -249,23 +250,30 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 	}
 }
 
+// A hook fault is one line on standard error, and then the next action
+// that a command prints for the same error, if it has one.
 func TestHookFaultsExitOne(t *testing.T) {
 	withSession := `{"session_id": "s1", "prompt_id": "p1"}`
 	cases := map[string]struct {
 		setup func(h *harness)
 		input string
+		next  string
 	}{
-		"herdr fails": {func(h *harness) { h.answer(mailAgents, errors.New("herdr: exit status 1")) }, withSession},
-		"bad input":   {func(*harness) {}, "not json"},
-		"no session":  {func(*harness) {}, "{}"},
+		"herdr fails": {func(h *harness) { h.answer(mailAgents, errors.New("herdr: exit status 1")) }, withSession,
+			"Retry when 'herdr agent list' answers."},
+		"bad input":  {func(*harness) {}, "not json", ""},
+		"no session": {func(*harness) {}, "{}", ""},
 		"unprotected config": {func(h *harness) {
 			if err := os.Chmod(filepath.Join(h.configHome, "herdarchy", "private.toml"), 0o644); err != nil {
 				h.t.Fatal(err)
 			}
-		}, withSession},
+		}, withSession, "Make CONFIG a regular file owned by you with mode 0600"},
 		"other enrollment": {func(h *harness) {
 			h.config("[deployment]\nlocal_target = \"solo\"\n[targets.solo]\nmachine_id = \"elsewhere\"\n")
-		}, withSession},
+		}, withSession, "Stop and report this to the user. Do not change private.toml or the state root."},
+		"older store": {func(h *harness) {
+			storetest.Exec(h.t, h.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion))
+		}, withSession, "Stop and report this to the user. Do not move the store files or run store init."},
 	}
 	for name, tc := range cases {
 		for _, step := range []string{"start", "prompt", "stop", "stopfailure", "interrupt", "wait"} {
@@ -277,8 +285,11 @@ func TestHookFaultsExitOne(t *testing.T) {
 					extra = []string{"--for", "1s"}
 				}
 				r := h.hook(workerPane, step, tc.input, extra...)
-				if r.code != ExitError || r.stdout != "" || !strings.HasPrefix(r.stderr, "herdarchy mail hook "+step+": ") {
-					t.Fatalf("got %+v, want exit 1 and one line on stderr", r)
+				first, next, _ := strings.Cut(r.stderr, "\n")
+				want := strings.Replace(tc.next, "CONFIG", filepath.Join(h.configHome, "herdarchy", "private.toml"), 1)
+				if r.code != ExitError || r.stdout != "" || !strings.HasPrefix(first, "herdarchy mail hook "+step+": ") ||
+					tc.next == "" && next != "" || tc.next != "" && (!strings.HasPrefix(next, want) || strings.Count(next, "\n") != 1 || !strings.HasSuffix(next, "\n")) {
+					t.Fatalf("got %+v, want exit 1, one line on stderr and then the next action %q", r, want)
 				}
 			})
 		}

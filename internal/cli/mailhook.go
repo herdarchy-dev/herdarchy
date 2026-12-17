@@ -114,7 +114,8 @@ parent is the sender of its oldest open ask, or meta. Meta files nothing
 at the end of its turns and is shown all its mail at once.
 
 With no HERDR_PANE_ID, deployment config, store or agent name, a hook does
-nothing and exits 0. A fault is reported on standard error with exit 1, and
+nothing and exits 0. A fault is reported on standard error, followed by
+the next action that a command prints for it, if any, with exit 1, and
 Claude Code goes on. Only wait exits 2. After a fault of the Stop hook the
 role stays recorded as running, holding its ask, until a later Stop of the
 session or a session start; wait does not wake it meanwhile.`
@@ -260,16 +261,16 @@ func resolveHook(ctx context.Context, env Env) (hook, error) {
 		if f.code == "config_missing" {
 			return hook{}, errNoHook
 		}
-		return hook{}, errors.New(f.message)
+		return hook{}, f
 	}
-	name, missing, err := callerName(ctx, env)
-	if err != nil {
-		return hook{}, err
+	name, f := callerRole(ctx, env)
+	switch {
+	case f == nil:
+		return hook{d: d, role: name}, nil
+	case f.code == "herdr_unavailable":
+		return hook{}, f
 	}
-	if missing != "" || store.ValidRole(name) != nil {
-		return hook{}, errNoHook
-	}
-	return hook{d: d, role: name}, nil
+	return hook{}, errNoHook
 }
 
 // write runs fn in a write transaction, trying again while the store is
@@ -307,11 +308,23 @@ func runHook(ctx context.Context, env Env, step hookStep) int {
 	return hookExit(env, step.name, err)
 }
 
+// hookExit reports err on standard error, followed by the next action that
+// a command prints for it, if any, and returns the hook's exit code.
 func hookExit(env Env, step string, err error) int {
 	if err == nil || errors.Is(err, errNoHook) || isStoreCode(err, store.CodeMissing) {
 		return ExitOK
 	}
 	fmt.Fprintf(env.Stderr, "herdarchy mail hook %s: %v\n", step, err)
+	var f *failure
+	var e *store.Error
+	switch {
+	case errors.As(err, &f):
+	case errors.As(err, &e):
+		f = storeFailure(e)
+	}
+	if f != nil && f.next != "" {
+		fmt.Fprintln(env.Stderr, f.next)
+	}
 	return ExitError
 }
 

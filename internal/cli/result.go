@@ -78,6 +78,9 @@ type failure struct {
 	exit    int
 }
 
+// Error returns the message, so that a failure can be returned as an error.
+func (f *failure) Error() string { return f.message }
+
 func (f *failure) info() *ErrorInfo {
 	if f == nil {
 		return nil
