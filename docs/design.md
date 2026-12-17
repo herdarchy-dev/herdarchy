@@ -37,7 +37,7 @@ Non-implementation Workers open as tabs in their parent's workspace. Implementat
 
 Past operation showed these mechanisms caused more harm than they prevented, so Herdarchy does not provide them:
 
-- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows, and at most twice for one ask: to show it, and to ask once for a verdict.
+- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows. For asks it blocks a turn at most twice: to show one, and to ask once for a verdict.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
 - Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, and a Lead that no live agent has the name of. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
@@ -45,7 +45,7 @@ Past operation showed these mechanisms caused more harm than they prevented, so 
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
 - An external UI as the source of truth. An external UI may show Herdarchy's state through an optional one-way adapter.
 
-The mail Stop hook blocks at all because an ask is answered by the end of the turn it was shown to, and nothing is typed into the agent's input box. Mail that does not wake the agent waits for its next turn. See [mail.md](mail.md).
+The mail Stop hook blocks at all because the end of the turn that an ask was shown to is filed on that ask, and nothing is typed into the agent's input box. Mail that does not wake the agent waits for its next turn. See [mail.md](mail.md).
 
 ## State and configuration (decided: D-6 option A)
 
@@ -101,7 +101,7 @@ SQLite rolls back a hot journal when the connection first uses the database, and
 
 The next action works only on a store that is whole once the journal is rolled back. So a store that would get it, but has fewer pages than its header counts, is refused as `store_corrupt` instead. The exception is a header in rollback journal mode with a hot journal, whose rollback restores that count.
 
-Opening a WAL database creates its `-wal` and `-shm` files when they are missing, and the commands leave them.
+A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes moves the `-wal` file into the database when it closes the store, and removes both files.
 
 ## Patrol
 
@@ -151,7 +151,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 - **A**: only downward prompts go into panes, through an empty-input guard. Upward results are collected from transcripts or result files by `wait` or an event queue.
 - **B**: as A, plus a report command that puts progress and urgent questions on a queue.
 
-The `mail` commands and hooks already carry asks, replies and notes between Claude Code agents on one machine. They type nothing into a pane: the hooks show the mail, and file the last message of a turn as the answer to its ask. See [mail.md](mail.md). Messaging across machines, and how the completion of a task is collected, are still open.
+The `mail` commands and hooks already carry asks, replies and notes between Claude Code agents on one machine. They type nothing into a pane: the hooks show the mail, and file the last message of a turn on the ask it was shown. That message is the reply on `DONE`, an ask back on `BLOCKED` or `QUESTION`, and otherwise a note. See [mail.md](mail.md). Messaging across machines, and how the completion of a task is collected, are still open.
 
 ### D-3: Command set (open)
 
