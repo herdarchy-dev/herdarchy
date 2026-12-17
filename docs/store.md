@@ -10,7 +10,7 @@ No command records Leads, Workers or tasks yet, and nothing imports evidence fro
 
 ## Set up a standalone machine
 
-1. Create the config directory. The commands here use the default, `~/.config/herdarchy`. With `XDG_CONFIG_HOME` set, it is `$XDG_CONFIG_HOME/herdarchy`.
+1. Create the config directory. The commands here use the default, `~/.config/herdarchy`. With `XDG_CONFIG_HOME` set to an absolute path, it is `$XDG_CONFIG_HOME/herdarchy`.
 
    ```sh
    mkdir -p ~/.config/herdarchy
@@ -162,27 +162,29 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 
 ## Exit status and error codes
 
+`store init` and `status` exit with:
+
 | Code | Meaning |
 | --- | --- |
 | 0 | `ok` |
 | 1 | an error other than `store_busy` |
 | 75 | `store_busy`, or a `partial` result; run again later |
 
-The `mail` commands have exit status 2 and `mail_*` error codes of their own: see [mail.md](mail.md).
+The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
 
 | Error code | Cause |
 | --- | --- |
 | `invalid_invocation` | the command line cannot be parsed |
 | `config_missing` | no `private.toml`, no `[deployment]` table, or no config directory |
 | `config_invalid` | malformed TOML, an unknown key or an invalid value |
-| `config_unprotected` | `private.toml` is not protected, or a config file cannot be read |
+| `config_unprotected` | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused |
 | `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
 | `store_missing` | no state root, or no store in it |
 | `store_unenrolled` | the store has no local enrollment |
 | `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
 | `schema_unsupported` | the store's schema version is not the one this build supports |
 | `store_corrupt` | the store cannot be read as a valid store |
-| `store_busy` | the store stayed locked for more than 1 second |
+| `store_busy` | the store stayed locked longer than the command waits, or it was interrupted |
 | `store_unsafe_path` | an unsafe path, files of a removed store, or a store out of WAL mode |
 | `store_access_denied` | a mode other than `0700` or `0600`, or the system refused access |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
@@ -226,13 +228,16 @@ Before a command opens the store, it refuses a `state.sqlite3` that:
 - has header bytes 18 and 19 other than 1 and 1 or 2 and 2, the only values SQLite writes;
 - has a page size that SQLite does not write, or is not a whole number of pages.
 
-This check comes first, even with a journal beside the store, because opening such a file read-write lets SQLite delete the `-wal` and the `-journal` beside it. A store that passes it but still cannot be read as a valid store is `store_corrupt` too.
+This check comes first, even with a journal beside the store, because the next action of the [WAL check](#a-store-out-of-wal-mode) opens the store read-write. SQLite would then delete the `-wal` and the `-journal` beside an empty file, and the `-journal` beside a file that is not a database.
+
+A store that passes this check but still cannot be read as a valid store is `store_corrupt` too.
 
 A [store out of WAL mode](#a-store-out-of-wal-mode) can also be `store_corrupt`, when the file is shorter than the pages its header counts.
 
 ### `store_busy`
 
-- A command that writes waits at most 1 second for the store's lock.
+- A command waits at most 1 second for the store's lock.
+- A mail hook tries a write up to 3 times while the store is busy, each time with that wait.
 - `store init` waits at most 1 second for another `store init` of the same state root.
 - A command that is interrupted while it waits fails with `store_busy` too.
 
