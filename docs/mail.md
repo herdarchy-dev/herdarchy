@@ -345,10 +345,11 @@ Every row is in the state `blocked`, and carries the time of the pass, so that I
 
 The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message.
 
-A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail". The rows about messages that the feed already shows follow it, under the cap of 40 rows. A row that counted the rows not shown is not kept.
+A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail". The rows about messages that the feed already shows follow it, with the row that counts the rest. An earlier row about the sweep is dropped.
 
-- When the store fails to commit after the feed was written, those rows are that pass's lines, one pass ahead of the counts.
-- A row about the sweep leaves the feed at the next pass that reads herdr, or that runs.
+- When another pass wrote the feed after this pass began, this pass leaves the feed as it is.
+- When the store fails to commit after the pass wrote its lines to the feed, the feed keeps those lines, one pass ahead of the counts, and no row says that the sweep fails.
+- A row about the sweep stays until the feed is written again. A pass that reads herdr writes its lines with no such row.
 - When the feed cannot be written, the exit status and standard error are all there is. Inbox closes the feed's rows 6 hours after the last pass that wrote them.
 
 With `--json` the result data is the feed path, `feed`, and its lines, `lines`. Each line has `message_id`, `cause`, `passes`, `title` and `detail`.
