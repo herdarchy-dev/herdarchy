@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -59,10 +60,21 @@ var fixtureOf = map[string]string{
 	"stopfailure": "stop-failure", "interrupt": "interrupt", "wait": "stop",
 }
 
+// waitBound is the --for of a wait that a test runs without one. Such a
+// waiter is there to end before its limit, so reaching the bound fails the
+// test: a wake that never comes fails it in seconds, and the wake that wait
+// gives an idle session at its limit cannot pass for a wake for mail.
+const waitBound = 5 * time.Second
+
 // hook runs `mail hook STEP` and extra args in pane with
 // input on standard input. It does not touch the harness buffers, so hooks
 // can run at the same time.
 func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
+	bounded := step == "wait" && !slices.Contains(extra, "--for")
+	if bounded {
+		extra = append(slices.Clone(extra), "--for", waitBound.String())
+	}
+	start := time.Now()
 	var stdout, stderr bytes.Buffer
 	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
 	maps.Copy(env, h.hookEnv)
@@ -78,7 +90,11 @@ func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 		Runner: h.runner,
 		Now:    h.now,
 	})
-	return hookResult{code, stdout.String(), stderr.String()}
+	r := hookResult{code, stdout.String(), stderr.String()}
+	if bounded && time.Since(start) >= waitBound {
+		h.t.Errorf("the waiter reached the test's bound of %v: %+v", waitBound, r)
+	}
+	return r
 }
 
 // start runs the SessionStart hook in pane.

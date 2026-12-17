@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
@@ -104,12 +105,16 @@ func (h *harness) showThenFailStop() {
 }
 
 // waitWakes runs a waiter of w1 and reports whether it woke the session
-// before its limit. At its limit, a waiter wakes an idle session once.
+// for mail before its limit. At its limit, a waiter wakes an idle session
+// once, with the notice of new mail when mail that wakes the role waits:
+// that is not a wake for mail.
 func (h *harness) waitWakes() bool {
 	h.t.Helper()
-	r := h.hook(workerPane, "wait", fixture(h.t, "stop", nil), "--for", "1s")
+	const limit = time.Second
+	start := time.Now()
+	r := h.hook(workerPane, "wait", fixture(h.t, "stop", nil), "--for", limit.String())
 	if r.code == ExitRefused {
-		return strings.Contains(r.stderr, "new mail")
+		return strings.Contains(r.stderr, "new mail") && time.Since(start) < limit
 	}
 	if r != (hookResult{}) {
 		h.t.Fatalf("wait: %+v", r)
