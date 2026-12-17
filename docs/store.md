@@ -108,7 +108,7 @@ A path that gives group or others any access fails with `store_unsafe_path`. A p
 
 A command that only reads the store, such as `status`, creates the `-wal` and `-shm` files when they are missing and leaves them: an empty `-wal` and a 32 KiB `-shm`, both with mode `0600`.
 
-A command that writes, such as `mail send`, copies the changes in the `-wal` into `state.sqlite3` when it closes the store. If no other command has the store open, SQLite then removes both files.
+A command that writes, such as `mail send`, puts its changes in the `-wal`. When it closes the store and no other command has the store open, SQLite copies those changes into `state.sqlite3` and removes both files. Otherwise the changes stay in the `-wal`, which SQLite reads with `state.sqlite3`, and both files stay.
 
 The [patrol state file](patrol.md#state) stays in `$XDG_STATE_HOME/herdarchy`, which is the state root only when `state_root` is not set.
 

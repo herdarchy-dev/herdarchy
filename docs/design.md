@@ -101,7 +101,7 @@ SQLite rolls back a hot journal when the connection first uses the database, and
 
 The next action works only on a store that is whole once the journal is rolled back. So a store that would get it, but has fewer pages than its header counts, is refused as `store_corrupt` instead. The exception is a header in rollback journal mode with a hot journal, whose rollback restores that count.
 
-A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes moves the `-wal` file into the database when it closes the store. If no other command has the store open, SQLite then removes both files; otherwise they stay.
+A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes puts its changes in the `-wal` file. When it closes the store and no other command has the store open, SQLite copies those changes into the database and removes both files. Otherwise the changes stay in the `-wal`, which SQLite reads with the database, and both files stay.
 
 ## Patrol
 
