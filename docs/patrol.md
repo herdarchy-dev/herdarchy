@@ -18,9 +18,9 @@ Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a 
 | `due_passed` | the due token holds a time that is now or earlier | on the first pass |
 | `stalled` | the Lead is `idle`, `done` or `blocked` and has no due token | after `confirm_passes` passes |
 | `stalled`, status `missing` | no live agent has the Lead's name | after `confirm_passes` passes |
-| `invalid_due` | the due token is not in the form above, for example with an offset or fractional seconds | on the first pass |
+| `invalid_due` | the due token is not in the form above | on the first pass |
 
-The due findings do not depend on the status: a Lead that is `working` past its due time is reported too.
+A due value with an offset, such as `+09:00`, or with fractional seconds is not in that form. The due findings do not depend on the status: a Lead that is `working` past its due time is reported too.
 
 A Lead that waits for something sets a due time for when it expects to move on. Nothing else keeps an idle Lead from being reported as stalled.
 
