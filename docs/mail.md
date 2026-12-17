@@ -1,0 +1,365 @@
+# Mail
+
+Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as [store.md](store.md) describes. The mail works with Claude Code agents that run in herdr panes.
+
+An agent sends an ask or a note with `herdarchy mail send`. It does not read its mail itself: Claude Code hooks show the mail to the agent, and file the last message of a turn that was shown an ask as the answer to that ask. `herdarchy mail sweep` finds the mail that no agent acts on.
+
+## Roles
+
+A role is the herdr agent name of a pane. The caller's role is the name of the agent in the pane that `HERDR_PANE_ID` names, looked up in `herdr agent list`. No flag sets it.
+
+- A role name is 1 to 64 letters, digits, `.`, `_` or `-`, and starts with a letter or a digit.
+- `user` and `patrol` are reserved and name no agent.
+- `meta` is the top role. It files nothing at the end of its turns, and it is shown all its mail at once.
+- A role's parent is the sender of its oldest open ask, or `meta` when it has none. An ask filed on `BLOCKED` or `QUESTION` does not count, since it comes from a role below.
+
+## Messages
+
+| Kind | Means | Wakes the recipient |
+| --- | --- | --- |
+| ask | needs an answer by its due time | yes |
+| reply | answers an ask | yes |
+| note | needs no answer | only the two notes below |
+
+Where each kind comes from:
+
+- **ask**: `mail send --ask`, or the Stop hook when a turn ends with `BLOCKED` or `QUESTION`.
+- **reply**: the Stop hook when a turn ends with `DONE`, or `mail send --re` on an open ask.
+- **note**: `mail send --note`, `mail send --re` on an open reply, `mail close`, and the hooks, which tell an asker what became of its ask.
+
+<!-- TODO-after-fix (StopFailure note, verdict-less end): which notes wake their recipient. -->
+Two notes wake their recipient: the note of `mail close` that withdraws an ask, and the note that the StopFailure hook sends. An idle agent is woken for the mail that wakes it, as [`wait`](#wait) describes.
+
+A message is in one of these states:
+
+- `sent`: unread.
+- `delivered`: shown to the recipient. An ask that was shown and that no running turn holds is *set aside*.
+- `answered`: an ask that has its reply.
+- `closed`: closed by `mail close`, or a reply closed by `mail send --re`.
+
+An ask can go from `delivered` back to `sent`, so that it is shown again. A message is never deleted. The store records each change of state, with its time and the step that made it, in `message_events`, and also each time a set-aside ask is shown again.
+
+An ask always has a due time. A reply has one, 15 minutes after it is sent, unless the ask it answers was itself filed on `BLOCKED` or `QUESTION`. A note never has one. No command moves a due time.
+
+## Send mail
+
+```sh
+herdarchy mail send --to worker-a --ask --due +30m "Build the parser."
+herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
+herdarchy mail send --to lead-a --note "The API moved to v2."
+herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
+```
+
+- `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time, and must be in the future.
+- `--to ROLE --note` sends a note, which takes no `--due`.
+- `--re ID` sends on a message to the caller, to that message's sender. It takes no `--to`, `--ask`, `--note` or `--due`.
+
+With `--re` on an open ask, the body is the reply, and the ask is answered as a `DONE` would answer it. With `--re` on an open reply, the body is a note that wakes nobody, and the reply is closed. Any other ID is refused with `mail_invalid_re`.
+
+The body is the remaining arguments joined by spaces, or standard input when it is a single `-`. Leading and trailing white space is removed, and an empty body is refused.
+
+```console
+$ herdarchy mail send --to worker-a --ask --due +30m "Build the parser."
+sent ask b392533f-ac72-4851-a696-f452b8599969 from lead-a to worker-a, due 2026-12-17T03:30:58.94095Z
+```
+
+With `--json` the result data is the stored message: `id`, `from`, `to`, `kind`, `re`, `wakes`, `due`, `state` and `sent_at`.
+
+## Close mail
+
+```sh
+herdarchy mail close 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Not needed any more."
+```
+
+`mail close ID REASON` closes an open message without an answer. It sends the reason to the other role in a note on the message.
+
+- Only the sender closes an ask, which withdraws it. The note wakes the recipient.
+- The recipient of an ask cannot close it, not even to set it aside. It answers it with `mail send --re ID`. So an ask stays open until it is answered or withdrawn.
+- Only the recipient closes a reply or a note. The note wakes nobody. On a reply, `mail send --re` does the same with a body of its own.
+
+Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
+
+## The hooks
+
+Claude Code runs these steps as command hooks. Each reads the hook input that Claude Code passes as JSON on standard input.
+
+<!-- TODO-after-fix (StopFailure note, waiter): the stopfailure and wait rows. -->
+
+| Event | Command | What it does |
+| --- | --- | --- |
+| `SessionStart` | `herdarchy mail hook start` | records the session; shows unread replies and notes |
+| `UserPromptSubmit` | `herdarchy mail hook prompt` | records that a turn runs; shows unread replies and notes |
+| `Stop` | `herdarchy mail hook stop` | files the turn's last message on its ask, or shows mail and one ask |
+| `StopFailure` | `herdarchy mail hook stopfailure` | ends the turn; sends the API error in a note that wakes the asker |
+| `Interrupt` | `herdarchy mail hook interrupt` | ends the turn; tells the asker in a note that wakes nobody |
+| `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail that wakes it |
+
+The sections below give each step in full. Claude Code 2.1.347 is the version they are tested with.
+
+### Install the hooks
+
+In the Claude Code settings of the agents, with `herdarchy` on `PATH`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [
+      {"type": "command", "command": "herdarchy mail hook start"},
+      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
+    ]}],
+    "UserPromptSubmit": [{"hooks": [
+      {"type": "command", "command": "herdarchy mail hook prompt"},
+      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
+    ]}],
+    "Stop": [{"hooks": [
+      {"type": "command", "command": "herdarchy mail hook stop"},
+      {"type": "command", "command": "herdarchy mail hook wait", "asyncRewake": true, "timeout": 86400}
+    ]}],
+    "StopFailure": [{"hooks": [
+      {"type": "command", "command": "herdarchy mail hook stopfailure"}
+    ]}],
+    "Interrupt": [{"hooks": [
+      {"type": "command", "command": "herdarchy mail hook interrupt"}
+    ]}]
+  }
+}
+```
+
+- Run each command directly, not through a shell line such as `cd dir && herdarchy …`. `wait` exits when its parent process, the session, changes.
+- Install each hook once. The same hook under two command strings, such as two paths to the binary, runs twice for one event. Two `stop` runs both count the Stop and file the turn's last message twice.
+- Give `wait` a long `timeout`, such as `86400` seconds. Its own limit, `--for`, is 23 hours by default, and must stay below the hook's timeout.
+- Do not run `wait` at `Interrupt`. Claude Code waits for that hook to finish, and does not wake the session when it exits 2. `wait` at `UserPromptSubmit` already outlives a turn that ends on an Interrupt or a StopFailure.
+
+<!-- TODO-after-fix (broken setups fail loudly): when a hook does nothing. -->
+A hook does nothing and exits 0 when there is no `HERDR_PANE_ID`, no deployment config, no store, or no agent with a valid role name in the pane.
+
+### How the mail is shown
+
+Each message in a hook's output starts with a header line, and its body lines are indented by two spaces, so that a body cannot pass for a header:
+
+```text
+--- ask b392533f-ac72-4851-a696-f452b8599969 from lead-a, due 2026-12-17T03:30:58.94095Z, sent 2026-12-17T03:00:58.94095Z
+  Build the parser.
+```
+
+`start` and `prompt` show unread replies and notes, which Claude Code adds to the context. Only the Stop hook shows asks: it blocks the stop and puts the ask in the reason of the block, which starts the next step of the turn.
+
+When the output is longer than 9,000 characters, the hook writes it in full to `mail/ID.md` in the state root, where ID is the first message's. It then shows the first 8,000 characters and the path.
+
+### One ask per turn
+
+An ask is answered only by the end of the turn it was shown to, and a turn is shown one ask.
+
+- The Stop hook shows the ask, and the store records it with the session and the turn's `prompt_id`.
+- Only a later Stop of the same session and `prompt_id` files the turn's last message on that ask. That Stop shows no other ask: it lets the turn end, or blocks once to ask for a verdict.
+- After the turn ends, `wait` wakes a new turn, with a new `prompt_id`, whose first Stop shows the next ask.
+- A turn that was shown no ask files nothing, such as one the user typed or one that `wait` woke.
+
+Claude Code gives every hook inside a turn that turn's `prompt_id`, also after a Stop block, a tool call or compaction, and gives a new turn a new one. `SessionStart` at startup, resume and `/clear` has none. A Stop, StopFailure or Interrupt input without a `prompt_id` is a fault.
+
+`prompt` changes no ask. Claude Code also runs `UserPromptSubmit` inside a running turn, with that turn's `prompt_id`, for a message that the user types and for a task notification or a wake that the turn takes in. A message that the user types while a turn holds an ask is taken into that turn. The turn's last message, filed on the ask, may answer the typed message as well.
+
+When another Stop hook keeps a turn going after it filed its end, as hooks that make the agent check or rewrite its reply do, the last message of each later Stop goes to the asker in a note on the ask that wakes nobody. It is never filed on another ask.
+
+### Verdicts
+
+The verdict is the word that starts the last or the first non-empty line of the turn's last message, after any Markdown markers such as `**` or `#`. When both lines start with one, the last line's counts.
+
+<!-- TODO-after-fix (verdict-less end): the "Other text" item. -->
+
+- **`DONE`**: the message is the reply, and it answers the ask. The reply stays open until its recipient closes it, with `mail send --re` or `mail close`.
+- **`BLOCKED` or `QUESTION`**: the message is an ask to the asker, with `re` naming the ask the turn was shown, and that ask is set aside.
+- **Other text**: the message goes to the asker in a note that wakes nobody. The first time on an ask, the hook blocks the stop once to ask for one of the three words, and the store records that request in `verdict_requests`. After that, the ask is set aside.
+
+A reply filed on `DONE` and an ask filed on `BLOCKED` or `QUESTION` are both due 15 minutes after the turn ends: the asker is to act on them by then. A turn that ends with no text files "(The turn ended with no text.)".
+
+`BLOCKED` or `QUESTION` files an ask once for each ask. A later `BLOCKED` or `QUESTION` on the same ask, or one on an ask that was itself filed on `BLOCKED` or `QUESTION`, is filed as a note that wakes nobody. So two agents cannot trade asks and replies without end. The ask stays open with its due time.
+
+When an ask filed on `BLOCKED` or `QUESTION` is answered, by `DONE` or by `mail send --re`, the ask it was filed on becomes unread again, unless a running turn holds it. So the agent that asked is shown that ask next, after the answer.
+
+When the ask that a turn holds is no longer open at the turn's Stop, the last message goes to the asker in a note on the ask that wakes nobody. This happens when the agent answered the ask with `mail send --re` during the turn, or when its asker withdrew it.
+
+### What the Stop hook shows
+
+At one of the first 8 Stops of a turn that holds no ask and has filed nothing, the Stop hook blocks only when there is an ask to show or unread mail that wakes the agent. Its block shows:
+
+- all unread replies and notes, also those that wake nobody;
+- one ask: the oldest unread ask, or else the oldest set-aside ask that waits on no answer.
+
+Unread notes that wake nobody do not make it block on their own: `start` or `prompt` shows them at the next turn. Meta's Stop is different: when some of meta's unread mail wakes it, the block shows all of it, asks included, and meta files nothing on them.
+
+### Set-aside asks
+
+A set-aside ask stays `delivered`, is not answered, and wakes nobody. It waits on an answer while the ask that its `BLOCKED` or `QUESTION` filed is open: shown again, it could only be refused again, and that answer brings it back by itself.
+
+A set-aside ask that waits on no answer comes back in these ways:
+
+- When a Stop files `DONE` and the agent has no unread ask left, the oldest such ask goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
+- The first Stop of any later turn of the same session shows it when no unread ask is left, such as a turn the user types or one that a task notification starts.
+
+<!-- TODO-after-fix (verdict-less end): a set-aside ask shown again that ends without a verdict. -->
+A set-aside ask that is shown again and ends without a verdict is set aside again. The hook asks for a verdict on it only when it has not asked before. So set-aside asks come back no more often than the agent answers asks, and never take turns without end.
+
+### Sessions, interrupts and errors
+
+The store keeps, for each role, its Claude Code session and whether a turn of it runs. It also keeps the ask that the turn holds or the ask that it filed its end on, and the `prompt_id` and the number of Stops of the turn of the last Stop.
+
+- `prompt` and `wait` record that a turn runs, and so does a Stop that blocks, which also records the ask its block showed.
+- A Stop that does not block, `stopfailure`, `interrupt` and `start` record that no turn runs.
+
+<!-- TODO-after-fix (StopFailure note): one waking note per episode, no re-wake loop. -->
+An Interrupt or a StopFailure ends the turn and sends a note. The note after a StopFailure says that the agent stopped on an API error, and it wakes its recipient. The note after an Interrupt wakes nobody.
+
+- When the turn holds an ask, the ask is set aside, and the note goes to its asker and names it.
+- When the turn had filed its end already, the note goes to the asker of that ask and sets nothing aside.
+- Otherwise the note goes to the role's parent.
+- Meta's own Interrupt or StopFailure sends no note.
+
+A set-aside ask is not made unread at once, which would wake the session and undo the user's Esc. It comes back as the previous section describes: after a later `DONE`, or at the first Stop of a later turn. One that waits on an answer comes back only with that answer.
+
+A Stop, StopFailure or Interrupt with another `prompt_id` than the turn that holds an ask means that the turn ended without filing an answer. The ask goes back to unread, and its asker gets a note that wakes nobody. A Stop then shows it again.
+
+When a new session of the agent starts, with a new session ID or after `/clear`, every ask that the old session was shown goes back to unread, and its asker gets a note. The same happens to the ask of a turn that was cut, such as by a kill, when its session is resumed. The new session is shown these asks at its first Stop, or is woken for them.
+
+After compaction within a turn, `start` changes nothing. It adds the ask that the turn holds to the context again, since the summary may have left it out.
+
+### The limit of 8 Stops
+
+Claude Code follows a Stop block after at most 8 continuations in a row that call no tool, and ends the turn at the next block with no hook event. A tool call resets that count. Each continuation follows a Stop that some Stop hook blocked.
+
+So the Stop hook counts every Stop of a turn, also one that only another Stop hook blocked, and it blocks only at the first 8. Claude Code therefore follows every block of this hook.
+
+<!-- TODO-after-fix (verdict-less end): the second item, past the 8th Stop. -->
+
+- At a later Stop it files the turn's last message on the ask the turn holds and blocks no more. The turn ends, or goes on only for another hook.
+- There, the first ending without a verdict records the request for one and sends the ask back to unread, so that `wait` wakes a new turn that is shown it.
+- `wait` wakes the session for the mail left, in a turn with a new `prompt_id`.
+
+For asks the hook blocks at most twice in a turn: to show one, and to ask once for a verdict. In a turn that has filed nothing it also blocks to show mail that wakes the agent. The limit of 8 Stops holds for all of these blocks.
+
+When `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is set below 8, the hook blocks only at that many Stops. Claude Code reads that variable for its own cap. Values below 8 are not tested.
+
+### `wait`
+
+<!-- TODO-after-fix (waiter): this whole section. -->
+
+`herdarchy mail hook wait` runs as an `asyncRewake` hook. When no turn of its session runs and unread mail wakes the role, it prints a short notice on standard error and exits 2, which wakes the session:
+
+```text
+Herdarchy: new mail for worker-a. It is shown by the end of this turn or of a later one.
+```
+
+The notice shows no mail: the hooks of the woken turn show it, one ask per turn. When the turn that takes the wake in can show no more, because it filed its end or is past its 8th Stop, the next turn shows it, and `wait` wakes that turn too. With several asks unread, each is shown in a woken turn of its own, which gets a notice of its own.
+
+- It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
+- It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
+- It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
+- After `--for` (default 23h), it exits 0 while a turn runs, since that turn's Stop starts a new waiter. Otherwise it wakes the session once with a notice, so that the Stop of that turn starts one.
+- A store fault on its first read is reported with exit 1. Later faults are waited out.
+
+### Faults
+
+<!-- TODO-after-fix (broken setups fail loudly, waiter): this whole section. -->
+
+A fault is reported on standard error as one line, followed by the next action that a command prints for it, if any, and the hook exits 1. Claude Code goes on. Faults include herdr not answering, hook input with no `session_id`, a Stop, StopFailure or Interrupt input with no `prompt_id`, and a store still busy after 3 attempts. Only `wait` exits 2.
+
+When the Stop hook fails, the store keeps what the hook before it wrote: a running turn that holds an ask. The role stays recorded as running, holding the ask, until the Stop of a later turn of the session or a session start. The later Stop returns the ask to unread and shows it again.
+
+`wait` does not wake a session while a turn of it runs, so nothing wakes the role meanwhile. The hook's error shows in the pane. Other than that, the signs are the ones that `mail sweep` reports, such as the ask passing its due time.
+
+## The sweep: `herdarchy mail sweep`
+
+`herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file with one line for each message it finds. A line leaves the feed at the first pass in which its cause no longer holds.
+
+Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer. Inbox does not show these lines yet, so no person sees this mail yet.
+
+```console
+$ herdarchy mail sweep
+3 line(s) in /home/me/.local/state/inbox/feeds/herdarchy-mail.json
+  gone: lead-b is gone, with lead-a's ask open: Review the parser.
+  past_due: worker-a has not answered lead-a's ask, due 12:01: Fix the lexer.
+  unread: meta is not listening: 1 message(s) unread since 12:01
+```
+
+### Causes
+
+| Cause | Holds when | Line shows |
+| --- | --- | --- |
+| `gone` | an open ask is to an agent that herdr does not list | at once |
+| `past_due` | an open message is past its due time | at once |
+| `unread` | a waiting agent has unread mail that wakes it | at the 2nd pass in a row |
+| `silent` | a waiting agent has filed nothing that its asker can act on | as below |
+
+An agent is *waiting* when herdr shows it `idle`, `done` or `blocked`. Each message has at most one line: that of the first cause in the table that holds.
+
+- **`past_due`**: an ask that is not answered, or a reply that its recipient has not closed. herdr can show an agent working long after it stopped, so the agent's state holds back no `past_due` line.
+- **`unread`**: the mail is not past due. One line for each agent stands for all its unread mail that wakes it, and gives the time since which the oldest of it is unread. An ask that went back to unread counts from then. For meta the line says that meta is not listening.
+- **`silent`**: for an agent other than meta, as the next section describes.
+
+A status that herdr does not document counts as `unknown`, and so does a name that herdr lists twice, since the list then cannot tell which agent it is. Such an agent gets no `unread` or `silent` line. Its other lines show as usual.
+
+### When an agent is silent
+
+An agent that waits on a message of its own gets no `silent` line. It waits on the newest open message with a due time that it sent, such as a `DONE` reply or a `BLOCKED` ask.
+
+- The wait ends when the agent holds an ask that it was shown after that message was sent, whenever the ask itself was sent. An example is the next ask of a batch, or a set-aside ask that comes back. A reply left open does not hide the asks the agent is shown next.
+- The ask must be shown and still held: not answered, closed or put back as unread. An ask that the agent has not read does not end the wait.
+
+An agent that does not wait is silent in one of two ways:
+
+<!-- TODO-after-fix (StopFailure note, verdict-less end): check that a note still does not count here. -->
+
+- **It holds an ask that it was shown**: at the second pass in a row with no reply or open ask on the ask it was shown last, since it was shown. A note does not count, such as a status report or the note after a StopFailure. Nor does an ask on it that its sender withdrew with `mail close`.
+- **It holds no ask and has no unread ask**: 15 minutes after its last turn changed, on the last ask it was sent. The line shows at once. An agent that was never sent an ask, or whose hooks have never run, gets no line.
+
+### When herdr does not answer
+
+When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
+
+The pass keeps the `gone`, `unread` and `silent` lines, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile. The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line. A feed that cannot be read keeps no line.
+
+The result is then `partial`, with the error code `herdr_unavailable`, and the command exits 75.
+
+### The feed
+
+The feed file is `$HOME/.local/state/inbox/feeds/herdarchy-mail.json`. Inbox reads that directory, not one under `XDG_STATE_HOME`. A pass creates the directory with mode `0700` when it is missing, and refuses one that has a symbolic link on its path, is not owned by you, or is open to other users. It replaces the file, with mode `0600`, by a rename.
+
+Inbox reads the file as a whole snapshot, and matches its rows by key. Each line's key is `mail/<message-id>/<cause>`.
+
+- The title names the agents and the cause, and quotes the start of the message. The `unread` title, and the `silent` title of an agent that holds no ask, quote none.
+- The detail adds the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
+- A line shows no message ID: IDs are taken out of the text it quotes, and only the key, which Inbox does not show, names the message.
+- Every line is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a line that holds for more than 6 hours.
+- Inbox takes at most 40 rows from a feed. Over 40 lines, the 40th row counts the lines that are not shown.
+
+### Counts
+
+The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message. A pass writes the counts and the feed together: when the store is busy or the feed cannot be written, it changes neither. So the feed's `writtenAt` is the time of the last pass that wrote it, and the store records no other time of a pass.
+
+With `--json` the result data is the feed path, `feed`, and its lines, `lines`. Each line has `message_id`, `cause`, `passes`, `title` and `detail`.
+
+## Exit status and error codes
+
+| Code | `mail send`, `mail close` | `mail sweep` |
+| --- | --- | --- |
+| 0 | sent, or closed | the pass ran |
+| 1 | an error | an error, or `feed_unwritable` |
+| 2 | the mail is refused (a `mail_*` code) | — |
+| 75 | `store_busy` or `herdr_unavailable` | `store_busy`, or `herdr_unavailable` after a `partial` pass |
+
+The store and config errors are those of the store commands, listed in [store.md](store.md). A command line that cannot be parsed, or a flag value that is not allowed, is `invalid_invocation`, with exit 1. That includes a `--due` that is neither `+DURATION` nor an RFC 3339 time.
+
+| Error code | Cause |
+| --- | --- |
+| `mail_no_caller` | no `HERDR_PANE_ID`, no agent in that pane, or an agent with no name |
+| `mail_invalid_role` | a role name that is malformed or reserved |
+| `mail_to_self` | the recipient is the sender |
+| `mail_empty_body` | the body or the reason is empty |
+| `mail_invalid_due` | the due time is not in the future |
+| `mail_invalid_re` | `--re` names no open ask or reply to the caller |
+| `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
+| `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, on a `partial` result |
+| `input_unreadable` | the body or the reason could not be read from standard input |
+| `feed_unwritable` | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |
+
+The hooks report their faults on standard error, as [Faults](#faults) describes.
