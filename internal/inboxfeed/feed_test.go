@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -200,6 +201,95 @@ func TestWriteKeepsARowForTheSweep(t *testing.T) {
 	second := Row{MessageID: SweepID, Cause: "failed", Title: "The mail sweep fails"}
 	if err := Write(feedDir(t), clock, []Row{sweep, row("m1", "gone", "w1 is gone"), second}); err == nil {
 		t.Fatal("Write took a second row about the sweep")
+	}
+}
+
+// Prepend puts a row about the sweep first and keeps the rows of findings
+// that the feed shows, the row that counts the rest included: the feed is
+// the one that Write makes of the row and the same findings.
+func TestPrependKeepsTheRowsShownAndTheirCount(t *testing.T) {
+	sweep := func(kind string) Row { return row(SweepID, kind, "the sweep "+kind) }
+	for _, n := range []int{0, 10, MaxFindings - 1, MaxFindings, MaxFindings + 1, MaxRows + 5} {
+		for _, first := range [][]Row{nil, {sweep("herdr_unavailable")}} {
+			t.Run(fmt.Sprintf("%d findings, %d rows about the sweep", n, len(first)), func(t *testing.T) {
+				var rows []Row
+				for i := range n {
+					rows = append(rows, row(fmt.Sprintf("m%02d", i), "gone", fmt.Sprintf("w%02d is gone", i)))
+				}
+				dir, want := feedDir(t), feedDir(t)
+				if err := Write(dir, clock, append(slices.Clone(first), rows...)); err != nil {
+					t.Fatal(err)
+				}
+				later := clock.Add(time.Minute)
+				for _, kind := range []string{"failed", "failed", "other"} {
+					if err := Prepend(dir, later, sweep(kind)); err != nil {
+						t.Fatal(err)
+					}
+					if err := Write(want, later, append([]Row{sweep(kind)}, rows...)); err != nil {
+						t.Fatal(err)
+					}
+					if got, w := read(t, dir), read(t, want); !reflect.DeepEqual(got, w) {
+						t.Fatalf("after Prepend of %s:\n%+v\nwant what Write makes of the same rows:\n%+v", kind, got, w)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A feed that is missing, or that Write did not make, gets the row alone.
+func TestPrependOnAFeedItCannotRead(t *testing.T) {
+	var full strings.Builder
+	full.WriteString(`{"version":1,"source":"herdarchy-mail","writtenAt":0,"entries":[`)
+	for i := range MaxFindings + 1 {
+		if i > 0 {
+			full.WriteString(",")
+		}
+		fmt.Fprintf(&full, `{"key":"mail/m%02d/gone","state":"blocked","title":"x","detail":"","at":0}`, i)
+	}
+	full.WriteString("]}")
+	for name, content := range map[string]string{
+		"missing":           "",
+		"not JSON":          "{",
+		"another feed":      `{"version":1,"source":"other","writtenAt":0,"entries":[]}`,
+		"a foreign key":     `{"version":1,"source":"herdarchy-mail","writtenAt":0,"entries":[{"key":"other","state":"blocked","title":"x","detail":"","at":0}]}`,
+		"too many findings": full.String(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := feedDir(t)
+			if content != "" {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, FileName), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := row(SweepID, "failed", "the sweep fails")
+			if err := Prepend(dir, clock, r); err != nil {
+				t.Fatal(err)
+			}
+			if keys := keysOf(read(t, dir)); !slices.Equal(keys, []string{r.Key()}) {
+				t.Fatalf("keys %q, want the row alone", keys)
+			}
+		})
+	}
+}
+
+// Prepend takes only a row about the sweep, and leaves the feed as it was
+// when it refuses one.
+func TestPrependRefusesARowNotAboutTheSweep(t *testing.T) {
+	dir := feedDir(t)
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Row{row("m2", "gone", "w2 is gone"), row(SweepID, "a/b", "slash"), row(SweepID, "failed", " ")} {
+		if err := Prepend(dir, clock.Add(time.Minute), r); err == nil {
+			t.Fatalf("Prepend(%+v) wrote the feed", r)
+		}
+	}
+	if f := read(t, dir); f.WrittenAt != clock.UnixMilli() || !slices.Equal(keysOf(f), []string{"mail/m1/gone"}) {
+		t.Fatalf("feed %+v, want it as Write left it", f)
 	}
 }
 

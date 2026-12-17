@@ -53,6 +53,9 @@ const MoreKey = "mail/more"
 // the sweep itself, mail/sweep/<kind>. No message has it.
 const SweepID = "sweep"
 
+// sweepPrefix starts the key of every row about the sweep itself.
+const sweepPrefix = "mail/" + SweepID + "/"
+
 // blocked is the state of every row: each finding waits on someone. Inbox
 // closes rows that are idle or done.
 const blocked = "blocked"
@@ -172,6 +175,65 @@ func Write(dir string, now time.Time, rows []Row) error {
 // itself. A missing file has no rows. A file reached through a symbolic
 // link, or one that is not a feed that Write made, is an error.
 func Read(dir string) ([]Row, error) {
+	entries, err := load(dir)
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	for _, e := range entries {
+		if e.Key == MoreKey || strings.HasPrefix(e.Key, sweepPrefix) {
+			continue
+		}
+		parts := strings.Split(e.Key, "/")
+		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
+	}
+	return rows, nil
+}
+
+// Prepend rewrites the feed in dir as the snapshot of a pass at now that
+// found nothing new: row, which is about the sweep, first, then the rows of
+// findings that the feed shows, the row that counts the rest included. It
+// drops an earlier row about the sweep. Write keeps a place for that row,
+// so no finding is folded. A feed that cannot be read gets row alone. Every
+// row is stamped with now.
+func Prepend(dir string, now time.Time, row Row) error {
+	at := now.UnixMilli()
+	key := row.Key()
+	switch {
+	case at < 0:
+		return fmt.Errorf("the feed time %s is before 1970", now)
+	case row.MessageID != SweepID || row.Cause == "" || strings.Contains(row.Cause, "/"):
+		return fmt.Errorf("feed row %q: Prepend takes a row about the sweep with a cause that holds no slash", key)
+	case units(key) > maxKey:
+		return fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
+	case strings.TrimSpace(row.Title) == "":
+		return fmt.Errorf("feed row %q: the title is empty", key)
+	}
+	entries := []entry{{Key: key, State: blocked, Title: clip(row.Title, maxTitle), Detail: clip(row.Detail, maxDetail), At: at}}
+	old, _ := load(dir)
+	for _, e := range old {
+		if !strings.HasPrefix(e.Key, sweepPrefix) {
+			e.At = at
+			entries = append(entries, e)
+		}
+	}
+	data, err := json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
+	if err != nil {
+		return err
+	}
+	if len(data) > maxBytes {
+		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
+	}
+	if err := safefs.PrivateDir(dir); err != nil {
+		return err
+	}
+	return replace(dir, data)
+}
+
+// load returns the entries of the feed file in dir. A missing file has
+// none. A file reached through a symbolic link, or one that is not a feed
+// that Write made, is an error.
+func load(dir string) ([]entry, error) {
 	path := filepath.Join(dir, FileName)
 	if err := safefs.NoSymlinks(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -191,18 +253,21 @@ func Read(dir string) ([]Row, error) {
 	if doc.Version != 1 || doc.Source != Source {
 		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q", path, doc.Version, doc.Source, Source)
 	}
-	var rows []Row
+	found := 0
 	for _, e := range doc.Entries {
-		if e.Key == MoreKey || strings.HasPrefix(e.Key, "mail/"+SweepID+"/") {
+		if strings.HasPrefix(e.Key, sweepPrefix) {
 			continue
 		}
-		parts := strings.Split(e.Key, "/")
-		if len(parts) != 3 || parts[0] != "mail" || parts[1] == "" || parts[2] == "" {
+		if parts := strings.Split(e.Key, "/"); e.Key != MoreKey &&
+			(len(parts) != 3 || parts[0] != "mail" || parts[1] == "" || parts[2] == "") {
 			return nil, fmt.Errorf("the feed %s has the key %q, not mail/<message-id>/<cause>", path, e.Key)
 		}
-		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
+		found++
 	}
-	return rows, nil
+	if found > MaxFindings {
+		return nil, fmt.Errorf("the feed %s has %d rows of findings, over %d", path, found, MaxFindings)
+	}
+	return doc.Entries, nil
 }
 
 // replace writes data to a new mode 0600 file in dir and renames it to

@@ -63,12 +63,12 @@ Those are not kept, and a feed that cannot be read keeps none.
 The store counts the passes in a row in which each cause holds. A pass that
 fails on the config or the store changes no count. It rewrites the feed
 with a row that says the sweep fails and why, followed by the rows that
-the feed already shows. When the store fails to commit after the feed was
-written, those are that pass's lines, one pass ahead of the counts. A row
-about the sweep leaves the feed at the next pass that reads herdr, or that
-runs. When the feed cannot be written, the exit status and standard error
-are all there is, and Inbox closes the feed's rows 6 hours after the last
-pass that wrote them.
+the feed already shows, the row that counts the rest included. When the
+store fails to commit after the feed was written, those are that pass's
+lines, one pass ahead of the counts. A row about the sweep leaves the feed
+at the next pass that reads herdr, or that runs. When the feed cannot be
+written, the exit status and standard error are all there is, and Inbox
+closes the feed's rows 6 hours after the last pass that wrote them.
 
 Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
@@ -191,8 +191,8 @@ func sweepRow(kind, title, detail string) inboxfeed.Row {
 
 // failedPass rewrites the feed in dir after a pass that failed on the
 // config or the store and changed no count: a row that says the sweep fails
-// and why, then the rows that the feed already shows. A feed that cannot be
-// read leaves that row alone. When the feed cannot be written either, the
+// and why, then the rows that the feed already shows, the row that counts
+// the rest included. A feed that cannot be read leaves that row alone. When the feed cannot be written either, the
 // exit status and standard error of f are all there is.
 func failedPass(dir string, now time.Time, f *failure) {
 	detail := fmt.Sprintf("At %s: %s.", now.Format("15:04"), strings.TrimSuffix(f.message, "."))
@@ -200,9 +200,7 @@ func failedPass(dir string, now time.Time, f *failure) {
 		detail += " " + f.next
 	}
 	detail += " The other rows are as the feed showed them before this pass."
-	rows, _ := inboxfeed.Read(dir)
-	rows = append([]inboxfeed.Row{sweepRow("failed", "The mail sweep fails with "+f.code+": it finds no new mail", detail)}, rows...)
-	_ = inboxfeed.Write(dir, now, rows)
+	_ = inboxfeed.Prepend(dir, now, sweepRow("failed", "The mail sweep fails with "+f.code+": it finds no new mail", detail))
 }
 
 func feedFailure(err error) *failure {

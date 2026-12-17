@@ -1313,6 +1313,66 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 	}
 }
 
+// A failed pass keeps the row that counts the lines the feed does not show,
+// and the pass after it shows the lines as before.
+func TestMailSweepAFailedPassKeepsTheRowThatCountsTheRest(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	n := inboxfeed.MaxRows + 1
+	for i := range n {
+		r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
+	}
+	r.at = clock.Add(pass)
+	if code, doc := r.sweep(); code != ExitOK {
+		t.Fatalf("pass 1: exit %d, %v", code, doc)
+	}
+	shown := r.feedKeys()
+	if len(shown) != inboxfeed.MaxFindings || shown[len(shown)-1] != inboxfeed.MoreKey {
+		t.Fatalf("feed keys %q, want %d rows ending with %s", shown, inboxfeed.MaxFindings, inboxfeed.MoreKey)
+	}
+	more := func() string {
+		t.Helper()
+		data, err := os.ReadFile(r.feedPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var feed struct {
+			Entries []struct{ Key, Title string } `json:"entries"`
+		}
+		if err := json.Unmarshal(data, &feed); err != nil {
+			t.Fatal(err)
+		}
+		last := feed.Entries[len(feed.Entries)-1]
+		if last.Key != inboxfeed.MoreKey {
+			t.Fatalf("last row %+v, want %s", last, inboxfeed.MoreKey)
+		}
+		return last.Title
+	}
+	const count = "3 more mail findings are not shown"
+	if got := more(); got != count {
+		t.Fatalf("pass 1 counts %q, want %q", got, count)
+	}
+	for i := range 2 {
+		r.at = clock.Add(time.Duration(2+i) * pass)
+		unlock := storetest.LockExclusive(t, r.storeRoot())
+		code, doc := r.sweep()
+		unlock()
+		assertError(t, code, doc, ExitTempFail, "store_busy")
+		if keys, want := r.feedKeys(), append([]string{"mail/sweep/failed"}, shown...); !slices.Equal(keys, want) {
+			t.Fatalf("failed pass %d: feed keys %q, want %q", i+1, keys, want)
+		}
+		if got := more(); got != count {
+			t.Fatalf("failed pass %d counts %q, want %q", i+1, got, count)
+		}
+	}
+	r.at = clock.Add(4 * pass)
+	if code, doc := r.sweep(); code != ExitOK {
+		t.Fatalf("pass after the failures: exit %d, %v", code, doc)
+	}
+	if keys := r.feedKeys(); !slices.Equal(keys, shown) {
+		t.Fatalf("feed keys after the failures %q, want %q", keys, shown)
+	}
+}
+
 func TestMailSweepFeedUnwritable(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
