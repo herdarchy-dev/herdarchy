@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 // A waiter that starts while herdr does not answer keeps waiting, and
@@ -67,5 +69,22 @@ func TestAWaiterWaitingForHerdrStopsWhenItsParentIsGone(t *testing.T) {
 	}
 	if asked := len(h.commands()) - before; asked < 2 {
 		t.Fatalf("herdr was asked %d times, want the waiter to ask again before its parent went", asked)
+	}
+}
+
+// When the store still faults at the waiter's --for limit, wait reports
+// the fault on standard error and exits 1 instead of exiting 0 silently.
+func TestAWaiterReportsAStoreFaultAtItsLimit(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	saved := hookAttempts
+	hookAttempts = 1
+	t.Cleanup(func() { hookAttempts = saved })
+	unlock := storetest.LockExclusive(t, h.storeRoot())
+	defer unlock()
+	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms")
+	if r.code != ExitError || !strings.Contains(r.stderr, "herdarchy mail hook wait:") {
+		t.Fatalf("got %+v, want exit 1 with a fault on stderr", r)
 	}
 }

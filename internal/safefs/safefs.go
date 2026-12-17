@@ -94,3 +94,31 @@ func IsUnsafe(err error) bool {
 	var u *UnsafeError
 	return errors.As(err, &u)
 }
+
+// WritePrivateFile writes data to path with mode 0600 through a synced
+// temporary file in the same directory, then replaces path by rename.
+func WritePrivateFile(path, pattern string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	if err = tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

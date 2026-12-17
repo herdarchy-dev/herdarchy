@@ -12,6 +12,8 @@ import (
 	"sort"
 	"syscall"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
 
 // File names in the state directory.
@@ -171,7 +173,7 @@ func (ep Episode) check() error {
 	return nil
 }
 
-func (s StateFile) write(open map[string]Episode) (err error) {
+func (s StateFile) write(open map[string]Episode) error {
 	doc := stateDoc{Episodes: make([]Episode, 0, len(open))}
 	for _, ep := range open {
 		doc.Episodes = append(doc.Episodes, ep)
@@ -181,24 +183,5 @@ func (s StateFile) write(open map[string]Episode) (err error) {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.Dir, "."+StateFileName+".*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	if _, err = tmp.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.Path())
+	return safefs.WritePrivateFile(s.Path(), "."+StateFileName+".*", append(data, '\n'))
 }

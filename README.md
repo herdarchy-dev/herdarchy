@@ -53,7 +53,7 @@ Claude Code hooks deliver each agent's mail and file the last message of a turn 
 
 The first time a turn ends that way on an ask, the note wakes nobody, and the Stop hook blocks the end of the turn once to ask for one of these words, or, if it may block that turn no more, puts the ask back as unread. After that, the note wakes the agent that asked, and the ask stays open.
 
-An idle agent is woken when an ask or a reply arrives for it. After you press Esc in an agent's turn, the mail it has not read no longer wakes it, until one of its turns ends normally; mail sent after the Esc still does. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
+An idle agent is woken when an ask or a reply arrives for it. After you press Esc in an agent's turn, the mail it has not read no longer wakes it, until one of its turns ends normally or a new session of it starts, but for one wake when its waiter reaches its limit, 23 hours by default; mail sent after the Esc still does. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
 
 ## Status
 

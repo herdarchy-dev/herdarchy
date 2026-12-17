@@ -26,7 +26,9 @@ var roleName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // not a reserved name.
 func ValidRole(name string) error {
 	if !roleName.MatchString(name) {
-		return newError(CodeMailRole, "%q is not a role name: use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit", name)
+		return newError(CodeMailRole,
+			"%q is not a role name: use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit",
+			name)
 	}
 	if slices.Contains(ReservedRoles, name) {
 		return newError(CodeMailRole, "%q is a reserved name", name)
@@ -93,7 +95,7 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
 	case m.Due != nil && !m.Due.After(t.now):
-		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", stampOf(*m.Due))
+		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", Stamp(*m.Due))
 	}
 	m.ID = uuid.NewString()
 	m.State = StateSent
@@ -103,13 +105,13 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if m.Due != nil {
 		utc := m.Due.UTC()
 		m.Due = &utc
-		s := stampOf(utc)
+		s := Stamp(utc)
 		due = &s
 	}
 	_, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO messages (message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.From, m.To, m.Kind, m.Re, m.Body, m.Wakes, due, m.State, stampOf(m.SentAt))
+		m.ID, m.From, m.To, m.Kind, m.Re, m.Body, m.Wakes, due, m.State, Stamp(m.SentAt))
 	if err != nil {
 		return Message{}, err
 	}
@@ -237,7 +239,8 @@ func (t *Tx) returnFiledOn(ask *Message, actor string) error {
 		return err
 	}
 	var held int
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM role_turns WHERE ask = ?`, on.ID).Scan(&held); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx,
+		`SELECT count(*) FROM role_turns WHERE ask = ?`, on.ID).Scan(&held); err != nil {
 		return err
 	}
 	if held > 0 {
@@ -316,7 +319,8 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 	case m.To == role:
 		note.To = m.From
 	default:
-		return Message{}, newError(CodeMailClose, "%s %s is from %s to %s: only its recipient can close it", m.Kind, id, m.From, m.To)
+		return Message{}, newError(CodeMailClose,
+			"%s %s is from %s to %s: only its recipient can close it", m.Kind, id, m.From, m.To)
 	}
 	if err := t.setState(m, StateClosed, actor); err != nil {
 		return Message{}, err
@@ -345,7 +349,9 @@ func (t *Tx) ReturnAsk(m *Message, actor string) error {
 }
 
 func (t *Tx) setState(m *Message, state, actor string) error {
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE messages SET state = ? WHERE message_id = ?`, state, m.ID); err != nil {
+	_, err := t.tx.ExecContext(t.ctx,
+		`UPDATE messages SET state = ? WHERE message_id = ?`, state, m.ID)
+	if err != nil {
 		return err
 	}
 	m.State = state
@@ -354,7 +360,7 @@ func (t *Tx) setState(m *Message, state, actor string) error {
 
 func (t *Tx) event(id, state, actor string) error {
 	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO message_events (message_id, state, at, actor) VALUES (?, ?, ?, ?)`,
-		id, state, stampOf(t.now), actor)
+		id, state, Stamp(t.now), actor)
 	return err
 }
 
@@ -378,7 +384,8 @@ func (s *Snapshot) wakingMail(role, cmp string, event int64) (bool, error) {
 	var n int
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT count(*) FROM messages m WHERE recipient = ? AND state = 'sent' AND wakes = 1
-		AND (SELECT max(event_id) FROM message_events e WHERE e.message_id = m.message_id AND e.state = 'sent') `+cmp+` ?`,
+		AND (SELECT max(event_id) FROM message_events e
+			WHERE e.message_id = m.message_id AND e.state = 'sent') `+cmp+` ?`,
 		role, event).Scan(&n)
 	return n > 0, err
 }
@@ -415,7 +422,7 @@ func (s *Snapshot) NextAsk(role string) (*Message, error) {
 // id, and reports whether it had not asked before.
 func (t *Tx) RequestVerdict(id string) (bool, error) {
 	res, err := t.tx.ExecContext(t.ctx,
-		`INSERT INTO verdict_requests (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, stampOf(t.now))
+		`INSERT INTO verdict_requests (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, Stamp(t.now))
 	if err != nil {
 		return false, err
 	}
@@ -464,21 +471,28 @@ type RoleTurn struct {
 	// role. A turn that started with no hook to record it has the last
 	// message event of its first Stop that blocked.
 	StartEvent int64
+	// TurnID is the ID of the running turn (prompt_id in Claude Code,
+	// turn_id in Codex), or "" while no turn runs or before a woken turn's
+	// prompt hook runs.
+	TurnID string
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO role_turns (
-			role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			role, session, turn, ask, prompt_id, stops, filed,
+			wake_after_event, api_error, start_event, turn_id, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
-			session = excluded.session, turn = excluded.turn, ask = excluded.ask, prompt_id = excluded.prompt_id,
-			stops = excluded.stops, filed = excluded.filed, wake_after_event = excluded.wake_after_event,
-			api_error = excluded.api_error, start_event = excluded.start_event,
+			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
+			prompt_id = excluded.prompt_id, stops = excluded.stops, filed = excluded.filed,
+			wake_after_event = excluded.wake_after_event, api_error = excluded.api_error,
+			start_event = excluded.start_event, turn_id = excluded.turn_id,
 			changed_at = excluded.changed_at`,
-		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops, nullIfEmpty(rt.Filed),
-		rt.WakeAfterEvent, rt.APIError, rt.StartEvent, stampOf(t.now))
+		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops,
+		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.StartEvent,
+		nullIfEmpty(rt.TurnID), Stamp(t.now))
 	return err
 }
 
@@ -492,15 +506,17 @@ func nullIfEmpty(s string) *string {
 // Turn returns what SetTurn last recorded for role, or a zero RoleTurn.
 func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
-	var ask, prompt, filed sql.NullString
+	var ask, prompt, filed, turnID sql.NullString
 	err := s.tx.QueryRowContext(s.ctx, `
-		SELECT session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event
+		SELECT session, turn, ask, prompt_id, stops, filed,
+			wake_after_event, api_error, start_event, turn_id
 		FROM role_turns WHERE role = ?`, role).
-		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed, &rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent)
+		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
+			&rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent, &turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
-	rt.Ask, rt.Prompt, rt.Filed = ask.String, prompt.String, filed.String
+	rt.Ask, rt.Prompt, rt.Filed, rt.TurnID = ask.String, prompt.String, filed.String, turnID.String
 	return rt, err
 }
 
@@ -543,7 +559,8 @@ func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 		var m Message
 		var due sql.NullString
 		var sent string
-		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re, &m.Body, &m.Wakes, &due, &m.State, &sent); err != nil {
+		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re,
+			&m.Body, &m.Wakes, &due, &m.State, &sent); err != nil {
 			return nil, err
 		}
 		if m.SentAt, err = parseTime(sent); err != nil {
@@ -561,9 +578,11 @@ func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	return out, rows.Err()
 }
 
-func stampOf(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+// Stamp formats t in UTC RFC 3339 format with nanoseconds, as stored in the
+// database and printed in mail output.
+func Stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// parseTime reads a time that stampOf wrote.
+// parseTime reads a time that Stamp wrote.
 func parseTime(s string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {

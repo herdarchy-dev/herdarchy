@@ -83,7 +83,8 @@ func newMailSendCmd(env Env) *cobra.Command {
 			if isAsk {
 				kind = store.KindAsk
 			}
-			return done(runMailSend(cmd.Context(), env, mailSendArgs{to: to, kind: kind, due: due, re: re}, args, asJSON))
+			a := mailSendArgs{to: to, kind: kind, due: due, re: re}
+			return done(runMailSend(cmd.Context(), env, a, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&to, "to", "", "the recipient role")
@@ -194,14 +195,11 @@ type messageJSON struct {
 	SentAt string  `json:"sent_at"`
 }
 
-// stamp formats a stored time for output.
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
-
 func toMessageJSON(m store.Message) messageJSON {
 	out := messageJSON{ID: m.ID, From: m.From, To: m.To, Kind: m.Kind, Re: m.Re, Wakes: m.Wakes,
-		State: m.State, SentAt: stamp(m.SentAt)}
+		State: m.State, SentAt: store.Stamp(m.SentAt)}
 	if m.Due != nil {
-		due := stamp(*m.Due)
+		due := store.Stamp(*m.Due)
 		out.Due = &due
 	}
 	return out
@@ -279,7 +277,8 @@ func readBody(env Env, args []string) (string, *failure) {
 		data, err := io.ReadAll(env.Stdin)
 		if err != nil {
 			return "", &failure{code: "input_unreadable", scope: "invocation", exit: ExitError,
-				message: "read the body from standard input: " + err.Error(), next: "Pass the body as arguments or on a readable standard input."}
+				message: "read the body from standard input: " + err.Error(),
+				next:    "Pass the body as arguments or on a readable standard input."}
 		}
 		body = string(data)
 	}

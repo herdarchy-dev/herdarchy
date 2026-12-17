@@ -84,3 +84,35 @@ func TestOwned(t *testing.T) {
 		t.Errorf("group-readable file with only writes forbidden: %v", err)
 	}
 }
+
+func TestWritePrivateFile(t *testing.T) {
+	dir := tempDir(t)
+	path := filepath.Join(dir, "state.json")
+	if err := WritePrivateFile(path, ".state.*", []byte("first\n")); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("mode = %04o, want 0600", perm)
+	}
+	if err := WritePrivateFile(path, ".state.*", []byte("second\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "second\n" {
+		t.Fatalf("content = %q, want %q", got, "second\n")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "state.json" {
+		t.Fatalf("leftover files in %s: %v", dir, entries)
+	}
+}

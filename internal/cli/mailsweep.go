@@ -159,7 +159,10 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		if herdrErr != nil {
 			rows = append(rows, sweepRow("herdr_unavailable",
 				"The mail sweep cannot read herdr: it finds no new gone, unread or silent mail",
-				fmt.Sprintf("At %s, 'herdr agent list' failed: %s. The past_due rows are current. The gone, unread and silent rows are as the last pass that read herdr left them, also if their mail was answered since.",
+				fmt.Sprintf(
+					"At %s, 'herdr agent list' failed: %s. The past_due rows are current. "+
+						"The gone, unread and silent rows are as the last pass that read herdr "+
+						"left them, also if their mail was answered since.",
 					now.Format("15:04"), strings.TrimSuffix(herdrErr.Error(), "."))))
 		}
 		for _, l := range lines {
@@ -189,7 +192,8 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	if herdrErr != nil {
 		r.outcome = OutcomePartial
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: herdrErr.Error(),
-			next: "Retry when 'herdr agent list' answers. This pass wrote the past_due lines; the gone, unread and silent lines are as the last pass that read herdr left them."}
+			next: "Retry when 'herdr agent list' answers. This pass wrote the past_due lines; " +
+				"the gone, unread and silent lines are as the last pass that read herdr left them."}
 	}
 	r.human = func(w io.Writer) error {
 		if _, err := fmt.Fprintf(w, "%d line(s) in %s\n", len(out.Lines), out.Feed); err != nil {
@@ -237,7 +241,8 @@ func failedPass(dir string, seen []byte, now time.Time, f *failure, wrote bool) 
 
 func feedFailure(err error) *failure {
 	return &failure{code: "feed_unwritable", scope: "feed", exit: ExitError, message: err.Error(),
-		next: "Make $HOME/.local/state/inbox/feeds a directory owned by you with mode 0700, with no symbolic link on the path."}
+		next: "Make $HOME/.local/state/inbox/feeds a directory owned by you " +
+			"with mode 0700, with no symbolic link on the path."}
 }
 
 // sweepPass runs a pass on the agent list roles: it finds every cause,
@@ -385,7 +390,12 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, now time.Time) ([]sweep
 
 func (p *sweeper) add(m *store.Message, cause store.Cause, after int, title, detail string) {
 	p.taken[m.ID] = true
-	p.found = append(p.found, sweepFinding{Finding: store.Finding{MessageID: m.ID, Cause: cause}, after: after, title: title, detail: detail})
+	p.found = append(p.found, sweepFinding{
+		Finding: store.Finding{MessageID: m.ID, Cause: cause},
+		after:   after,
+		title:   title,
+		detail:  detail,
+	})
 }
 
 func (p *sweeper) gone(msgs []store.Message) error {
@@ -400,7 +410,8 @@ func (p *sweeper) gone(msgs []store.Message) error {
 		}
 		p.add(m, store.CauseGone, 1,
 			fmt.Sprintf("%s is gone, with %s's ask open: %s", m.To, m.From, excerpt(m.Body, 60)),
-			fmt.Sprintf("herdr does not list %s. The ask was sent at %s and is due at %s.%s", m.To, p.clock(m.SentAt), p.clock(*m.Due), note))
+			fmt.Sprintf("herdr does not list %s. The ask was sent at %s and is due at %s.%s",
+				m.To, p.clock(m.SentAt), p.clock(*m.Due), note))
 	}
 	return nil
 }
@@ -442,7 +453,8 @@ func (p *sweeper) unread(msgs []store.Message) error {
 			title = fmt.Sprintf("meta is not listening: %d message(s) unread since %s", len(unread), p.clock(since))
 		}
 		p.add(m, store.CauseUnread, 2, title,
-			fmt.Sprintf("herdr shows %s %s, and its unread mail wakes it. The oldest is from %s: %s", role, state, m.From, excerpt(m.Body, 200)))
+			fmt.Sprintf("herdr shows %s %s, and its unread mail wakes it. The oldest is from %s: %s",
+				role, state, m.From, excerpt(m.Body, 200)))
 		// The line stands for all of them.
 		for _, u := range unread {
 			p.taken[u.ID] = true
@@ -567,9 +579,11 @@ func (p *sweeper) pastDue(msgs []store.Message) error {
 		if m.Due == nil || p.now.Before(*m.Due) || p.taken[m.ID] {
 			continue
 		}
-		title := fmt.Sprintf("%s has not answered %s's ask, due %s: %s", m.To, m.From, p.clock(*m.Due), excerpt(m.Body, 60))
+		title := fmt.Sprintf("%s has not answered %s's ask, due %s: %s",
+			m.To, m.From, p.clock(*m.Due), excerpt(m.Body, 60))
 		if m.Kind == store.KindReply {
-			title = fmt.Sprintf("%s has not acted on %s's DONE, due %s: %s", m.To, m.From, p.clock(*m.Due), excerpt(m.Body, 60))
+			title = fmt.Sprintf("%s has not acted on %s's DONE, due %s: %s",
+				m.To, m.From, p.clock(*m.Due), excerpt(m.Body, 60))
 		}
 		p.add(m, store.CausePastDue, 1, title, fmt.Sprintf("Sent at %s: %s", p.clock(m.SentAt), excerpt(m.Body, 400)))
 	}

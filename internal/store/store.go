@@ -7,6 +7,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
@@ -21,6 +22,8 @@ import (
 	"github.com/pressly/goose/v3/database"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 )
 
 // FileName is the database file in the state root.
@@ -28,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -93,7 +96,7 @@ type Route struct {
 }
 
 // Kinds are the evidence kinds a route can cover, in display order.
-var Kinds = []string{"inventory", "reports", "observations"}
+var Kinds = config.CoverageKinds
 
 // Identity is the persisted enrollment.
 type Identity struct {
@@ -110,7 +113,8 @@ func (id Identity) Matches(seed Seed) bool {
 	routes := normalize(seed.Routes)
 	return id.MachineID == seed.MachineID && id.Target == seed.Target &&
 		slices.EqualFunc(id.Routes, routes, func(a, b Route) bool {
-			return a.ID == b.ID && a.MachineID == b.MachineID && a.StoreID == b.StoreID && slices.Equal(a.Kinds, b.Kinds)
+			return a.ID == b.ID && a.MachineID == b.MachineID &&
+				a.StoreID == b.StoreID && slices.Equal(a.Kinds, b.Kinds)
 		})
 }
 
@@ -118,19 +122,10 @@ func (id Identity) Matches(seed Seed) bool {
 func normalize(routes []Route) []Route {
 	out := make([]Route, len(routes))
 	for i, r := range routes {
-		r.Kinds = slices.Clone(r.Kinds)
-		slices.SortFunc(r.Kinds, func(a, b string) int { return slices.Index(Kinds, a) - slices.Index(Kinds, b) })
+		r.Kinds = config.SortCoverage(r.Kinds)
 		out[i] = r
 	}
-	slices.SortFunc(out, func(a, b Route) int {
-		switch {
-		case a.ID < b.ID:
-			return -1
-		case a.ID > b.ID:
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(out, func(a, b Route) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -190,22 +185,29 @@ func checkVersion(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if v < SchemaVersion {
-		return newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d and does not migrate older stores", v, SchemaVersion)
+		return newError(CodeSchemaUnsupported,
+			"the database has schema version %d; this build supports %d and does not migrate older stores",
+			v, SchemaVersion)
 	}
 	if v != SchemaVersion {
-		return newError(CodeSchemaUnsupported, "the database has schema version %d; this build supports %d", v, SchemaVersion)
+		return newError(CodeSchemaUnsupported,
+			"the database has schema version %d; this build supports %d", v, SchemaVersion)
 	}
 	return nil
 }
 
-// classify gives err a stable code. An error without a better code means the
-// store does not hold what its schema promises.
 // commit commits tx. When ctx has ended, database/sql has rolled tx back,
 // and Commit may say only that the transaction is done, which classify
 // would take for a corrupt store. The command was interrupted: that is
 // store_busy, and the store kept nothing of the transaction.
 func commit(ctx context.Context, tx *sql.Tx) error {
-	err := tx.Commit()
+	return interrupted(ctx, tx.Commit())
+}
+
+// interrupted classifies err, the error of a write that the store did not
+// keep. When ctx has ended, the command was interrupted, whatever err says:
+// that is store_busy.
+func interrupted(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() != nil {
 		return &Error{Code: CodeBusy, Err: fmt.Errorf("the command stopped before the store committed: %w", ctx.Err()),
 			Next: "Run the command again: the store kept nothing of this run."}
@@ -213,6 +215,8 @@ func commit(ctx context.Context, tx *sql.Tx) error {
 	return classify(err)
 }
 
+// classify gives err a stable code. An error without a better code means the
+// store does not hold what its schema promises.
 func classify(err error) error {
 	var e *Error
 	if err == nil || errors.As(err, &e) {

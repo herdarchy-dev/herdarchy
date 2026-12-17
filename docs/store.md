@@ -189,8 +189,6 @@ The `mail` commands give the store and config errors below with the same exit st
 | `store_access_denied` | a mode other than `0700` or `0600`, or the system refused access |
 | `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
-The sections below give the details of the longer causes.
-
 ### `invalid_invocation`
 
 - an unknown command, flag or argument;
@@ -282,4 +280,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `messages`, `message_events`, `role_turns`, `verdict_requests` | the `mail` commands and hooks |
 | `mail_watch` | `mail sweep` |
 
-The schema has a version, 3 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
+The schema has a version, 4 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.

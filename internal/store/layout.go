@@ -73,11 +73,17 @@ func checkFormat(path string, h dbHeader) error {
 	case !h.isSQLite:
 		return newError(CodeCorrupt, "%s is not a SQLite database: it does not begin with the SQLite header", path)
 	case h.write != h.read || (h.write != 1 && h.write != 2):
-		return newError(CodeCorrupt, "%s has file format version bytes %d and %d; SQLite writes 1 and 1 or 2 and 2", path, h.write, h.read)
+		return newError(CodeCorrupt,
+			"%s has file format version bytes %d and %d; SQLite writes 1 and 1 or 2 and 2",
+			path, h.write, h.read)
 	case h.pageSize == 0:
-		return newError(CodeCorrupt, "%s has page size bytes %d and %d; SQLite writes a power of two from 512 to 32768, or 1 for 65536", path, h.pageSizeBytes[0], h.pageSizeBytes[1])
+		return newError(CodeCorrupt,
+			"%s has page size bytes %d and %d; SQLite writes a power of two from 512 to 32768, or 1 for 65536",
+			path, h.pageSizeBytes[0], h.pageSizeBytes[1])
 	case h.size%h.pageSize != 0:
-		return newError(CodeCorrupt, "%s is %d bytes, not a whole number of its %d-byte pages", path, h.size, h.pageSize)
+		return newError(CodeCorrupt,
+			"%s is %d bytes, not a whole number of its %d-byte pages",
+			path, h.size, h.pageSize)
 	}
 	return nil
 }
@@ -122,18 +128,33 @@ func refuseNonWAL(root, path string, h dbHeader) error {
 	var e *Error
 	switch {
 	case h.write == 1 && hot:
-		e = newError(CodeUnsafePath, "%s holds %s beside %s: another program took the store out of WAL mode and an interrupted write left it; a read-only open cannot roll it back", root, journal, filepath.Base(path))
+		e = newError(CodeUnsafePath,
+			"%s holds %s beside %s: another program took the store out of WAL mode and an interrupted write left it; "+
+				"a read-only open cannot roll it back",
+			root, journal, filepath.Base(path))
 	case h.write == 1:
-		e = newError(CodeUnsafePath, "%s is in rollback journal mode (header bytes 18 and 19 are %d and %d): another program took the store out of WAL mode", path, h.write, h.read)
+		e = newError(CodeUnsafePath,
+			"%s is in rollback journal mode (header bytes 18 and 19 are %d and %d): "+
+				"another program took the store out of WAL mode",
+			path, h.write, h.read)
 	case hot:
-		e = newError(CodeUnsafePath, "%s holds %s beside %s: an interrupted write left it; a read-only open cannot roll it back", root, journal, filepath.Base(path))
+		e = newError(CodeUnsafePath,
+			"%s holds %s beside %s: an interrupted write left it; a read-only open cannot roll it back",
+			root, journal, filepath.Base(path))
 	default:
 		return nil
 	}
 	if !(h.write == 1 && hot) && h.pages != 0 && int64(h.pages) > h.size/h.pageSize {
-		return newError(CodeCorrupt, "%s is %d bytes, shorter than the %d pages of %d bytes its header counts", path, h.size, h.pages, h.pageSize)
+		return newError(CodeCorrupt,
+			"%s is %d bytes, shorter than the %d pages of %d bytes its header counts",
+			path, h.size, h.pages, h.pageSize)
 	}
-	e.Next = fmt.Sprintf("Do not move or delete %s if it is there: SQLite needs it to undo an interrupted write. Run sqlite3 %s 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL': its read-write open rolls back any interrupted write, then the store goes back to WAL mode, and it prints ok and then wal. Then run the command again.", journal, shellQuote(path))
+	e.Next = fmt.Sprintf(
+		"Do not move or delete %s if it is there: SQLite needs it to undo an interrupted write. "+
+			"Run sqlite3 %s 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL': its read-write open "+
+			"rolls back any interrupted write, then the store goes back to WAL mode, and it prints "+
+			"ok and then wal. Then run the command again.",
+		journal, shellQuote(path))
 	return e
 }
 
@@ -299,8 +320,12 @@ func refuseLeftovers(root, path string) error {
 	if n := len(found); n > 1 {
 		names, belong = strings.Join(found[:n-1], ", ")+" and "+found[n-1], "they belong"
 	}
-	e := newError(CodeUnsafePath, "%s holds %s without %s; %s to a removed store", root, names, filepath.Base(path), belong)
-	e.Next = fmt.Sprintf("Move %s out of the state root, or put back the %s %s to, then run 'herdarchy store init' again.", names, filepath.Base(path), belong)
+	e := newError(CodeUnsafePath,
+		"%s holds %s without %s; %s to a removed store",
+		root, names, filepath.Base(path), belong)
+	e.Next = fmt.Sprintf(
+		"Move %s out of the state root, or put back the %s %s to, then run 'herdarchy store init' again.",
+		names, filepath.Base(path), belong)
 	return e
 }
 

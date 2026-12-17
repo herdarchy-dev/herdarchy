@@ -112,7 +112,13 @@ func report(env Env, asJSON bool, r reply) int {
 		r.data, r.human = nil, nil
 	}
 	if asJSON {
-		return writeResult(env, Result{Command: &r.command, Outcome: r.outcome, Data: r.data, Error: r.failure.info()}, code)
+		res := Result{
+			Command: &r.command,
+			Outcome: r.outcome,
+			Data:    r.data,
+			Error:   r.failure.info(),
+		}
+		return writeResult(env, res, code)
 	}
 	if r.human != nil {
 		if err := r.human(env.Stdout); err != nil {

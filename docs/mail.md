@@ -97,7 +97,7 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 | `Interrupt` | `herdarchy mail hook interrupt` | ends the turn; tells the asker in a note that wakes nobody |
 | `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail that wakes it |
 
-The sections below give each step in full. Claude Code 2.1.347 is the version they are tested with.
+The hooks are tested with Claude Code 2.1.347.
 
 ### Enable the plugin
 
@@ -196,7 +196,7 @@ An Interrupt or a StopFailure ends the turn and sends a note. The note after a S
 
 Each StopFailure or Interrupt also marks the agent's unread mail. A StopFailure marks the mail that was unread when its turn started, and an Interrupt the mail that is unread when the turn ends; so does a StopFailure of a turn whose start no hook recorded. In a turn whose start no hook recorded, the first Stop that blocks records its own time as the start. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark, such as mail sent while the failed turn ran. A Stop of the agent clears the mark, and so does a new session. When the agent has marked mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop or a new session starts, but for one wake at the waiter's limit, and that mail sent since the mark does.
 
-Only the first StopFailure since the agent's last Stop sends a note that wakes its recipient. Later ones send notes that wake nobody. An Interrupt between them does not change this.
+Only the first StopFailure since the agent's last Stop, or since its session started, sends a note that wakes its recipient. Later ones send notes that wake nobody. An Interrupt between them does not change this.
 
 A set-aside ask is not made unread at once, which would wake the session and undo the user's Esc. It comes back as the previous section describes: after a later `DONE`, or at the first Stop of a later turn. One that waits on an answer comes back only with that answer.
 
@@ -236,7 +236,7 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
 - After `--for` (default 23h), it exits 0 while a turn runs, since that turn's Stop starts a new waiter. Otherwise it wakes the session once with a notice, so that the Stop of that turn starts one.
 - While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
-- A store fault on its first read, other than a busy store, is reported with exit 1. Later faults are waited out.
+- A store fault on its first read, other than a busy store, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
 
 ### Faults
 

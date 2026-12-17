@@ -88,10 +88,16 @@ type Result struct {
 // Agents that are not configured Leads are ignored.
 func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 	res := Result{Findings: []Finding{}, MissingLeads: []string{}, UnnamedPanes: []string{}}
-	byName := make(map[string]herdr.Agent, len(agents))
+	roles := herdr.RolesOf(agents)
+	byName := make(map[string]herdr.Agent, len(roles))
+	dup := make(map[string]bool)
 	for _, a := range agents {
 		if a.Name == "" {
 			res.UnnamedPanes = append(res.UnnamedPanes, a.PaneID)
+			continue
+		}
+		if _, ok := byName[a.Name]; ok {
+			dup[a.Name] = true
 			continue
 		}
 		byName[a.Name] = a
@@ -102,12 +108,16 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 			continue
 		}
 		seen[lead] = true
-		a, ok := byName[lead]
-		if !ok {
+		state := roles.State(lead)
+		if state == herdr.Gone {
 			res.MissingLeads = append(res.MissingLeads, lead)
 			res.Findings = append(res.Findings, Finding{Kind: Stalled, Lead: lead, Status: StatusMissing})
 			continue
 		}
+		if dup[lead] {
+			continue
+		}
+		a := byName[lead]
 		f := Finding{Lead: lead, PaneID: a.PaneID, Status: a.Status, Due: a.Tokens[cfg.DueToken]}
 		switch {
 		case f.Due != "":
@@ -120,7 +130,7 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 			default:
 				continue
 			}
-		case a.Status == "idle" || a.Status == "done" || a.Status == "blocked":
+		case state.Waiting():
 			f.Kind = Stalled
 		default:
 			continue

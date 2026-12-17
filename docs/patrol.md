@@ -1,6 +1,6 @@
 # Patrol
 
-`herdarchy patrol` checks the Leads on this machine and tells you which need attention. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks each Lead named in the config, and notifies once about each new problem.
+`herdarchy patrol` checks the Leads on this machine and tells you which need attention. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks each Lead named in the config, and notifies about each new problem.
 
 Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a schedule](#run-on-a-schedule).
 
@@ -9,7 +9,7 @@ Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a 
 - **Lead**: an agent that patrol checks, named by its herdr agent name in `patrol.leads`. Other agents are ignored.
 - **Status**: the agent status that herdr reports, such as `working`, `idle`, `done` or `blocked`.
 - **Due token**: pane metadata that a Lead sets on its own pane, `due` by default. It holds the Lead's next due time, a UTC time in exactly the form `YYYY-MM-DDTHH:MM:SSZ`, such as `2030-01-31T09:00:00Z`.
-- **Episode**: one finding on one Lead, open from the first pass that sees it to the first successful pass that sees the Lead without it. Patrol notifies once per episode.
+- **Episode**: one finding on one Lead, open from the first pass that sees it to the first successful pass that sees the Lead without it. Patrol notifies once per episode while it can write its state file. A pass that cannot write it exits 1, and the next pass notifies the same episodes again.
 
 ## Findings
 

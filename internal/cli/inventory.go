@@ -83,7 +83,12 @@ func newIdentity(id store.Identity) (identity, *failure) {
 	}
 	var gaps []string
 	for _, r := range id.Routes {
-		out.Coverage.Sources[r.ID] = sourceCoverage{StoreID: r.StoreID, MachineID: r.MachineID, Kinds: r.Kinds, Status: "missing"}
+		out.Coverage.Sources[r.ID] = sourceCoverage{
+			StoreID:   r.StoreID,
+			MachineID: r.MachineID,
+			Kinds:     r.Kinds,
+			Status:    "missing",
+		}
 		gaps = append(gaps, r.ID+" missing")
 	}
 	if len(gaps) == 0 {
@@ -117,7 +122,12 @@ func runStatus(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: f})
 	}
 	id, cov := newIdentity(enrolled)
-	r := reply{command: "status", outcome: OutcomeOK, data: id, human: func(w io.Writer) error { return writeStatus(w, id) }}
+	r := reply{
+		command: "status",
+		outcome: OutcomeOK,
+		data:    id,
+		human:   func(w io.Writer) error { return writeStatus(w, id) },
+	}
 	if cov != nil {
 		r.outcome, r.failure = OutcomePartial, cov
 	}

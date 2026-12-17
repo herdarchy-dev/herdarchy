@@ -70,6 +70,15 @@ type Route struct {
 	Coverage []string
 }
 
+// SortCoverage returns a copy of kinds ordered by CoverageKinds.
+func SortCoverage(kinds []string) []string {
+	out := slices.Clone(kinds)
+	slices.SortFunc(out, func(a, b string) int {
+		return slices.Index(CoverageKinds, a) - slices.Index(CoverageKinds, b)
+	})
+	return out
+}
+
 // LocalTarget returns the target that deployment.local_target selects.
 func (c Config) LocalTarget() (Local, error) {
 	if c.Deployment == nil {
@@ -83,13 +92,12 @@ func (c Config) LocalTarget() (Local, error) {
 	}
 	for _, id := range slices.Sorted(slices.Values(t.ExpectedPeerRoutes)) {
 		r := c.PeerRoutes[id]
-		var coverage []string
-		for _, kind := range CoverageKinds {
-			if slices.Contains(r.Coverage, kind) {
-				coverage = append(coverage, kind)
-			}
-		}
-		local.Routes = append(local.Routes, Route{ID: id, MachineID: r.MachineID, StoreID: r.StoreID, Coverage: coverage})
+		local.Routes = append(local.Routes, Route{
+			ID:        id,
+			MachineID: r.MachineID,
+			StoreID:   r.StoreID,
+			Coverage:  SortCoverage(r.Coverage),
+		})
 	}
 	return local, nil
 }
@@ -128,7 +136,9 @@ func (c Config) validateDeployment() error {
 			case !ok:
 				return fmt.Errorf("%s.expected_peer_routes names no entry of peer_routes", key)
 			case route.MachineID == t.MachineID:
-				return fmt.Errorf("%s.expected_peer_routes: peer_routes.%s routes to the target's own machine", key, quoteKey(id))
+				return fmt.Errorf(
+					"%s.expected_peer_routes: peer_routes.%s routes to the target's own machine",
+					key, quoteKey(id))
 			}
 			seen[id] = true
 		}

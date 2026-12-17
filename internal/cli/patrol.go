@@ -25,8 +25,9 @@ const patrolLong = `Check each Lead listed in patrol.leads once and report:
                has its name (status missing)
   invalid_due  its due token is not a UTC time like 2030-01-31T09:00:00Z
 
-Each condition is notified once per episode. A stalled Lead is notified after
-patrol.confirm_passes passes; the other conditions on the first pass.
+Each condition is notified once per episode, while the state file can be
+written. A stalled Lead is notified after patrol.confirm_passes passes; the
+other conditions on the first pass.
 
 Config: $XDG_CONFIG_HOME/herdarchy/herdarchy.toml, then private.toml.
 State:  $XDG_STATE_HOME/herdarchy/patrol.json (the patrol state file).
@@ -51,7 +52,8 @@ func newPatrolCmd(env Env) *cobra.Command {
 			return done(runPatrol(cmd.Context(), env, dryRun, asJSON))
 		},
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what a pass would do, given the stored episodes: no notification, no state written")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
+		"show what a pass would do, given the stored episodes: no notification, no state written")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
 	return cmd
 }
@@ -72,7 +74,9 @@ func runPatrol(ctx context.Context, env Env, dryRun, asJSON bool) int {
 		if dryRun {
 			code = ExitOK
 		}
-		return fail(env, code, fmt.Errorf("no Leads to check; list agent names in patrol.leads in %s, or run patrol with the XDG_CONFIG_HOME that holds it",
+		return fail(env, code, fmt.Errorf(
+			"no Leads to check; list agent names in patrol.leads in %s, "+
+				"or run patrol with the XDG_CONFIG_HOME that holds it",
 			filepath.Join(dir, config.PrivateFile)))
 	}
 
@@ -94,7 +98,8 @@ func runPatrol(ctx context.Context, env Env, dryRun, asJSON bool) int {
 			return fail(env, ExitTempFail, err)
 		}
 		rep := patrol.Plan(cfg.Patrol, open, list, now)
-		return emit(env, output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}, asJSON, ExitOK)
+		out := output{CheckedAt: now.UTC().Format(patrol.DueLayout), DryRun: true, Report: rep}
+		return emit(env, out, asJSON, ExitOK)
 	}
 
 	var notifier patrol.Notifier = notify.Herdr{Runner: env.Runner, Title: cfg.Notify.Title}

@@ -117,7 +117,8 @@ func (s *Snapshot) Watching(causes []Cause) (map[Finding]int, error) {
 // SweepMessages returns the messages the sweep looks at, oldest first:
 // every open message with a due time, which includes every open ask, and all unread mail that wakes.
 func (s *Snapshot) SweepMessages() ([]Message, error) {
-	return s.messages(`WHERE state IN ('sent', 'delivered') AND (due IS NOT NULL OR state = 'sent' AND wakes = 1) ORDER BY seq`)
+	return s.messages(`WHERE state IN ('sent', 'delivered')
+		AND (due IS NOT NULL OR state = 'sent' AND wakes = 1) ORDER BY seq`)
 }
 
 // Shown returns when the ask id was last shown, and whether a
@@ -137,7 +138,8 @@ func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	return at, filed, err
 }
 
-// ShownSince says whether role holds an ask, one of its ShownAsks, that it was shown after the message id was first sent. Events
+// ShownSince says whether role holds an ask, one of its ShownAsks, that it was
+// shown after the message id was first sent. Events
 // are compared in the order they were written, so a display in the same
 // instant as the send is still before or after it.
 func (s *Snapshot) ShownSince(role, id string) (bool, error) {
@@ -204,7 +206,8 @@ func (s *Snapshot) last(where string, args ...any) (*Message, error) {
 // or nil when no hook has run for role, and whether no turn runs since.
 func (s *Snapshot) TurnChange(role string) (at *time.Time, idle bool, err error) {
 	var turn, stamp string
-	err = s.tx.QueryRowContext(s.ctx, `SELECT turn, changed_at FROM role_turns WHERE role = ?`, role).Scan(&turn, &stamp)
+	q := `SELECT turn, changed_at FROM role_turns WHERE role = ?`
+	err = s.tx.QueryRowContext(s.ctx, q, role).Scan(&turn, &stamp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}

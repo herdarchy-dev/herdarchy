@@ -96,9 +96,10 @@ type Patrol struct {
 // Plan evaluates agents at now against the open episodes and reports what a
 // pass would do: the episode each finding advances or opens, with the outcome
 // Pending, WouldNotify or NotifiedBefore, and the episodes that close. A
-// stalled Lead is due for notification after cfg.ConfirmPasses passes in a
-// row, any other kind on its first pass. Plan changes nothing; open is only
-// read.
+// stalled Lead is due for notification after cfg.ConfirmPasses passes that
+// see the stall, any other kind on its first pass. A pass that finds the
+// Lead missing neither counts nor ends its stall. Plan changes nothing; open
+// is only read.
 func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now time.Time) Report {
 	now = now.UTC().Truncate(time.Second)
 	res := Evaluate(cfg, agents, now)
@@ -166,7 +167,11 @@ func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error
 				attempts++
 				// A notification that succeeds is not repeated, unless storing
 				// the episodes afterwards fails.
-				if err := p.Notifier.Notify(ctx, Notification{Kind: er.Kind, Text: message(er.Episode, rep.Findings[i], rep.UnnamedPanes)}); err != nil {
+				note := Notification{
+					Kind: er.Kind,
+					Text: message(er.Episode, rep.Findings[i], rep.UnnamedPanes),
+				}
+				if err := p.Notifier.Notify(ctx, note); err != nil {
 					er.Outcome, er.Error = Failed, err.Error()
 					failures++
 				} else {
@@ -216,7 +221,10 @@ func message(ep Episode, f Finding, unnamed []string) string {
 			}
 			panes = strings.Join(quoted, ", ")
 		}
-		what = fmt.Sprintf("%s is missing: no live agent has that name. Panes of agents with no name: %s. If %s has finished, remove it from patrol.leads", lead, panes, lead)
+		what = fmt.Sprintf(
+			"%s is missing: no live agent has that name. Panes of agents with no name: %s. "+
+				"If %s has finished, remove it from patrol.leads",
+			lead, panes, lead)
 	case f.Kind == Stalled:
 		what = fmt.Sprintf("%s is stalled: status %s and no due time", lead, status)
 	case f.Kind == InvalidDue:

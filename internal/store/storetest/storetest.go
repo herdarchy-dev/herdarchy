@@ -74,7 +74,10 @@ func TryExec(root string, statements ...string) error {
 // the store in root.
 func RecordNewerSchema(t *testing.T, root string) {
 	t.Helper()
-	Exec(t, root, fmt.Sprintf(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (%d, 1)`, store.SchemaVersion+1))
+	q := fmt.Sprintf(
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (%d, 1)`,
+		store.SchemaVersion+1)
+	Exec(t, root, q)
 }
 
 // Rows returns the rows that query selects from the store in root, each as
@@ -128,7 +131,9 @@ func Rows(t *testing.T, root, query string, args ...any) []string {
 func LockExclusive(t *testing.T, root string) func() {
 	t.Helper()
 	path := filepath.Join(root, store.FileName)
-	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=rw&_pragma=locking_mode(EXCLUSIVE)")
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
+		"?mode=rw&_pragma=locking_mode(EXCLUSIVE)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

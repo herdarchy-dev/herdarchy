@@ -66,7 +66,8 @@ END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER messages_fixed_fields BEFORE UPDATE OF seq, message_id, sender, recipient, kind, re, body, wakes, sent_at ON messages
+CREATE TRIGGER messages_fixed_fields
+BEFORE UPDATE OF seq, message_id, sender, recipient, kind, re, body, wakes, sent_at ON messages
 BEGIN
     SELECT RAISE(ABORT, 'only the state and due time of a message change');
 END;

@@ -198,6 +198,49 @@ func TestAnAPIErrorMarksTheMailOfItsTurnsStart(t *testing.T) {
 		{"no recorded start of the turn", func(h *harness) {
 			ask(h, "A: older mail")
 		}, true, rearm},
+		{"typed turn after a woken turn that never started", func(h *harness) {
+			ask(h, "A: first mail")
+			if !h.waitWakes() {
+				h.t.Fatal("the waiter did not wake the session for A")
+			}
+			ask(h, "B: mail before the typed turn")
+			h.prompt(workerPane)
+		}, true, rearm},
+		{"mail during a typed turn after a woken turn that never started", func(h *harness) {
+			ask(h, "A: first mail")
+			if !h.waitWakes() {
+				h.t.Fatal("the waiter did not wake the session for A")
+			}
+			ask(h, "B: mail before the typed turn")
+			h.prompt(workerPane)
+			ask(h, "C: mail during the typed turn")
+		}, true, woken},
+		{"typed turn after an earlier turn whose Stop hook failed", func(h *harness) {
+			h.prompt(workerPane)
+			h.failStop("Turn 1 ends.")
+			ask(h, "B: mail before the typed turn")
+			h.prompt(workerPane)
+		}, true, rearm},
+		{"mail during a typed turn after an earlier turn whose Stop hook failed", func(h *harness) {
+			h.prompt(workerPane)
+			h.failStop("Turn 1 ends.")
+			ask(h, "B: mail before the typed turn")
+			h.prompt(workerPane)
+			ask(h, "C: mail during the typed turn")
+		}, true, woken},
+		{"message typed mid-turn keeps the running turn's start", func(h *harness) {
+			h.prompt(workerPane)
+			ask(h, "B: mail before the mid-turn message")
+			h.hook(workerPane, "prompt", h.turnInput(workerPane, "user-prompt-submit", nil))
+		}, false, woken},
+		{"unrecorded turn after a failed Stop records its own start at its block", func(h *harness) {
+			h.prompt(workerPane)
+			h.failStop("Turn 1 ends.")
+			a := ask(h, "A: older mail")
+			ask(h, "C: mail before the unrecorded turn's block")
+			unrecordedTurn(h)
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+		}, true, rearm},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fastWait(t)

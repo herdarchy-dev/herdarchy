@@ -124,35 +124,76 @@ type document struct {
 // empty title, a message id or cause that is empty or
 // holds a slash, or a key that another row has, when a second row is
 // about the sweep, or when hidden is below 0.
-func Write(dir string, now time.Time, rows []Row, hidden int) error {
+func checkFeedTime(now time.Time) (int64, error) {
 	at := now.UnixMilli()
+	if at < 0 {
+		return 0, fmt.Errorf("the feed time %s is before 1970", now)
+	}
+	return at, nil
+}
+
+func validateRow(r Row) (string, error) {
+	key := r.Key()
 	switch {
-	case at < 0:
-		return fmt.Errorf("the feed time %s is before 1970", now)
-	case hidden < 0:
+	case r.MessageID == "" || r.Cause == "" ||
+		strings.Contains(r.MessageID, "/") || strings.Contains(r.Cause, "/"):
+		return "", fmt.Errorf(
+			"feed row %q: the message id and the cause must be non-empty and hold no slash", key)
+	case units(key) > maxKey:
+		return "", fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
+	case strings.TrimSpace(r.Title) == "":
+		return "", fmt.Errorf("feed row %q: the title is empty", key)
+	}
+	return key, nil
+}
+
+func rowEntry(r Row, key string, at int64) entry {
+	return entry{
+		Key:    key,
+		State:  blocked,
+		Title:  clip(r.Title, maxTitle),
+		Detail: clip(r.Detail, maxDetail),
+		At:     at,
+	}
+}
+
+func marshalDoc(at int64, entries []entry) ([]byte, error) {
+	data, err := json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
+	}
+	return data, nil
+}
+
+func Write(dir string, now time.Time, rows []Row, hidden int) error {
+	at, err := checkFeedTime(now)
+	if err != nil {
+		return err
+	}
+	if hidden < 0 {
 		return fmt.Errorf("the feed cannot hide %d findings", hidden)
 	}
-	doc := document{Version: 1, Source: Source, WrittenAt: at, Entries: []entry{}}
+	entries := []entry{}
 	keys := map[string]bool{}
 	var found []entry
 	for _, r := range rows {
-		key := r.Key()
+		key, err := validateRow(r)
+		if err != nil {
+			return err
+		}
 		switch {
-		case r.MessageID == "" || r.Cause == "" || strings.Contains(r.MessageID, "/") || strings.Contains(r.Cause, "/"):
-			return fmt.Errorf("feed row %q: the message id and the cause must be non-empty and hold no slash", key)
-		case units(key) > maxKey:
-			return fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
 		case keys[key]:
 			return fmt.Errorf("feed row %q: the key is listed twice", key)
-		case strings.TrimSpace(r.Title) == "":
-			return fmt.Errorf("feed row %q: the title is empty", key)
-		case r.MessageID == SweepID && len(doc.Entries) > 0:
+		case r.MessageID == SweepID && len(entries) > 0:
 			return fmt.Errorf("feed row %q: the feed has another row about the sweep", key)
 		}
 		keys[key] = true
-		e := entry{Key: key, State: blocked, Title: clip(r.Title, maxTitle), Detail: clip(r.Detail, maxDetail), At: at}
+		e := rowEntry(r, key, at)
 		if r.MessageID == SweepID {
-			doc.Entries = append(doc.Entries, e)
+			entries = append(entries, e)
 		} else {
 			found = append(found, e)
 		}
@@ -161,20 +202,20 @@ func Write(dir string, now time.Time, rows []Row, hidden int) error {
 		shown := min(n, MaxFindings-1)
 		more := hidden + n - shown
 		found = append(found[:shown], entry{
-			Key:    MoreKey,
-			State:  blocked,
-			Title:  fmt.Sprintf(moreTitle, more),
-			Detail: fmt.Sprintf("Inbox takes at most %d rows from one feed, one of them kept for a row about the sweep. The %d others appear here as the rows above close.", MaxRows, more),
-			At:     at,
+			Key:   MoreKey,
+			State: blocked,
+			Title: fmt.Sprintf(moreTitle, more),
+			Detail: fmt.Sprintf(
+				"Inbox takes at most %d rows from one feed, one of them kept for a row about the sweep. "+
+					"The %d others appear here as the rows above close.",
+				MaxRows, more),
+			At: at,
 		})
 	}
-	doc.Entries = append(doc.Entries, found...)
-	data, err := json.Marshal(doc)
+	entries = append(entries, found...)
+	data, err := marshalDoc(at, entries)
 	if err != nil {
 		return err
-	}
-	if len(data) > maxBytes {
-		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
 	}
 	if err := safefs.PrivateDir(dir); err != nil {
 		return err
@@ -228,17 +269,18 @@ func Read(dir string) ([]Row, int, error) {
 // it as it is. Write and Prepend hold a lock on dir while they replace the
 // feed, so no pass writes the feed between this check and the rename.
 func Prepend(dir string, now time.Time, row Row, seen []byte) error {
-	at := now.UnixMilli()
-	key := row.Key()
-	switch {
-	case at < 0:
-		return fmt.Errorf("the feed time %s is before 1970", now)
-	case row.MessageID != SweepID || row.Cause == "" || strings.Contains(row.Cause, "/"):
-		return fmt.Errorf("feed row %q: Prepend takes a row about the sweep with a cause that holds no slash", key)
-	case units(key) > maxKey:
-		return fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
-	case strings.TrimSpace(row.Title) == "":
-		return fmt.Errorf("feed row %q: the title is empty", key)
+	at, err := checkFeedTime(now)
+	if err != nil {
+		return err
+	}
+	if row.MessageID != SweepID || row.Cause == "" || strings.Contains(row.Cause, "/") {
+		return fmt.Errorf(
+			"feed row %q: Prepend takes a row about the sweep with a cause that holds no slash",
+			row.Key())
+	}
+	key, err := validateRow(row)
+	if err != nil {
+		return err
 	}
 	if err := safefs.PrivateDir(dir); err != nil {
 		return err
@@ -252,7 +294,7 @@ func Prepend(dir string, now time.Time, row Row, seen []byte) error {
 	if !bytes.Equal(data, seen) {
 		return nil
 	}
-	entries := []entry{{Key: key, State: blocked, Title: clip(row.Title, maxTitle), Detail: clip(row.Detail, maxDetail), At: at}}
+	entries := []entry{rowEntry(row, key, at)}
 	old, _ := parse(filepath.Join(dir, FileName), data)
 	for _, e := range old {
 		if !strings.HasPrefix(e.Key, sweepPrefix) {
@@ -260,12 +302,9 @@ func Prepend(dir string, now time.Time, row Row, seen []byte) error {
 			entries = append(entries, e)
 		}
 	}
-	data, err = json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
+	data, err = marshalDoc(at, entries)
 	if err != nil {
 		return err
-	}
-	if len(data) > maxBytes {
-		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
 	}
 	return replace(dir, data)
 }
@@ -339,7 +378,8 @@ func parse(path string, data []byte) ([]entry, error) {
 		return nil, fmt.Errorf("the feed %s: %w", path, err)
 	}
 	if doc.Version != 1 || doc.Source != Source {
-		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q", path, doc.Version, doc.Source, Source)
+		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q",
+			path, doc.Version, doc.Source, Source)
 	}
 	found := 0
 	for _, e := range doc.Entries {
@@ -360,32 +400,8 @@ func parse(path string, data []byte) ([]entry, error) {
 
 // replace writes data to a new mode 0600 file in dir and renames it to
 // FileName.
-func replace(dir string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(dir, "."+FileName+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			os.Remove(tmp.Name())
-		}
-	}()
-	if err = tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, FileName))
+func replace(dir string, data []byte) error {
+	return safefs.WritePrivateFile(filepath.Join(dir, FileName), "."+FileName+".*.tmp", data)
 }
 
 // units returns the length of s in UTF-16 code units.

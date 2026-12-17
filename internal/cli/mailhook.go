@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -198,7 +199,8 @@ func newHookWaitCmd(env Env) *cobra.Command {
 			return done(runWait(cmd.Context(), env, limit))
 		},
 	}
-	cmd.Flags().DurationVar(&limit, "for", 23*time.Hour, "exit 0 after this long without mail; keep it below the hook timeout")
+	cmd.Flags().DurationVar(&limit, "for", 23*time.Hour,
+		"exit 0 after this long without mail; keep it below the hook timeout")
 	return cmd
 }
 
@@ -256,7 +258,8 @@ const stopBlockLimit = 8
 // it sets a lower cap of at least 1. Claude Code reads that variable for
 // its cap; a lower value is not tested.
 func stopLimit(env Env) int {
-	if n, err := strconv.Atoi(env.Getenv("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP")); err == nil && n >= 1 && n < stopBlockLimit {
+	raw := env.Getenv("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP")
+	if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n < stopBlockLimit {
 		return n
 	}
 	return stopBlockLimit
@@ -405,11 +408,17 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err != nil {
 			return err
 		}
-		if err := releaseHeld(tx, h.role, rt, "the turn it was shown to ended without a Stop", "hook:start"); err != nil {
+		const cutWhy = "the turn it was shown to ended without a Stop"
+		if err := releaseHeld(tx, h.role, rt, cutWhy, "hook:start"); err != nil {
 			return err
 		}
 		if rt.Turn != store.TurnIdle {
-			idle := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, WakeAfterEvent: rt.WakeAfterEvent, APIError: rt.APIError}
+			idle := store.RoleTurn{
+				Session:        in.SessionID,
+				Turn:           store.TurnIdle,
+				WakeAfterEvent: rt.WakeAfterEvent,
+				APIError:       rt.APIError,
+			}
 			if err := tx.SetTurn(h.role, idle); err != nil {
 				return err
 			}
@@ -444,7 +453,8 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	return err
 }
 
-const compactedNotice = "Herdarchy: the conversation was compacted during this turn. This turn was shown the ask below before that, and has not finished it.\n"
+const compactedNotice = "Herdarchy: the conversation was compacted during this turn. " +
+	"This turn was shown the ask below before that, and has not finished it.\n"
 
 // promptHook records that a turn runs and adds unread replies and notes to
 // the context. Claude Code also runs it on a turn that wait woke, and
@@ -456,8 +466,8 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err != nil {
 			return err
 		}
-		if rt.Turn == store.TurnIdle {
-			rt.Turn = store.TurnBusy
+		if rt.Turn == store.TurnIdle || (in.PromptID != "" && rt.TurnID != in.PromptID) {
+			rt.Turn, rt.TurnID = store.TurnBusy, in.PromptID
 			if rt.StartEvent, err = tx.LastEvent(); err != nil {
 				return err
 			}
@@ -560,7 +570,9 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			}
 			if again {
 				held = ask
-				reason = fmt.Sprintf("Your last message went to %s as a note on its ask %s, without a verdict.", ask.From, ask.ID)
+				reason = fmt.Sprintf(
+					"Your last message went to %s as a note on its ask %s, without a verdict.",
+					ask.From, ask.ID)
 			} else {
 				filed = ask.ID
 			}
@@ -604,10 +616,16 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		} else if held != nil {
 			reason += " " + filedOn(held)
 		}
-		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, Prompt: in.PromptID, Stops: stops, Filed: filed}
+		next := store.RoleTurn{
+			Session: in.SessionID,
+			Turn:    store.TurnIdle,
+			Prompt:  in.PromptID,
+			Stops:   stops,
+			Filed:   filed,
+		}
 		if reason != "" {
-			next.Turn, next.StartEvent = store.TurnBusy, rt.StartEvent
-			if rt.Turn != store.TurnBusy {
+			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
+			if rt.Turn != store.TurnBusy || (rt.TurnID != "" && rt.TurnID != in.PromptID) {
 				if next.StartEvent, err = tx.LastEvent(); err != nil {
 					return err
 				}
@@ -625,7 +643,11 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 
 // deliverIfWaking delivers the unread mail of role with deliver when some
 // of it wakes the role.
-func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string) ([]store.Message, error)) ([]store.Message, error) {
+func deliverIfWaking(
+	tx *store.Tx,
+	role string,
+	deliver func(role, actor string) ([]store.Message, error),
+) ([]store.Message, error) {
 	waking, err := tx.Waking(role, 0)
 	if err != nil || !waking {
 		return nil, err
@@ -650,7 +672,10 @@ func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, can
 	}
 	if ask.State != store.StateDelivered {
 		body := fmt.Sprintf("%s's turn on your ask %s ended after the ask was %s: %s", role, ask.ID, ask.State, last)
-		_, err := tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
+		note := store.Message{
+			From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body,
+		}
+		_, err := tx.Send(note, "hook:stop")
 		return false, err
 	}
 	verdict := verdictOf(last)
@@ -686,8 +711,13 @@ func noteOnFiled(tx *store.Tx, role, id, last string) error {
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
-	body := fmt.Sprintf("%s's turn on your ask %s went on after its end was sent to you, and ended again: %s", role, ask.ID, last)
-	_, err = tx.Send(store.Message{From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body}, "hook:stop")
+	body := fmt.Sprintf(
+		"%s's turn on your ask %s went on after its end was sent to you, and ended again: %s",
+		role, ask.ID, last)
+	note := store.Message{
+		From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body,
+	}
+	_, err = tx.Send(note, "hook:stop")
 	return err
 }
 
@@ -730,7 +760,8 @@ const (
 )
 
 func interruptHook(ctx context.Context, env Env, h hook, in hookInput) error {
-	body := fmt.Sprintf("%s: the turn was interrupted (source %s, reason %s", h.role, orUnknown(in.Source), orUnknown(in.Reason))
+	body := fmt.Sprintf("%s: the turn was interrupted (source %s, reason %s",
+		h.role, orUnknown(in.Source), orUnknown(in.Reason))
 	if in.Via != "" {
 		body += ", via " + in.Via
 	}
@@ -774,9 +805,14 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			}
 			rt.Ask = ""
 		}
-		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, APIError: rt.APIError || apiError}
+		next := store.RoleTurn{
+			Session:  in.SessionID,
+			Turn:     store.TurnIdle,
+			APIError: rt.APIError || apiError,
+		}
 		markedAt := markAtEnd
-		if apiError && rt.Turn == store.TurnBusy {
+		if apiError && rt.Turn == store.TurnBusy &&
+			(rt.TurnID == "" || rt.TurnID == in.PromptID) {
 			next.WakeAfterEvent, markedAt = rt.StartEvent, markAtStart
 		} else if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
 			return err
@@ -799,7 +835,11 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			}
 			m.To, m.Re = ask.From, &ask.ID
 			if on == rt.Ask {
-				m.Body += fmt.Sprintf("\nYour ask %s is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back.", ask.ID)
+				m.Body += fmt.Sprintf(
+					"\nYour ask %s is set aside: after a DONE of this session, or at the first Stop "+
+						"of a later turn, when no unread ask is left, the oldest set-aside ask that "+
+						"does not wait on an answer to its BLOCKED or QUESTION comes back.",
+					ask.ID)
 			}
 		} else if m.To, err = tx.ParentOf(h.role); err != nil {
 			return err
@@ -838,7 +878,8 @@ func verdictOf(text string) string {
 			if !ok {
 				continue
 			}
-			if r, _ := utf8.DecodeRuneInString(rest); rest == "" || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+			r, _ := utf8.DecodeRuneInString(rest)
+			if rest == "" || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
 				return v
 			}
 		}
@@ -853,7 +894,10 @@ func verdictOf(text string) string {
 // of root, named after the first message, and only its start is returned.
 func deliverText(root string, msgs []store.Message, held *store.Message) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Herdarchy mail: %d message(s), oldest first. Each starts with a line \"--- KIND ID from SENDER\"; its body lines are indented by two spaces.\n", len(msgs))
+	fmt.Fprintf(&b,
+		"Herdarchy mail: %d message(s), oldest first. Each starts with a line "+
+			"\"--- KIND ID from SENDER\"; its body lines are indented by two spaces.\n",
+		len(msgs))
 	if held != nil {
 		b.WriteString(filedOn(held) + " Other asks are shown one at a time, after this one.\n")
 	}
@@ -863,9 +907,9 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 			fmt.Fprintf(&b, ", re %s", *m.Re)
 		}
 		if m.Due != nil {
-			fmt.Fprintf(&b, ", due %s", stamp(*m.Due))
+			fmt.Fprintf(&b, ", due %s", store.Stamp(*m.Due))
 		}
-		fmt.Fprintf(&b, ", sent %s\n", stamp(m.SentAt))
+		fmt.Fprintf(&b, ", sent %s\n", store.Stamp(m.SentAt))
 		for line := range strings.Lines(m.Body) {
 			b.WriteString("  " + strings.TrimSuffix(line, "\n") + "\n")
 		}
@@ -880,33 +924,13 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 		return "", err
 	}
 	path := filepath.Join(dir, msgs[0].ID+".md")
-	if err := writePrivateFile(path, text); err != nil {
+	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(text)); err != nil {
 		return "", err
 	}
 	shown := []rune(text)[:mailShownLimit]
-	return fmt.Sprintf("%s\n\n[Cut at %d of %d characters. The full mail is in %s.]\n", string(shown), mailShownLimit, n, path), nil
-}
-
-// writePrivateFile writes text to path with mode 0600 through a temporary
-// file in the same directory.
-func writePrivateFile(path, text string) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mail-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.WriteString(text); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return fmt.Sprintf(
+		"%s\n\n[Cut at %d of %d characters. The full mail is in %s.]\n",
+		string(shown), mailShownLimit, n, path), nil
 }
 
 // wakeNotice is what wait prints when mail wakes the role. The mail itself
@@ -918,7 +942,8 @@ const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this t
 
 // rearmNotice is what wait prints when it wakes an idle session at its
 // limit: the Stop hook of that turn starts a new waiter.
-const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limit. This turn only starts a new one: end it.\n"
+const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limit. " +
+	"This turn only starts a new one: end it.\n"
 
 // runWait waits until no turn of its session runs and the role has unread
 // mail that wakes it, then prints wakeNotice on standard error and returns
@@ -929,7 +954,8 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // parent process changed, or another session of the role started. While
 // herdr does not answer, it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
-// with exit 1; later ones are waited out.
+// with exit 1; later ones are waited out and reported with exit 1 if they
+// still hold at limit.
 func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	parent := parentPID()
 	in, err := readHookInput(env.Stdin)
@@ -995,8 +1021,12 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 			if parentPID() != parent {
 				return ExitOK
 			}
-			if woke, _ := w.once(ctx, env, true); woke {
+			woke, err := w.once(ctx, env, true)
+			switch {
+			case woke:
 				return ExitRefused
+			case err != nil:
+				return hookExit(env, "wait", err)
 			}
 			return ExitOK
 		case <-time.After(waitPoll):
@@ -1055,7 +1085,7 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 		if err != nil {
 			return err
 		}
-		rt.Turn = store.TurnBusy
+		rt.Turn, rt.TurnID = store.TurnBusy, ""
 		if rt.StartEvent, err = tx.LastEvent(); err != nil {
 			return err
 		}

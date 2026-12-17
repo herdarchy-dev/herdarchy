@@ -44,8 +44,12 @@ func loadDeployment(env Env) (deployment, *failure) {
 		return deployment{}, &failure{code: "config_missing", scope: "config", exit: ExitError, message: err.Error(),
 			next: fmt.Sprintf("Install %s with a [deployment] table that names the local target.", path)}
 	case errors.As(err, &pe):
-		return deployment{}, &failure{code: "config_unprotected", scope: "config", exit: ExitError, message: err.Error(),
-			next: fmt.Sprintf("Make %s a regular file owned by you with mode 0600, in a directory owned by you that others cannot write, with no symbolic link on the path.", path)}
+		return deployment{}, &failure{
+			code: "config_unprotected", scope: "config", exit: ExitError, message: err.Error(),
+			next: fmt.Sprintf(
+				"Make %s a regular file owned by you with mode 0600, in a directory owned "+
+					"by you that others cannot write, with no symbolic link on the path.", path),
+		}
 	default:
 		return deployment{}, &failure{code: "config_invalid", scope: "config", exit: ExitError, message: err.Error(),
 			next: "Fix the named key in the named file."}
@@ -66,7 +70,9 @@ func resolveRoot(env Env, local config.Local) (deployment, *failure) {
 func (d deployment) seed() store.Seed {
 	s := store.Seed{Target: d.local.Target, MachineID: d.local.MachineID}
 	for _, r := range d.local.Routes {
-		s.Routes = append(s.Routes, store.Route{ID: r.ID, MachineID: r.MachineID, StoreID: r.StoreID, Kinds: r.Coverage})
+		s.Routes = append(s.Routes, store.Route{
+			ID: r.ID, MachineID: r.MachineID, StoreID: r.StoreID, Kinds: r.Coverage,
+		})
 	}
 	return s
 }
@@ -77,20 +83,25 @@ const reportStore = "Stop and report this to the user. Do not change private.tom
 
 // storeNext is the next action for each store error code.
 var storeNext = map[string]string{
-	store.CodeMissing:            "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet.",
+	store.CodeMissing: "Stop and report this to the user. Run 'herdarchy store init --target TARGET' " +
+		"for the local target only when the user confirms that this machine has no store yet.",
 	store.CodeUnenrolled:         reportStore,
 	store.CodeEnrollmentMismatch: reportStore,
 	store.CodeSchemaUnsupported:  "Stop and report this to the user. Do not move the store files or run store init.",
 	store.CodeCorrupt:            reportStore,
 	store.CodeBusy:               "Retry when the store is no longer locked.",
-	store.CodeUnsafePath:         "Make the state root a directory owned by you with mode 0700 and its files mode 0600, with no symbolic link on the path.",
-	store.CodeAccessDenied:       "Run as the user that owns the state root.",
-	store.CodeMailRole:           "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' other than user and patrol; the caller's role is the herdr agent name of its pane.",
-	store.CodeMailToSelf:         "Send the mail to another role.",
-	store.CodeMailBody:           "Pass the body as arguments, or '-' and the body on standard input.",
-	store.CodeMailDue:            "Give an ask a --due time in the future, as +DURATION such as +30m or an RFC 3339 time.",
-	store.CodeMailRe:             "Give --re the ID of an ask or a reply to your role that is not answered or closed yet.",
-	store.CodeMailClose:          "Close only an open ask that your role sent, or an open reply or note sent to it.",
+	store.CodeUnsafePath: "Make the state root a directory owned by you with mode 0700 " +
+		"and its files mode 0600, with no symbolic link on the path.",
+	store.CodeAccessDenied: "Run as the user that owns the state root.",
+	store.CodeMailRole: "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' " +
+		"other than user and patrol; the caller's role is the herdr agent name of its pane.",
+	store.CodeMailToSelf: "Send the mail to another role.",
+	store.CodeMailBody:   "Pass the body as arguments, or '-' and the body on standard input.",
+	store.CodeMailDue: "Give an ask a --due time in the future, " +
+		"as +DURATION such as +30m or an RFC 3339 time.",
+	store.CodeMailRe: "Give --re the ID of an ask or a reply to your role " +
+		"that is not answered or closed yet.",
+	store.CodeMailClose: "Close only an open ask that your role sent, or an open reply or note sent to it.",
 }
 
 // storeFailure reports a store error: mail_* codes are refusals of the

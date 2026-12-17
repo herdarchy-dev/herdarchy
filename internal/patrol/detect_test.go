@@ -123,6 +123,23 @@ func TestEvaluateUsesConfiguredDueToken(t *testing.T) {
 	}
 }
 
+// A Lead listed twice by herdr is unknown in either order, as herdr.RolesOf
+// defines it, so patrol reports nothing regardless of order.
+func TestEvaluateDuplicateLeadIsUnknownInEitherOrder(t *testing.T) {
+	idle := lead("lead-a", "idle", nil)
+	working := herdr.Agent{Name: "lead-a", PaneID: "w1:p2", TabID: "w1:t1", Status: "working"}
+	for name, agents := range map[string][]herdr.Agent{
+		"idle then working": {idle, working},
+		"working then idle": {working, idle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Evaluate(rules("lead-a"), agents, now); len(got.Findings) != 0 {
+				t.Fatalf("findings = %+v, want none", got.Findings)
+			}
+		})
+	}
+}
+
 func TestParseDue(t *testing.T) {
 	valid := []string{"2030-01-01T09:00:00Z", "2030-12-31T23:59:59Z", "2032-02-29T00:00:00Z"}
 	for _, s := range valid {

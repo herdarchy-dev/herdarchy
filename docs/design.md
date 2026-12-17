@@ -1,6 +1,6 @@
 # Herdarchy design
 
-This document describes what Herdarchy is for, how it divides work with herdr and with the agents it coordinates, and which design questions are still open. Sections marked *decided* describe agreed direction; sections marked *open* list options that have not been chosen yet.
+Sections marked *decided* describe agreed direction; sections marked *open* list options that have not been chosen yet.
 
 ## Purpose
 
@@ -114,13 +114,13 @@ A command that only reads the store creates its `-wal` and `-shm` files when the
 Each finding belongs to an episode:
 
 - The key is machine, Lead and kind, plus the due value for due findings and `missing` for a missing Lead.
-- An episode is notified once: a stalled Lead after a configurable number of passes, the other kinds on the first pass.
+- An episode is notified once, while the patrol state file can be written: a stalled Lead after a configurable number of passes, the other kinds on the first pass.
 - The episode closes on the first successful pass that sees the Lead without the condition, so a Lead that stalls again is notified again.
 - A configured Lead that no live agent has the name of is stalled with status `missing` and needs the same passes. A Lead that lost its name, stopped or finished is not working. The notification lists the panes of agents with no name, so that a Lead that lost its name can be found.
 - A pass that finds the Lead missing keeps its other episodes open. Closing them would notify the same stall or due again when the Lead comes back.
 - The episodes of a Lead removed from the configured Leads close on the next successful pass.
 
-If herdr cannot be read, the pass leaves the patrol state file unchanged and exits with status 75; it only creates the state directory and `patrol.lock` when they are missing. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on the patrol state file and never interleave.
+If herdr cannot be read, the pass leaves the patrol state file unchanged and exits with status 75; it only creates the state directory and `patrol.lock` when they are missing. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on `patrol.lock` and never interleave.
 
 Later versions are expected to add the other symptoms the design calls for: budget or API limit stops, unreachable machines, warnings from registered connectivity probes, finished Workers that nobody collected, long-running sessions due for a handoff, and incompatible herdr versions on remote machines.
 
