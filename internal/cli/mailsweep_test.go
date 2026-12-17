@@ -1263,6 +1263,17 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
+		{"config_missing", ExitError,
+			func() {
+				if err := os.Rename(private, private+".away"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func() {
+				if err := os.Rename(private+".away", private); err != nil {
+					t.Fatal(err)
+				}
+			}},
 	} {
 		r.at = clock.Add(time.Duration(2+i) * pass)
 		if s.fail == nil {
@@ -1295,17 +1306,18 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 			t.Fatalf("%s: feed at %d with keys %q, want the failed row and the gone row at %d", s.code, feed.WrittenAt, keys, at)
 		}
 		e := feed.Entries[0]
-		if e.State != "blocked" || e.At != at || e.Title != "The mail sweep fails with "+s.code+": it finds no new mail" ||
-			!strings.HasPrefix(e.Detail, "At "+r.at.Format("15:04")+": ") ||
-			!strings.HasSuffix(e.Detail, " The other rows are as the feed showed them before this pass.") {
-			t.Fatalf("%s: failed row %+v", s.code, e)
+		errInfo := doc["error"].(map[string]any)
+		detail := "At " + r.at.Format("15:04") + ": " + strings.TrimSuffix(errInfo["message"].(string), ".") + ". " +
+			errInfo["next_action"].(string) + " The other rows are as the feed showed them before this pass."
+		if e.State != "blocked" || e.At != at || e.Title != "The mail sweep fails with "+s.code+": it finds no new mail" || e.Detail != detail {
+			t.Fatalf("%s: failed row %+v, want the detail %q", s.code, e, detail)
 		}
 		if g := feed.Entries[1]; g.Title != "lead is gone, with meta's ask open: Plan the release" {
 			t.Fatalf("%s: gone row %+v, want it as the feed showed it", s.code, g)
 		}
 	}
 	// The next pass that runs counts again and takes the failed row out.
-	if got := r.passLines(clock.Add(5 * pass)); !slices.Equal(got, gone) {
+	if got := r.passLines(clock.Add(6 * pass)); !slices.Equal(got, gone) {
 		t.Fatalf("pass after the failures = %q, want %q", got, gone)
 	}
 	if got := r.rows(`SELECT cause, passes FROM mail_watch`); !slices.Equal(got, []string{"gone|2"}) {
