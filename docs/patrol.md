@@ -62,7 +62,7 @@ title = "herdarchy"       # title of the herdr notification
 queue_command = ""        # if set, run `<cmd> add --kind <kind> --from herdarchy -- <text>` instead
 ```
 
-An unknown key or an invalid value stops patrol with exit status 1, such as `confirm_passes = 0` or an empty `due_token`. The same holds for the `[deployment]`, `[targets]` and `[peer_routes]` tables of the [local store](store.md#deployment-config), which patrol checks too.
+An unknown key or an invalid value, such as `confirm_passes = 0` or an empty `due_token`, stops patrol with exit status 1. The same holds for the `[deployment]`, `[targets]` and `[peer_routes]` tables of the [local store](store.md#deployment-config), which patrol checks too.
 
 ## Run a pass
 
