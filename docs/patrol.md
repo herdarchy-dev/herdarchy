@@ -197,4 +197,4 @@ Exit status 1 means one of these:
 
 After a failed notification, patrol still prints the report and stores the episodes.
 
-`--help` and argument errors write no files. Help (`help`, `-h` or `--help`) prints to standard output and exits 0, also when other words that are not flags follow it. See the command line conventions in [design.md](design.md).
+`--help` and argument errors write no files. See the CLI conventions in [design.md](design.md).

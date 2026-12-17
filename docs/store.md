@@ -6,8 +6,6 @@ Each machine keeps one SQLite database, the local store, in a directory called t
 - `herdarchy status` reads it and nothing else: it makes no herdr call, no network access and no change to the store.
 - The `herdarchy mail` commands and hooks write mail into it.
 
-No command records Leads, Workers or tasks yet, and nothing imports evidence from other machines yet.
-
 ## Set up a standalone machine
 
 1. Create the config directory. The commands here use the default, `~/.config/herdarchy`. With `XDG_CONFIG_HOME` set to an absolute path, it is `$XDG_CONFIG_HOME/herdarchy`.

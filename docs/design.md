@@ -52,7 +52,7 @@ The mail Stop hook blocks at all because the end of the turn that an ask was sho
 Configuration lives in `$XDG_CONFIG_HOME/herdarchy/`:
 
 - `herdarchy.toml` holds general values, such as patrol's `confirm_passes`.
-- `private.toml` overrides it with environment-specific values: agent names, model and budget settings, machine lists, probe commands and scanner configuration. The public code carries no defaults for any of these.
+- `private.toml` overrides it with environment-specific values (such as agent names and deployment tables). The public code carries no defaults for environment-specific values.
 - The deployment tables, which select the machine's store, are read only from `private.toml`.
 
 State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one source of truth:
@@ -65,69 +65,17 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | Mail between roles, and each role's Claude Code session and turn | Herdarchy's SQLite store |
 | Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
 
-There is no migration from earlier tools.
-
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects.
-
-- `herdarchy store init` alone creates it. It holds an exclusive lock while it builds the store in a private file, and publishes the store only once its schema and enrollment are written.
-- It refuses to create a store next to the `-wal`, `-shm` or `-journal` file of a removed one, which SQLite would apply to the new database.
-- The schema is versioned with migrations. Every Herdarchy table is `STRICT`, every enumerated column has a `CHECK` constraint, and later workflows add their tables in migrations of their own.
-- A store at another schema version is refused as `schema_unsupported`. This build does not migrate an older store.
-
-Every command that uses the store first reads it through one read-only snapshot, and refuses a store whose schema version, enrollment or file permissions it does not accept. `status` stops there and never changes the store. The `mail` commands and hooks then write in one transaction each.
-
-Before a command opens the store, it refuses as `store_corrupt` a file that SQLite would mishandle:
-
-- an empty `state.sqlite3`, which SQLite would treat as a new database, deleting its `-wal`;
-- a file shorter than the 100-byte header, or one that is not a SQLite database;
-- header bytes 18 and 19 other than 1 and 1 or 2 and 2, the only values SQLite writes, a page size that SQLite does not write, or a size that is not a whole number of pages.
-
-This check comes first, so that a journal beside such a file never leads to a read-write open, which would delete the `-wal` and the `-journal`.
-
-Then the command refuses a store that is not in WAL mode, as `store_unsafe_path`. The store runs only in WAL mode, so either of these means that another program opened it in rollback journal mode:
-
-- header bytes 18 and 19 are 1;
-- a hot `-journal` is beside the store.
-
-As in SQLite, a journal is hot when it is not empty and its first byte is not zero. It holds the pages that undo an interrupted write. A read-only open cannot roll it back, and removing it would leave the write half done. An empty journal, or one whose first byte is zero, is not hot: the commands ignore it and leave it, as SQLite does.
-
-Every such refusal has one next action, a single call of the `sqlite3` command-line shell, which has to be installed for it:
-
-```sh
-sqlite3 PATH 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'
-```
-
-SQLite rolls back a hot journal when the connection first uses the database, and only then does the switch put the store back in WAL mode. The call prints `ok` and then `wal`.
-
-The next action works only on a store that is whole once the journal is rolled back. So a store that would get it, but has fewer pages than its header counts, is refused as `store_corrupt` instead. The exception is a header in rollback journal mode with a hot journal, whose rollback restores that count.
-
-A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes puts its changes in the `-wal` file. When it closes the store and no other command has the store open, SQLite copies those changes into the database and removes both files. Otherwise the changes stay in the `-wal`, which SQLite reads with the database, and both files stay.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints) and older stores are refused as `schema_unsupported` rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM check. Each run is one pass, meant to be run on a schedule. The current version covers the Leads that the config names on the local machine, and any agent there that is blocked:
+`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule. It checks configured Leads on the local machine (`due_passed`, `stalled`, `invalid_due`) and any `blocked` agent, tracking open episodes in `patrol.json` under `patrol.lock`. See [patrol.md](patrol.md) for findings, episode lifecycle, notifications, and exit codes.
 
-- **`due_passed`**: the Lead's `due` token holds a UTC time that has passed.
-- **`stalled`**: the Lead is `idle`, `done` or `blocked` and has no `due`, or no live agent has its name. A Lead that waits sets a `due`; there is no other way to mark it as waiting.
-- **`invalid_due`**: the `due` token is not in the strict `YYYY-MM-DDTHH:MM:SSZ` form. It is reported, never treated as a time.
-- **`blocked`**: an agent, Lead or not, is `blocked` and has none of the findings above: it waits for someone at its pane, such as at a prompt of its own. So a blocked Lead is `stalled` with no `due`, and `blocked` while its `due` is ahead.
-
-Each finding belongs to an episode:
-
-- The key is machine, Lead or agent, and kind, plus the due value for due findings and `missing` for a missing Lead. An agent with no name stands as `pane:` and its pane ID; a herdr agent name cannot hold a colon.
-- An episode is notified once, while the patrol state file can be written: a stalled Lead or a blocked agent after a configurable number of passes, the other kinds on the first pass.
-- The episode closes on the first successful pass that sees the Lead or agent without the condition, so a Lead that stalls again, or an agent that blocks again, is notified again.
-- A configured Lead that no live agent has the name of is stalled with status `missing` and needs the same passes. A Lead that lost its name, stopped or finished is not working. The notification lists the panes of agents with no name, so that a Lead that lost its name can be found.
-- A pass that finds the Lead missing keeps its other episodes open. Closing them would notify the same stall or due again when the Lead comes back.
-- When a Lead is removed from the configured Leads, its episodes other than `blocked` close on the next successful pass.
-
-If herdr cannot be read, the pass leaves the patrol state file unchanged and exits with status 75; it only creates the state directory and `patrol.lock` when they are missing. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on `patrol.lock` and never interleave.
-
-Later versions are expected to add the other symptoms the design calls for: budget or API limit stops, unreachable machines, warnings from registered connectivity probes, finished Workers that nobody collected, long-running sessions due for a handoff, and incompatible herdr versions on remote machines.
+Later versions are expected to add unreachable machines, budget or API limit stops, connectivity probes, uncollected finished Workers, handoff reminders, and remote herdr version checks.
 
 ## CLI shape (proposed)
 
-Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues. Help (`help`, `-h` or `--help`) prints to standard output and exits 0, also when other words that are not flags follow it: asking for help is not an error, and the extra words change nothing. Without a help request, an unknown command, flag or argument exits 1.
+Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues.
 
 | Exit code | Meaning | Caller's response |
 | --- | --- | --- |
@@ -147,12 +95,14 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 - **B**: a Worker may promote itself and start children.
 - **C**: fixed three levels, Meta → Lead → Worker, with no sub-Leads.
 
-### D-2: Messaging and completion (open)
+### D-2: Messaging and completion (partially decided)
 
-- **A**: only downward prompts go into panes, through an empty-input guard. Upward results are collected from transcripts or result files by `wait` or an event queue.
-- **B**: as A, plus a report command that puts progress and urgent questions on a queue.
+Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see [mail.md](mail.md)):
 
-The `mail` commands and hooks already carry asks, replies and notes between Claude Code agents on one machine. They type nothing into a pane: the hooks show the mail, and file the last message of a turn on the ask it was shown. That message is the reply on `DONE`, an ask back on `BLOCKED` or `QUESTION`, and otherwise a note. See [mail.md](mail.md). Messaging across machines, and how the completion of a task is collected, are still open.
+- **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
+- **Codex and Antigravity** (planned): neither supports `asyncRewake` and `herdr` itself is not modified, so idle sessions will be woken with a short empty-input-guarded nudge while message bodies still travel through hooks.
+
+Cross-machine messaging and task-completion collection remain open.
 
 ### D-3: Command set (open)
 

@@ -2,9 +2,7 @@
 
 *Herd your herds.*
 
-Herdarchy coordinates coding agents that run in [herdr](https://github.com/herdrdev/herdr) panes as one team: a Meta that you talk to, a Task Lead for each project, and the Workers that do the work. The agents make the judgment calls, Herdarchy runs the deterministic checks between them, and herdr owns the terminals and the agent processes: **LLM decides. Herdarchy enforces. herdr executes.**
-
-## The team
+Herdarchy coordinates coding agents running in [herdr](https://github.com/herdrdev/herdr) panes as one team: a **Meta** that you talk to, a **Task Lead** for each project, and **Workers** that do the work. Agents make the judgment calls, Herdarchy enforces the deterministic checks and mail between them, and herdr owns the terminals and agent processes.
 
 ```mermaid
 flowchart TD
@@ -25,79 +23,37 @@ flowchart TD
     leadB -->|ask| w3
 ```
 
-Meta, the Leads and the Workers are agents in herdr panes. Herdarchy knows each agent only by its herdr agent name: the agent named `meta` is Meta, and patrol checks the agents that its config lists as Leads, and any agent that is blocked. An ask hands work to another agent, usually one level down, and the answer goes back to the agent that asked. The mail between them is kept in a SQLite store on the machine.
+- **Meta** oversees every project, talks to you, and delegates asks to Task Leads.
+- **Task Lead** plans one project, delegates to Workers, checks their results, and publishes a `due` time while waiting.
+- **Worker** executes a scoped task and ends its turn with `DONE`, `BLOCKED`, or `QUESTION`.
 
-The duties below follow the [design](docs/design.md). Of the limits, Herdarchy enforces only those on mail so far.
+Mail between roles is kept in a local SQLite store and delivered by hooks rather than typed into input boxes; `patrol` and `mail sweep` report stalled Leads, blocked agents, and unhandled mail.
 
-### Meta
+## What works now
 
-- **Does:** oversees every project, relays messages word for word, handles what patrol reports, and owns the task tree.
-- **May not:** give the final approval for scope changes, merges, config changes, deletions or paid jobs, which stays with you. It does not take over a thread that you start with a Lead directly.
-- **Talks:** sends asks to the Leads. It is the agent named `meta`, and the parent of every agent that holds no open ask. It is shown all its mail at once and files no verdict at the end of its turns.
-
-### Task Lead
-
-- **Does:** plans one project, splits it into tasks, delegates them to Workers, collects and checks the results, and arranges an independent review.
-- **May not:** give those final approvals either, or close an ask it was sent instead of answering it.
-- **Talks:** answers the ask it was given and sends asks to its Workers. While it waits for something, it publishes a `due` time on its pane. Patrol reports a Lead that is idle or done with no `due`, that is blocked, or whose `due` has passed.
-
-### Worker
-
-- **Does:** researches, implements, tests or drafts in its own environment.
-- **May not:** write to GitHub before approval, or close the ask it was given instead of answering it.
-- **Talks:** ends the turn that was shown an ask with a verdict, as below.
-
-### How they talk
-
-Claude Code hooks deliver each agent's mail and file the last message of a turn that was shown an ask. The word that starts the message's last line, or else its first line, decides what happens to it. With `DONE`, it answers the ask. With `BLOCKED` or `QUESTION`, it goes back to the agent that asked as an ask of its own, once per ask. With none of these words, it goes back as a note.
-
-The first time a turn ends that way on an ask, the note wakes nobody, and the Stop hook blocks the end of the turn once to ask for one of these words, or, if it may block that turn no more, puts the ask back as unread. After that, the note wakes the agent that asked, and the ask stays open.
-
-An idle agent is woken when an ask or a reply arrives for it. After you press Esc in an agent's turn, the mail it has not read no longer wakes it, until one of its turns ends normally or a new session of it starts, but for one wake when its waiter reaches its limit, 23 hours by default; mail sent after the Esc still does. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
-
-## Status
-
-What works now:
-
-- `herdarchy patrol` checks the Leads on this machine that its config names, and notifies you of a Lead that is stalled or past its `due`, and of any agent on this machine that is blocked.
-- `herdarchy store init` creates the local store, and `herdarchy status` reads it.
-- `herdarchy mail send`, `herdarchy mail close` and the `herdarchy mail hook` steps carry asks, replies and notes between Claude Code agents on one machine. The hooks come as a Claude Code plugin in this repository: [enable it](docs/mail.md#enable-the-plugin).
-- `herdarchy mail sweep` finds the mail that no agent acts on and writes it to an Inbox feed file.
-
-Not yet:
-
-- Nothing in this repository runs `patrol` or `mail sweep` on a schedule. Each run is one pass.
-- Inbox does not show the sweep's rows yet, so no person sees that mail yet.
-- No command records Leads, Workers or tasks yet.
-- Herdarchy starts no agents. You start each agent in herdr and name it there.
-- The mail hooks work with Claude Code only.
+- `herdarchy patrol` — checks configured Leads (stalled, invalid `due`, or past `due`) and any `blocked` agent on this machine.
+- `herdarchy store init` / `herdarchy status` — initializes and inspects the local SQLite store.
+- `herdarchy mail send` / `close` / `hook` — carries asks, replies, and notes between Claude Code agents via the bundled [Claude Code plugin](docs/mail.md#enable-the-plugin).
+- `herdarchy mail sweep` — writes unhandled mail to an Inbox feed file.
 
 ## Install
 
-You need Go (the version in `go.mod`) to build, and `herdr` on `PATH` to run. Herdarchy runs on macOS and Linux. To repair a store that another program left out of WAL mode, you also need the `sqlite3` command-line shell; the error names the command to run.
+Requires Go (see `go.mod`) and `herdr` on `PATH` (macOS / Linux).
 
 ```sh
 git clone https://github.com/herdarchy-dev/herdarchy
 cd herdarchy
 make build                      # writes bin/herdarchy
-bin/herdarchy --help            # lists the commands
-bin/herdarchy patrol --dry-run  # with no Leads configured, says where to list them
+bin/herdarchy --help
+bin/herdarchy patrol --dry-run
 ```
 
-The last two commands exit 0.
+## Docs
 
-## Read next
-
-- [Design](docs/design.md): purpose, roles, layers and the open design questions.
-- [Patrol](docs/patrol.md): what patrol reports, its config, and how a Lead publishes its `due`.
-- [Store](docs/store.md): setting up the local store and reading it.
-- [Mail](docs/mail.md): sending and closing mail, the Claude Code hooks, and the sweep.
-
-`herdarchy COMMAND --help` summarizes each command.
-
-## Development
-
-`make check` runs the checks that CI runs: gofmt, go vet and `go test -race`. CI runs it on Linux only; on a Mac, `make signoff` runs it for the pushed head of the current branch and, when it passes, records the `signoff/local` commit status with the [gh-signoff](https://github.com/basecamp/gh-signoff) extension of `gh`.
+- [Design](docs/design.md) — architecture, roles, and open design questions
+- [Patrol](docs/patrol.md) — Lead checks, blocked-agent reporting, and scheduling
+- [Store](docs/store.md) — local store setup and `status`
+- [Mail](docs/mail.md) — `mail send`/`close`, Claude Code plugin hooks, and `mail sweep`
 
 ## License
 

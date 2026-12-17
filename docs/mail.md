@@ -97,8 +97,6 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 | `Interrupt` | `herdarchy mail hook interrupt` | ends the turn; tells the asker in a note that wakes nobody |
 | `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail that wakes it |
 
-The hooks are tested with Claude Code 2.1.347.
-
 ### Enable the plugin
 
 This repository is a Claude Code plugin marketplace. Its plugin, `herdarchy`, holds the hooks in [`hooks/hooks.json`](../hooks/hooks.json). In Claude Code, with `herdarchy` on `PATH`:
@@ -218,7 +216,7 @@ So the Stop hook counts every Stop of a turn, also one that only another Stop ho
 
 For asks the hook blocks at most twice in a turn: to show one, and to ask once for a verdict. In a turn that has filed nothing it also blocks to show mail that wakes the agent. The limit of 8 Stops holds for all of these blocks.
 
-When `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is set to a whole number from 1 to 7, the hook blocks only at that many Stops. Other values leave the limit at 8. Claude Code reads that variable for its own cap. Values below 8 are not tested.
+When `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is set to a whole number from 1 to 7, the hook blocks only at that many Stops. Other values leave the limit at 8. Claude Code reads that variable for its own cap.
 
 ### `wait`
 
@@ -255,7 +253,7 @@ When the Stop hook fails, the store keeps what the hooks before it wrote: a runn
 
 `herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file with one line for each message it finds. A line leaves the feed at the first pass in which its cause no longer holds.
 
-Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer. Inbox does not show these lines yet, so no person sees this mail yet.
+Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer.
 
 ```console
 $ herdarchy mail sweep
@@ -356,5 +354,3 @@ The store and config errors are those of the store commands, listed in [store.md
 | `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, on a `partial` result |
 | `input_unreadable` | the body or the reason could not be read from standard input |
 | `feed_unwritable` | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |
-
-The hooks report their faults on standard error, as [Faults](#faults) describes.
