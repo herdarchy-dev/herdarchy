@@ -37,7 +37,7 @@ Non-implementation Workers open as tabs in their parent's workspace. Implementat
 
 Past operation showed these mechanisms caused more harm than they prevented, so Herdarchy does not provide them:
 
-- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows. For asks it blocks a turn at most twice: to show one, and to ask once for a verdict.
+- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows. For one ask it blocks another role's turn at most twice: to show it, and to ask once for a verdict. Meta's turn is blocked at each Stop at which it has unread mail that wakes it, which is shown all at once, so up to the 8 Stops.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
 - Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, and a Lead that no live agent has the name of. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
@@ -101,7 +101,7 @@ SQLite rolls back a hot journal when the connection first uses the database, and
 
 The next action works only on a store that is whole once the journal is rolled back. So a store that would get it, but has fewer pages than its header counts, is refused as `store_corrupt` instead. The exception is a header in rollback journal mode with a hot journal, whose rollback restores that count.
 
-A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes moves the `-wal` file into the database when it closes the store, and removes both files.
+A command that only reads the store creates its `-wal` and `-shm` files when they are missing, and leaves them. A command that writes moves the `-wal` file into the database when it closes the store. If no other command has the store open, SQLite then removes both files; otherwise they stay.
 
 ## Patrol
 
