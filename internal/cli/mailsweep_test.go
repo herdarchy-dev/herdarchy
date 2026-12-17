@@ -98,6 +98,13 @@ func (r *replay) herdrDown() {
 	r.answer("", fmt.Errorf("herdr: no server"))
 }
 
+// herdrGarbled makes 'herdr agent list' answer with output that does not
+// parse, until herdrUp.
+func (r *replay) herdrGarbled() {
+	r.down = true
+	r.answer(`{"result":{"agents":[{"name":"w1"`, nil)
+}
+
 // herdrUp makes herdr answer again, with the roles in status.
 func (r *replay) herdrUp() {
 	r.down = false
@@ -730,28 +737,36 @@ func TestMailSweepAnUnreadAskDoesNotEndTheWait(t *testing.T) {
 	r.assertTimeline([]string{"09:02:00 -", "09:04:00" + unread, "09:06:00" + unread, "09:08:00" + unread})
 }
 
-// A pass with no herdr keeps an unread line with its count, and the count
-// goes on when herdr answers again.
+// A pass with no herdr, whether the list fails or does not parse, keeps an
+// unread line with its count, and the count goes on when herdr answers
+// again.
 func TestMailSweepHerdrDownKeepsUnread(t *testing.T) {
-	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
-	r.ask("Write the docs")
-	r.do(hm(t, "09:05:00"))
-	r.herdrDown()
-	r.do(hm(t, "09:09:00"))
-	if got := r.rows(`SELECT cause, passes FROM mail_watch`); !slices.Equal(got, []string{"unread|2"}) {
-		t.Fatalf("mail_watch = %q with no herdr, want unread at 2", got)
+	for name, fail := range map[string]func(*replay){
+		"the list fails":          (*replay).herdrDown,
+		"the list does not parse": (*replay).herdrGarbled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			r.ask("Write the docs")
+			r.do(hm(t, "09:05:00"))
+			fail(r)
+			r.do(hm(t, "09:09:00"))
+			if got := r.rows(`SELECT cause, passes FROM mail_watch`); !slices.Equal(got, []string{"unread|2"}) {
+				t.Fatalf("mail_watch = %q with no herdr, want unread at 2", got)
+			}
+			r.herdrUp()
+			r.passTo(hm(t, "09:10:00"))
+			if len(r.last) != 1 || r.last[0].Passes != 3 {
+				t.Fatalf("lines %+v at 09:10, want one unread line at 3 passes", r.last)
+			}
+			unread := " unread w1 has not read 1 message(s) since 09:00"
+			r.assertTimeline([]string{
+				"09:02:00 -", "09:04:00" + unread,
+				"09:06:00 (no herdr)" + unread, "09:08:00 (no herdr)" + unread,
+				"09:10:00" + unread,
+			})
+		})
 	}
-	r.herdrUp()
-	r.passTo(hm(t, "09:10:00"))
-	if len(r.last) != 1 || r.last[0].Passes != 3 {
-		t.Fatalf("lines %+v at 09:10, want one unread line at 3 passes", r.last)
-	}
-	unread := " unread w1 has not read 1 message(s) since 09:00"
-	r.assertTimeline([]string{
-		"09:02:00 -", "09:04:00" + unread,
-		"09:06:00 (no herdr)" + unread, "09:08:00 (no herdr)" + unread,
-		"09:10:00" + unread,
-	})
 }
 
 // passLines runs one pass at at and returns its lines as "cause title".
@@ -953,7 +968,7 @@ func TestMailSweepHerdrUnavailable(t *testing.T) {
 	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch ORDER BY 1, 2`)
 	for i, fail := range []func(){
 		r.herdrDown,
-		func() { r.down = true; r.answer(`{"result":{"agents":[{"name":"w1"`, nil) },
+		r.herdrGarbled,
 	} {
 		fail()
 		got := r.sweepLinesAt(clock.Add(time.Duration(3+i) * pass))
