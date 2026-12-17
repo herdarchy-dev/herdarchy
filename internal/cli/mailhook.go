@@ -255,7 +255,11 @@ func stopLimit(env Env) int {
 // or Interrupt of another turn finds it held.
 const unfiledWhy = "the turn it was shown to ended without filing an answer"
 
-// resolveHook returns the role and store of the hook, or errNoHook.
+// resolveHook returns the role and store of the hook, or errNoHook when the
+// pane does not use Herdarchy: it is not a herdr pane, the machine has no
+// deployment config, or herdr names no agent in the pane. Once the
+// deployment config names a local target, a named agent is a role, so a
+// name that is not a role name is a fault.
 func resolveHook(ctx context.Context, env Env) (hook, error) {
 	if env.Getenv("HERDR_PANE_ID") == "" {
 		return hook{}, errNoHook
@@ -271,10 +275,10 @@ func resolveHook(ctx context.Context, env Env) (hook, error) {
 	switch {
 	case f == nil:
 		return hook{d: d, role: name}, nil
-	case f.code == "herdr_unavailable":
-		return hook{}, f
+	case f.code == "mail_no_caller":
+		return hook{}, errNoHook
 	}
-	return hook{}, errNoHook
+	return hook{}, f
 }
 
 // write runs fn in a write transaction, trying again while the store is

@@ -228,7 +228,6 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 		"no config":     {func(*harness) {}, metaPane},
 		"unknown pane":  {func(h *harness) { h.config(soloConfig); h.init("solo") }, "w9:p9"},
 		"unnamed agent": {func(h *harness) { h.config(soloConfig); h.init("solo") }, unnamedPane},
-		"reserved name": {func(h *harness) { h.config(soloConfig); h.init("solo") }, userPane},
 	}
 	for name, tc := range cases {
 		for step := range fixtureOf {
