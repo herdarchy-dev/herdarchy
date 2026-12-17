@@ -37,18 +37,18 @@ func Write(ctx context.Context, root string, seed Seed, now time.Time, fn func(*
 	db.SetMaxOpenConns(1)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
 	defer tx.Rollback()
 	if err := checkVersion(ctx, tx); err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
 	s := &Snapshot{ctx: ctx, tx: tx}
 	if _, err := s.Enrollment(seed); err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
 	if err := fn(&Tx{Snapshot: s, now: now}); err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
 	return commit(ctx, tx)
 }

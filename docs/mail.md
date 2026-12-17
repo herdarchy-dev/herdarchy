@@ -31,7 +31,7 @@ Three notes wake their recipient:
 
 - the note of `mail close` that withdraws an ask;
 - the note of a turn that ends without a verdict and sets its ask aside;
-- the note of the first StopFailure since the agent's last Stop.
+- the note of the first StopFailure since the agent's last Stop, or since its session started.
 
 An idle agent is woken for the mail that wakes it, as [`wait`](#wait) describes.
 

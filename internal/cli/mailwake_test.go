@@ -241,6 +241,23 @@ func TestAnAPIErrorMarksTheMailOfItsTurnsStart(t *testing.T) {
 			unrecordedTurn(h)
 			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
 		}, true, rearm},
+		{"unrecorded turn after an unstarted woken turn does not inherit the wake's start", func(h *harness) {
+			ask(h, "A: first mail")
+			if !h.waitWakes() {
+				h.t.Fatal("the waiter did not wake the session for A")
+			}
+			ask(h, "B: mail before the unrecorded turn")
+			unrecordedTurn(h)
+		}, true, rearm},
+		{"unrecorded turn after an unstarted woken turn records its own start at its block", func(h *harness) {
+			a := ask(h, "A: first mail")
+			if !h.waitWakes() {
+				h.t.Fatal("the waiter did not wake the session for A")
+			}
+			ask(h, "B: mail before the unrecorded turn's block")
+			unrecordedTurn(h)
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+		}, true, rearm},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fastWait(t)

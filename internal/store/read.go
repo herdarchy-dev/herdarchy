@@ -28,13 +28,13 @@ func Read(ctx context.Context, root string, fn func(*Snapshot) error) error {
 	db.SetMaxOpenConns(1)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
 	defer tx.Rollback()
 	if err := checkVersion(ctx, tx); err != nil {
-		return classify(err)
+		return interrupted(ctx, err)
 	}
-	return classify(fn(&Snapshot{ctx: ctx, tx: tx}))
+	return interrupted(ctx, fn(&Snapshot{ctx: ctx, tx: tx}))
 }
 
 // Enrollment returns the persisted enrollment. It returns store_unenrolled

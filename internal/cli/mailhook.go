@@ -62,12 +62,12 @@ for the mail left.
                waits on no answer back to unread mail, so that wait wakes
                a turn that is shown it; BLOCKED or QUESTION makes it an
                ask to the asker, once for each ask, and sets the ask
-               aside; other text goes to the asker as a note that wakes
-               nobody, the first time on an ask with a block that asks for
-               one of these words, later setting it aside; at a Stop where
-               it blocks no more, that first time sends the ask back to
-               unread mail instead. A filed ask, and a reply to an ask
-               from mail send, is due 15 minutes after the turn ends. The
+               aside; other text goes to the asker as a note: the first
+               time on an ask, it wakes nobody and the hook blocks to ask
+               for one of these words; later it wakes the asker and sets
+               the ask aside; at a Stop where it blocks no more, that first
+               time sends the ask back to unread mail instead. A filed ask,
+               and a reply to an ask from mail send, is due 15 minutes after the turn ends. The
                answer to a filed ask makes the ask it was filed on unread
                again, unless a running turn holds it. When the ask was
                answered or closed during the turn, the last message goes
@@ -82,11 +82,12 @@ for the mail left.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
                API error to its asker, or else to the asker of the ask it
                filed its end on, or else to the role's parent, in a note
-               that wakes them when it is the first API error since a
-               turn of the session ended with a Stop. An ask held by a
-               turn with another prompt_id goes back to unread mail. The
-               mail that was unread when the turn started, or at its end
-               when no hook recorded its start, no longer wakes the role.
+               that wakes them when it is the first API error since the
+               session started or a turn of it ended with a Stop. An ask
+               held by a turn with another prompt_id goes back to unread
+               mail. The mail that was unread when the turn started, or at
+               its end when no hook recorded its start, no longer wakes the
+               role.
   interrupt    Interrupt: the turn ended; set its ask aside and tell its
                asker, or else the asker of the ask it filed its end on,
                or else the role's parent, in a note that wakes nobody. An
@@ -133,8 +134,8 @@ role name, such as user or patrol, are faults. A fault is reported on
 standard error, followed by the next action that a command prints for
 it, if any, with exit 1, and Claude Code goes on. Only wait exits 2.
 After a fault of the Stop hook the role stays recorded as running,
-holding its ask, until a later Stop of the session or a session start;
-wait does not wake it meanwhile.`
+holding its ask, until a later Stop, StopFailure or Interrupt of the
+session or a session start; wait does not wake it meanwhile.`
 
 // Hook limits.
 var (
@@ -200,7 +201,8 @@ func newHookWaitCmd(env Env) *cobra.Command {
 		},
 	}
 	cmd.Flags().DurationVar(&limit, "for", 23*time.Hour,
-		"exit 0 after this long without mail; keep it below the hook timeout")
+		"after this long, wake an idle session once to start a new waiter, "+
+			"or exit 0 while a turn runs; keep it below the hook timeout")
 	return cmd
 }
 
@@ -625,7 +627,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		if reason != "" {
 			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
-			if rt.Turn != store.TurnBusy || (rt.TurnID != "" && rt.TurnID != in.PromptID) {
+			if rt.Turn != store.TurnBusy || rt.TurnID != in.PromptID {
 				if next.StartEvent, err = tx.LastEvent(); err != nil {
 					return err
 				}
@@ -811,8 +813,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			APIError: rt.APIError || apiError,
 		}
 		markedAt := markAtEnd
-		if apiError && rt.Turn == store.TurnBusy &&
-			(rt.TurnID == "" || rt.TurnID == in.PromptID) {
+		if apiError && rt.Turn == store.TurnBusy && rt.TurnID == in.PromptID {
 			next.WakeAfterEvent, markedAt = rt.StartEvent, markAtStart
 		} else if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
 			return err

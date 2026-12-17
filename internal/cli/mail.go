@@ -18,9 +18,10 @@ const mailLong = `Mail between roles, kept in the local store. A role is the her
 name of a pane. The caller's role is the name of the agent in the pane
 that HERDR_PANE_ID names; no flag sets it.
 
-Agents do not read or send mail themselves: the hooks under 'mail hook'
-deliver it and file the last message of each turn. 'mail sweep' writes
-the Inbox feed file of the mail that no role acts on.`
+An agent sends asks and notes with 'mail send'. It does not read mail
+itself: the hooks under 'mail hook' deliver it and file the last message
+of each turn. 'mail sweep' writes the Inbox feed file of the mail that no
+role acts on.`
 
 func newMailCmd(env Env) *cobra.Command {
 	cmd := newParent("mail", "Send and close mail between roles, run the mail hooks and the sweep",

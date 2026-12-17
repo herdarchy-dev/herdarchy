@@ -39,7 +39,7 @@ Past operation showed these mechanisms caused more harm than they prevented, so 
 
 - Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows. For one ask it blocks another role's turn at most twice: to show it, and to ask once for a verdict. Meta's turn is blocked at each Stop at which it has unread mail that wakes it, which is shown all at once, so up to the 8 Stops.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
-- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, and a Lead that no live agent has the name of. Later versions add unreachable machines.
+- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, a Lead that no live agent has the name of, and any agent on the machine whose status is `blocked`. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
 - A background garbage collector that deletes without asking. Cleanup is an explicit command with safety checks.
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
