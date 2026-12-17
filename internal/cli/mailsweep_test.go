@@ -688,6 +688,30 @@ func TestMailSweepAnUnreadAskDoesNotEndTheWait(t *testing.T) {
 	r.assertTimeline([]string{"09:02:00 -", "09:04:00" + unread, "09:06:00" + unread, "09:08:00" + unread})
 }
 
+// A pass with no herdr keeps an unread line with its count, and the count
+// goes on when herdr answers again.
+func TestMailSweepHerdrDownKeepsUnread(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.ask("Write the docs")
+	r.do(hm(t, "09:05:00"))
+	r.herdrDown()
+	r.do(hm(t, "09:09:00"))
+	if got := r.rows(`SELECT cause, passes FROM mail_watch`); !slices.Equal(got, []string{"unread|2"}) {
+		t.Fatalf("mail_watch = %q with no herdr, want unread at 2", got)
+	}
+	r.herdrUp()
+	r.passTo(hm(t, "09:10:00"))
+	if len(r.last) != 1 || r.last[0].Passes != 3 {
+		t.Fatalf("lines %+v at 09:10, want one unread line at 3 passes", r.last)
+	}
+	unread := " unread w1 has not read 1 message(s) since 09:00"
+	r.assertTimeline([]string{
+		"09:02:00 -", "09:04:00" + unread,
+		"09:06:00 (no herdr)" + unread, "09:08:00 (no herdr)" + unread,
+		"09:10:00" + unread,
+	})
+}
+
 // passLines runs one pass at at and returns its lines as "cause title".
 func (r *replay) passLines(at time.Time) []string {
 	r.t.Helper()
