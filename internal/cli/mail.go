@@ -15,8 +15,8 @@ import (
 )
 
 const mailLong = `Mail between roles, kept in the local store. A role is the herdr agent
-name of a pane. The caller's role is the name of the agent in the pane that
-HERDR_PANE_ID names; no flag sets it.
+name of a pane. The caller's role is the name of the agent in the pane
+that HERDR_PANE_ID names; no flag sets it.
 
 Agents do not read or send mail themselves: the hooks under 'mail hook'
 deliver it and file the last message of each turn.`
@@ -41,8 +41,8 @@ or send on a message to the caller.
                  which closes the reply. It takes no --to, --ask, --note
                  or --due.
 
-BODY is the remaining arguments joined by spaces, or standard input when it
-is a single "-".
+BODY is the remaining arguments joined by spaces, or standard input when
+it is a single "-".
 
 Exit status: 0 sent, 1 error, 2 refused (mail_* codes), 75 herdr
 unavailable or the store busy.`

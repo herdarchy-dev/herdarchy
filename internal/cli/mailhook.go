@@ -21,8 +21,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook input
-as JSON on standard input.
+const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook
+input as JSON on standard input.
 
 An ask is answered only by the end of the turn it was shown to, and a turn
 is shown one ask. Only the Stop hook shows asks, and the store records the
