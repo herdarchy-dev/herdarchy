@@ -226,7 +226,6 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 	}{
 		"no pane":       {func(h *harness) { h.config(soloConfig); h.init("solo") }, ""},
 		"no config":     {func(*harness) {}, metaPane},
-		"no store":      {func(h *harness) { h.config(soloConfig) }, metaPane},
 		"unknown pane":  {func(h *harness) { h.config(soloConfig); h.init("solo") }, "w9:p9"},
 		"unnamed agent": {func(h *harness) { h.config(soloConfig); h.init("solo") }, unnamedPane},
 		"reserved name": {func(h *harness) { h.config(soloConfig); h.init("solo") }, userPane},

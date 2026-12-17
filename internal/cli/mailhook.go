@@ -315,7 +315,9 @@ func runHook(ctx context.Context, env Env, step hookStep) int {
 // hookExit reports err on standard error, followed by the next action that
 // a command prints for it, if any, and returns the hook's exit code.
 func hookExit(env Env, step string, err error) int {
-	if err == nil || errors.Is(err, errNoHook) || isStoreCode(err, store.CodeMissing) {
+	// A missing store is a fault: the deployment config names a local
+	// target, so this machine is set up for a store.
+	if err == nil || errors.Is(err, errNoHook) {
 		return ExitOK
 	}
 	fmt.Fprintf(env.Stderr, "herdarchy mail hook %s: %v\n", step, err)
