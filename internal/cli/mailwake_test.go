@@ -138,11 +138,18 @@ func TestAFailedWokenTurnIsNotWokenAgainForItsMail(t *testing.T) {
 	}
 }
 
+// unrecordedTurn gives the next turn in the worker pane a prompt ID that no
+// prompt hook ran for, as a turn that starts without UserPromptSubmit has.
+func unrecordedTurn(h *harness) {
+	h.prompts = map[string]string{workerPane: "00000000-0000-4000-a000-000000000099"}
+}
+
 // An API error marks the mail that was unread when its turn started: that
 // mail does not wake the role again, and the note says so. Mail sent while
 // the turn ran wakes the role, and the note says nothing of it. A Stop that
-// keeps the turn going keeps its start. When no start of the turn was
-// recorded, the mark is taken at the error.
+// keeps the turn going keeps its start, and records it as its own time when
+// no hook recorded one. When no start of the turn was recorded, the mark is
+// taken at the error.
 func TestAnAPIErrorMarksTheMailOfItsTurnsStart(t *testing.T) {
 	rearm := hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}
 	woken := hookResult{ExitRefused, "", fmt.Sprintf(wakeNotice, "w1")}
@@ -169,6 +176,25 @@ func TestAnAPIErrorMarksTheMailOfItsTurnsStart(t *testing.T) {
 			h.prompt(workerPane)
 			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
 		}, true, rearm},
+		{"mail sent before a Stop kept the turn going", func(h *harness) {
+			h.prompt(workerPane)
+			a := ask(h, "A: mid-turn mail")
+			ask(h, "C: mid-turn mail")
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+		}, false, woken},
+		{"mail older than the block of a turn that no prompt hook recorded", func(h *harness) {
+			a := ask(h, "A: older mail")
+			ask(h, "C: older mail")
+			unrecordedTurn(h)
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+		}, true, rearm},
+		{"mail sent after the block of a turn that no prompt hook recorded", func(h *harness) {
+			a := ask(h, "A: older mail")
+			ask(h, "C: older mail")
+			unrecordedTurn(h)
+			assertBlock(h.t, h.stop(workerPane, "Looking.").stdout, a["id"].(string))
+			ask(h, "B: mail after the block")
+		}, true, woken},
 		{"no recorded start of the turn", func(h *harness) {
 			ask(h, "A: older mail")
 		}, true, rearm},
