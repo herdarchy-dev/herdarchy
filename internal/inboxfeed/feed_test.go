@@ -81,7 +81,7 @@ func keysOf(f feedFile) []string {
 
 func TestWriteReplacesTheWholeFeed(t *testing.T) {
 	dir := feedDir(t)
-	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone"), row("m2", "silent", "w2 is silent")}); err != nil {
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone"), row("m2", "silent", "w2 is silent")}, 0); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	f := read(t, dir)
@@ -95,7 +95,7 @@ func TestWriteReplacesTheWholeFeed(t *testing.T) {
 
 	// The next pass leaves m1 out, so Inbox closes its row.
 	later := clock.Add(2 * time.Minute)
-	if err := Write(dir, later, []Row{row("m2", "silent", "w2 is silent")}); err != nil {
+	if err := Write(dir, later, []Row{row("m2", "silent", "w2 is silent")}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := keysOf(read(t, dir)); !slices.Equal(got, []string{"mail/m2/silent"}) {
@@ -103,7 +103,7 @@ func TestWriteReplacesTheWholeFeed(t *testing.T) {
 	}
 
 	// No rows is an empty array, not null, and closes every row.
-	if err := Write(dir, later, nil); err != nil {
+	if err := Write(dir, later, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if f := read(t, dir); len(f.Entries) != 0 {
@@ -126,7 +126,7 @@ func TestWriteStampsEveryRowWithThePass(t *testing.T) {
 	dir := feedDir(t)
 	rows := []Row{row("m1", "gone", "w1 is gone")}
 	for _, now := range []time.Time{clock, clock.Add(7 * time.Hour)} {
-		if err := Write(dir, now, rows); err != nil {
+		if err := Write(dir, now, rows, 0); err != nil {
 			t.Fatal(err)
 		}
 		f := read(t, dir)
@@ -144,7 +144,7 @@ func TestWriteFoldsRowsOverTheLimit(t *testing.T) {
 			for i := range n {
 				rows = append(rows, row(fmt.Sprintf("m%02d", i), "silent", fmt.Sprintf("w%02d is silent", i)))
 			}
-			if err := Write(dir, clock, rows); err != nil {
+			if err := Write(dir, clock, rows, 0); err != nil {
 				t.Fatal(err)
 			}
 			f := read(t, dir)
@@ -183,10 +183,10 @@ func TestWriteKeepsARowForTheSweep(t *testing.T) {
 				rows = append(rows, row(fmt.Sprintf("m%02d", i), "gone", fmt.Sprintf("w%02d is gone", i)))
 			}
 			without, with := feedDir(t), feedDir(t)
-			if err := Write(without, clock, rows); err != nil {
+			if err := Write(without, clock, rows, 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := Write(with, clock, append(rows[:n:n], sweep)); err != nil {
+			if err := Write(with, clock, append(rows[:n:n], sweep), 0); err != nil {
 				t.Fatal(err)
 			}
 			plain, swept := read(t, without).Entries, read(t, with).Entries
@@ -199,7 +199,7 @@ func TestWriteKeepsARowForTheSweep(t *testing.T) {
 		})
 	}
 	second := Row{MessageID: SweepID, Cause: "failed", Title: "The mail sweep fails"}
-	if err := Write(feedDir(t), clock, []Row{sweep, row("m1", "gone", "w1 is gone"), second}); err == nil {
+	if err := Write(feedDir(t), clock, []Row{sweep, row("m1", "gone", "w1 is gone"), second}, 0); err == nil {
 		t.Fatal("Write took a second row about the sweep")
 	}
 }
@@ -217,7 +217,7 @@ func TestPrependKeepsTheRowsShownAndTheirCount(t *testing.T) {
 					rows = append(rows, row(fmt.Sprintf("m%02d", i), "gone", fmt.Sprintf("w%02d is gone", i)))
 				}
 				dir, want := feedDir(t), feedDir(t)
-				if err := Write(dir, clock, append(slices.Clone(first), rows...)); err != nil {
+				if err := Write(dir, clock, append(slices.Clone(first), rows...), 0); err != nil {
 					t.Fatal(err)
 				}
 				later := clock.Add(time.Minute)
@@ -225,7 +225,7 @@ func TestPrependKeepsTheRowsShownAndTheirCount(t *testing.T) {
 					if err := Prepend(dir, later, sweep(kind), Current(dir)); err != nil {
 						t.Fatal(err)
 					}
-					if err := Write(want, later, append([]Row{sweep(kind)}, rows...)); err != nil {
+					if err := Write(want, later, append([]Row{sweep(kind)}, rows...), 0); err != nil {
 						t.Fatal(err)
 					}
 					if got, w := read(t, dir), read(t, want); !reflect.DeepEqual(got, w) {
@@ -282,11 +282,11 @@ func TestPrependLeavesAFeedWrittenSinceItWasSeen(t *testing.T) {
 	failed := row(SweepID, "failed", "the sweep fails")
 	t.Run("written", func(t *testing.T) {
 		dir := feedDir(t)
-		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}, 0); err != nil {
 			t.Fatal(err)
 		}
 		seen := Current(dir)
-		if err := Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")}); err != nil {
+		if err := Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")}, 0); err != nil {
 			t.Fatal(err)
 		}
 		newer := Current(dir)
@@ -300,7 +300,7 @@ func TestPrependLeavesAFeedWrittenSinceItWasSeen(t *testing.T) {
 	t.Run("created", func(t *testing.T) {
 		dir := feedDir(t)
 		seen := Current(dir)
-		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}, 0); err != nil {
 			t.Fatal(err)
 		}
 		if err := Prepend(dir, clock.Add(time.Minute), failed, seen); err != nil {
@@ -317,7 +317,7 @@ func TestPrependLeavesAFeedWrittenSinceItWasSeen(t *testing.T) {
 func TestWriteAndPrependWaitForTheLock(t *testing.T) {
 	for name, put := range map[string]func(dir string) error{
 		"Write": func(dir string) error {
-			return Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")})
+			return Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")}, 0)
 		},
 		"Prepend": func(dir string) error {
 			return Prepend(dir, clock.Add(time.Minute), row(SweepID, "failed", "the sweep fails"), Current(dir))
@@ -325,7 +325,7 @@ func TestWriteAndPrependWaitForTheLock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := feedDir(t)
-			if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+			if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}, 0); err != nil {
 				t.Fatal(err)
 			}
 			unlock, err := lock(dir)
@@ -358,7 +358,7 @@ func TestWriteAndPrependWaitForTheLock(t *testing.T) {
 // when it refuses one.
 func TestPrependRefusesARowNotAboutTheSweep(t *testing.T) {
 	dir := feedDir(t)
-	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}, 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range []Row{row("m2", "gone", "w2 is gone"), row(SweepID, "a/b", "slash"), row(SweepID, "failed", " ")} {
@@ -375,7 +375,7 @@ func TestWriteCutsLongText(t *testing.T) {
 	dir := feedDir(t)
 	// Each 😀 is two UTF-16 code units, so a cut can fall inside one.
 	long := strings.Repeat("😀", 400)
-	if err := Write(dir, clock, []Row{{MessageID: "m1", Cause: "silent", Title: "a" + long, Detail: long}}); err != nil {
+	if err := Write(dir, clock, []Row{{MessageID: "m1", Cause: "silent", Title: "a" + long, Detail: long}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	e := read(t, dir).Entries[0]
@@ -391,7 +391,7 @@ func TestWriteCutsLongText(t *testing.T) {
 
 func TestWriteRefusesBadRowsAndKeepsTheFeed(t *testing.T) {
 	dir := feedDir(t)
-	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+	if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}, 0); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(filepath.Join(dir, FileName))
@@ -410,7 +410,7 @@ func TestWriteRefusesBadRowsAndKeepsTheFeed(t *testing.T) {
 	}
 	for name, rows := range cases {
 		t.Run(name, func(t *testing.T) {
-			if err := Write(dir, clock.Add(time.Minute), rows); err == nil {
+			if err := Write(dir, clock.Add(time.Minute), rows, 0); err == nil {
 				t.Fatal("Write succeeded")
 			}
 			after, err := os.ReadFile(filepath.Join(dir, FileName))
@@ -430,7 +430,7 @@ func TestWriteRefusesAnUnsafeDirectory(t *testing.T) {
 		if err := os.Chmod(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := Write(dir, clock, nil); err == nil {
+		if err := Write(dir, clock, nil, 0); err == nil {
 			t.Fatal("Write succeeded in a mode 0755 directory")
 		}
 		if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
@@ -446,7 +446,7 @@ func TestWriteRefusesAnUnsafeDirectory(t *testing.T) {
 		if err := os.Symlink(target, base); err != nil {
 			t.Fatal(err)
 		}
-		if err := Write(base, clock, nil); err == nil {
+		if err := Write(base, clock, nil, 0); err == nil {
 			t.Fatal("Write succeeded through a symbolic link")
 		}
 		if _, err := os.Stat(filepath.Join(target, FileName)); !os.IsNotExist(err) {
@@ -457,26 +457,79 @@ func TestWriteRefusesAnUnsafeDirectory(t *testing.T) {
 
 func TestReadReturnsTheRowsWritten(t *testing.T) {
 	dir := feedDir(t)
-	if rows, err := Read(dir); err != nil || rows != nil {
-		t.Fatalf("Read of no feed = %v, %v; want no rows", rows, err)
+	if rows, hidden, err := Read(dir); err != nil || rows != nil || hidden != 0 {
+		t.Fatalf("Read of no feed = %v, %d, %v; want no rows", rows, hidden, err)
 	}
 	want := []Row{row("m1", "gone", "w1 is gone"), row("m2", "silent", "w2 is idle")}
-	if err := Write(dir, clock, want); err != nil {
+	if err := Write(dir, clock, want, 0); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := Read(dir); err != nil || !slices.Equal(rows, want) {
-		t.Fatalf("Read = %v, %v; want %v", rows, err, want)
+	if rows, hidden, err := Read(dir); err != nil || !slices.Equal(rows, want) || hidden != 0 {
+		t.Fatalf("Read = %v, %d, %v; want %v and none hidden", rows, hidden, err, want)
 	}
-	// The row that counts the rows not shown is not a row of a message.
+	// The row that counts the rows not shown is not a row of a message:
+	// Read returns how many it stands for.
 	var many []Row
 	for i := range MaxRows + 2 {
 		many = append(many, row(fmt.Sprintf("m%d", i), "silent", "title"))
 	}
-	if err := Write(dir, clock, many); err != nil {
+	if err := Write(dir, clock, many, 0); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := Read(dir); err != nil || !slices.Equal(rows, many[:MaxFindings-1]) {
-		t.Fatalf("Read of a folded feed = %d rows, %v; want the %d shown", len(rows), err, MaxFindings-1)
+	if rows, hidden, err := Read(dir); err != nil || !slices.Equal(rows, many[:MaxFindings-1]) || hidden != 4 {
+		t.Fatalf("Read of a folded feed = %d rows, %d hidden, %v; want the %d shown and 4 hidden", len(rows), hidden, err, MaxFindings-1)
+	}
+	// Findings that a pass could not show again stay counted.
+	if err := Write(dir, clock, want, 3); err != nil {
+		t.Fatal(err)
+	}
+	if rows, hidden, err := Read(dir); err != nil || !slices.Equal(rows, want) || hidden != 3 {
+		t.Fatalf("Read of a feed that hides 3 = %v, %d, %v; want %v and 3 hidden", rows, hidden, err, want)
+	}
+}
+
+// Findings that a pass cannot show, since it has only their count, are
+// counted in the row that counts the rest, with those that it folds.
+func TestWriteCountsTheHiddenFindings(t *testing.T) {
+	for _, c := range []struct{ rows, hidden, shown, more int }{
+		{0, 0, 0, 0},
+		{3, 2, 3, 2},
+		{MaxFindings - 1, 2, MaxFindings - 1, 2},
+		{MaxFindings, 2, MaxFindings - 1, 3},
+		{MaxFindings + 1, 2, MaxFindings - 1, 4},
+	} {
+		t.Run(fmt.Sprintf("%d rows, %d hidden", c.rows, c.hidden), func(t *testing.T) {
+			dir := feedDir(t)
+			rows := []Row{{MessageID: SweepID, Cause: "herdr_unavailable", Title: "The mail sweep cannot read herdr"}}
+			for i := range c.rows {
+				rows = append(rows, row(fmt.Sprintf("m%02d", i), "gone", fmt.Sprintf("w%02d is gone", i)))
+			}
+			if err := Write(dir, clock, rows, c.hidden); err != nil {
+				t.Fatal(err)
+			}
+			entries := read(t, dir).Entries
+			wantLen := 1 + c.shown
+			if c.more > 0 {
+				wantLen++
+			}
+			if len(entries) != wantLen || len(entries) > MaxRows {
+				t.Fatalf("%d entries, want %d", len(entries), wantLen)
+			}
+			for i, e := range entries[:1+c.shown] {
+				if e.Key != rows[i].Key() {
+					t.Fatalf("entry %d = %q, want %q", i, e.Key, rows[i].Key())
+				}
+			}
+			if c.more > 0 {
+				last, title := entries[len(entries)-1], fmt.Sprintf("%d more mail findings are not shown", c.more)
+				if last.Key != MoreKey || last.Title != title {
+					t.Fatalf("last entry = %+v, want key %q and title %q", last, MoreKey, title)
+				}
+			}
+		})
+	}
+	if err := Write(feedDir(t), clock, nil, -1); err == nil {
+		t.Fatal("Write with -1 hidden: no error")
 	}
 }
 
@@ -485,6 +538,7 @@ func TestReadRefusesAnotherFile(t *testing.T) {
 		"not JSON":       `{`,
 		"another source": `{"version":1,"source":"herdr-meta-patrol","writtenAt":1,"entries":[]}`,
 		"another key":    `{"version":1,"source":"herdarchy-mail","writtenAt":1,"entries":[{"key":"patrol/x","state":"blocked","title":"t","detail":"","at":1}]}`,
+		"another count":  `{"version":1,"source":"herdarchy-mail","writtenAt":1,"entries":[{"key":"mail/more","state":"blocked","title":"some more","detail":"","at":1}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := feedDir(t)
@@ -494,7 +548,7 @@ func TestReadRefusesAnotherFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if rows, err := Read(dir); err == nil {
+			if rows, _, err := Read(dir); err == nil {
 				t.Fatalf("Read = %v, want an error", rows)
 			}
 		})
@@ -510,7 +564,7 @@ func TestReadRefusesAnotherFile(t *testing.T) {
 	if err := os.Symlink(other, filepath.Join(dir, FileName)); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := Read(dir); err == nil {
+	if rows, _, err := Read(dir); err == nil {
 		t.Fatalf("Read through a symbolic link = %v, want an error", rows)
 	}
 }

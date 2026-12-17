@@ -47,9 +47,13 @@ const (
 	maxBytes  = 256 * 1024
 )
 
-// MoreKey is the key of the row that stands for the findings over
-// MaxFindings.
+// MoreKey is the key of the row that stands for the findings that the feed
+// does not show.
 const MoreKey = "mail/more"
+
+// moreTitle is the title of the row with MoreKey, with the number of
+// findings that it stands for.
+const moreTitle = "%d more mail findings are not shown"
 
 // SweepID stands in the place of a message ID in the key of a row about
 // the sweep itself, mail/sweep/<kind>. No message has it.
@@ -107,21 +111,26 @@ type document struct {
 // Every row is stamped with now: Inbox closes a row whose time is six hours
 // old, so a finding that holds that long must not keep its first time.
 // A row about the sweep, with SweepID for its message id, goes first; a
-// feed has at most one. The rows of findings keep their order. When there
-// are more than MaxFindings, those from MaxFindings on are folded into one
-// row with key MoreKey that says how many are not shown. Text over Inbox's
-// limits is cut short.
+// feed has at most one. The rows of findings keep their order. hidden
+// counts the findings that rows leave out and that the feed does not show.
+// When there are more than MaxFindings rows of findings, or hidden is not
+// 0, the rows from MaxFindings-1 on are folded into one row with key
+// MoreKey that says how many are not shown, hidden included. Text over
+// Inbox's limits is cut short.
 //
 // Every row is blocked: each finding waits on someone.
 //
 // It returns an error, and leaves the old file as it was, when a row has an
 // empty title, a message id or cause that is empty or
-// holds a slash, or a key that another row has, or when a second row is
-// about the sweep.
-func Write(dir string, now time.Time, rows []Row) error {
+// holds a slash, or a key that another row has, when a second row is
+// about the sweep, or when hidden is below 0.
+func Write(dir string, now time.Time, rows []Row, hidden int) error {
 	at := now.UnixMilli()
-	if at < 0 {
+	switch {
+	case at < 0:
 		return fmt.Errorf("the feed time %s is before 1970", now)
+	case hidden < 0:
+		return fmt.Errorf("the feed cannot hide %d findings", hidden)
 	}
 	doc := document{Version: 1, Source: Source, WrittenAt: at, Entries: []entry{}}
 	keys := map[string]bool{}
@@ -148,12 +157,13 @@ func Write(dir string, now time.Time, rows []Row) error {
 			found = append(found, e)
 		}
 	}
-	if n := len(found); n > MaxFindings {
-		more := n - (MaxFindings - 1)
-		found = append(found[:MaxFindings-1], entry{
+	if n := len(found); n > MaxFindings || hidden > 0 {
+		shown := min(n, MaxFindings-1)
+		more := hidden + n - shown
+		found = append(found[:shown], entry{
 			Key:    MoreKey,
 			State:  blocked,
-			Title:  fmt.Sprintf("%d more mail findings are not shown", more),
+			Title:  fmt.Sprintf(moreTitle, more),
 			Detail: fmt.Sprintf("Inbox takes at most %d rows from one feed, one of them kept for a row about the sweep. The %d others appear here as the rows above close.", MaxRows, more),
 			At:     at,
 		})
@@ -179,22 +189,30 @@ func Write(dir string, now time.Time, rows []Row) error {
 
 // Read returns the rows of the feed file in dir, in their order, without the
 // row that counts the rows not shown and without the rows about the sweep
-// itself. A missing file has no rows. A file reached through a symbolic
-// link, or one that is not a feed that Write made, is an error.
-func Read(dir string) ([]Row, error) {
+// itself, and the number of findings that the row that counts them stands
+// for. A missing file has no rows. A file reached through a symbolic link,
+// or one that is not a feed that Write made, is an error.
+func Read(dir string) ([]Row, int, error) {
 	entries, err := load(dir)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var rows []Row
+	hidden := 0
 	for _, e := range entries {
-		if e.Key == MoreKey || strings.HasPrefix(e.Key, sweepPrefix) {
+		if e.Key == MoreKey {
+			if _, err := fmt.Sscanf(e.Title, moreTitle, &hidden); err != nil || hidden < 1 {
+				return nil, 0, fmt.Errorf("the feed %s counts the rows not shown in %q", filepath.Join(dir, FileName), e.Title)
+			}
+			continue
+		}
+		if strings.HasPrefix(e.Key, sweepPrefix) {
 			continue
 		}
 		parts := strings.Split(e.Key, "/")
 		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
 	}
-	return rows, nil
+	return rows, hidden, nil
 }
 
 // Prepend rewrites the feed in dir as the snapshot of a pass at now that

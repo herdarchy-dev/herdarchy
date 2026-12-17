@@ -319,11 +319,11 @@ An agent that does not wait is silent in one of two ways:
 
 When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
 
-The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile.
+The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile. It also keeps the row that counts the lines the feed does not show, less the `past_due` lines in that row, which the pass finds again.
 
 - The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line.
-- Over 40 rows, the feed shows 39 and a row that counts the rest: the lines in that count are not kept.
-- A feed that cannot be read keeps no line.
+- The pass has only the number of the lines in the row that counts the rest, so they are not in the `lines` of the JSON result. A `gone` line in that row keeps its message too. An `unread` or `silent` line in it stays counted, also when its message gets a `past_due` line.
+- A feed that cannot be read keeps no line and no count.
 
 The feed then starts with a row that says that the sweep cannot read herdr, titled "The mail sweep cannot read herdr: it finds no new gone, unread or silent mail". The result is `partial`, with the error code `herdr_unavailable`, and the command exits 75.
 
@@ -339,7 +339,7 @@ Rows about the sweep itself come first, keyed `mail/sweep/herdr_unavailable` and
 - The title or the detail gives the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
 - A line shows no message ID: IDs are taken out of the text it quotes, and only the key, which Inbox does not show, names the message.
 
-Every row is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a row that holds for more than 6 hours. Inbox takes at most 40 rows from a feed: over 40 rows, the feed shows 39, and a 40th row counts the rest.
+Every row is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a row that holds for more than 6 hours. Inbox takes at most 40 rows from a feed, and the feed keeps one of them for a row about the sweep, so it shows at most 39 lines. Over 39 lines, or while a pass without herdr counts lines that it cannot show, the feed shows 38 at most and a row that counts the rest.
 
 ### Counts
 
