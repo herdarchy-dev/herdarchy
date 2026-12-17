@@ -175,7 +175,7 @@ The `mail` commands have exit status 2 and `mail_*` error codes of their own: se
 | `invalid_invocation` | the command line cannot be parsed |
 | `config_missing` | no `private.toml`, no `[deployment]` table, or no config directory |
 | `config_invalid` | malformed TOML, an unknown key or an invalid value |
-| `config_unprotected` | `private.toml` fails the [protection](#protection) checks, or cannot be read |
+| `config_unprotected` | `private.toml` is not protected, or a config file cannot be read |
 | `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
 | `store_missing` | no state root, or no store in it |
 | `store_unenrolled` | the store has no local enrollment |
@@ -201,6 +201,14 @@ The sections below give the details of the longer causes.
 - no `[deployment]` table in it;
 - no config directory: neither `XDG_CONFIG_HOME` nor `HOME` is an absolute path.
 
+### `config_unprotected`
+
+- `private.toml` fails the [protection](#protection) checks;
+- `private.toml` cannot be read;
+- the system refuses to read `herdarchy.toml`.
+
+Another error in reading `herdarchy.toml`, such as when it is a directory, is `config_invalid`.
+
 ### Stop and report to the user
 
 For these codes the `next_action` tells an agent to stop and report the error to the user:
@@ -219,6 +227,8 @@ Before a command opens the store, it refuses a `state.sqlite3` that:
 - has a page size that SQLite does not write, or is not a whole number of pages.
 
 This check comes first, even with a journal beside the store, because opening such a file read-write lets SQLite delete the `-wal` and the `-journal` beside it. A store that passes it but still cannot be read as a valid store is `store_corrupt` too.
+
+A [store out of WAL mode](#a-store-out-of-wal-mode) can also be `store_corrupt`, when the file is shorter than the pages its header counts.
 
 ### `store_busy`
 
@@ -240,9 +250,11 @@ The store runs only in WAL mode. A command refuses it with `store_unsafe_path` w
 - its header says rollback journal mode: bytes 18 and 19 are 1 and 1;
 - or a hot `state.sqlite3-journal` is beside it: the journal of an interrupted write, which a read-only open cannot roll back.
 
+A store that is also shorter than the pages its header counts is refused as `store_corrupt` instead. The exception is a store whose header says rollback journal mode and that has a hot journal beside it. It stays `store_unsafe_path`, because rolling that journal back puts back the store's size.
+
 As in SQLite, a journal is hot when its first byte is not zero. An empty or zeroed journal is ignored. Do not move or delete a hot journal, since the store needs it to undo that write.
 
-The next action is one `sqlite3` call, here for the default state root:
+For `store_unsafe_path`, the next action is one `sqlite3` call, here for the default state root:
 
 ```console
 $ sqlite3 ~/.local/state/herdarchy/state.sqlite3 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'
