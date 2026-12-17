@@ -130,8 +130,9 @@ In the Claude Code settings of the agents, with `herdarchy` on `PATH`:
 - Give `wait` a long `timeout`, such as `86400` seconds. Its own limit, `--for`, is 23 hours by default, and must stay below the hook's timeout.
 - Do not run `wait` at `Interrupt`. Claude Code waits for that hook to finish, and does not wake the session when it exits 2. `wait` at `UserPromptSubmit` already outlives a turn that ends on an Interrupt or a StopFailure.
 
-<!-- TODO-after-fix (broken setups fail loudly): when a hook does nothing. -->
-A hook does nothing and exits 0 when there is no `HERDR_PANE_ID`, no deployment config, no store, or no agent with a valid role name in the pane.
+A hook does nothing and exits 0 when the pane does not use Herdarchy: there is no `HERDR_PANE_ID`, no `private.toml` with a `[deployment]` table, or no named agent in the pane.
+
+Once `[deployment]` names a local target, the machine is set up for mail. Then a missing store, and an agent name that is not a role name, such as `user` or `patrol`, are faults: the hook exits 1 and prints the next action, as [Faults](#faults) describes.
 
 ### How the mail is shown
 
@@ -259,9 +260,14 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 
 ### Faults
 
-<!-- TODO-after-fix (broken setups fail loudly, waiter): this whole section. -->
+<!-- TODO-after-fix (waiter): this whole section. -->
 
-A fault is reported on standard error as one line, followed by the next action that a command prints for it, if any, and the hook exits 1. Claude Code goes on. Faults include herdr not answering, hook input with no `session_id`, a Stop, StopFailure or Interrupt input with no `prompt_id`, and a store still busy after 3 attempts. Only `wait` exits 2.
+A fault is reported on standard error as one line, followed by the next action that a command prints for it, if any, and the hook exits 1. Claude Code goes on. Only `wait` exits 2. Faults include:
+
+- a missing store, or an agent name that is not a role name, on a machine set up for mail;
+- herdr not answering;
+- hook input with no `session_id`, or a Stop, StopFailure or Interrupt input with no `prompt_id`;
+- a store still busy after 3 attempts.
 
 When the Stop hook fails, the store keeps what the hook before it wrote: a running turn that holds an ask. The role stays recorded as running, holding the ask, until the Stop of a later turn of the session or a session start. The later Stop returns the ask to unread and shows it again.
 
