@@ -413,17 +413,13 @@ func (p *sweeper) silentOnAsk(role string, state herdr.State, asks []*store.Mess
 	if filed || p.taken[last.ID] {
 		return nil
 	}
-	end, err := p.turnEnd(role)
-	if err != nil {
-		return err
-	}
-	note, err := p.lastNote(role)
+	turn, err := p.lastTurn(role)
 	if err != nil {
 		return err
 	}
 	p.add(last, store.CauseSilent, 2,
 		fmt.Sprintf("%s is %s and has filed nothing on %s's ask: %s", role, state, last.From, excerpt(last.Body, 60)),
-		fmt.Sprintf("The ask was shown at %s, and no reply or open ask on it was sent since.%s%s", p.clock(lastAt), end, note))
+		fmt.Sprintf("The ask was shown at %s, and no reply or open ask on it was sent since.%s", p.clock(lastAt), turn))
 	return nil
 }
 
@@ -438,17 +434,13 @@ func (p *sweeper) silentWithNoAsk(role string, state herdr.State) error {
 	if err != nil || last == nil || p.taken[last.ID] {
 		return err
 	}
-	end, err := p.turnEnd(role)
-	if err != nil {
-		return err
-	}
-	note, err := p.lastNote(role)
+	turn, err := p.lastTurn(role)
 	if err != nil {
 		return err
 	}
 	p.add(last, store.CauseSilent, 1,
 		fmt.Sprintf("%s is %s and holds no ask", role, state),
-		fmt.Sprintf("Its last ask, from %s, is %s: %s.%s%s", last.From, last.State, excerpt(last.Body, 200), end, note))
+		fmt.Sprintf("Its last ask, from %s, is %s: %s.%s", last.From, last.State, excerpt(last.Body, 200), turn))
 	return nil
 }
 
@@ -467,14 +459,19 @@ func (p *sweeper) pastDue(msgs []store.Message) error {
 	return nil
 }
 
-// turnEnd says when the last turn of role ended, when its hooks recorded
-// that.
-func (p *sweeper) turnEnd(role string) (string, error) {
+// lastTurn says when the last turn of role ended, when its hooks recorded
+// that, and quotes the start of the last note that role sent.
+func (p *sweeper) lastTurn(role string) (string, error) {
 	at, idle, err := p.s.TurnChange(role)
-	if err != nil || at == nil || !idle {
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(" Its last turn ended at %s.", p.clock(*at)), nil
+	end := ""
+	if at != nil && idle {
+		end = fmt.Sprintf(" Its last turn ended at %s.", p.clock(*at))
+	}
+	note, err := p.lastNote(role)
+	return end + note, err
 }
 
 // lastNote quotes the start of the last note that role sent.

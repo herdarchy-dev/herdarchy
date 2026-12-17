@@ -125,14 +125,8 @@ func (s *Snapshot) SweepMessages() ([]Message, error) {
 // does not count, nor does an ask on it that its sender withdrew: neither
 // leaves the asker anything to act on. The message must have been shown.
 func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
-	var event int64
-	var stamp string
-	if err := s.tx.QueryRowContext(s.ctx, `
-		SELECT event_id, at FROM message_events WHERE message_id = ? AND state = 'delivered'
-		ORDER BY event_id DESC LIMIT 1`, id).Scan(&event, &stamp); err != nil {
-		return time.Time{}, false, err
-	}
-	if at, err = parseTime(stamp); err != nil {
+	event, at, err := s.stateEvent(id, StateDelivered, true)
+	if err != nil {
 		return time.Time{}, false, err
 	}
 	err = s.tx.QueryRowContext(s.ctx, `
@@ -143,21 +137,42 @@ func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	return at, filed, err
 }
 
-// ShownSince says whether role holds an ask that it was shown
-// after the message id was first sent: one that it holds now, delivered and
-// not answered or closed, with a display after that send. Events are
-// compared in the order they were written, so a display in the same instant
-// as the send is still before or after it.
+// ShownSince says whether role holds an ask, one of its ShownAsks, that it was shown after the message id was first sent. Events
+// are compared in the order they were written, so a display in the same
+// instant as the send is still before or after it.
 func (s *Snapshot) ShownSince(role, id string) (bool, error) {
-	var shown bool
-	err := s.tx.QueryRowContext(s.ctx, `
-		SELECT EXISTS (SELECT 1 FROM messages m JOIN message_events e ON e.message_id = m.message_id
-		               WHERE m.recipient = ? AND m.kind = 'ask' AND m.state = 'delivered'
-		                 AND e.state = 'delivered'
-		                 AND e.event_id > (SELECT MIN(event_id) FROM message_events
-		                                   WHERE message_id = ? AND state = 'sent'))`,
-		role, id).Scan(&shown)
-	return shown, err
+	sent, _, err := s.stateEvent(id, StateSent, false)
+	if err != nil {
+		return false, err
+	}
+	asks, err := s.ShownAsks(role)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range asks {
+		shown, _, err := s.stateEvent(a.ID, StateDelivered, true)
+		if err != nil || shown > sent {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// stateEvent returns the order and the time of the first event, or the last
+// one, that put the message id in state.
+func (s *Snapshot) stateEvent(id, state string, last bool) (event int64, at time.Time, err error) {
+	order := "ASC"
+	if last {
+		order = "DESC"
+	}
+	var stamp string
+	if err := s.tx.QueryRowContext(s.ctx, `
+		SELECT event_id, at FROM message_events WHERE message_id = ? AND state = ?
+		ORDER BY event_id `+order+` LIMIT 1`, id, state).Scan(&event, &stamp); err != nil {
+		return 0, time.Time{}, err
+	}
+	at, err = parseTime(stamp)
+	return event, at, err
 }
 
 // LastAsk returns the last ask sent to role, or nil.
