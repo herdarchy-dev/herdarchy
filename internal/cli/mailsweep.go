@@ -63,12 +63,14 @@ Those are not kept, and a feed that cannot be read keeps none.
 The store counts the passes in a row in which each cause holds. A pass that
 fails on the config or the store changes no count. It rewrites the feed
 with a row that says the sweep fails and why, followed by the rows that
-the feed already shows, the row that counts the rest included. When the
-store fails to commit after the feed was written, those are that pass's
-lines, one pass ahead of the counts. A row about the sweep leaves the feed
-at the next pass that reads herdr, or that runs. When the feed cannot be
-written, the exit status and standard error are all there is, and Inbox
-closes the feed's rows 6 hours after the last pass that wrote them.
+the feed already shows, the row that counts the rest included. When
+another pass wrote the feed while it ran, it leaves that feed as it is.
+When the store fails to commit after the feed was written, those are that
+pass's lines, one pass ahead of the counts. A row about the sweep leaves
+the feed at the next pass that reads herdr, or that runs. When the feed
+cannot be written, the exit status and standard error are all there is,
+and Inbox closes the feed's rows 6 hours after the last pass that wrote
+them.
 
 Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
@@ -109,24 +111,30 @@ type sweepLineJSON struct {
 
 func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	r := reply{command: "mail sweep", outcome: OutcomeError}
+	dir, dirErr := inboxfeed.Dir(env.Getenv)
+	// The feed as this pass finds it, before it waits for the store: a pass
+	// that fails leaves a feed that another pass wrote since.
+	var seen []byte
+	if dirErr == nil {
+		seen = inboxfeed.Current(dir)
+	}
 	d, f := loadDeployment(env)
 	if f != nil {
 		r.failure = f
-		if dir, err := inboxfeed.Dir(env.Getenv); err == nil {
-			failedPass(dir, env.Now(), f)
+		if dirErr == nil {
+			failedPass(dir, seen, env.Now(), f)
 		}
 		return report(env, asJSON, r)
 	}
-	dir, err := inboxfeed.Dir(env.Getenv)
-	if err != nil {
-		r.failure = feedFailure(err)
+	if dirErr != nil {
+		r.failure = feedFailure(dirErr)
 		return report(env, asJSON, r)
 	}
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
-	err = store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var lines []sweepLineJSON
 		var err error
 		if herdrErr == nil {
@@ -160,7 +168,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	case err != nil:
 		r.failure = storeFailure(err)
-		failedPass(dir, now, r.failure)
+		failedPass(dir, seen, now, r.failure)
 		return report(env, asJSON, r)
 	}
 	r.outcome, r.data = OutcomeOK, out
@@ -192,15 +200,17 @@ func sweepRow(kind, title, detail string) inboxfeed.Row {
 // failedPass rewrites the feed in dir after a pass that failed on the
 // config or the store and changed no count: a row that says the sweep fails
 // and why, then the rows that the feed already shows, the row that counts
-// the rest included. A feed that cannot be read leaves that row alone. When the feed cannot be written either, the
+// the rest included. A feed that cannot be read leaves that row alone. When
+// the feed is no longer seen, as the pass found it, another pass wrote it
+// since, and it stays as it is. When the feed cannot be written either, the
 // exit status and standard error of f are all there is.
-func failedPass(dir string, now time.Time, f *failure) {
+func failedPass(dir string, seen []byte, now time.Time, f *failure) {
 	detail := fmt.Sprintf("At %s: %s.", now.Format("15:04"), strings.TrimSuffix(f.message, "."))
 	if f.next != "" {
 		detail += " " + f.next
 	}
 	detail += " The other rows are as the feed showed them before this pass."
-	_ = inboxfeed.Prepend(dir, now, sweepRow("failed", "The mail sweep fails with "+f.code+": it finds no new mail", detail))
+	_ = inboxfeed.Prepend(dir, now, sweepRow("failed", "The mail sweep fails with "+f.code+": it finds no new mail", detail), seen)
 }
 
 func feedFailure(err error) *failure {

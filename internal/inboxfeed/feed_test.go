@@ -222,7 +222,7 @@ func TestPrependKeepsTheRowsShownAndTheirCount(t *testing.T) {
 				}
 				later := clock.Add(time.Minute)
 				for _, kind := range []string{"failed", "failed", "other"} {
-					if err := Prepend(dir, later, sweep(kind)); err != nil {
+					if err := Prepend(dir, later, sweep(kind), Current(dir)); err != nil {
 						t.Fatal(err)
 					}
 					if err := Write(want, later, append([]Row{sweep(kind)}, rows...)); err != nil {
@@ -266,11 +266,89 @@ func TestPrependOnAFeedItCannotRead(t *testing.T) {
 				}
 			}
 			r := row(SweepID, "failed", "the sweep fails")
-			if err := Prepend(dir, clock, r); err != nil {
+			if err := Prepend(dir, clock, r, Current(dir)); err != nil {
 				t.Fatal(err)
 			}
 			if keys := keysOf(read(t, dir)); !slices.Equal(keys, []string{r.Key()}) {
 				t.Fatalf("keys %q, want the row alone", keys)
+			}
+		})
+	}
+}
+
+// Prepend leaves a feed that another pass wrote after the pass that
+// prepends saw it.
+func TestPrependLeavesAFeedWrittenSinceItWasSeen(t *testing.T) {
+	failed := row(SweepID, "failed", "the sweep fails")
+	t.Run("written", func(t *testing.T) {
+		dir := feedDir(t)
+		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+			t.Fatal(err)
+		}
+		seen := Current(dir)
+		if err := Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")}); err != nil {
+			t.Fatal(err)
+		}
+		newer := Current(dir)
+		if err := Prepend(dir, clock.Add(2*time.Minute), failed, seen); err != nil {
+			t.Fatal(err)
+		}
+		if got := Current(dir); string(got) != string(newer) {
+			t.Fatalf("feed %s, want the newer feed %s", got, newer)
+		}
+	})
+	t.Run("created", func(t *testing.T) {
+		dir := feedDir(t)
+		seen := Current(dir)
+		if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Prepend(dir, clock.Add(time.Minute), failed, seen); err != nil {
+			t.Fatal(err)
+		}
+		if keys := keysOf(read(t, dir)); !slices.Equal(keys, []string{"mail/m1/gone"}) {
+			t.Fatalf("keys %q, want the feed created since", keys)
+		}
+	})
+}
+
+// Write and Prepend replace the feed only while they hold the lock on its
+// directory, which a pass that holds it keeps until it is done.
+func TestWriteAndPrependWaitForTheLock(t *testing.T) {
+	for name, put := range map[string]func(dir string) error{
+		"Write": func(dir string) error {
+			return Write(dir, clock.Add(time.Minute), []Row{row("m2", "gone", "w2 is gone")})
+		},
+		"Prepend": func(dir string) error {
+			return Prepend(dir, clock.Add(time.Minute), row(SweepID, "failed", "the sweep fails"), Current(dir))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := feedDir(t)
+			if err := Write(dir, clock, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+				t.Fatal(err)
+			}
+			unlock, err := lock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- put(dir) }()
+			select {
+			case err := <-done:
+				unlock()
+				t.Fatalf("%s replaced the feed while the lock was held: %v", name, err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if f := read(t, dir); f.WrittenAt != clock.UnixMilli() {
+				t.Fatalf("feed written at %d while the lock was held", f.WrittenAt)
+			}
+			unlock()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if f := read(t, dir); f.WrittenAt != clock.Add(time.Minute).UnixMilli() {
+				t.Fatalf("feed written at %d after the lock was released", f.WrittenAt)
 			}
 		})
 	}
@@ -284,7 +362,7 @@ func TestPrependRefusesARowNotAboutTheSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []Row{row("m2", "gone", "w2 is gone"), row(SweepID, "a/b", "slash"), row(SweepID, "failed", " ")} {
-		if err := Prepend(dir, clock.Add(time.Minute), r); err == nil {
+		if err := Prepend(dir, clock.Add(time.Minute), r, Current(dir)); err == nil {
 			t.Fatalf("Prepend(%+v) wrote the feed", r)
 		}
 	}

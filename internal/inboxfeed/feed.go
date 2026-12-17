@@ -8,6 +8,7 @@
 package inboxfeed
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -167,6 +169,11 @@ func Write(dir string, now time.Time, rows []Row) error {
 	if err := safefs.PrivateDir(dir); err != nil {
 		return err
 	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return replace(dir, data)
 }
 
@@ -196,7 +203,12 @@ func Read(dir string) ([]Row, error) {
 // drops an earlier row about the sweep. Write keeps a place for that row,
 // so no finding is folded. A feed that cannot be read gets row alone. Every
 // row is stamped with now.
-func Prepend(dir string, now time.Time, row Row) error {
+//
+// seen is the feed as Current returned it when the pass began. When the
+// feed is no longer that, another pass wrote it since, and Prepend leaves
+// it as it is. Write and Prepend hold a lock on dir while they replace the
+// feed, so no pass writes the feed between this check and the rename.
+func Prepend(dir string, now time.Time, row Row, seen []byte) error {
 	at := now.UnixMilli()
 	key := row.Key()
 	switch {
@@ -209,31 +221,80 @@ func Prepend(dir string, now time.Time, row Row) error {
 	case strings.TrimSpace(row.Title) == "":
 		return fmt.Errorf("feed row %q: the title is empty", key)
 	}
+	if err := safefs.PrivateDir(dir); err != nil {
+		return err
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, _ := raw(dir)
+	if !bytes.Equal(data, seen) {
+		return nil
+	}
 	entries := []entry{{Key: key, State: blocked, Title: clip(row.Title, maxTitle), Detail: clip(row.Detail, maxDetail), At: at}}
-	old, _ := load(dir)
+	old, _ := parse(filepath.Join(dir, FileName), data)
 	for _, e := range old {
 		if !strings.HasPrefix(e.Key, sweepPrefix) {
 			e.At = at
 			entries = append(entries, e)
 		}
 	}
-	data, err := json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
+	data, err = json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
 	if err != nil {
 		return err
 	}
 	if len(data) > maxBytes {
 		return fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
 	}
-	if err := safefs.PrivateDir(dir); err != nil {
-		return err
-	}
 	return replace(dir, data)
+}
+
+// Current returns the feed file in dir as it is now, for Prepend; nil when
+// it is missing or cannot be read.
+func Current(dir string) []byte {
+	data, _ := raw(dir)
+	return data
+}
+
+// lock takes an exclusive lock on dir and returns the function that
+// releases it. A pass that failed on the store holds no store lock, so this
+// lock is what keeps it from writing the feed while a pass that holds the
+// store lock replaces it. The lock is on the directory, so it needs no file
+// of its own, and it ends with the process.
+func lock(dir string) (func(), error) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		d.Close()
+		return nil, fmt.Errorf("lock the feed directory %s: %w", dir, err)
+	}
+	return func() { d.Close() }, nil
 }
 
 // load returns the entries of the feed file in dir. A missing file has
 // none. A file reached through a symbolic link, or one that is not a feed
 // that Write made, is an error.
 func load(dir string) ([]entry, error) {
+	data, err := raw(dir)
+	if err != nil {
+		return nil, err
+	}
+	return parse(filepath.Join(dir, FileName), data)
+}
+
+// raw returns the bytes of the feed file in dir: nil for a missing file,
+// and an error for one reached through a symbolic link.
+func raw(dir string) ([]byte, error) {
 	path := filepath.Join(dir, FileName)
 	if err := safefs.NoSymlinks(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -243,8 +304,16 @@ func load(dir string) ([]entry, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
-	} else if err != nil {
-		return nil, err
+	}
+	return data, err
+}
+
+// parse returns the entries of the feed at path with the bytes data. No
+// bytes have no entries. Bytes that are not a feed that Write made are an
+// error.
+func parse(path string, data []byte) ([]entry, error) {
+	if data == nil {
+		return nil, nil
 	}
 	var doc document
 	if err := json.Unmarshal(data, &doc); err != nil {
