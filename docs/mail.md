@@ -215,7 +215,7 @@ An Interrupt or a StopFailure ends the turn and sends a note. The note after a S
 - Otherwise the note goes to the role's parent.
 - Meta's own Interrupt or StopFailure sends no note.
 
-Each StopFailure or Interrupt also marks the agent's unread mail. A StopFailure marks the mail that was unread when its turn started, and an Interrupt the mail that is unread when the turn ends; so does a StopFailure of a turn whose start no hook recorded. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark, such as mail sent while the failed turn ran. A Stop of the agent clears the mark, and so does a new session. So an API error that comes back at every turn, or an Esc on a woken turn, does not wake the agent again for the same mail. When the agent has marked mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop, and that mail sent since the mark does.
+Each StopFailure or Interrupt also marks the agent's unread mail. A StopFailure marks the mail that was unread when its turn started, and an Interrupt the mail that is unread when the turn ends; so does a StopFailure of a turn whose start no hook recorded. In a turn whose start no hook recorded, the first Stop that blocks records its own time as the start. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark, such as mail sent while the failed turn ran. A Stop of the agent clears the mark, and so does a new session. When the agent has marked mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop or a new session starts, but for one wake at the waiter's limit, and that mail sent since the mark does.
 
 Only the first StopFailure since the agent's last Stop sends a note that wakes its recipient. Later ones send notes that wake nobody. An Interrupt between them does not change this.
 
@@ -345,7 +345,7 @@ Every row is in the state `blocked`, and carries the time of the pass, so that I
 
 The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message.
 
-A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail". The rows about messages that the feed already shows follow it, with the row that counts the rest. An earlier row about the sweep is dropped.
+A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail", or "The mail sweep fails with CODE: the store did not count the rows below" when its commit failed after it wrote its lines. The rows about messages that the feed already shows follow it, with the row that counts the rest. An earlier row about the sweep is dropped.
 
 - When another pass wrote the feed after this pass began, this pass leaves the feed as it is.
 - When the store fails to commit after the pass wrote its lines to the feed, the row that says the sweep fails goes above those lines, which are one pass ahead of the counts.

@@ -84,8 +84,8 @@ for the mail left.
                that wakes them when it is the first API error since a
                turn of the session ended with a Stop. An ask held by a
                turn with another prompt_id goes back to unread mail. The
-               mail that was unread when the turn started no longer wakes
-               the role; mail sent while it ran still does.
+               mail that was unread when the turn started, or at its end
+               when no hook recorded its start, no longer wakes the role.
   interrupt    Interrupt: the turn ended; set its ask aside and tell its
                asker, or else the asker of the ask it filed its end on,
                or else the role's parent, in a note that wakes nobody. An
@@ -96,9 +96,10 @@ for the mail left.
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
                session. After a StopFailure, only mail that became unread
-               since its turn started counts, and after an Interrupt,
-               only mail that became unread since, until a turn of the
-               session ends with a Stop. The notice shows no mail: the
+               since its turn started counts, or since its end when no
+               hook recorded its start, and after an Interrupt, only mail
+               that became unread since, until a turn of the session ends
+               with a Stop. The notice shows no mail: the
                hooks of the woken turn show it, one ask per turn, or,
                when the turn that takes the wake in can show no more (it
                filed its end or is past its 8th Stop), those of the next
@@ -719,7 +720,9 @@ func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
 // silencedNote tells the asker that the mail that the role had not read at
 // the mark of an API error or an Interrupt does not wake it. The second verb
 // says when the mark was taken: markAtStart or markAtEnd.
-const silencedNote = "\n%s is not woken again, until one of its turns ends with a Stop, for the mail it had not read %s; mail sent to it since then wakes it."
+const silencedNote = "\n%s is not woken again for the mail it had not read %s, " +
+	"until one of its turns ends with a Stop or a new session of it starts, " +
+	"but for one wake at its waiter's limit (23 hours by default); mail sent to it since then wakes it."
 
 const (
 	markAtStart = "when this turn started"
