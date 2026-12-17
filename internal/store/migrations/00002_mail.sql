@@ -9,27 +9,26 @@ CREATE TABLE messages (
     message_id TEXT    NOT NULL UNIQUE CHECK (message_id <> ''),
     sender     TEXT    NOT NULL CHECK (sender <> ''),
     recipient  TEXT    NOT NULL CHECK (recipient <> ''),
-    -- ask needs an answer; forward is an ask whose answer is relayed back
-    -- down; reply answers an ask; note needs no answer.
-    kind       TEXT    NOT NULL CHECK (kind IN ('ask', 'forward', 'reply', 'note')),
+    -- ask needs an answer; reply answers an ask; note needs no answer.
+    kind       TEXT    NOT NULL CHECK (kind IN ('ask', 'reply', 'note')),
     re         TEXT    REFERENCES messages (message_id),
     body       TEXT    NOT NULL CHECK (body <> ''),
     -- wakes: an idle recipient is woken for this message.
     wakes      INTEGER NOT NULL CHECK (wakes IN (0, 1)),
-    -- due: an ask or a forward is to be answered by then. A reply to meta
+    -- due: an ask is to be answered by then. A reply to meta
     -- or a lead carries one too: it is to be closed or acted on by then.
     due        TEXT,
     state      TEXT    NOT NULL CHECK (state IN ('sent', 'delivered', 'answered', 'closed')),
     sent_at    TEXT    NOT NULL,
     CHECK (sender <> recipient),
-    CHECK (kind = 'reply' OR (due IS NOT NULL) = (kind IN ('ask', 'forward'))),
+    CHECK (kind = 'reply' OR (due IS NOT NULL) = (kind = 'ask')),
     CHECK (kind = 'note' OR wakes = 1),
     CHECK (kind <> 'reply' OR re IS NOT NULL),
-    CHECK (state <> 'answered' OR kind IN ('ask', 'forward'))
+    CHECK (state <> 'answered' OR kind = 'ask')
 ) STRICT;
 
 CREATE INDEX messages_unread ON messages (recipient) WHERE state = 'sent';
-CREATE INDEX messages_open ON messages (recipient) WHERE state IN ('sent', 'delivered') AND kind IN ('ask', 'forward');
+CREATE INDEX messages_open ON messages (recipient) WHERE state IN ('sent', 'delivered') AND kind = 'ask';
 
 -- Every state change of a message, and every time an ask that was set aside
 -- is shown again.
@@ -74,13 +73,12 @@ END;
 -- +goose StatementEnd
 
 -- A message is delivered before it is answered, and an answered or closed
--- message stays so. A delivered ask or forward goes back to sent when the
--- session it was shown to has gone.
+-- message stays so. A delivered ask goes back to sent to be shown again.
 -- +goose StatementBegin
 CREATE TRIGGER messages_state_moves_forward BEFORE UPDATE OF state ON messages
 WHEN NOT ((OLD.state = 'sent' AND NEW.state IN ('delivered', 'closed'))
        OR (OLD.state = 'delivered' AND NEW.state IN ('answered', 'closed'))
-       OR (OLD.state = 'delivered' AND NEW.state = 'sent' AND OLD.kind IN ('ask', 'forward')))
+       OR (OLD.state = 'delivered' AND NEW.state = 'sent' AND OLD.kind = 'ask'))
 BEGIN
     SELECT RAISE(ABORT, 'a message state only moves forward');
 END;

@@ -66,8 +66,7 @@ for the mail left.
                one of these words, later setting it aside; at a Stop where
                it blocks no more, that first time sends the ask back to
                unread mail instead. A filed ask, and a reply to an ask
-               from mail send or a forward, is due 15 minutes after the
-               turn ends. The answer to a filed ask makes the ask it was
+               from mail send, is due 15 minutes after the turn ends. The answer to a filed ask makes the ask it was
                filed on unread again, unless a running turn holds it. When
                the ask was answered or closed during the turn, the last
                message goes to its asker in a note that wakes nobody.

@@ -38,8 +38,6 @@ func ValidRole(name string) error {
 const (
 	// KindAsk needs an answer by its due time.
 	KindAsk = "ask"
-	// KindForward is an ask whose answer is relayed back down.
-	KindForward = "forward"
 	// KindReply answers an ask.
 	KindReply = "reply"
 	// KindNote needs no answer.
@@ -63,23 +61,19 @@ type Message struct {
 	// Re is the message this one answers or is about, or nil.
 	Re   *string
 	Body string
-	// Wakes says whether an idle recipient is woken for the message. Asks,
-	// forwards and replies always wake.
+	// Wakes says whether an idle recipient is woken for the message. Asks
+	// and replies always wake.
 	Wakes bool
-	// Due is set for asks and forwards, may be set for replies, and is nil
-	// for notes.
+	// Due is set for asks, may be set for replies, and is nil for notes.
 	Due    *time.Time
 	State  string
 	SentAt time.Time
 }
 
-// asks wakes the recipient and expects an answer.
-func asks(kind string) bool { return kind == KindAsk || kind == KindForward }
-
 // Send stores m as a new message from m.From to m.To, sent now by actor,
 // and returns it as stored: with a new ID, state sent and SentAt now. An
-// ask or a forward needs a due time after now, a reply may have one, and a
-// note has none. Asks, forwards and replies always wake.
+// ask needs a due time after now, a reply may have one, and a note has
+// none. Asks and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if err := ValidRole(m.From); err != nil {
 		return Message{}, err
@@ -94,7 +88,7 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		return Message{}, newError(CodeMailBody, "the message has no body")
 	}
 	switch {
-	case asks(m.Kind) && m.Due == nil:
+	case m.Kind == KindAsk && m.Due == nil:
 		return Message{}, newError(CodeMailDue, "an %s needs a due time", m.Kind)
 	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
@@ -128,8 +122,7 @@ func (t *Tx) Deliver(role, actor string) ([]Message, error) {
 	return t.deliver(`WHERE recipient = ? AND state = 'sent' ORDER BY seq`, role, actor)
 }
 
-// DeliverNotes is Deliver for replies and notes only: asks and forwards
-// stay unread.
+// DeliverNotes is Deliver for replies and notes only: asks stay unread.
 func (t *Tx) DeliverNotes(role, actor string) ([]Message, error) {
 	return t.deliver(`WHERE recipient = ? AND state = 'sent' AND kind IN ('reply', 'note') ORDER BY seq`, role, actor)
 }
@@ -282,7 +275,7 @@ func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
 
 // filedOnVerdict reports whether FileTurnEnd filed the ask m on
 // VerdictBlocked or VerdictQuestion: an ask with re set. An ask from mail
-// send has none, and a forward is not an ask.
+// send has none.
 func filedOnVerdict(m *Message) bool { return m.Kind == KindAsk && m.Re != nil }
 
 // ShowAsk records that actor shows role the ask m: an unread ask becomes
@@ -322,18 +315,18 @@ func (s *Snapshot) Waking(role string) (bool, error) {
 	return n > 0, err
 }
 
-// ShownAsks returns the asks and forwards that role was shown and has not
-// answered or closed, oldest first.
+// ShownAsks returns the asks that role was shown and has not answered or
+// closed, oldest first.
 func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
-	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq`, role)
+	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind = 'ask' ORDER BY seq`, role)
 }
 
-// NextAsk returns the ask or forward to show role next, or nil: the oldest
+// NextAsk returns the ask to show role next, or nil: the oldest
 // unread one, else the oldest one that role was shown and has not answered
 // or closed, other than one that waits on an open ask filed on it. Answering
 // that filed ask makes it unread again.
 func (s *Snapshot) NextAsk(role string) (*Message, error) {
-	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
+	msgs, err := s.messages(`WHERE recipient = ? AND kind = 'ask' AND (state = 'sent'
 		OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
 			WHERE f.re = messages.message_id AND f.kind = 'ask' AND f.state IN ('sent', 'delivered')))
 		ORDER BY state = 'delivered', seq LIMIT 1`, role)
@@ -414,14 +407,14 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 }
 
 // ParentOf returns the role that role reports to: the sender of its oldest
-// open ask or forward, delivered or not, or Meta when it has none. An ask
+// open ask, delivered or not, or Meta when it has none. An ask
 // that FileTurnEnd filed on BLOCKED or QUESTION does not count: it comes
 // from a role that reports to this one.
 func (s *Snapshot) ParentOf(role string) (string, error) {
 	var parent string
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT sender FROM messages
-		WHERE recipient = ? AND state IN ('sent', 'delivered') AND (kind = 'forward' OR kind = 'ask' AND re IS NULL)
+		WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind = 'ask' AND re IS NULL
 		ORDER BY seq LIMIT 1`, role).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meta, nil

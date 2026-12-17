@@ -723,14 +723,6 @@ func TestSendOn(t *testing.T) {
 			setup: func(t *testing.T, root string) string { return send(t, root, note("meta", "w1", "x", true))[0].ID },
 			body:  "x", code: store.CodeMailRe,
 		},
-		"a forward": {
-			setup: func(t *testing.T, root string) string {
-				f := ask("meta", "w1", "x")
-				f.Kind = store.KindForward
-				return send(t, root, f)[0].ID
-			},
-			body: "x", code: store.CodeMailRe,
-		},
 		"an empty body": {
 			setup: func(t *testing.T, root string) string { return send(t, root, ask("meta", "w1", "x"))[0].ID },
 			body:  "", code: store.CodeMailBody,
