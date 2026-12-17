@@ -305,6 +305,12 @@ func isStoreCode(err error, code string) bool {
 	return errors.As(err, &e) && e.Code == code
 }
 
+// isHerdrDown reports whether err is the failure of herdr not answering.
+func isHerdrDown(err error) bool {
+	var f *failure
+	return errors.As(err, &f) && f.code == "herdr_unavailable"
+}
+
 // runHook runs one hook step and returns its exit code: 0, or 1 on a fault.
 func runHook(ctx context.Context, env Env, step hookStep) int {
 	in, err := readHookInput(env.Stdin)
@@ -893,9 +899,10 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // wakes an idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
-// parent process changed, or another session of the role started. A store
-// fault on the first read is reported with exit 1; later ones are waited
-// out.
+// parent process changed, or another session of the role started. While
+// herdr does not answer, it asks again every poll, and reports that fault
+// with exit 1 only at limit. A store fault on the first read is reported
+// with exit 1; later ones are waited out.
 func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	parent := parentPID()
 	in, err := readHookInput(env.Stdin)
@@ -904,7 +911,24 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	if err != nil {
 		return hookExit(env, "wait", err)
 	}
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	// herdr names the role. A waiter that ended while herdr did not answer
+	// would leave an idle session that no hook wakes, so it asks again.
 	h, err := resolveHook(ctx, env)
+	for isHerdrDown(err) {
+		select {
+		case <-ctx.Done():
+			return ExitOK
+		case <-deadline.C:
+			return hookExit(env, "wait", err)
+		case <-time.After(waitPoll):
+		}
+		if parentPID() != parent {
+			return ExitOK
+		}
+		h, err = resolveHook(ctx, env)
+	}
 	if err == nil && in.SessionID == "" {
 		err = errNoSession
 	}
@@ -923,8 +947,6 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 		return ExitOK
 	}
 	defer release()
-	deadline := time.NewTimer(limit)
-	defer deadline.Stop()
 	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
 	for first := true; ; first = false {
 		if parentPID() != parent {
