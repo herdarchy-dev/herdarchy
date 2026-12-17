@@ -624,6 +624,48 @@ func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
 	})
 }
 
+// A worker with two open messages of its own waits on the newer one. Its
+// DONE on the first ask is left open, and it is shown the second ask after
+// the DONE. In that turn it sends meta an ask of its own, on something
+// else, and stops on an API error. It waits on its own ask, sent after it
+// was shown the second ask, so it is never silent on that ask: only the
+// past_due lines of its DONE and of its own ask show.
+func TestMailSweepReplayOwnAskAfterTheShownAskWithADoneLeftOpen(t *testing.T) {
+	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r.ask("Write the docs")
+	r.ask("Then the tests")
+	r.at = hm(t, "09:00:10")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.do(hm(t, "09:01:00"))
+	r.stopAgain(workerPane, "DONE w1: the docs are written")
+	r.do(hm(t, "09:01:05"))
+	r.readMail()
+	r.do(hm(t, "09:01:10"))
+	if shown := r.showAsks(workerPane); !strings.Contains(shown, "Then the tests") {
+		t.Fatalf("the second turn showed %q", shown)
+	}
+	r.do(hm(t, "09:03:00"))
+	r.as("w1", "send", "--to", "meta", "--ask", "--due", "+30m", "Which test runner?")
+	r.do(hm(t, "09:04:00"))
+	r.stopFailure()
+	r.set("w1", "idle")
+	r.do(hm(t, "09:04:05"))
+	r.readMail()
+	r.passTo(hm(t, "09:36:00"))
+	var want []string
+	for at := hm(t, "09:02:00"); at.Before(hm(t, "09:15:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" -")
+	}
+	for at := hm(t, "09:16:00"); !at.After(hm(t, "09:36:00")); at = at.Add(pass) {
+		want = append(want, at.Format("15:04:05")+" past_due meta has not acted on w1's DONE, due 09:16: DONE w1: the docs are written")
+		if !at.Before(hm(t, "09:34:00")) {
+			want = append(want, at.Format("15:04:05")+" past_due meta has not answered w1's ask, due 09:33: Which test runner?")
+		}
+	}
+	r.assertTimeline(want)
+}
+
 // A worker stops on an API error on an ask, which is set aside. Its DONE on
 // a newer ask, which meta reads and leaves open, brings the set-aside ask
 // back, and the worker stops on it again at 09:06. It is silent on it at
