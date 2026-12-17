@@ -1,0 +1,40 @@
+{
+  "id": "cli:agent:list",
+  "result": {
+    "type": "agent_list",
+    "agents": [
+      {
+        "agent": "codex",
+        "agent_status": "idle",
+        "cwd": "/home/user/src/example",
+        "focused": false,
+        "interactive_ready": true,
+        "name": "lead-a",
+        "pane_id": "w1:p1",
+        "revision": 12,
+        "state_change_seq": 40,
+        "tab_id": "w1:t1",
+        "terminal_id": "term-1",
+        "tokens": {
+          "due": "2030-01-01T09:00:00Z",
+          "example-waiting": "1"
+        },
+        "workspace_id": "w1"
+      },
+      {
+        "agent": "claude",
+        "agent_status": "working",
+        "cwd": "/home/user/src/example",
+        "focused": true,
+        "interactive_ready": true,
+        "name": null,
+        "pane_id": "w1:p2",
+        "revision": 3,
+        "state_change_seq": 7,
+        "tab_id": "w1:t2",
+        "terminal_id": "term-2",
+        "workspace_id": "w1"
+      }
+    ]
+  }
+}

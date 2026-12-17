@@ -1,0 +1,13 @@
+{
+  "name": "herdarchy",
+  "owner": {
+    "name": "herdarchy-dev"
+  },
+  "plugins": [
+    {
+      "name": "herdarchy",
+      "description": "The Claude Code hooks that carry Herdarchy's mail between agents in herdr panes.",
+      "source": "./"
+    }
+  ]
+}

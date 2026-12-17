@@ -1,0 +1,74 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy mail hook start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "herdarchy mail hook wait",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy mail hook prompt"
+          },
+          {
+            "type": "command",
+            "command": "herdarchy mail hook wait",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy mail hook stop",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "herdarchy mail hook wait",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy mail hook stopfailure"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy mail hook interrupt"
+          }
+        ]
+      }
+    ]
+  }
+}
