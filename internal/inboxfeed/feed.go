@@ -202,7 +202,8 @@ func Read(dir string) ([]Row, int, error) {
 	for _, e := range entries {
 		if e.Key == MoreKey {
 			if _, err := fmt.Sscanf(e.Title, moreTitle, &hidden); err != nil || hidden < 1 {
-				return nil, 0, fmt.Errorf("the feed %s counts the rows not shown in %q", filepath.Join(dir, FileName), e.Title)
+				return nil, 0, fmt.Errorf("the feed %s counts the rows not shown in %q",
+					filepath.Join(dir, FileName), e.Title)
 			}
 			continue
 		}

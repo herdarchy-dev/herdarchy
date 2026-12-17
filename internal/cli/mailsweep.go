@@ -129,7 +129,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	if f != nil {
 		r.failure = f
 		if dirErr == nil {
-			failedPass(dir, seen, env.Now(), f)
+			failedPass(dir, seen, env.Now(), f, false)
 		}
 		return report(env, asJSON, r)
 	}
@@ -141,6 +141,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
+	var wrote bool
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var lines []sweepLineJSON
 		var hidden int
@@ -171,7 +172,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		if feedErr == nil {
 			// The feed now has this pass's lines: when the commit fails,
 			// the failed row goes above them.
-			seen = inboxfeed.Current(dir)
+			seen, wrote = inboxfeed.Current(dir), true
 		}
 		return feedErr
 	})
@@ -181,7 +182,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	case err != nil:
 		r.failure = storeFailure(err)
-		failedPass(dir, seen, now, r.failure)
+		failedPass(dir, seen, now, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
 	r.outcome, r.data = OutcomeOK, out
@@ -216,14 +217,22 @@ func sweepRow(kind, title, detail string) inboxfeed.Row {
 // the rest included. A feed that cannot be read leaves that row alone. When
 // the feed is no longer seen, as the pass found it, another pass wrote it
 // since, and it stays as it is. When the feed cannot be written either, the
-// exit status and standard error of f are all there is.
-func failedPass(dir string, seen []byte, now time.Time, f *failure) {
+// exit status and standard error of f are all there is. wrote says that the
+// pass wrote its lines to the feed before its commit failed: the row then
+// says that the store did not count them.
+func failedPass(dir string, seen []byte, now time.Time, f *failure, wrote bool) {
 	detail := fmt.Sprintf("At %s: %s.", now.Format("15:04"), strings.TrimSuffix(f.message, "."))
 	if f.next != "" {
 		detail += " " + f.next
 	}
-	detail += " The other rows are as the feed showed them before this pass."
-	_ = inboxfeed.Prepend(dir, now, sweepRow("failed", "The mail sweep fails with "+f.code+": it finds no new mail", detail), seen)
+	title := "The mail sweep fails with " + f.code + ": it finds no new mail"
+	rest := " The other rows are as the feed showed them before this pass."
+	if wrote {
+		title = "The mail sweep fails with " + f.code + ": the store did not count the rows below"
+		rest = " The other rows are this pass's lines, one pass ahead of the counts in the store."
+	}
+	row := sweepRow("failed", title, detail+rest)
+	_ = inboxfeed.Prepend(dir, now, row, seen)
 }
 
 func feedFailure(err error) *failure {
@@ -271,7 +280,8 @@ func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, int,
 		if f.Cause == store.CausePastDue {
 			continue
 		}
-		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n, Title: row.Title, Detail: row.Detail})
+		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
+			Title: row.Title, Detail: row.Detail})
 		if f.Cause == store.CauseGone {
 			taken[f.MessageID] = true
 		}

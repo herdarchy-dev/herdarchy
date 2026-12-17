@@ -1611,7 +1611,8 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	if code := <-done; code == ExitOK {
+	code := <-done
+	if code == ExitOK {
 		t.Fatal("the pass succeeded, want its commit to fail")
 	}
 	if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !slices.Equal(got, watch) {
@@ -1619,6 +1620,27 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 	}
 	if keys, want := r.feedKeys(), []string{"mail/sweep/failed", "mail/" + first[0].MessageID + "/gone"}; !slices.Equal(keys, want) {
 		t.Fatalf("feed keys %q, want %q", keys, want)
+	}
+	// The row says that the store did not count the lines below it. A
+	// pass whose context ended before its feed write would say that it
+	// finds no new mail, so this also shows that the commit failed after
+	// the write.
+	data, err := os.ReadFile(r.feedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var feed struct {
+		Entries []struct{ Title, Detail string } `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &feed); err != nil {
+		t.Fatal(err)
+	}
+	e := feed.Entries[0]
+	if !strings.HasPrefix(e.Title, "The mail sweep fails with ") ||
+		!strings.HasSuffix(e.Title, ": the store did not count the rows below") ||
+		!strings.HasPrefix(e.Detail, "At "+r.at.Format("15:04")+": ") ||
+		!strings.HasSuffix(e.Detail, " The other rows are this pass's lines, one pass ahead of the counts in the store.") {
+		t.Fatalf("failed row %+v, want it to say that the store did not count the rows below", e)
 	}
 }
 
