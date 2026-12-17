@@ -142,7 +142,7 @@ Each message in a hook's output starts with a header line, and its body lines ar
   Build the parser.
 ```
 
-`start` and `prompt` show unread replies and notes, which Claude Code adds to the context. Only the Stop hook shows asks: it blocks the stop and puts the ask in the reason of the block, which starts the next step of the turn.
+`start` and `prompt` show unread replies and notes, which Claude Code adds to the context. Only the Stop hook shows asks: it blocks the stop and puts the ask in the reason of the block, and Claude Code goes on with the turn on that reason.
 
 When the output is longer than 9,000 characters, the hook writes it in full to `mail/ID.md` in the state root, where ID is the first message's. It then shows the first 8,000 characters and the path.
 
@@ -152,7 +152,7 @@ An ask is answered only by the end of the turn it was shown to, and a turn is sh
 
 - The Stop hook shows the ask, and the store records it with the session and the turn's `prompt_id`.
 - Only a later Stop of the same session and `prompt_id` files the turn's last message on that ask. That Stop shows no other ask: it lets the turn end, or blocks once to ask for a verdict.
-- After the turn ends, `wait` wakes a new turn, with a new `prompt_id`, whose first Stop shows the next ask.
+- After the turn ends, when more mail that wakes the agent is unread, `wait` wakes a new turn, with a new `prompt_id`, whose first Stop shows the next ask.
 - A turn that was shown no ask files nothing, such as one the user typed or one that `wait` woke.
 
 Claude Code gives every hook inside a turn that turn's `prompt_id`, also after a Stop block, a tool call or compaction, and gives a new turn a new one. `SessionStart` at startup, resume and `/clear` has none. A Stop, StopFailure or Interrupt input without a `prompt_id` is a fault.
@@ -202,7 +202,7 @@ A set-aside ask that is shown again and ends without a verdict is set aside agai
 
 ### Sessions, interrupts and errors
 
-The store keeps, for each role, its Claude Code session and whether a turn of it runs. It also keeps the ask that the turn holds or the ask that it filed its end on, and the `prompt_id` and the number of Stops of the turn of the last Stop.
+The store keeps, for each role, its Claude Code session and whether a turn of it runs. It also keeps the `prompt_id` of the turn of the last Stop, how many Stops that turn has had, and the ask that the turn holds or filed its end on.
 
 - `prompt` and `wait` record that a turn runs, and so does a Stop that blocks, which also records the ask its block showed.
 - A Stop that does not block, `stopfailure`, `interrupt` and `start` record that no turn runs.
