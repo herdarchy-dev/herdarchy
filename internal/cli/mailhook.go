@@ -120,9 +120,6 @@ Claude Code goes on. Only wait exits 2. After a fault of the Stop hook the
 role stays recorded as running, holding its ask, until a later Stop of the
 session or a session start; wait does not wake it meanwhile.`
 
-// hookHost is the only --host value: the hook input and output of Claude Code.
-const hookHost = "claude"
-
 // Hook limits.
 var (
 	// waitPoll is how often wait reads the store.
@@ -165,45 +162,27 @@ func newMailHookCmd(env Env) *cobra.Command {
 	return cmd
 }
 
-func hostFlag(cmd *cobra.Command, host *string) {
-	cmd.Flags().StringVar(host, "host", "", "the agent CLI that runs the hook: claude")
-	if err := cmd.MarkFlagRequired("host"); err != nil {
-		panic(err)
-	}
-	cmd.PreRunE = func(*cobra.Command, []string) error {
-		if *host != hookHost {
-			return fmt.Errorf("--host %q is not supported; use --host %s", *host, hookHost)
-		}
-		return nil
-	}
-}
-
 func newHookStepCmd(env Env, step hookStep) *cobra.Command {
-	var host string
-	cmd := &cobra.Command{
-		Use:   step.name + " --host claude",
+	return &cobra.Command{
+		Use:   step.name,
 		Short: step.short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runHook(cmd.Context(), env, step))
 		},
 	}
-	hostFlag(cmd, &host)
-	return cmd
 }
 
 func newHookWaitCmd(env Env) *cobra.Command {
-	var host string
 	var limit time.Duration
 	cmd := &cobra.Command{
-		Use:   "wait --host claude [--for DURATION]",
+		Use:   "wait [--for DURATION]",
 		Short: "asyncRewake: wake an idle session for mail that wakes the role",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runWait(cmd.Context(), env, limit))
 		},
 	}
-	hostFlag(cmd, &host)
 	cmd.Flags().DurationVar(&limit, "for", 23*time.Hour, "exit 0 after this long without mail; keep it below the hook timeout")
 	return cmd
 }

@@ -132,12 +132,12 @@ Agents do not read mail or send reports themselves. Claude Code runs these steps
 
 | Event | Command | Effect |
 | --- | --- | --- |
-| `SessionStart` | `herdarchy mail hook start --host claude` | records the session with no turn running; adds unread replies and notes to the context. After compaction within a turn it changes nothing and adds the ask that turn holds to the context again |
-| `UserPromptSubmit` | `herdarchy mail hook prompt --host claude` | records that a turn runs; adds unread replies and notes to the context. It changes no ask |
-| `Stop` | `herdarchy mail hook stop --host claude` | returns an ask that another turn holds to unread; files the last message on the ask the turn was shown, and then blocks only to ask once for a verdict; after `DONE`, when no unread ask is left, sends the oldest set-aside ask that waits on no answer back to unread; sends the last message of a later Stop of that turn to the asker in a note; in a turn that filed nothing, blocks at the first 8 Stops of the turn with unread replies and notes and one ask |
-| `StopFailure` | `herdarchy mail hook stopfailure --host claude` | records that no turn runs and sets the turn's ask aside; sends the API error to its asker, or to the asker of the ask the turn filed on, in a note that wakes it |
-| `Interrupt` | `herdarchy mail hook interrupt --host claude` | records that no turn runs and sets the turn's ask aside; tells its asker, or the asker of the ask the turn filed on, in a note that wakes nobody |
-| `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait --host claude`, with `"asyncRewake": true` | when no turn runs and unread mail wakes the agent, exits 2 with a short notice on standard error, which wakes the session |
+| `SessionStart` | `herdarchy mail hook start` | records the session with no turn running; adds unread replies and notes to the context. After compaction within a turn it changes nothing and adds the ask that turn holds to the context again |
+| `UserPromptSubmit` | `herdarchy mail hook prompt` | records that a turn runs; adds unread replies and notes to the context. It changes no ask |
+| `Stop` | `herdarchy mail hook stop` | returns an ask that another turn holds to unread; files the last message on the ask the turn was shown, and then blocks only to ask once for a verdict; after `DONE`, when no unread ask is left, sends the oldest set-aside ask that waits on no answer back to unread; sends the last message of a later Stop of that turn to the asker in a note; in a turn that filed nothing, blocks at the first 8 Stops of the turn with unread replies and notes and one ask |
+| `StopFailure` | `herdarchy mail hook stopfailure` | records that no turn runs and sets the turn's ask aside; sends the API error to its asker, or to the asker of the ask the turn filed on, in a note that wakes it |
+| `Interrupt` | `herdarchy mail hook interrupt` | records that no turn runs and sets the turn's ask aside; tells its asker, or the asker of the ask the turn filed on, in a note that wakes nobody |
+| `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait`, with `"asyncRewake": true` | when no turn runs and unread mail wakes the agent, exits 2 with a short notice on standard error, which wakes the session |
 
 Run each command directly, not through a shell such as `cd dir && herdarchy …`: `wait` exits when its parent process, the session, changes. Install each hook once: the same hook under two command strings, such as two paths to the binary, runs twice for one event, and two `stop` runs both count the Stop and file the turn's last message twice.
 

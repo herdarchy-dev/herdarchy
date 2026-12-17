@@ -57,7 +57,7 @@ var fixtureOf = map[string]string{
 	"stopfailure": "stop-failure", "interrupt": "interrupt", "wait": "stop",
 }
 
-// hook runs `mail hook STEP --host claude` and extra args in pane with
+// hook runs `mail hook STEP` and extra args in pane with
 // input on standard input. It does not touch the harness buffers, so hooks
 // can run at the same time.
 func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
@@ -67,7 +67,7 @@ func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 	if pane != "" {
 		env["HERDR_PANE_ID"] = pane
 	}
-	args := append([]string{"mail", "hook", step, "--host", "claude"}, extra...)
+	args := append([]string{"mail", "hook", step}, extra...)
 	code := Run(context.Background(), args, Env{
 		Stdin:  strings.NewReader(input),
 		Stdout: &stdout,
