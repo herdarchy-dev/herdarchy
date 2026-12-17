@@ -19,7 +19,7 @@ A role is the herdr agent name of a pane. The caller's role is the name of the a
 | --- | --- | --- |
 | ask | needs an answer by its due time | yes |
 | reply | answers an ask | yes |
-| note | needs no answer | only the two notes below |
+| note | needs no answer | only the three notes below |
 
 Where each kind comes from:
 
@@ -27,8 +27,13 @@ Where each kind comes from:
 - **reply**: the Stop hook when a turn ends with `DONE`, or `mail send --re` on an open ask.
 - **note**: `mail send --note`, `mail send --re` on an open reply, `mail close`, and the hooks, which tell an asker what became of its ask.
 
-<!-- TODO-after-fix (StopFailure note, verdict-less end): which notes wake their recipient. -->
-Two notes wake their recipient: the note of `mail close` that withdraws an ask, and the note that the StopFailure hook sends. An idle agent is woken for the mail that wakes it, as [`wait`](#wait) describes.
+Three notes wake their recipient:
+
+- the note of `mail close` that withdraws an ask;
+- the note of a turn that ends without a verdict and sets its ask aside;
+- the note of the first StopFailure since the agent's last Stop.
+
+An idle agent is woken for the mail that wakes it, as [`wait`](#wait) describes.
 
 A message is in one of these states:
 
@@ -83,14 +88,12 @@ Anything else is refused with `mail_cannot_close`. The reason is the remaining a
 
 Claude Code runs these steps as command hooks. Each reads the hook input that Claude Code passes as JSON on standard input.
 
-<!-- TODO-after-fix (StopFailure note, waiter): the stopfailure and wait rows. -->
-
 | Event | Command | What it does |
 | --- | --- | --- |
 | `SessionStart` | `herdarchy mail hook start` | records the session; shows unread replies and notes |
 | `UserPromptSubmit` | `herdarchy mail hook prompt` | records that a turn runs; shows unread replies and notes |
 | `Stop` | `herdarchy mail hook stop` | files the turn's last message on its ask, or shows mail and one ask |
-| `StopFailure` | `herdarchy mail hook stopfailure` | ends the turn; sends the API error in a note that wakes the asker |
+| `StopFailure` | `herdarchy mail hook stopfailure` | ends the turn; sends the API error to the asker in a note |
 | `Interrupt` | `herdarchy mail hook interrupt` | ends the turn; tells the asker in a note that wakes nobody |
 | `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail that wakes it |
 
@@ -166,11 +169,9 @@ When another Stop hook keeps a turn going after it filed its end, as hooks that 
 
 The verdict is the word that starts the last or the first non-empty line of the turn's last message, after any Markdown markers such as `**` or `#`. When both lines start with one, the last line's counts.
 
-<!-- TODO-after-fix (verdict-less end): the "Other text" item. -->
-
 - **`DONE`**: the message is the reply, and it answers the ask. The reply stays open until its recipient closes it, with `mail send --re` or `mail close`.
 - **`BLOCKED` or `QUESTION`**: the message is an ask to the asker, with `re` naming the ask the turn was shown, and that ask is set aside.
-- **Other text**: the message goes to the asker in a note that wakes nobody. The first time on an ask, the hook blocks the stop once to ask for one of the three words, and the store records that request in `verdict_requests`. After that, the ask is set aside.
+- **Other text**: the message goes to the asker in a note. The first time on an ask, the note wakes nobody, the hook blocks the stop once to ask for one of the three words, and the store records that request in `verdict_requests`. After that, the ask is set aside, and the note wakes the asker.
 
 A reply filed on `DONE` and an ask filed on `BLOCKED` or `QUESTION` are both due 15 minutes after the turn ends: the asker is to act on them by then. A reply has no due time when the ask it answers was itself filed on `BLOCKED` or `QUESTION`. A turn that ends with no text files "(The turn ended with no text.)".
 
@@ -198,23 +199,25 @@ A set-aside ask that waits on no answer comes back in these ways:
 - When a Stop files `DONE` and the agent has no unread ask left, the oldest such ask goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
 - The first Stop of any later turn of the same session shows it when no unread ask is left, such as a turn the user types or one that a task notification starts.
 
-<!-- TODO-after-fix (verdict-less end): a set-aside ask shown again that ends without a verdict. -->
-A set-aside ask that is shown again and ends without a verdict is set aside again. The hook asks for a verdict on it only when it has not asked before. So set-aside asks come back no more often than the agent answers asks, and never take turns without end.
+A set-aside ask that is shown again and ends without a verdict is set aside again, and the note wakes its asker. The hook asks for a verdict on it only when it has not asked before. So set-aside asks come back no more often than the agent answers asks, and never take turns without end.
 
 ### Sessions, interrupts and errors
 
-The store keeps, for each role, its Claude Code session and whether a turn of it runs. It also keeps the `prompt_id` of the turn of the last Stop, how many Stops that turn has had, and the ask that the turn holds or filed its end on.
+The store keeps, for each role, its Claude Code session and whether a turn of it runs. It also keeps the `prompt_id` of the turn of the last Stop, how many Stops that turn has had, the ask that the turn holds or filed its end on, and the mark that a StopFailure or an Interrupt sets.
 
 - `prompt` and `wait` record that a turn runs, and so does a Stop that blocks, which also records the ask its block showed.
 - A Stop that does not block, `stopfailure`, `interrupt` and `start` record that no turn runs.
 
-<!-- TODO-after-fix (StopFailure note): one waking note per episode, no re-wake loop. -->
-An Interrupt or a StopFailure ends the turn and sends a note. The note after a StopFailure says that the agent stopped on an API error, and it wakes its recipient. The note after an Interrupt wakes nobody.
+An Interrupt or a StopFailure ends the turn and sends a note. The note after a StopFailure says that the agent stopped on an API error. The note after an Interrupt wakes nobody.
 
 - When the turn holds an ask, the ask is set aside, and the note goes to its asker and names it.
 - When the turn had filed its end already, the note goes to the asker of that ask and sets nothing aside.
 - Otherwise the note goes to the role's parent.
 - Meta's own Interrupt or StopFailure sends no note.
+
+A StopFailure or an Interrupt also marks the agent's unread mail. That mail no longer wakes the agent: `wait` wakes it only for mail that becomes unread after the mark. A Stop of the agent clears the mark, and so does a new session. So an API error that comes back at every turn, or an Esc on a woken turn, does not wake the agent again and again for the same mail.
+
+Only the first StopFailure since the agent's last Stop sends a note that wakes its recipient. Later ones send notes that wake nobody, and move the mark. When the agent has unread mail that wakes it, the note says that this mail no longer wakes the agent until one of its turns ends with a Stop, and that new mail does.
 
 A set-aside ask is not made unread at once, which would wake the session and undo the user's Esc. It comes back as the previous section describes: after a later `DONE`, or at the first Stop of a later turn. One that waits on an answer comes back only with that answer.
 
@@ -230,10 +233,8 @@ Claude Code follows a Stop block after at most 8 continuations in a row that cal
 
 So the Stop hook counts every Stop of a turn, also one that only another Stop hook blocked, and it blocks only at the first 8. Claude Code therefore follows every block of this hook.
 
-<!-- TODO-after-fix (verdict-less end): the second item, past the 8th Stop. -->
-
 - At a later Stop it files the turn's last message on the ask the turn holds and blocks no more. The turn ends, or goes on only for another hook.
-- There, the first ending without a verdict records the request for one and sends the ask back to unread, so that `wait` wakes a new turn that is shown it.
+- There, the first ending without a verdict sends its note, which wakes nobody, records the request for a verdict, and sends the ask back to unread, so that `wait` wakes a new turn that is shown it.
 - `wait` wakes the session for the mail left, in a turn with a new `prompt_id`.
 
 For asks the hook blocks at most twice in a turn: to show one, and to ask once for a verdict. In a turn that has filed nothing it also blocks to show mail that wakes the agent. The limit of 8 Stops holds for all of these blocks.
@@ -241,8 +242,6 @@ For asks the hook blocks at most twice in a turn: to show one, and to ask once f
 When `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is set below 8, the hook blocks only at that many Stops. Claude Code reads that variable for its own cap. Values below 8 are not tested.
 
 ### `wait`
-
-<!-- TODO-after-fix (waiter): this whole section. -->
 
 `herdarchy mail hook wait` runs as an `asyncRewake` hook. When no turn of its session runs and unread mail wakes the role, it prints a short notice on standard error and exits 2, which wakes the session:
 
@@ -254,18 +253,18 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
+- After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
 - After `--for` (default 23h), it exits 0 while a turn runs, since that turn's Stop starts a new waiter. Otherwise it wakes the session once with a notice, so that the Stop of that turn starts one.
+- While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
 - A store fault on its first read is reported with exit 1. Later faults are waited out.
 
 ### Faults
 
-<!-- TODO-after-fix (waiter): this whole section. -->
-
 A fault is reported on standard error as one line, followed by the next action that a command prints for it, if any, and the hook exits 1. Claude Code goes on. Only `wait` exits 2. Faults include:
 
 - a missing store, or an agent name that is not a role name, on a machine set up for mail;
-- herdr not answering;
+- herdr not answering, which `wait` reports only at its limit;
 - hook input with no `session_id`, or a Stop, StopFailure or Interrupt input with no `prompt_id`;
 - a store still busy after 3 attempts.
 
@@ -312,8 +311,6 @@ An agent that waits on a message of its own gets no `silent` line. It waits on t
 - The ask must be shown and still held: not answered, closed or put back as unread. An ask that the agent has not read does not end the wait.
 
 An agent that does not wait is silent in one of two ways:
-
-<!-- TODO-after-fix (StopFailure note, verdict-less end): check that a note still does not count here. -->
 
 - **It holds an ask that it was shown**: at the second pass in a row with no reply or open ask on the ask it was shown last, since it was shown. A note does not count, such as a status report or the note after a StopFailure. Nor does an ask on it that its sender withdrew with `mail close`.
 - **It holds no ask and has no unread ask**: 15 minutes after its last turn changed, on the last ask it was sent. The line shows at once. An agent that was never sent an ask, or whose hooks have never run, gets no line.

@@ -37,7 +37,7 @@ Non-implementation Workers open as tabs in their parent's workspace. Implementat
 
 Past operation showed these mechanisms caused more harm than they prevented, so Herdarchy does not provide them:
 
-- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows, and at most twice for one ask: to show it, and to ask once for a verdict. <!-- TODO-after-fix (verdict-less end): the block that asks for a verdict. -->
+- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows, and at most twice for one ask: to show it, and to ask once for a verdict.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
 - Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, and a Lead that no live agent has the name of. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
