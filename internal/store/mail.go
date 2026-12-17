@@ -162,11 +162,23 @@ const FiledDue = 15 * time.Minute
 //     once for each ask. When an ask was filed on ask already, or ask was
 //     itself filed so, it is a note that wakes nobody: otherwise two roles
 //     could trade asks and replies without end.
-//   - With any other verdict it is a note that wakes nobody.
+//   - With no verdict it is a note. It wakes the asker when the Stop hook
+//     already asked for a verdict on ask, as RequestVerdict records: this
+//     end then sets ask aside and nothing asks again, so the asker must
+//     hear of it. Before that it wakes nobody, since the hook asks for a
+//     verdict next. No word of text decides it.
 func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string) (*Message, error) {
 	m := Message{From: role, To: ask.From, Kind: KindNote, Re: &ask.ID, Body: text}
 	if verdict == VerdictDone {
 		return t.answer(role, ask, text, actor)
+	}
+	if verdict != VerdictBlocked && verdict != VerdictQuestion {
+		var requested int
+		if err := t.tx.QueryRowContext(t.ctx,
+			`SELECT count(*) FROM verdict_requests WHERE message_id = ?`, ask.ID).Scan(&requested); err != nil {
+			return nil, err
+		}
+		m.Wakes = requested > 0
 	}
 	if (verdict == VerdictBlocked || verdict == VerdictQuestion) && !filedOnVerdict(ask) {
 		var filed int

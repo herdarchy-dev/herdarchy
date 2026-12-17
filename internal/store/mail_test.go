@@ -444,6 +444,74 @@ func TestFileTurnEnd(t *testing.T) {
 	}
 }
 
+// An end without a verdict after the Stop hook asked for one on the same
+// ask sets the ask aside, and nothing asks again: its note wakes the asker.
+// Before that request, or after one on another ask, the note wakes nobody.
+// The rule is about text with no verdict: a BLOCKED that is filed as a
+// note stays quiet.
+func TestFileTurnEndAfterAVerdictRequest(t *testing.T) {
+	cases := map[string]struct {
+		verdict string
+		// filedAsk: the ask was itself filed on BLOCKED or QUESTION.
+		filedAsk bool
+		// requested: the ask whose verdict the Stop hook asked for before,
+		// "this", "other" or "".
+		requested string
+		wakes     bool
+	}{
+		"no verdict":                                {"", false, "", false},
+		"no verdict after a request":                {"", false, "this", true},
+		"no verdict after a request on another ask": {"", false, "other", false},
+		"no verdict on a filed ask after a request": {"", true, "this", true},
+		"BLOCKED on a filed ask after a request":    {store.VerdictBlocked, true, "this", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := mailStore(t)
+			m := ask("lead", "w1", "the task")
+			if tc.filedAsk {
+				first := send(t, root, ask("meta", "lead", "the first task"))[0]
+				m.Re = &first.ID
+			}
+			send(t, root, m)
+			other := send(t, root, ask("meta", "w1", "another task"))[0]
+			a := deliver(t, root, "w1")[0]
+			if a.Body != "the task" {
+				t.Fatalf("delivered %q first, want the task", a.Body)
+			}
+			var filed *store.Message
+			err := write(root, mailClock, func(tx *store.Tx) error {
+				switch tc.requested {
+				case "this":
+					if _, err := tx.RequestVerdict(a.ID); err != nil {
+						return err
+					}
+				case "other":
+					if _, err := tx.RequestVerdict(other.ID); err != nil {
+						return err
+					}
+				}
+				var err error
+				filed, err = tx.FileTurnEnd("w1", &a, tc.verdict, "the report", "hook:stop")
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filed == nil || filed.Kind != store.KindNote || filed.To != "lead" || filed.Wakes != tc.wakes {
+				t.Fatalf("filed %+v, want a note to lead that wakes it: %v", filed, tc.wakes)
+			}
+			want := "0"
+			if tc.wakes {
+				want = "1"
+			}
+			if got := storetest.Rows(t, root, `SELECT wakes FROM messages WHERE message_id = ?`, filed.ID); got[0] != want {
+				t.Fatalf("stored wakes %s, want %s", got[0], want)
+			}
+		})
+	}
+}
+
 func TestShowAndReturnAsk(t *testing.T) {
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "the task"))

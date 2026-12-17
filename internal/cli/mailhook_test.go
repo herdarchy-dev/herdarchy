@@ -416,10 +416,10 @@ func TestStopFilesTheLastMessage(t *testing.T) {
 		"BLOCKED":            {nil, "BLOCKED w1: need access.", []string{"ask|1|2030-01-01T09:15:00Z|BLOCKED w1: need access."}, "", false, false},
 		"QUESTION":           {nil, "Which branch?\nQUESTION: main or dev?", []string{"ask|1|2030-01-01T09:15:00Z|Which branch?\nQUESTION: main or dev?"}, "", false, false},
 		"no verdict":         {nil, "I looked into it.", []string{"note|0|-|I looked into it."}, "Start its first or last line with DONE (finished; this answers the ask)", false, false},
-		"no verdict twice":   {[]any{"I looked into it."}, "Still looking.", []string{"note|0|-|I looked into it.", "note|0|-|Still looking."}, "", false, false},
+		"no verdict twice":   {[]any{"I looked into it."}, "Still looking.", []string{"note|0|-|I looked into it.", "note|1|-|Still looking."}, "", false, false},
 		"then DONE":          {[]any{"I looked into it."}, "DONE", []string{"note|0|-|I looked into it.", "reply|1|2030-01-01T09:15:00Z|DONE"}, "", true, false},
 		"null message":       {nil, nil, []string{"note|0|-|" + noText}, "Start its first or last line with DONE", false, false},
-		"null message twice": {[]any{nil}, nil, []string{"note|0|-|" + noText, "note|0|-|" + noText}, "", false, false},
+		"null message twice": {[]any{nil}, nil, []string{"note|0|-|" + noText, "note|1|-|" + noText}, "", false, false},
 		"DONEX":              {nil, "DONEX", []string{"note|0|-|DONEX"}, "Start its first or last line with DONE", false, false},
 		// BLOCKED sets the ask aside: the next turn holds no ask, so it
 		// files nothing. Its Stop does not show the ask, which waits on the
