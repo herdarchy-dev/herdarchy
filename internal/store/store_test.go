@@ -739,26 +739,17 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 	}
 }
 
-func TestSnapshotOfTheExample(t *testing.T) {
+func TestSnapshotOfANewStore(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
-	storetest.Example(t, root, "mac", "local-research", time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC))
-	var roles []store.Role
 	var status map[string]string
 	err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
 		var err error
-		if roles, err = s.Roles(); err != nil {
-			return err
-		}
 		status, err = s.RouteStatus()
 		return err
 	})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
-	}
-	if len(roles) != 3 || roles[0].ID != storetest.MetaID || roles[2].Worker == nil || roles[2].Worker.TaskID != storetest.TaskID ||
-		roles[2].Worker.TaskState != "open" || roles[1].Worker != nil || roles[0].Binding != nil || roles[0].Observation != nil {
-		t.Fatalf("roles = %+v", roles)
 	}
 	if len(status) != 0 {
 		t.Fatalf("route status = %v, want none", status)

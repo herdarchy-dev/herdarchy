@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
@@ -194,7 +193,7 @@ func TestReaderAsksToRollBackAJournal(t *testing.T) {
 	if err := os.WriteFile(journal, []byte("left by another program"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, doc := h.result("lead", "list")
+	code, doc := h.result("status")
 	assertError(t, code, doc, ExitError, "store_unsafe_path")
 	next := doc["error"].(map[string]any)["next_action"].(string)
 	want := "Do not move or delete state.sqlite3-journal"
@@ -203,7 +202,7 @@ func TestReaderAsksToRollBackAJournal(t *testing.T) {
 		t.Fatalf("next_action = %q, want %q and the command %q", next, want, command)
 	}
 	if got, err := os.ReadFile(journal); err != nil || string(got) != "left by another program" {
-		t.Fatalf("lead list changed the journal: %v", err)
+		t.Fatalf("status changed the journal: %v", err)
 	}
 }
 
@@ -270,7 +269,7 @@ func TestOwnerAccessNextAction(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.Chmod(h.storeRoot(), 0o700) })
-			code, doc := h.result("lead", "list")
+			code, doc := h.result("status")
 			assertError(t, code, doc, ExitError, "store_access_denied")
 			if next := doc["error"].(map[string]any)["next_action"].(string); !strings.Contains(next, tc.want) {
 				t.Fatalf("next_action = %q, want it to ask for %s", next, tc.want)
@@ -306,12 +305,12 @@ func TestStoreErrorsAskToStopAndReport(t *testing.T) {
 		}, []string{"status"}, "store_enrollment_mismatch"},
 		"unenrolled": {func(h *harness) {
 			storetest.Exec(h.t, h.storeRoot(), `DELETE FROM enrollment`)
-		}, []string{"lead", "list"}, "store_unenrolled"},
+		}, []string{"status"}, "store_unenrolled"},
 		"empty database": {func(h *harness) {
 			if err := os.WriteFile(filepath.Join(h.storeRoot(), "state.sqlite3"), nil, 0o600); err != nil {
 				h.t.Fatal(err)
 			}
-		}, []string{"worker", "list"}, "store_corrupt"},
+		}, []string{"status"}, "store_corrupt"},
 		"empty database beside a journal": {func(h *harness) {
 			path := filepath.Join(h.storeRoot(), "state.sqlite3")
 			if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -352,145 +351,55 @@ func TestStoreMissingAsksBeforeInit(t *testing.T) {
 	}
 }
 
-// role is the expected JSON of a role row without binding or observation.
-func role(id, kind, parent, project, task string, extra string) string {
-	quote := func(s string) string {
-		if s == "" {
-			return "null"
-		}
-		return `"` + s + `"`
-	}
-	return `{"id":"` + id + `","kind":"` + kind + `","parent_id":` + quote(parent) + `,"project_id":` + quote(project) +
-		`,"task_id":` + quote(task) + `,"placement":{"machine_id":"host-a","target":"lab","target_revision":1},` +
-		`"generation":1,"phase":"active","evidence_refs":[],"binding_state":"unverified","binding":null,` +
-		`"observation_state":"absent","observed_at":null,"observation":null` + extra + `}`
-}
-
-const workerFields = `,"mode":"research","task_state":"open","execution_state":"unknown","report_state":"none","collection_state":"pending"`
-
-func TestReadersOfTheExampleStore(t *testing.T) {
+func TestStatusOfALabStore(t *testing.T) {
 	h := newHarness(t)
 	h.config(labConfig)
 	id := h.init("lab")
-	storetest.Example(t, h.storeRoot(), "host-a", "lab", clock.Add(-12*time.Second))
 
-	identity := `"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
-		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}`
-	status := identity
-	worker := role(storetest.WorkerID, "worker", storetest.LeadID, "proj-1", storetest.TaskID, workerFields)
-	lead := role(storetest.LeadID, "lead", storetest.MetaID, "proj-1", "", "")
-	tree := `[` + strings.TrimSuffix(role(storetest.MetaID, "meta", "", "", "", ""), "}") + `,"children":[` +
-		strings.TrimSuffix(lead, "}") + `,"children":[` + strings.TrimSuffix(worker, "}") + `,"children":[]}]}]}]`
-
-	cases := []struct {
-		args []string
-		data string
-	}{
-		{[]string{"status"}, `{` + status + `}`},
-		{[]string{"status", "--tree"}, `{` + status + `,"tree":` + tree + `}`},
-		{[]string{"lead", "list"}, `{` + identity + `,"leads":[` + lead + `]}`},
-		{[]string{"worker", "list"}, `{` + identity + `,"workers":[` + worker + `]}`},
-		{[]string{"worker", "list", "--task", storetest.TaskID}, `{` + identity + `,"workers":[` + worker + `]}`},
-		{[]string{"worker", "list", "--task", "00000000-0000-4000-8000-0000000000ff"}, `{` + identity + `,"workers":[]}`},
+	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
+		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}}`
+	code, doc := h.result("status")
+	if code != ExitTempFail || doc["outcome"] != "partial" || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
+		t.Fatalf("exit %d, result %v; want partial with exit 75", code, doc)
 	}
-	for _, tc := range cases {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			code, doc := h.result(tc.args...)
-			if code != ExitTempFail || doc["outcome"] != "partial" || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
-				t.Fatalf("exit %d, result %v; want partial with exit 75", code, doc)
-			}
-			if want := strings.Join(tc.args[:min(2, len(tc.args))], " "); tc.args[0] == "status" && doc["command"] != "status" ||
-				tc.args[0] != "status" && doc["command"] != want {
-				t.Fatalf("command = %v", doc["command"])
-			}
-			errInfo := doc["error"].(map[string]any)
-			if errInfo["code"] != "coverage_incomplete" || errInfo["scope"] != "coverage" || !strings.Contains(errInfo["message"].(string), "route-1 missing") {
-				t.Fatalf("error = %v", errInfo)
-			}
-			if !reflect.DeepEqual(doc["data"], decode(t, tc.data)) {
-				got, _ := json.Marshal(doc["data"])
-				t.Fatalf("data =\n%s\nwant\n%s", got, tc.data)
-			}
-			if !strings.Contains(h.stderr.String(), "route-1 missing") {
-				t.Fatalf("stderr = %q, want the coverage gap", h.stderr.String())
-			}
-		})
+	if doc["command"] != "status" {
+		t.Fatalf("command = %v", doc["command"])
+	}
+	errInfo := doc["error"].(map[string]any)
+	if errInfo["code"] != "coverage_incomplete" || errInfo["scope"] != "coverage" || !strings.Contains(errInfo["message"].(string), "route-1 missing") {
+		t.Fatalf("error = %v", errInfo)
+	}
+	if !reflect.DeepEqual(doc["data"], decode(t, data)) {
+		got, _ := json.Marshal(doc["data"])
+		t.Fatalf("data =\n%s\nwant\n%s", got, data)
+	}
+	if !strings.Contains(h.stderr.String(), "route-1 missing") {
+		t.Fatalf("stderr = %q, want the coverage gap", h.stderr.String())
 	}
 	if calls := h.commands(); len(calls) != 0 {
-		t.Fatalf("readers ran %v, want nothing", calls)
+		t.Fatalf("status ran %v, want nothing", calls)
 	}
 }
 
-func TestReadersOfAnEmptyStore(t *testing.T) {
+func TestStatusOfASoloStore(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
-	identity := `"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}`
-	status := identity
-	cases := []struct {
-		args    []string
-		outcome string
-		data    string
-	}{
-		{[]string{"status"}, "ok", `{` + status + `}`},
-		{[]string{"status", "--tree"}, "empty", `{` + status + `,"tree":[]}`},
-		{[]string{"lead", "list"}, "empty", `{` + identity + `,"leads":[]}`},
-		{[]string{"worker", "list"}, "empty", `{` + identity + `,"workers":[]}`},
+	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}}`
+	code, doc := h.result("status")
+	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil {
+		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
 	}
-	for _, tc := range cases {
-		code, doc := h.result(tc.args...)
-		if code != ExitOK || doc["outcome"] != tc.outcome || doc["error"] != nil {
-			t.Fatalf("%v: exit %d, result %v; want %s with exit 0", tc.args, code, doc, tc.outcome)
-		}
-		if !reflect.DeepEqual(doc["data"], decode(t, tc.data)) {
-			got, _ := json.Marshal(doc["data"])
-			t.Fatalf("%v: data =\n%s\nwant\n%s", tc.args, got, tc.data)
-		}
-		if h.stderr.Len() != 0 {
-			t.Fatalf("%v: stderr = %q", tc.args, h.stderr.String())
-		}
+	if !reflect.DeepEqual(doc["data"], decode(t, data)) {
+		got, _ := json.Marshal(doc["data"])
+		t.Fatalf("data =\n%s\nwant\n%s", got, data)
+	}
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr = %q", h.stderr.String())
 	}
 }
 
-func TestReadersShowStoredBindingsAndObservations(t *testing.T) {
-	h := newHarness(t)
-	h.config(soloConfig)
-	h.init("solo")
-	root := h.storeRoot()
-	storetest.Example(t, root, "local", "solo", clock)
-	storetest.Exec(t, root,
-		`INSERT INTO evidence (evidence_id, scope, locator, digest) VALUES ('ev-2', 's', 'l', 'd'), ('ev-1', 's', 'l', 'd')`,
-		`INSERT INTO role_evidence (role_id, evidence_id) VALUES ('`+storetest.WorkerID+`', 'ev-2'), ('`+storetest.WorkerID+`', 'ev-1')`,
-		`INSERT INTO bindings (binding_id, role_id, epoch, current, machine_id, server_instance, pane_id, agent_session_id,
-			execution_identity, grant_digest, proof_ref, verified_at)
-			VALUES ('b-1', '`+storetest.WorkerID+`', 1, 1, 'local', 'srv-1', 'w1:p2', 'session-1', 'exec-1', 'digest-1', 'ev-1', '2029-12-31T23:00:00Z'),
-			       ('b-2', '`+storetest.LeadID+`', 1, 1, 'local', 'srv-1', 'w1:p1', 'session-2', 'exec-2', 'digest-2', NULL, NULL)`,
-		`INSERT INTO observations (binding_id, execution_state, complete, observed_at) VALUES ('b-1', 'running', 1, '2029-12-31T23:30:00Z'),
-			('b-2', 'unknown', 0, '2029-12-31T23:40:00Z')`,
-		`UPDATE workers SET execution_state = 'running'`,
-	)
-	_, doc := h.result("worker", "list")
-	w := doc["data"].(map[string]any)["workers"].([]any)[0].(map[string]any)
-	want := decode(t, `{"binding_state":"verified","binding":{"server_instance":"srv-1","pane_id":"w1:p2","agent_session_id":"session-1","proof_ref":"ev-1","verified_at":"2029-12-31T23:00:00Z"},
-		"observation_state":"complete","observed_at":"2029-12-31T23:30:00Z","observation":{"execution_state":"running"},
-		"evidence_refs":["ev-1","ev-2"],"execution_state":"running"}`).(map[string]any)
-	for k, v := range want {
-		if !reflect.DeepEqual(w[k], v) {
-			t.Errorf("worker %s = %v, want %v", k, w[k], v)
-		}
-	}
-	_, doc = h.result("lead", "list")
-	l := doc["data"].(map[string]any)["leads"].([]any)[0].(map[string]any)
-	if l["binding_state"] != "unverified" || l["binding"] != nil || l["observation_state"] != "incomplete" ||
-		!reflect.DeepEqual(l["observation"], map[string]any{"execution_state": "unknown"}) {
-		t.Errorf("lead = %v", l)
-	}
-	if code, doc := h.result("status"); code != ExitOK || doc["outcome"] != "ok" {
-		t.Fatalf("status: exit %d, %v", code, doc)
-	}
-}
-
-func TestReadersCoverage(t *testing.T) {
+func TestStatusCoverage(t *testing.T) {
 	cases := []struct {
 		status  string
 		exit    int
@@ -515,8 +424,7 @@ func TestReadersCoverage(t *testing.T) {
 	}
 }
 
-func TestReaderRefusals(t *testing.T) {
-	readers := [][]string{{"status"}, {"status", "--tree"}, {"lead", "list"}, {"worker", "list"}}
+func TestStatusRefusals(t *testing.T) {
 	cases := map[string]struct {
 		setup func(h *harness)
 		exit  int
@@ -556,96 +464,44 @@ func TestReaderRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			tc.setup(h)
-			for _, args := range readers {
-				code, doc := h.result(args...)
-				assertError(t, code, doc, tc.exit, tc.code)
-			}
+			code, doc := h.result("status")
+			assertError(t, code, doc, tc.exit, tc.code)
 		})
 	}
 }
 
-func TestTreeRefusesAParentCycle(t *testing.T) {
-	h := newHarness(t)
-	h.config(soloConfig)
-	h.init("solo")
-	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles (role_id, kind, parent_id, machine_id, generation, revision, phase)
-		VALUES ('a', 'lead', 'b', 'local', 1, 1, 'active'), ('b', 'lead', 'a', 'local', 1, 1, 'active'), ('c', 'lead', 'remote', 'local', 1, 1, 'active')`)
-	code, doc := h.result("status", "--tree")
-	assertError(t, code, doc, ExitError, "store_corrupt")
-	storetest.Exec(t, h.storeRoot(), `UPDATE roles SET parent_id = NULL WHERE role_id = 'a'`)
-	code, doc = h.result("status", "--tree")
-	tree := doc["data"].(map[string]any)["tree"].([]any)
-	if code != ExitOK || len(tree) != 2 || tree[0].(map[string]any)["id"] != "a" || tree[1].(map[string]any)["id"] != "c" ||
-		tree[1].(map[string]any)["parent_id"] != "remote" {
-		t.Fatalf("exit %d, tree %v; want roots a and c, c keeping its absent parent", code, tree)
-	}
-}
-
-func TestReaderBusyIsTemporary(t *testing.T) {
+func TestStatusBusyIsTemporary(t *testing.T) {
 	h := newHarness(t)
 	h.config(labConfig)
 	h.init("lab")
 	unlock := storetest.LockExclusive(t, h.storeRoot())
 	defer unlock()
-	code, doc := h.result("lead", "list")
+	code, doc := h.result("status")
 	assertError(t, code, doc, ExitTempFail, "store_busy")
 }
 
-func TestReadersCreateNoState(t *testing.T) {
+func TestStatusCreatesNoState(t *testing.T) {
 	h := newHarness(t)
 	h.config(labConfig)
-	for _, args := range [][]string{{"status"}, {"lead", "list"}, {"worker", "list"}} {
-		h.result(args...)
-	}
+	h.result("status")
 	h.assertNoState()
 }
 
-func TestWorkerListRejectsABadTask(t *testing.T) {
-	h := newHarness(t)
-	h.config(labConfig)
-	for _, task := range []string{"task-1", "00000000-0000-4000-8000-00000000000A", ""} {
-		code, doc := h.result("worker", "list", "--task", task)
-		assertError(t, code, doc, ExitError, "invalid_invocation")
-	}
-	h.assertNoState()
-}
-
-func TestReadersText(t *testing.T) {
+func TestStatusText(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
-	storetest.Example(t, h.storeRoot(), "local", "solo", clock.Add(-90*time.Second))
-	cases := []struct {
-		args []string
-		want []string
-	}{
-		{[]string{"status", "--tree"}, []string{"store     " + id, "coverage  local available",
-			"tree\n  meta " + storetest.MetaID + " active\n    lead " + storetest.LeadID + " active project proj-1\n      worker " + storetest.WorkerID}},
-		{[]string{"lead", "list"}, []string{"ID", "PARENT", storetest.LeadID, "proj-1", "unverified", "absent"}},
-		{[]string{"worker", "list"}, []string{"TASK STATE", storetest.TaskID, "research", "pending"}},
+	if code := h.run("status"); code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	for _, tc := range cases {
-		if code := h.run(tc.args...); code != ExitOK {
-			t.Fatalf("%v: exit %d, stderr %q", tc.args, code, h.stderr.String())
+	for _, w := range []string{"store     " + id, "machine   local", "coverage  local available"} {
+		if !strings.Contains(h.stdout.String(), w) {
+			t.Errorf("stdout lacks %q:\n%s", w, h.stdout.String())
 		}
-		for _, w := range tc.want {
-			if !strings.Contains(h.stdout.String(), w) {
-				t.Errorf("%v: stdout lacks %q:\n%s", tc.args, w, h.stdout.String())
-			}
-		}
-	}
-	h2 := newHarness(t)
-	h2.config(soloConfig)
-	h2.init("solo")
-	if code := h2.run("worker", "list"); code != ExitOK || h2.stdout.String() != "No workers.\n" {
-		t.Fatalf("empty worker list: exit %d, %q", code, h2.stdout.String())
-	}
-	if code := h2.run("lead", "list"); code != ExitOK || h2.stdout.String() != "No leads.\n" {
-		t.Fatalf("empty lead list: exit %d, %q", code, h2.stdout.String())
 	}
 }
 
-func TestReaderErrorText(t *testing.T) {
+func TestStatusErrorText(t *testing.T) {
 	h := newHarness(t)
 	h.config(labConfig)
 	code := h.run("status")
@@ -655,12 +511,12 @@ func TestReaderErrorText(t *testing.T) {
 	}
 }
 
-func TestReaderOutputFailureFails(t *testing.T) {
+func TestOutputFailureFails(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
 	h.out = failingWriter{}
-	for _, args := range [][]string{{"status"}, {"lead", "list", "--json"}, {"worker", "list"}, {"store", "init", "--target", "solo"}} {
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"store", "init", "--target", "solo"}} {
 		if code := h.run(args...); code != ExitError || !strings.Contains(h.stderr.String(), "output closed") {
 			t.Fatalf("%v: exit %d, stderr %q", args, code, h.stderr.String())
 		}

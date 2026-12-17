@@ -22,7 +22,6 @@ type Outcome string
 // Outcomes.
 const (
 	OutcomeOK      Outcome = "ok"
-	OutcomeEmpty   Outcome = "empty"
 	OutcomePartial Outcome = "partial"
 	OutcomeError   Outcome = "error"
 )
@@ -60,7 +59,7 @@ func writesResult(cmd *cobra.Command) *cobra.Command {
 	return cmd
 }
 
-// commandName returns the canonical name of cmd, such as "lead list", or nil
+// commandName returns the canonical name of cmd, such as "store init", or nil
 // for the root command.
 func commandName(cmd *cobra.Command) *string {
 	if cmd == nil || !cmd.HasParent() {

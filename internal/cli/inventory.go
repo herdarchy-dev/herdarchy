@@ -2,41 +2,39 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-// The readers below show the stored inventory of the local store. They read
-// one snapshot and nothing else: no herdr call, no network and no change to
-// the store. SQLite creates the -wal and -shm files of the WAL database when
-// they are missing.
+// status shows what the local store records about itself. It reads one
+// snapshot and nothing else: no herdr call, no network and no change to the
+// store. SQLite creates the -wal and -shm files of the WAL database when they
+// are missing.
 
-const readersNote = `It reads one consistent snapshot of the local store and nothing else: no
+const statusLong = `Show what the local store records about itself: its store ID, its machine
+ID and the coverage of each expected peer route.
+
+It reads one consistent snapshot of the local store and nothing else: no
 herdr call, no network access and no change to the store. When they are
-missing, SQLite creates the store's -wal and -shm files. Stored
-observations and bindings are shown with their recorded state and time.`
+missing, SQLite creates the store's -wal and -shm files.`
 
 // snapshot is what one read of the store returns.
 type snapshot struct {
 	id     store.Identity
 	status map[string]string
-	roles  []store.Role
 }
 
-// readInventory opens the local store and reads its enrollment, route
-// status and roles.
-func readInventory(ctx context.Context, env Env) (snapshot, *failure) {
+// readSnapshot opens the local store and reads its enrollment and route
+// status.
+func readSnapshot(ctx context.Context, env Env) (snapshot, *failure) {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return snapshot{}, f
@@ -47,10 +45,7 @@ func readInventory(ctx context.Context, env Env) (snapshot, *failure) {
 		if snap.id, err = s.Enrollment(d.seed()); err != nil {
 			return err
 		}
-		if snap.status, err = s.RouteStatus(); err != nil {
-			return err
-		}
-		snap.roles, err = s.Roles()
+		snap.status, err = s.RouteStatus()
 		return err
 	})
 	if err != nil {
@@ -59,7 +54,7 @@ func readInventory(ctx context.Context, env Env) (snapshot, *failure) {
 	return snap, nil
 }
 
-// identity holds the fields every reader's data starts with.
+// identity is the data of status.
 type identity struct {
 	StoreID   string       `json:"store_id"`
 	MachineID string       `json:"machine_id"`
@@ -120,213 +115,34 @@ func (s snapshot) identity() (identity, *failure) {
 	return out, f
 }
 
-// finish reports a reader result: partial when coverage is incomplete,
-// otherwise empty when the view has no rows and ok when it has.
-func finish(env Env, asJSON bool, command string, data any, cov *failure, rows int, human func(io.Writer) error) int {
-	r := reply{command: command, outcome: OutcomeOK, data: data, human: human}
-	switch {
-	case cov != nil:
-		r.outcome, r.failure = OutcomePartial, cov
-	case rows == 0:
-		r.outcome = OutcomeEmpty
-	}
-	return report(env, asJSON, r)
-}
-
-// roleJSON is one role row.
-type roleJSON struct {
-	ID               string           `json:"id"`
-	Kind             string           `json:"kind"`
-	ParentID         *string          `json:"parent_id"`
-	ProjectID        *string          `json:"project_id"`
-	TaskID           *string          `json:"task_id"`
-	Placement        *placementJSON   `json:"placement"`
-	Generation       int64            `json:"generation"`
-	Phase            string           `json:"phase"`
-	EvidenceRefs     []string         `json:"evidence_refs"`
-	BindingState     string           `json:"binding_state"`
-	Binding          *bindingJSON     `json:"binding"`
-	ObservationState string           `json:"observation_state"`
-	ObservedAt       *string          `json:"observed_at"`
-	Observation      *observationJSON `json:"observation"`
-	*workerJSON
-}
-
-type placementJSON struct {
-	MachineID      string `json:"machine_id"`
-	Target         string `json:"target"`
-	TargetRevision int64  `json:"target_revision"`
-}
-
-type bindingJSON struct {
-	ServerInstance string `json:"server_instance"`
-	PaneID         string `json:"pane_id"`
-	AgentSessionID string `json:"agent_session_id"`
-	ProofRef       string `json:"proof_ref"`
-	VerifiedAt     string `json:"verified_at"`
-}
-
-type observationJSON struct {
-	ExecutionState string `json:"execution_state"`
-}
-
-type workerJSON struct {
-	Mode            string `json:"mode"`
-	TaskState       string `json:"task_state"`
-	ExecutionState  string `json:"execution_state"`
-	ReportState     string `json:"report_state"`
-	CollectionState string `json:"collection_state"`
-}
-
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
-
-func toRoleJSON(r store.Role) roleJSON {
-	out := roleJSON{
-		ID:               r.ID,
-		Kind:             r.Kind,
-		ParentID:         r.ParentID,
-		ProjectID:        r.ProjectID,
-		Generation:       r.Generation,
-		Phase:            r.Phase,
-		EvidenceRefs:     r.EvidenceRefs,
-		BindingState:     "unverified",
-		ObservationState: "absent",
-	}
-	if out.EvidenceRefs == nil {
-		out.EvidenceRefs = []string{}
-	}
-	if r.Target != nil {
-		out.Placement = &placementJSON{MachineID: r.MachineID, Target: *r.Target, TargetRevision: *r.TargetRev}
-	}
-	if b := r.Binding; b != nil {
-		out.BindingState = "verified"
-		out.Binding = &bindingJSON{ServerInstance: b.ServerInstance, PaneID: b.PaneID,
-			AgentSessionID: b.AgentSessionID, ProofRef: b.ProofRef, VerifiedAt: stamp(b.VerifiedAt)}
-	}
-	if o := r.Observation; o != nil {
-		out.ObservationState = "incomplete"
-		if o.Complete {
-			out.ObservationState = "complete"
-		}
-		at := stamp(o.ObservedAt)
-		out.ObservedAt = &at
-		out.Observation = &observationJSON{ExecutionState: o.ExecutionState}
-	}
-	if w := r.Worker; w != nil {
-		task := w.TaskID
-		out.TaskID = &task
-		out.workerJSON = &workerJSON{Mode: w.Mode, TaskState: w.TaskState, ExecutionState: w.ExecutionState,
-			ReportState: w.ReportState, CollectionState: w.CollectionState}
-	}
-	return out
-}
-
-// orDash returns *s, or "-" for nil.
-func orDash(s *string) string {
-	if s == nil {
-		return "-"
-	}
-	return *s
-}
-
-// observationText describes the observation of r for people.
-func observationText(r roleJSON) string {
-	if r.Observation == nil {
-		return r.ObservationState
-	}
-	return fmt.Sprintf("%s %s at %s", r.ObservationState, r.Observation.ExecutionState, *r.ObservedAt)
-}
-
-// --- status ---
-
-const statusLong = `Show what the local store records about itself: its store ID, its machine
-ID and the coverage of each expected peer route. --tree adds the role tree.
-
-` + readersNote
-
 func newStatusCmd(env Env) *cobra.Command {
-	var tree, asJSON bool
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the store ID, machine ID and coverage",
 		Long:  statusLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runStatus(cmd.Context(), env, tree, asJSON))
+			return done(runStatus(cmd.Context(), env, asJSON))
 		},
 	}
-	cmd.Flags().BoolVar(&tree, "tree", false, "also show the role tree")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
 
-// treeJSON is the data of status --tree; without --tree it is the identity
-// alone. status shows only what a command writes today: the store's identity
-// and coverage. Counts of Leads, Workers and tasks, open blockers, unread
-// entries and health come back with the commands that write them.
-type treeJSON struct {
-	identity
-	Tree []treeNode `json:"tree"`
-}
-
-type treeNode struct {
-	roleJSON
-	Children []treeNode `json:"children"`
-}
-
-func runStatus(ctx context.Context, env Env, tree, asJSON bool) int {
-	snap, f := readInventory(ctx, env)
+// runStatus reports the store's identity: partial when coverage is
+// incomplete, otherwise ok.
+func runStatus(ctx context.Context, env Env, asJSON bool) int {
+	snap, f := readSnapshot(ctx, env)
 	if f != nil {
 		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: f})
 	}
 	id, cov := snap.identity()
-	if !tree {
-		return finish(env, asJSON, "status", id, cov, 1, func(w io.Writer) error { return writeStatus(w, id) })
+	r := reply{command: "status", outcome: OutcomeOK, data: id, human: func(w io.Writer) error { return writeStatus(w, id) }}
+	if cov != nil {
+		r.outcome, r.failure = OutcomePartial, cov
 	}
-	nodes, err := buildTree(snap.roles)
-	if err != nil {
-		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: storeFailure(err)})
-	}
-	out := treeJSON{identity: id, Tree: nodes}
-	return finish(env, asJSON, "status", out, cov, len(nodes), func(w io.Writer) error {
-		if err := writeStatus(w, id); err != nil {
-			return err
-		}
-		return writeTree(w, nodes)
-	})
-}
-
-// buildTree nests roles under their parents. A role whose parent is not in
-// the snapshot is a root. Roles and children stay in ID order.
-func buildTree(roles []store.Role) ([]treeNode, error) {
-	local := map[string]bool{}
-	for _, r := range roles {
-		local[r.ID] = true
-	}
-	children := map[string][]store.Role{}
-	var roots []store.Role
-	for _, r := range roles {
-		if r.ParentID != nil && local[*r.ParentID] {
-			children[*r.ParentID] = append(children[*r.ParentID], r)
-		} else {
-			roots = append(roots, r)
-		}
-	}
-	placed := 0
-	var build func([]store.Role) []treeNode
-	build = func(rs []store.Role) []treeNode {
-		nodes := []treeNode{}
-		for _, r := range rs {
-			placed++
-			nodes = append(nodes, treeNode{roleJSON: toRoleJSON(r), Children: build(children[r.ID])})
-		}
-		return nodes
-	}
-	nodes := build(roots)
-	if placed != len(roles) {
-		return nil, &store.Error{Code: store.CodeCorrupt, Err: errors.New("role parents form a cycle")}
-	}
-	return nodes, nil
+	return report(env, asJSON, r)
 }
 
 func writeStatus(w io.Writer, d identity) error {
@@ -343,154 +159,4 @@ func coverageText(c coverageJSON) string {
 		parts = append(parts, id+" "+c.Sources[id].Status)
 	}
 	return strings.Join(parts, ", ")
-}
-
-func writeTree(w io.Writer, nodes []treeNode) error {
-	if _, err := fmt.Fprintln(w, "tree"); err != nil {
-		return err
-	}
-	var write func([]treeNode, string) error
-	write = func(nodes []treeNode, indent string) error {
-		for _, n := range nodes {
-			line := fmt.Sprintf("%s%s %s %s", indent, n.Kind, n.ID, n.Phase)
-			if n.ProjectID != nil {
-				line += " project " + *n.ProjectID
-			}
-			if n.TaskID != nil {
-				line += " task " + *n.TaskID
-			}
-			if _, err := fmt.Fprintln(w, line); err != nil {
-				return err
-			}
-			if err := write(n.Children, indent+"  "); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return write(nodes, "  ")
-}
-
-// --- lead list ---
-
-func newLeadCmd(env Env) *cobra.Command {
-	return newParent("lead", "Show Leads", newLeadListCmd(env))
-}
-
-func newLeadListCmd(env Env) *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "List the stored Leads and sub-Leads",
-		Long:  "List the stored Leads and sub-Leads of the local store, ordered by ID.\n\n" + readersNote,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runLeadList(cmd.Context(), env, asJSON))
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
-	return writesResult(cmd)
-}
-
-type leadsJSON struct {
-	identity
-	Leads []roleJSON `json:"leads"`
-}
-
-func runLeadList(ctx context.Context, env Env, asJSON bool) int {
-	snap, f := readInventory(ctx, env)
-	if f != nil {
-		return report(env, asJSON, reply{command: "lead list", outcome: OutcomeError, failure: f})
-	}
-	id, cov := snap.identity()
-	data := leadsJSON{identity: id, Leads: []roleJSON{}}
-	for _, r := range snap.roles {
-		if r.Kind == "lead" {
-			data.Leads = append(data.Leads, toRoleJSON(r))
-		}
-	}
-	return finish(env, asJSON, "lead list", data, cov, len(data.Leads), func(w io.Writer) error {
-		return writeRows(w, "No leads.", data.Leads,
-			[]string{"ID", "PARENT", "PROJECT", "PHASE", "GENERATION", "BINDING", "OBSERVATION"},
-			func(r roleJSON) []string {
-				return []string{r.ID, orDash(r.ParentID), orDash(r.ProjectID), r.Phase,
-					fmt.Sprint(r.Generation), r.BindingState, observationText(r)}
-			})
-	})
-}
-
-// --- worker list ---
-
-func newWorkerCmd(env Env) *cobra.Command {
-	return newParent("worker", "Show Workers", newWorkerListCmd(env))
-}
-
-func newWorkerListCmd(env Env) *cobra.Command {
-	var task string
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:   "list [--task TASK]",
-		Short: "List the stored Workers",
-		Long:  "List the stored Workers of the local store, ordered by ID. --task keeps the\nWorkers of one task, by task UUID.\n\n" + readersNote,
-		Args:  cobra.NoArgs,
-		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if !cmd.Flags().Changed("task") {
-				return nil
-			}
-			if id, err := uuid.Parse(task); err != nil || id.String() != task {
-				return errors.New("--task must be a task UUID in canonical form")
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			var filter *string
-			if cmd.Flags().Changed("task") {
-				filter = &task
-			}
-			return done(runWorkerList(cmd.Context(), env, filter, asJSON))
-		},
-	}
-	cmd.Flags().StringVar(&task, "task", "", "show only the Workers of this task UUID")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
-	return writesResult(cmd)
-}
-
-type workersJSON struct {
-	identity
-	Workers []roleJSON `json:"workers"`
-}
-
-func runWorkerList(ctx context.Context, env Env, task *string, asJSON bool) int {
-	snap, f := readInventory(ctx, env)
-	if f != nil {
-		return report(env, asJSON, reply{command: "worker list", outcome: OutcomeError, failure: f})
-	}
-	id, cov := snap.identity()
-	data := workersJSON{identity: id, Workers: []roleJSON{}}
-	for _, r := range snap.roles {
-		if r.Worker != nil && (task == nil || r.Worker.TaskID == *task) {
-			data.Workers = append(data.Workers, toRoleJSON(r))
-		}
-	}
-	return finish(env, asJSON, "worker list", data, cov, len(data.Workers), func(w io.Writer) error {
-		return writeRows(w, "No workers.", data.Workers,
-			[]string{"ID", "PARENT", "TASK", "MODE", "PHASE", "TASK STATE", "EXECUTION", "REPORT", "COLLECTION", "BINDING", "OBSERVATION"},
-			func(r roleJSON) []string {
-				return []string{r.ID, orDash(r.ParentID), orDash(r.TaskID), r.Mode, r.Phase, r.TaskState,
-					r.ExecutionState, r.ReportState, r.CollectionState, r.BindingState, observationText(r)}
-			})
-	})
-}
-
-func writeRows(w io.Writer, none string, rows []roleJSON, header []string, cells func(roleJSON) []string) error {
-	if len(rows) == 0 {
-		_, err := fmt.Fprintln(w, none)
-		return err
-	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	for _, r := range rows {
-		fmt.Fprintln(tw, strings.Join(cells(r), "\t"))
-	}
-	return tw.Flush()
 }
