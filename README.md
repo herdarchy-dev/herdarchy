@@ -49,7 +49,7 @@ The duties below follow the [design](docs/design.md). Of the limits, Herdarchy e
 
 ### How they talk
 
-Claude Code hooks deliver each agent's mail and file the last message of a turn that was shown an ask. When the first or last line of that message starts with `DONE`, it answers the ask. With `BLOCKED` or `QUESTION`, it goes back to the agent that asked as an ask of its own, once per ask. Other text goes back as a note.
+Claude Code hooks deliver each agent's mail and file the last message of a turn that was shown an ask. When the first or last line of that message starts with `DONE`, it answers the ask. With `BLOCKED` or `QUESTION`, it goes back to the agent that asked as an ask of its own, once per ask. Other text goes back as a note each time. The first time that happens on an ask, the Stop hook also blocks the end of the turn, once, to ask for one of these words; if it may block that turn no more, it puts the ask back as unread instead.
 
 An idle agent is woken when an ask or a reply arrives for it. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
 
@@ -97,7 +97,7 @@ The last two commands exit 0.
 
 ## Development
 
-`make check` runs the checks that CI runs: gofmt, go vet and `go test -race`.
+`make check` runs the checks that CI runs: gofmt, go vet and `go test -race`. CI runs it on Linux only; on a Mac, `make signoff` runs it for the pushed head of the current branch and, when it passes, records the `signoff/local` commit status with the [gh-signoff](https://github.com/basecamp/gh-signoff) extension of `gh`.
 
 ## License
 
