@@ -66,15 +66,18 @@ for the mail left.
                one of these words, later setting it aside; at a Stop where
                it blocks no more, that first time sends the ask back to
                unread mail instead. A filed ask, and a reply to an ask
-               from mail send, is due 15 minutes after the turn ends. The answer to a filed ask makes the ask it was
-               filed on unread again, unless a running turn holds it. When
-               the ask was answered or closed during the turn, the last
-               message goes to its asker in a note that wakes nobody.
-               A later Stop of a turn that filed its end sends its last
-               message to the asker in a note on that ask that wakes
-               nobody. Else, when the turn holds no ask, block with unread
-               replies and notes and one ask: the oldest unread one, or
-               else the oldest set-aside one that waits on no answer.
+               from mail send, is due 15 minutes after the turn ends. The
+               answer to a filed ask makes the ask it was filed on unread
+               again, unless a running turn holds it. When the ask was
+               answered or closed during the turn, the last message goes
+               to its asker in a note that wakes nobody. A later Stop of a
+               turn that filed its end sends its last message to the asker
+               in a note on that ask that wakes nobody. Else, when the
+               turn holds no ask, block when there is an ask to show or
+               unread mail that wakes the role, and show the unread
+               replies and notes, quiet ones included, and one ask: the
+               oldest unread one, or else the oldest set-aside one that
+               waits on no answer. Quiet notes alone do not block.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
                API error to its asker, or else to the asker of the ask it
                filed its end on, or else to the role's parent, in a note
@@ -89,13 +92,14 @@ for the mail left.
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
                session. The notice shows no mail: the hooks of the woken
-               turn show it, or, when a turn that filed its end takes the
-               wake in because another Stop hook keeps it going, those of
-               the next turn. At its limit it wakes an idle session once,
-               so that the Stop of that turn starts a new waiter. It exits
-               0 when the store names another session of the role; one
-               that SessionStart starts first waits up to 30 seconds for
-               the start hook to record its session.
+               turn show it, one ask per turn, or, when the turn that
+               takes the wake in can show no more (it filed its end or is
+               past its 8th Stop), those of the next turn. At its limit it
+               wakes an idle session once, so that the Stop of that turn
+               starts a new waiter. It exits 0 when the store names
+               another session of the role; one that SessionStart starts
+               first waits up to 30 seconds for the start hook to record
+               its session.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
 when no unread ask is left sends the oldest set-aside ask that waits on no
@@ -837,10 +841,11 @@ func writePrivateFile(path, text string) (err error) {
 }
 
 // wakeNotice is what wait prints when mail wakes the role. The mail itself
-// is shown by the hooks of the woken turn, or, when a turn that filed its
-// end takes the wake in because another Stop hook keeps it going, by those
-// of the next turn.
-const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this turn or of the next one.\n"
+// is shown by the hooks of the woken turn, one ask per turn. When the turn
+// that takes the wake in can show no more, because it filed its end or is
+// past its 8th Stop, the next turn shows it. With several asks unread, each
+// is shown in a woken turn of its own, which gets a notice of its own.
+const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this turn or of a later one.\n"
 
 // rearmNotice is what wait prints when it wakes an idle session at its
 // limit: the Stop hook of that turn starts a new waiter.
