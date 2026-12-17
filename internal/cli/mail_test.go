@@ -3,6 +3,8 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -276,6 +278,37 @@ func TestMailSendRe(t *testing.T) {
 				t.Fatalf("a refused send changed the store")
 			}
 		})
+	}
+}
+
+// A refused mail send or hook never opens a store of an older schema
+// read-write: closing it so would remove the -wal and -shm files that a
+// reader left.
+func TestARefusedWriteLeavesAnOlderStore(t *testing.T) {
+	h := newMailHarness(t)
+	storetest.Exec(t, h.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion))
+	code, doc := h.result("status")
+	assertError(t, code, doc, ExitError, "schema_unsupported")
+	sidecars := func() []string {
+		var got []string
+		for _, ext := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(filepath.Join(h.storeRoot(), store.FileName+ext)); err == nil {
+				got = append(got, ext)
+			}
+		}
+		return got
+	}
+	if got := sidecars(); len(got) != 2 {
+		t.Fatalf("after the reader: %v, want -wal and -shm", got)
+	}
+	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+	code, doc = h.result("mail", "send", "--to", "w1", "--note", "x")
+	assertError(t, code, doc, ExitError, "schema_unsupported")
+	if r := h.start(workerPane); r.code != ExitError || !strings.Contains(r.stderr, "schema version") {
+		t.Fatalf("start hook: %+v, want a store fault", r)
+	}
+	if got := sidecars(); len(got) != 2 {
+		t.Fatalf("after the refused writes: %v, want -wal and -shm left", got)
 	}
 }
 
