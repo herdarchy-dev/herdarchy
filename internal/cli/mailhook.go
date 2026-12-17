@@ -864,7 +864,7 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	if err != nil {
 		return hookExit(env, "wait", err)
 	}
-	release, err := lockWaiter(filepath.Join(dir, url.PathEscape(in.SessionID)+".pid"))
+	release, err := lockWaiter(filepath.Join(dir, url.PathEscape(in.SessionID)+".lock"))
 	if err != nil {
 		return hookExit(env, "wait", err)
 	}
@@ -1000,8 +1000,8 @@ func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 	return s.Waking(w.h.role)
 }
 
-// lockWaiter takes the waiter lock at path and writes the process ID into
-// it. It returns a nil release when another live waiter holds the lock.
+// lockWaiter takes the waiter lock at path. It returns a nil release when
+// another live waiter holds the lock.
 // Release removes the file and drops the lock; a waiter that dies drops
 // the lock with it.
 func lockWaiter(path string) (func(), error) {
@@ -1027,14 +1027,6 @@ func lockWaiter(path string) (func(), error) {
 		if current, err := os.Lstat(path); err != nil || !os.SameFile(opened, current) {
 			f.Close()
 			continue
-		}
-		if err := f.Truncate(0); err != nil {
-			f.Close()
-			return nil, err
-		}
-		if _, err := fmt.Fprintf(f, "%d\n", os.Getpid()); err != nil {
-			f.Close()
-			return nil, err
 		}
 		return func() {
 			os.Remove(path)

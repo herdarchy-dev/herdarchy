@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -178,7 +179,7 @@ func filedOnAsk(ask map[string]any, from string) string {
 }
 
 func (h *harness) waiterFile(session string) string {
-	return filepath.Join(h.storeRoot(), "waiters", session+".pid")
+	return filepath.Join(h.storeRoot(), "waiters", session+".lock")
 }
 
 func fastWait(t *testing.T) {
@@ -1330,8 +1331,8 @@ func TestWaitWakesAnIdleRoleWithANotice(t *testing.T) {
 	h.start(workerPane)
 	done := make(chan hookResult)
 	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil)) }()
-	pid := h.waiterFile(session)
-	waitFor(t, func() bool { _, err := os.Stat(pid); return err == nil })
+	lock := h.waiterFile(session)
+	waitFor(t, func() bool { _, err := os.Stat(lock); return err == nil })
 	h.send(leadPane, "--to", "w1", "--note", "quiet")
 	select {
 	case r := <-done:
@@ -1343,8 +1344,8 @@ func TestWaitWakesAnIdleRoleWithANotice(t *testing.T) {
 	if want := (hookResult{ExitRefused, "", "Herdarchy: new mail for w1. It is shown by the end of this turn or of the next one.\n"}); r != want {
 		t.Fatalf("got %+v, want %+v", r, want)
 	}
-	if _, err := os.Stat(pid); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the pid file remains: %v", err)
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the lock file remains: %v", err)
 	}
 	if got := h.rows(`SELECT count(*) FROM messages WHERE state = 'sent'`); got[0] != "2" {
 		t.Fatalf("%s unread, want the mail left for the Stop hook", got[0])
@@ -1381,23 +1382,37 @@ func TestWaitWaitsUntilItsSessionIsRecorded(t *testing.T) {
 	}
 }
 
+// While a waiter of the session holds the lock, here the test, another
+// waiter exits at once and leaves the lock file, though mail wakes the
+// role. Once the lock is free, a waiter takes it and wakes the role.
 func TestWaitOnePerSession(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
 	h.start(workerPane)
-	done := make(chan hookResult)
-	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil)) }()
-	pid := h.waiterFile(session)
-	waitFor(t, func() bool { data, err := os.ReadFile(pid); return err == nil && len(data) > 0 })
+	lock := h.waiterFile(session)
+	if err := os.Mkdir(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r != (hookResult{}) {
 		t.Fatalf("second waiter: %+v, want a silent exit 0", r)
 	}
-	if _, err := os.Stat(pid); err != nil {
-		t.Fatalf("the second waiter removed the first one's pid file: %v", err)
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("the second waiter removed the first one's lock file: %v", err)
 	}
-	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
-	if r := <-done; r.code != ExitRefused {
-		t.Fatalf("first waiter: %+v", r)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if r := h.hook(workerPane, "wait", fixture(t, "stop", nil)); r.code != ExitRefused {
+		t.Fatalf("waiter after the first one left: %+v", r)
 	}
 }
 
@@ -1416,7 +1431,7 @@ func TestWaitEndsWhenANewSessionStarts(t *testing.T) {
 		t.Fatalf("old waiter: %+v, want a silent exit 0", r)
 	}
 	if _, err := os.Stat(h.waiterFile(session)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the old pid file remains: %v", err)
+		t.Fatalf("the old lock file remains: %v", err)
 	}
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	if r := h.hook(workerPane, "wait", fixture(t, "session-start", newSession)); r.code != ExitRefused {
@@ -1487,7 +1502,7 @@ func TestWaitStopsAtItsLimit(t *testing.T) {
 		t.Fatalf("waited %v", d)
 	}
 	if _, err := os.Stat(h.waiterFile(session)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the pid file remains: %v", err)
+		t.Fatalf("the lock file remains: %v", err)
 	}
 	h.stop(workerPane, "A typed turn ends.")
 	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "30ms")
@@ -1565,7 +1580,7 @@ func TestWaitStopsWhenItsParentIsGone(t *testing.T) {
 		t.Fatalf("turn %q, want idle", got)
 	}
 	if _, err := os.Stat(h.waiterFile(session)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the pid file remains: %v", err)
+		t.Fatalf("the lock file remains: %v", err)
 	}
 }
 
