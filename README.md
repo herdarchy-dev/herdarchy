@@ -57,8 +57,6 @@ An idle agent is woken when an ask or a reply arrives for it. After you press Es
 
 ## Status
 
-Pre-alpha: the command line, config keys and file formats may change without notice.
-
 What works now:
 
 - `herdarchy patrol` checks the Leads on this machine that its config names, and notifies you of a Lead that is stalled or past its `due`.
