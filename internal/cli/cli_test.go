@@ -343,15 +343,46 @@ func TestPatrolDryRunText(t *testing.T) {
 	h.assertNoState()
 }
 
+// A pass with no Leads checks nothing, so it fails: a scheduled job that reads
+// no config, such as one with another XDG_CONFIG_HOME, must not report
+// success. A preview with no Leads exits 0 for a first run.
 func TestPatrolWithoutLeads(t *testing.T) {
-	h := newHarness(t)
-	if code := h.run("patrol"); code != ExitOK {
-		t.Fatalf("exit = %d, want 0", code)
+	cases := []struct {
+		name   string
+		config string
+		args   []string
+		exit   int
+	}{
+		{"no config", "", []string{"patrol"}, ExitError},
+		{"no config json", "", []string{"patrol", "--json"}, ExitError},
+		{"empty leads", "[patrol]\nleads = []\n", []string{"patrol"}, ExitError},
+		{"no config dry run", "", []string{"patrol", "--dry-run"}, ExitOK},
+		{"empty leads dry run", "[patrol]\nleads = []\n", []string{"patrol", "--dry-run", "--json"}, ExitOK},
 	}
-	if !strings.Contains(h.stderr.String(), "patrol.leads") {
-		t.Fatalf("stderr = %q, want a hint about patrol.leads", h.stderr.String())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.config != "" {
+				h.config(tc.config)
+			}
+			if code := h.run(tc.args...); code != tc.exit {
+				t.Fatalf("exit = %d, want %d", code, tc.exit)
+			}
+			private := filepath.Join(h.configHome, "herdarchy", "private.toml")
+			want := "herdarchy patrol: no Leads to check; list agent names in patrol.leads in " + private +
+				", or run patrol with the XDG_CONFIG_HOME that holds it\n"
+			if h.stdout.Len() != 0 || h.stderr.String() != want {
+				t.Fatalf("stdout %q, stderr %q; want only %q on stderr", h.stdout.String(), h.stderr.String(), want)
+			}
+			if calls := h.commands(); len(calls) != 0 {
+				t.Fatalf("ran %v, want nothing", calls)
+			}
+			if tc.config == "" {
+				h.assertNoSideEffects()
+			}
+			h.assertNoState()
+		})
 	}
-	h.assertNoSideEffects()
 }
 
 func TestPatrolBadConfig(t *testing.T) {

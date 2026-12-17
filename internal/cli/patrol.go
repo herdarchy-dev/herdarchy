@@ -66,9 +66,14 @@ func runPatrol(ctx context.Context, env Env, dryRun, asJSON bool) int {
 		return fail(env, ExitError, err)
 	}
 	if len(cfg.Patrol.Leads) == 0 {
-		fmt.Fprintf(env.Stderr, "herdarchy patrol: no Leads to check; list agent names in patrol.leads in %s\n",
-			filepath.Join(dir, config.PrivateFile))
-		return ExitOK
+		// A pass that checks nothing must not pass, or a scheduled job that
+		// reads the wrong config reports success forever. A preview only shows.
+		code := ExitError
+		if dryRun {
+			code = ExitOK
+		}
+		return fail(env, code, fmt.Errorf("no Leads to check; list agent names in patrol.leads in %s, or run patrol with the XDG_CONFIG_HOME that holds it",
+			filepath.Join(dir, config.PrivateFile)))
 	}
 
 	stateDir, err := xdg.StateDir(env.Getenv)
