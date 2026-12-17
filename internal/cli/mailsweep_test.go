@@ -888,6 +888,57 @@ func TestMailSweepUnread(t *testing.T) {
 	}
 }
 
+// The unread line counts from when its messages became unread. A DONE
+// sends a set-aside ask, sent at 09:00, back to unread at 09:03. When the
+// note of a withdrawn ask has been unread since 09:02:50, the line is about
+// the note, unread the longest, and gives its time.
+func TestMailSweepUnreadFromWhenAMessageWentBack(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		withdrawn bool
+		line      string
+		about     string
+	}{
+		{"the ask alone", false, " unread w1 has not read 1 message(s) since 09:03", "ask|Fix the CI"},
+		{"with an older note", true, " unread w1 has not read 2 message(s) since 09:02", "note|Not needed."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			r.ask("Fix the CI")
+			r.at = hm(t, "09:00:10")
+			r.showAsks(workerPane)
+			r.set("w1", "working")
+			r.do(hm(t, "09:01:00"))
+			r.stopFailure()
+			r.set("w1", "idle")
+			r.do(hm(t, "09:01:05"))
+			r.readMail()
+			r.do(hm(t, "09:02:30"))
+			r.ask("Write the docs")
+			r.at = hm(t, "09:02:40")
+			r.showAsks(workerPane)
+			r.set("w1", "working")
+			if c.withdrawn {
+				id := r.ask("Then the tests")
+				r.at = hm(t, "09:02:50")
+				if code, doc := r.as("meta", "close", id, "Not needed."); code != ExitOK {
+					t.Fatalf("meta's close: exit %d, %v", code, doc)
+				}
+			}
+			r.at = hm(t, "09:03:00")
+			r.stopAgain(workerPane, "DONE w1: the docs are written")
+			r.set("w1", "idle")
+			r.do(hm(t, "09:03:05"))
+			r.readMail()
+			r.passTo(hm(t, "09:08:00"))
+			r.assertTimeline([]string{"09:02:00 -", "09:04:00 -", "09:06:00" + c.line, "09:08:00" + c.line})
+			if got := r.rows(`SELECT kind, body FROM messages WHERE message_id = '` + r.last[0].MessageID + `'`); !slices.Equal(got, []string{c.about}) {
+				t.Fatalf("the unread line is about %q, want %q", got, c.about)
+			}
+		})
+	}
+}
+
 func TestMailSweepMetaNotListening(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")

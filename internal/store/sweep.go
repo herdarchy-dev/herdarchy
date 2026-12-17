@@ -158,6 +158,13 @@ func (s *Snapshot) ShownSince(role, id string) (bool, error) {
 	return false, nil
 }
 
+// UnreadSince returns when the message id became unread: when it was sent,
+// or when it was last put back as unread.
+func (s *Snapshot) UnreadSince(id string) (time.Time, error) {
+	_, at, err := s.stateEvent(id, StateSent, true)
+	return at, err
+}
+
 // stateEvent returns the order and the time of the first event, or the last
 // one, that put the message id in state.
 func (s *Snapshot) stateEvent(id, state string, last bool) (event int64, at time.Time, err error) {

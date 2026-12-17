@@ -31,7 +31,8 @@ no longer holds.
   unread    A role that herdr shows idle, done or blocked has unread mail
             that wakes it and is not past due, for 2 passes in a row. One
             line for each role stands for all of it; for meta it says that
-            meta is not listening.
+            meta is not listening. The line gives the time the mail became
+            unread: an ask put back as unread counts from then.
   silent    A role other than meta that herdr shows idle, done or blocked,
             and that waits on no open message of its own with a due time.
             It stops waiting on that message once it is shown an ask after
@@ -320,11 +321,23 @@ func (p *sweeper) unread(msgs []store.Message) error {
 		if !state.Waiting() {
 			continue
 		}
+		// The line is about the message unread the longest. A message put
+		// back as unread counts from then.
 		unread := byRole[role]
-		m := unread[0]
-		title := fmt.Sprintf("%s has not read %d message(s) since %s", role, len(unread), p.clock(m.SentAt))
+		var m *store.Message
+		var since time.Time
+		for _, u := range unread {
+			at, err := p.s.UnreadSince(u.ID)
+			if err != nil {
+				return err
+			}
+			if m == nil || at.Before(since) {
+				m, since = u, at
+			}
+		}
+		title := fmt.Sprintf("%s has not read %d message(s) since %s", role, len(unread), p.clock(since))
 		if role == store.Meta {
-			title = fmt.Sprintf("meta is not listening: %d message(s) unread since %s", len(unread), p.clock(m.SentAt))
+			title = fmt.Sprintf("meta is not listening: %d message(s) unread since %s", len(unread), p.clock(since))
 		}
 		p.add(m, store.CauseUnread, 2, title,
 			fmt.Sprintf("herdr shows %s %s, and its unread mail wakes it. The oldest is from %s: %s", role, state, m.From, excerpt(m.Body, 200)))
