@@ -207,7 +207,7 @@ leads = ["lead-a", "lead-b"]
 				"passes": 1, "outcome": "pending",
 			},
 			map[string]any{
-				"key": "local/lead-b/stalled", "kind": "stalled", "lead": "lead-b",
+				"key": "local/lead-b/stalled/missing", "kind": "stalled", "lead": "lead-b",
 				"first_seen": "2030-01-01T09:00:00Z", "last_checked": "2030-01-01T09:00:00Z",
 				"passes": 1, "outcome": "pending",
 			},

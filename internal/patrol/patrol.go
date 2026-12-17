@@ -13,10 +13,10 @@ import (
 )
 
 // Episode is a condition on one Lead, open from the first pass that sees it
-// until the first successful pass that sees the Lead without it. A missing
-// Lead is stalled, so a pass that finds it missing continues its stalled
-// episode and leaves its due episodes open; a pass after the Lead is removed
-// from the config closes its episodes.
+// until the first successful pass that sees the Lead without it. A pass that
+// finds the Lead missing opens or continues its missing episode and leaves
+// its other episodes open; a pass after the Lead is removed from the config
+// closes its episodes.
 type Episode struct {
 	Key         string    `json:"key"`
 	Kind        Kind      `json:"kind"`
@@ -24,7 +24,8 @@ type Episode struct {
 	Due         string    `json:"due,omitempty"`
 	FirstSeen   time.Time `json:"first_seen"`
 	LastChecked time.Time `json:"last_checked"`
-	// Passes counts the passes in a row that saw the condition.
+	// Passes counts the passes that saw the condition. A pass that finds the
+	// Lead missing sees neither the condition nor its end.
 	Passes int `json:"passes"`
 	// NotifiedAt is set once a notification about the episode was delivered.
 	NotifiedAt time.Time `json:"notified_at,omitzero"`
@@ -61,7 +62,7 @@ var ErrDelivery = errors.New("notification delivery failed")
 
 // Outcome of an episode in a pass.
 const (
-	Pending        = "pending"         // seen, but not on enough passes in a row yet
+	Pending        = "pending"         // seen, but not on enough passes yet
 	WouldNotify    = "would_notify"    // a notification is due; Plan's answer before delivery
 	Notified       = "notified"        // notification delivered in this pass
 	NotifiedBefore = "notified_before" // notification delivered in an earlier pass
@@ -122,9 +123,9 @@ func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now 
 		}
 		rep.Episodes = append(rep.Episodes, er)
 	}
-	// A missing Lead has a stalled finding, so its stalled episode is
-	// current. Its due episodes stay open: their key holds the due value, so a
-	// Lead that comes back with the same due is not notified again.
+	// A missing Lead has a missing episode of its own. Its other episodes stay
+	// open, so a Lead that comes back with the same due or the same stall is
+	// not notified again.
 	missing := make(map[string]bool, len(res.MissingLeads))
 	for _, lead := range res.MissingLeads {
 		missing[lead] = true
@@ -150,7 +151,7 @@ func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now 
 func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error) {
 	var rep Report
 	var observeErr error
-	failures := 0
+	attempts, failures := 0, 0
 	err := p.Store.Update(ctx, func(open map[string]Episode) error {
 		now := clock()
 		agents, err := p.Agents.AgentList(ctx)
@@ -162,6 +163,7 @@ func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error
 		for i := range rep.Episodes {
 			er := &rep.Episodes[i]
 			if er.Outcome == WouldNotify {
+				attempts++
 				// A notification that succeeds is not repeated, unless storing
 				// the episodes afterwards fails.
 				if err := p.Notifier.Notify(ctx, Notification{Kind: er.Kind, Text: message(er.Episode, rep.Findings[i], rep.UnnamedPanes)}); err != nil {
@@ -185,7 +187,7 @@ func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error
 		return Report{}, fmt.Errorf("patrol state: %w", err)
 	}
 	if failures > 0 {
-		return rep, fmt.Errorf("%w: %d of %d", ErrDelivery, failures, len(rep.Episodes))
+		return rep, fmt.Errorf("%w: %d of %d notifications", ErrDelivery, failures, attempts)
 	}
 	return rep, nil
 }
@@ -197,23 +199,30 @@ func passesNeeded(cfg config.Patrol, k Kind) int {
 	return 1
 }
 
+// message is the notification text of an episode. Lead names, pane IDs and
+// statuses go through Printable, as in the text output.
 func message(ep Episode, f Finding, unnamed []string) string {
+	lead, status := Printable(f.Lead), Printable(f.Status)
 	var what string
 	switch {
 	case f.Kind == DuePassed:
-		what = fmt.Sprintf("%s passed its due time %s (status %s)", f.Lead, f.Due, f.Status)
+		what = fmt.Sprintf("%s passed its due time %s (status %s)", lead, f.Due, status)
 	case f.Kind == Stalled && f.Status == StatusMissing:
 		panes := "none"
 		if len(unnamed) > 0 {
-			panes = strings.Join(unnamed, ", ")
+			quoted := make([]string, len(unnamed))
+			for i, p := range unnamed {
+				quoted[i] = Printable(p)
+			}
+			panes = strings.Join(quoted, ", ")
 		}
-		what = fmt.Sprintf("%s is missing: no live agent has that name. Panes of agents with no name: %s. If %s has finished, remove it from patrol.leads", f.Lead, panes, f.Lead)
+		what = fmt.Sprintf("%s is missing: no live agent has that name. Panes of agents with no name: %s. If %s has finished, remove it from patrol.leads", lead, panes, lead)
 	case f.Kind == Stalled:
-		what = fmt.Sprintf("%s is stalled: status %s and no due time", f.Lead, f.Status)
+		what = fmt.Sprintf("%s is stalled: status %s and no due time", lead, status)
 	case f.Kind == InvalidDue:
-		what = fmt.Sprintf("%s has an invalid due value %q; expected a UTC time like 2030-01-31T09:00:00Z", f.Lead, f.Due)
+		what = fmt.Sprintf("%s has an invalid due value %q; expected a UTC time like 2030-01-31T09:00:00Z", lead, f.Due)
 	default:
-		what = fmt.Sprintf("%s: %s", f.Lead, f.Kind)
+		what = fmt.Sprintf("%s: %s", lead, f.Kind)
 	}
 	return fmt.Sprintf("%s. First seen %s, last checked %s.", what, stamp(ep.FirstSeen), stamp(ep.LastChecked))
 }

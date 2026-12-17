@@ -135,9 +135,9 @@ func TestReplayStalledLeadNotifiesOnce(t *testing.T) {
 
 func TestStalledNotNotifiedWhenDueOrWorking(t *testing.T) {
 	cases := map[string]herdr.Agent{
-		"future due": lead("lead-a", "idle", map[string]string{"due": "2031-01-01T00:00:00Z"}),
-		"working":    lead("lead-a", "working", nil),
-		"blocked":    lead("lead-a", "blocked", nil),
+		"future due":              lead("lead-a", "idle", map[string]string{"due": "2031-01-01T00:00:00Z"}),
+		"working":                 lead("lead-a", "working", nil),
+		"blocked with future due": lead("lead-a", "blocked", map[string]string{"due": "2031-01-01T00:00:00Z"}),
 	}
 	for name, agent := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -253,6 +253,45 @@ func TestFailedNotificationIsRetriedOnce(t *testing.T) {
 	}
 }
 
+// The delivery error counts notifications, not findings.
+func TestDeliveryErrorCountsNotifications(t *testing.T) {
+	r := newRig(t, "lead-a", "lead-b", "lead-c") // confirm_passes = 2
+	r.notifier.failures = 1
+	r.agents.agents = []herdr.Agent{
+		lead("lead-a", "working", map[string]string{"due": "2030-01-01T08:00:00Z"}),
+		lead("lead-b", "idle", nil),
+	}
+	rep, err := r.pass(t)
+	if len(rep.Episodes) != 3 || err == nil || !strings.HasSuffix(err.Error(), ": 1 of 1 notifications") {
+		t.Fatalf("episodes = %d, error = %v; want 3 episodes and 1 of 1 notifications failed", len(rep.Episodes), err)
+	}
+}
+
+// Lead names, statuses and pane IDs in a notification are escaped as in the
+// text output.
+func TestNotificationEscapesControlCharacters(t *testing.T) {
+	r := newRig(t, "lead-a", "lead\x1b[2J")
+	r.patrol.Config.ConfirmPasses = 1
+	r.agents.agents = []herdr.Agent{
+		lead("lead-a", "working\x1b[2J", map[string]string{"due": "2030-01-01T08:00:00Z"}),
+		{Status: "idle", PaneID: "w1:p9\n"},
+	}
+	r.mustPass(t)
+	if len(r.notifier.sent) != 2 {
+		t.Fatalf("sent %+v, want 2 notifications", r.notifier.sent)
+	}
+	want := []string{`(status "working\x1b[2J")`, `"lead\x1b[2J" is missing`, `no name: "w1:p9\n".`}
+	text := r.notifier.sent[0].Text + r.notifier.sent[1].Text
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("notifications %q do not contain %q", text, w)
+		}
+	}
+	if strings.ContainsAny(text, "\x1b\n") {
+		t.Errorf("notifications %q hold a control character", text)
+	}
+}
+
 func TestCorruptStateFileIsReportedAndKept(t *testing.T) {
 	r := newRig(t, "lead-a")
 	r.patrol.Config.ConfirmPasses = 1
@@ -279,15 +318,15 @@ func TestCorruptStateFileIsReportedAndKept(t *testing.T) {
 	}
 }
 
-// A missing Lead is stalled: after confirm_passes passes in a row it is
+// A missing Lead is stalled: after confirm_passes passes it is
 // notified once, and the text names the panes of agents with no name.
 func TestMissingLeadIsNotifiedAsStalled(t *testing.T) {
 	r := newRig(t, "lead-a") // confirm_passes = 2
 	unnamed := herdr.Agent{Status: "idle", PaneID: "w1:p9"}
 	r.agents.agents = []herdr.Agent{unnamed}
 	rep := r.mustPass(t)
-	if len(rep.Episodes) != 1 || rep.Episodes[0].Key != "local/lead-a/stalled" || rep.Episodes[0].Outcome != Pending {
-		t.Fatalf("episodes = %+v, want a pending stalled episode", rep.Episodes)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Key != "local/lead-a/stalled/missing" || rep.Episodes[0].Outcome != Pending {
+		t.Fatalf("episodes = %+v, want a pending missing episode", rep.Episodes)
 	}
 	if len(r.notifier.sent) != 0 {
 		t.Fatalf("sent %+v, want nothing after one pass", r.notifier.sent)
@@ -306,24 +345,70 @@ func TestMissingLeadIsNotifiedAsStalled(t *testing.T) {
 	}
 }
 
-// A missing pass counts toward the passes in a row: a Lead that is idle for
-// one pass and then missing is notified on the second pass.
-func TestStalledPassesInARowContinueThroughAMissingPass(t *testing.T) {
+// A pass that finds the Lead missing neither counts toward nor ends its idle
+// stall: a Lead that is idle, then missing, then idle again is notified on
+// its second idle pass. The missing pass opens a missing episode, which
+// closes when the Lead comes back.
+func TestStalledPassesContinueAcrossAMissingPass(t *testing.T) {
+	r := newRig(t, "lead-a") // confirm_passes = 2
+	idle := []herdr.Agent{lead("lead-a", "idle", nil)}
+	r.agents.agents = idle
+	r.mustPass(t)
+	r.agents.agents = nil
+	rep := r.mustPass(t)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Key != "local/lead-a/stalled/missing" || rep.Episodes[0].Outcome != Pending {
+		t.Fatalf("episodes = %+v, want a pending missing episode", rep.Episodes)
+	}
+	if ep, ok := r.open(t)["local/lead-a/stalled"]; !ok || ep.Passes != 1 {
+		t.Fatalf("idle episode = %+v, %v; want it open with one pass", ep, ok)
+	}
+	r.agents.agents = idle
+	rep = r.mustPass(t)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != Notified || rep.Episodes[0].Passes != 2 ||
+		!reflect.DeepEqual(rep.Closed, []string{"local/lead-a/stalled/missing"}) {
+		t.Fatalf("report = %+v, want the idle stall notified on its second pass and the missing episode closed", rep)
+	}
+	if len(r.notifier.sent) != 1 || !strings.Contains(r.notifier.sent[0].Text, "status idle") {
+		t.Fatalf("sent %+v, want one notification of the idle stall", r.notifier.sent)
+	}
+}
+
+// A Lead already notified as idle that then loses its name is notified once
+// more, as missing, with the panes of agents with no name.
+func TestLeadNotifiedAsIdleIsNotifiedAgainWhenMissing(t *testing.T) {
+	r := newRig(t, "lead-a") // confirm_passes = 2
+	r.agents.agents = []herdr.Agent{lead("lead-a", "idle", nil)}
+	r.mustPass(t)
+	r.mustPass(t)
+	r.agents.agents = []herdr.Agent{{Status: "idle", PaneID: "w1:p1"}}
+	for range 3 {
+		r.mustPass(t)
+	}
+	if len(r.notifier.sent) != 2 || !strings.HasPrefix(r.notifier.sent[1].Text, "lead-a is missing: no live agent has that name. Panes of agents with no name: w1:p1.") {
+		t.Fatalf("sent %+v, want the idle stall and then the missing Lead, once each", r.notifier.sent)
+	}
+}
+
+// A missing Lead that comes back working closes its stalls.
+func TestMissingLeadThatComesBackWorkingClosesItsStalls(t *testing.T) {
 	r := newRig(t, "lead-a") // confirm_passes = 2
 	r.agents.agents = []herdr.Agent{lead("lead-a", "idle", nil)}
 	r.mustPass(t)
 	r.agents.agents = nil
+	r.mustPass(t)
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", nil)}
 	rep := r.mustPass(t)
-	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != Notified || rep.Episodes[0].Passes != 2 {
-		t.Fatalf("episodes = %+v, want the stall notified on the second pass in a row", rep.Episodes)
+	if want := []string{"local/lead-a/stalled", "local/lead-a/stalled/missing"}; !reflect.DeepEqual(rep.Closed, want) || len(r.open(t)) != 0 {
+		t.Fatalf("closed = %v, open = %v; want %v closed and nothing open", rep.Closed, r.open(t), want)
 	}
-	if len(r.notifier.sent) != 1 {
-		t.Fatalf("sent %d notifications, want 1 after two passes in a row", len(r.notifier.sent))
+	if len(r.notifier.sent) != 0 {
+		t.Fatalf("sent %+v, want nothing", r.notifier.sent)
 	}
 }
 
-// A stall that continues through a missing pass is one episode, notified
-// once. Once the Lead is seen working, a later stall is a new episode.
+// An idle stall that continues through a missing pass is one episode,
+// notified once. Once the Lead is seen working, a later stall is a new
+// episode.
 func TestStallThroughAMissingPassIsOneEpisode(t *testing.T) {
 	r := newRig(t, "lead-a")
 	idle := []herdr.Agent{lead("lead-a", "idle", nil)}
@@ -337,8 +422,9 @@ func TestStallThroughAMissingPassIsOneEpisode(t *testing.T) {
 	r.mustPass(t)
 	r.agents.agents = idle
 	rep := r.mustPass(t)
-	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != NotifiedBefore || rep.Episodes[0].Passes != 4 {
-		t.Fatalf("episodes = %+v, want the same episode, notified before", rep.Episodes)
+	if len(rep.Episodes) != 1 || rep.Episodes[0].Outcome != NotifiedBefore || rep.Episodes[0].Passes != 3 ||
+		!reflect.DeepEqual(rep.Closed, []string{"local/lead-a/stalled/missing"}) {
+		t.Fatalf("report = %+v, want the same episode, notified before, and the missing episode closed", rep)
 	}
 	if len(r.notifier.sent) != 1 {
 		t.Fatalf("sent %d notifications, want 1 for one stall", len(r.notifier.sent))

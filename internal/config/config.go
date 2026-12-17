@@ -33,7 +33,7 @@ type Patrol struct {
 	Leads []string `toml:"leads"`
 	// DueToken is the pane metadata token that holds a Lead's next due time.
 	DueToken string `toml:"due_token"`
-	// ConfirmPasses is how many passes in a row must see a stalled Lead
+	// ConfirmPasses is how many passes must see a stalled Lead
 	// before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
 }

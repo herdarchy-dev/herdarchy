@@ -44,8 +44,9 @@ func TestEvaluate(t *testing.T) {
 			agent: lead("lead-a", "working", nil),
 		},
 		{
-			name:  "blocked is not stalled",
+			name:  "blocked counts as idle",
 			agent: lead("lead-a", "blocked", nil),
+			want:  []Finding{{Kind: Stalled, Lead: "lead-a", PaneID: "w1:p1", Status: "blocked"}},
 		},
 		{
 			name:  "unknown status is not stalled",

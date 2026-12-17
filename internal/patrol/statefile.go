@@ -153,8 +153,12 @@ func (ep Episode) check() error {
 	if ep.Lead == "" {
 		return errors.New("no lead")
 	}
-	if want := (Finding{Kind: ep.Kind, Lead: ep.Lead, Due: ep.Due}).Key(); ep.Key != want {
-		return fmt.Errorf("key %q does not match its kind, lead and due (%q)", ep.Key, want)
+	// A stalled episode is either a stall seen on the Lead or the Lead missing.
+	f := Finding{Kind: ep.Kind, Lead: ep.Lead, Due: ep.Due}
+	missing := f
+	missing.Status = StatusMissing
+	if ep.Key != f.Key() && (ep.Kind != Stalled || ep.Key != missing.Key()) {
+		return fmt.Errorf("key %q does not match its kind, lead and due (%q)", ep.Key, f.Key())
 	}
 	// The times are not compared: they are what the clock said, and a clock
 	// set back makes last_checked earlier than first_seen.

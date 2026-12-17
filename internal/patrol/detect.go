@@ -3,7 +3,10 @@ package patrol
 
 import (
 	"regexp"
+	"strconv"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -15,8 +18,8 @@ type Kind string
 const (
 	// DuePassed: the Lead's due time is now or earlier.
 	DuePassed Kind = "due_passed"
-	// Stalled: the Lead is idle or done and has no due time, or no live agent
-	// has its name.
+	// Stalled: the Lead is idle, done or blocked and has no due time, or no
+	// live agent has its name.
 	Stalled Kind = "stalled"
 	// InvalidDue: the Lead's due value is not a UTC time in the required format.
 	InvalidDue Kind = "invalid_due"
@@ -53,12 +56,17 @@ type Finding struct {
 	Due    string `json:"due,omitempty"`
 }
 
-// Key identifies the episode the finding belongs to.
-// A due finding is keyed by its due value, so a new due value starts a new episode.
+// Key identifies the episode the finding belongs to. A due finding is keyed
+// by its due value, so a new due value starts a new episode. The stalled
+// finding of a missing Lead has a key of its own, so a Lead notified as
+// idle is notified again when it goes missing.
 func (f Finding) Key() string {
 	k := "local/" + f.Lead + "/" + string(f.Kind)
-	if f.Kind != Stalled {
+	switch {
+	case f.Kind != Stalled:
 		k += "/" + f.Due
+	case f.Status == StatusMissing:
+		k += "/" + StatusMissing
 	}
 	return k
 }
@@ -112,7 +120,7 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 			default:
 				continue
 			}
-		case a.Status == "idle" || a.Status == "done":
+		case a.Status == "idle" || a.Status == "done" || a.Status == "blocked":
 			f.Kind = Stalled
 		default:
 			continue
@@ -120,4 +128,21 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 		res.Findings = append(res.Findings, f)
 	}
 	return res
+}
+
+// Printable returns s for text that people read. Values that come from herdr
+// or the config may hold control characters, such as a newline or an ANSI
+// escape, that would forge lines or drive the terminal: such a value, or one
+// that is not valid UTF-8, is returned as a quoted Go string with those
+// characters escaped.
+func Printable(s string) string {
+	if !utf8.ValidString(s) {
+		return strconv.Quote(s)
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
