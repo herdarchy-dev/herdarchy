@@ -35,13 +35,15 @@ no longer holds.
             unread: an ask put back as unread counts from then.
   silent    A role other than meta that herdr shows idle, done or blocked,
             and that waits on no open message of its own with a due time.
-            It stops waiting on that message once it is shown an ask after
-            the message was sent, whenever the ask was sent; an unread ask
-            does not end the wait. With an ask shown to it and no reply or
-            open ask on that ask since it was last shown, for 2 passes in a
-            row; a note or an ask that its sender withdrew does not count.
-            With no ask, 15 minutes after its last turn changed, on the
-            last ask it was sent.
+            It waits on the newest such message until it holds an ask that
+            it was shown after the message was sent, whenever the ask was
+            sent. The ask must be shown and still held: not answered,
+            closed or put back as unread. An unread ask does not end the
+            wait. With an ask shown to it and no reply or open ask on that
+            ask since it was last shown, for 2 passes in a row; a note or
+            an ask that its sender withdrew does not count. With no ask, 15
+            minutes after its last turn changed, on the last ask it was
+            sent.
 
 Each message has at most one line: the first cause above that holds. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -368,9 +370,11 @@ func (p *sweeper) silent(msgs []store.Message) error {
 		}
 	}
 	// A role waits on its own message, such as a BLOCKED ask or a DONE
-	// reply, until it is shown an ask after that message was sent, whenever
-	// the ask was sent: a reply left open does not hide the asks the role
-	// is shown next. An ask it has not read yet does not end the wait.
+	// reply, until it holds an ask that it was shown after that message was
+	// sent, whenever the ask was sent: a reply left open does not hide the
+	// asks the role is shown next. The ask must be shown and still held, so
+	// an ask it has not read, or one answered, closed or put back as unread,
+	// does not end the wait.
 	waits := func(role string) (bool, error) {
 		id, ok := own[role]
 		if !ok {
