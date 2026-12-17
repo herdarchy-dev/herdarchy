@@ -37,33 +37,71 @@ Non-implementation Workers open as tabs in their parent's workspace. Implementat
 
 Past operation showed these mechanisms caused more harm than they prevented, so Herdarchy does not provide them:
 
-- Hooks that block an agent from ending its turn. Pending items are shown on the next turn instead.
+- Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows, and at most twice for one ask: to show it, and to ask once for a verdict. <!-- TODO-after-fix (verdict-less end): the block that asks for a verdict. -->
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
-- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: `blocked`, unreachable machines, a passed `due`, and a Lead that is idle with nothing to wait for.
+- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed `due`, and a Lead that is idle, done or blocked with nothing to wait for. Later versions add unreachable machines.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
 - A background garbage collector that deletes without asking. Cleanup is an explicit command with safety checks.
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
 - An external UI as the source of truth. An external UI may show Herdarchy's state through an optional one-way adapter.
 
+The mail Stop hook blocks at all because an ask is answered by the end of the turn it was shown to, and nothing is typed into the agent's input box. Mail that does not wake the agent waits for its next turn. See [mail.md](mail.md).
+
 ## State and configuration (decided: D-6 option A)
 
 Configuration lives in `$XDG_CONFIG_HOME/herdarchy/`:
 
-- `herdarchy.toml` holds general values such as timeouts.
+- `herdarchy.toml` holds general values, such as patrol's `confirm_passes`.
 - `private.toml` overrides it with environment-specific values: agent names, model and budget settings, machine lists, probe commands and scanner configuration. The public code carries no defaults for any of these.
+- The deployment tables, which select the machine's store, are read only from `private.toml`.
 
 State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one source of truth:
 
 | Information | Source of truth |
 | --- | --- |
-| Workspaces, tabs, panes, agent state | herdr on each machine; patrol reads it live, while `status`, `lead list` and `worker list` show only what the store recorded and when |
+| Workspaces, tabs, panes, agent state | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
 | Task tree, open blockers, parent-child links with machine ID, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
+| Mail between roles, and each role's Claude Code session and turn | Herdarchy's SQLite store |
 | Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
 
 There is no migration from earlier tools.
 
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects. `herdarchy store init` alone creates it, under an exclusive lock, and publishes it only once its schema and enrollment are written. It refuses to create a store next to `-wal`, `-shm` or `-journal` files of a removed one, which SQLite would apply to the new database. The schema is versioned with migrations; every enumerated state column has a `CHECK` constraint, and later workflows add their states in their own migrations. Readers open one read-only snapshot, refuse a store whose schema version, enrollment or file permissions they do not accept, and never change the store or create one. Before opening, they refuse as `store_corrupt` an empty `state.sqlite3`, which SQLite would treat as a new database and whose `-wal` it would delete, a file that is not a SQLite database, and header bytes 18 and 19 other than 1 and 1 or 2 and 2, the only values SQLite writes. This check comes first, so that a journal beside such a file never leads to a read-write open, which would delete the `-wal` and the `-journal`. Then they refuse a store that is not in WAL mode. The store runs only in WAL mode: a database header whose bytes 18 and 19 are 1, or a hot `-journal` beside the store, means another program opened it in rollback journal mode. As in SQLite, a journal is hot when its first byte is not zero; it holds the pages that undo an interrupted write; a read-only open cannot roll it back, and removing it would leave the write half done. Every such refusal has one next action, a single `sqlite3` call that runs `PRAGMA quick_check` and then `PRAGMA journal_mode=WAL`: SQLite rolls back a hot journal when the connection first uses the database, and only then does the switch put the store back in WAL mode. An empty or zeroed `-journal` is not hot, and readers ignore it and leave it, as SQLite does. Opening a WAL database creates its `-wal` and `-shm` files when they are missing; readers leave them.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, which `private.toml` selects.
+
+- `herdarchy store init` alone creates it. It holds an exclusive lock while it builds the store in a private file, and publishes the store only once its schema and enrollment are written.
+- It refuses to create a store next to the `-wal`, `-shm` or `-journal` file of a removed one, which SQLite would apply to the new database.
+- The schema is versioned with migrations. Every table is `STRICT`, every enumerated column has a `CHECK` constraint, and later workflows add their tables in migrations of their own.
+- A store at another schema version is refused as `schema_unsupported`. This build does not migrate an older store.
+
+Every command that uses the store first reads it through one read-only snapshot, and refuses a store whose schema version, enrollment or file permissions it does not accept. `status` stops there and never changes the store. The `mail` commands and hooks then write in one transaction each.
+
+Before a command opens the store, it refuses as `store_corrupt` a file that SQLite would mishandle:
+
+- an empty `state.sqlite3`, which SQLite would treat as a new database, deleting its `-wal`;
+- a file shorter than the 100-byte header, or one that is not a SQLite database;
+- header bytes 18 and 19 other than 1 and 1 or 2 and 2, the only values SQLite writes, a page size that SQLite does not write, or a size that is not a whole number of pages.
+
+This check comes first, so that a journal beside such a file never leads to a read-write open, which would delete the `-wal` and the `-journal`.
+
+Then the command refuses a store that is not in WAL mode, as `store_unsafe_path`. The store runs only in WAL mode, so either of these means that another program opened it in rollback journal mode:
+
+- header bytes 18 and 19 are 1;
+- a hot `-journal` is beside the store.
+
+As in SQLite, a journal is hot when it is not empty and its first byte is not zero. It holds the pages that undo an interrupted write. A read-only open cannot roll it back, and removing it would leave the write half done. An empty journal, or one whose first byte is zero, is not hot: the commands ignore it and leave it, as SQLite does.
+
+Every such refusal has one next action, a single call of the `sqlite3` command-line shell, which has to be installed for it:
+
+```sh
+sqlite3 PATH 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'
+```
+
+SQLite rolls back a hot journal when the connection first uses the database, and only then does the switch put the store back in WAL mode. The call prints `ok` and then `wal`.
+
+The next action works only on a store that is whole once the journal is rolled back. So a store that would get it, but has fewer pages than its header counts, is refused as `store_corrupt` instead. The exception is a header in rollback journal mode with a hot journal, whose rollback restores that count.
+
+Opening a WAL database creates its `-wal` and `-shm` files when they are missing, and the commands leave them.
 
 ## Patrol
 
@@ -98,6 +136,8 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 | 3 | Stopped at a dialog: untrusted repository, unreviewed hooks | Ask a human or the parent |
 | 75 | Temporarily unavailable: input busy, machine unreachable | Check state, then retry |
 
+`herdarchy mail hook wait` exits 2 for another reason: on that code, Claude Code wakes the session that runs the hook.
+
 ## Open decisions
 
 ### D-1: Who may start more agents (open)
@@ -110,6 +150,8 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 
 - **A**: only downward prompts go into panes, through an empty-input guard. Upward results are collected from transcripts or result files by `wait` or an event queue.
 - **B**: as A, plus a report command that puts progress and urgent questions on a queue.
+
+The `mail` commands and hooks already carry asks, replies and notes between Claude Code agents on one machine. They type nothing into a pane: the hooks show the mail, and file the last message of a turn as the answer to its ask. See [mail.md](mail.md). Messaging across machines, and how the completion of a task is collected, are still open.
 
 ### D-3: Command set (open)
 
