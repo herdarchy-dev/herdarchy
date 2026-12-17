@@ -78,11 +78,13 @@ func RecordNewerSchema(t *testing.T, root string) {
 }
 
 // Rows returns the rows that query selects from the store in root, each as
-// its columns joined by "|", with NULL shown as "NULL".
+// its columns joined by "|", with NULL shown as "NULL". It waits for a lock
+// as the store does, so that a hook that runs meanwhile, such as a waiter,
+// does not fail the read.
 func Rows(t *testing.T, root, query string, args ...any) []string {
 	t.Helper()
 	path := filepath.Join(root, store.FileName)
-	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

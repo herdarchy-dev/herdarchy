@@ -12,11 +12,18 @@ import (
 
 // promptWithWaiter starts a turn of w1 as Claude Code does: the waiter of
 // its UserPromptSubmit runs beside it and outlives the turn. It returns the
-// waiter's result.
+// waiter's result. The test ends only after the waiter, which wakes or
+// reaches the harness's bound.
 func (h *harness) promptWithWaiter() <-chan hookResult {
 	h.t.Helper()
+	in := fixture(h.t, "user-prompt-submit", nil)
 	done := make(chan hookResult, 1)
-	go func() { done <- h.hook(workerPane, "wait", fixture(h.t, "user-prompt-submit", nil)) }()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- h.hook(workerPane, "wait", in)
+	}()
+	h.t.Cleanup(func() { <-ended })
 	h.prompt(workerPane)
 	return done
 }
