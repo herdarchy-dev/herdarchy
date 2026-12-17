@@ -52,9 +52,11 @@ so does a name that herdr lists twice: that role then gets no unread or
 silent line.
 
 When 'herdr agent list' fails, the pass still writes the past_due lines,
-which need no herdr. It keeps the gone, unread and silent lines, and their
-counts, as the last pass that read herdr left them, also when their mail
-is answered meanwhile, and ends partial with herdr_unavailable.
+which need no herdr. It keeps the gone, unread and silent lines that the
+feed shows, and their counts, as the last pass that read herdr left them,
+also when their mail is answered meanwhile, and ends partial with
+herdr_unavailable. Over 40 lines, the feed shows 39 and a row that counts
+the rest: those are not kept, and a feed that cannot be read keeps none.
 
 The store counts the passes in a row in which each cause holds. A pass that
 fails changes neither the counts nor the feed, so the feed's writtenAt is

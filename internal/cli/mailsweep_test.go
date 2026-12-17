@@ -1086,6 +1086,89 @@ func TestMailSweepOddHerdrList(t *testing.T) {
 	}
 }
 
+// feedKeys returns the keys of the feed file's rows, in their order.
+func (r *replay) feedKeys() []string {
+	r.t.Helper()
+	data, err := os.ReadFile(r.feedPath())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var feed struct {
+		Entries []struct{ Key string } `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &feed); err != nil {
+		r.t.Fatal(err)
+	}
+	keys := []string{}
+	for _, e := range feed.Entries {
+		keys = append(keys, e.Key)
+	}
+	return keys
+}
+
+// A pass with no herdr keeps the lines that the feed shows. Over 40 lines,
+// the feed shows 39 and a row that counts the rest, so those are not kept.
+func TestMailSweepHerdrDownKeepsOnlyTheLinesTheFeedShows(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	n := inboxfeed.MaxRows + 1
+	for i := range n {
+		r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
+	}
+	r.at = clock.Add(pass)
+	code, doc := r.sweep()
+	if code != ExitOK {
+		t.Fatalf("pass with herdr: exit %d, %v", code, doc)
+	}
+	if got := len(doc["data"].(map[string]any)["lines"].([]any)); got != n {
+		t.Fatalf("%d lines with herdr, want %d", got, n)
+	}
+	if keys := r.feedKeys(); len(keys) != inboxfeed.MaxRows || keys[len(keys)-1] != inboxfeed.MoreKey {
+		t.Fatalf("feed keys %q, want %d rows ending with %s", keys, inboxfeed.MaxRows, inboxfeed.MoreKey)
+	}
+	r.herdrDown()
+	var titles []string
+	for _, l := range r.sweepLinesAt(clock.Add(2 * pass)) {
+		titles = append(titles, l.Cause+" "+l.Title)
+	}
+	var want []string
+	for i := range inboxfeed.MaxRows - 1 {
+		want = append(want, fmt.Sprintf("gone lead is gone, with meta's ask open: Plan step %d", i+1))
+	}
+	if !slices.Equal(titles, want) {
+		t.Fatalf("lines with no herdr = %q, want the %d the feed showed", titles, len(want))
+	}
+	r.herdrUp()
+	r.at = clock.Add(3 * pass)
+	code, doc = r.sweep()
+	if code != ExitOK {
+		t.Fatalf("pass with herdr back: exit %d, %v", code, doc)
+	}
+	if got := len(doc["data"].(map[string]any)["lines"].([]any)); got != n {
+		t.Fatalf("%d lines with herdr back, want %d", got, n)
+	}
+}
+
+// A pass with no herdr keeps no line from a feed that it cannot read.
+func TestMailSweepHerdrDownKeepsNoLineOfAFeedItCannotRead(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
+	gone := []string{"gone lead is gone, with meta's ask open: Plan the release"}
+	if got := r.passLines(clock.Add(pass)); !slices.Equal(got, gone) {
+		t.Fatalf("pass with herdr = %q, want %q", got, gone)
+	}
+	if err := os.WriteFile(r.feedPath(), []byte("not a feed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.herdrDown()
+	if got := r.passLines(clock.Add(2 * pass)); len(got) != 0 {
+		t.Fatalf("lines with no herdr and a feed it cannot read = %q, want none", got)
+	}
+	r.herdrUp()
+	if got := r.passLines(clock.Add(3 * pass)); !slices.Equal(got, gone) {
+		t.Fatalf("lines with herdr back = %q, want %q", got, gone)
+	}
+}
+
 func TestMailSweepFeedUnwritable(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
