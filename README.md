@@ -25,7 +25,7 @@ flowchart TD
     leadB -->|ask| w3
 ```
 
-Meta, the Leads and the Workers are agents in herdr panes. Herdarchy knows each agent only by its herdr agent name: the agent named `meta` is Meta, and patrol checks the agents that its config lists as Leads. An ask hands work to another agent, usually one level down, and the answer goes back to the agent that asked. The mail between them is kept in a SQLite store on the machine.
+Meta, the Leads and the Workers are agents in herdr panes. Herdarchy knows each agent only by its herdr agent name: the agent named `meta` is Meta, and patrol checks the agents that its config lists as Leads, and any agent that is blocked. An ask hands work to another agent, usually one level down, and the answer goes back to the agent that asked. The mail between them is kept in a SQLite store on the machine.
 
 The duties below follow the [design](docs/design.md). Of the limits, Herdarchy enforces only those on mail so far.
 
@@ -39,7 +39,7 @@ The duties below follow the [design](docs/design.md). Of the limits, Herdarchy e
 
 - **Does:** plans one project, splits it into tasks, delegates them to Workers, collects and checks the results, and arranges an independent review.
 - **May not:** give those final approvals either, or close an ask it was sent instead of answering it.
-- **Talks:** answers the ask it was given and sends asks to its Workers. While it waits for something, it publishes a `due` time on its pane. Patrol reports a Lead that is idle, done or blocked with no `due`, or whose `due` has passed.
+- **Talks:** answers the ask it was given and sends asks to its Workers. While it waits for something, it publishes a `due` time on its pane. Patrol reports a Lead that is idle or done with no `due`, that is blocked, or whose `due` has passed.
 
 ### Worker
 
@@ -59,7 +59,7 @@ An idle agent is woken when an ask or a reply arrives for it. After you press Es
 
 What works now:
 
-- `herdarchy patrol` checks the Leads on this machine that its config names, and notifies you of a Lead that is stalled or past its `due`.
+- `herdarchy patrol` checks the Leads on this machine that its config names, and notifies you of a Lead that is stalled or past its `due`, and of any agent on this machine that is blocked.
 - `herdarchy store init` creates the local store, and `herdarchy status` reads it.
 - `herdarchy mail send`, `herdarchy mail close` and the `herdarchy mail hook` steps carry asks, replies and notes between Claude Code agents on one machine. The hooks come as a Claude Code plugin in this repository: [enable it](docs/mail.md#enable-the-plugin).
 - `herdarchy mail sweep` finds the mail that no agent acts on and writes it to an Inbox feed file.

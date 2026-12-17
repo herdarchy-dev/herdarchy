@@ -105,20 +105,21 @@ A command that only reads the store creates its `-wal` and `-shm` files when the
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM check. Each run is one pass, meant to be run on a schedule. The current version covers Leads on the local machine:
+`herdarchy patrol` is a non-LLM check. Each run is one pass, meant to be run on a schedule. The current version covers the Leads that the config names on the local machine, and any agent there that is blocked:
 
 - **`due_passed`**: the Lead's `due` token holds a UTC time that has passed.
 - **`stalled`**: the Lead is `idle`, `done` or `blocked` and has no `due`, or no live agent has its name. A Lead that waits sets a `due`; there is no other way to mark it as waiting.
 - **`invalid_due`**: the `due` token is not in the strict `YYYY-MM-DDTHH:MM:SSZ` form. It is reported, never treated as a time.
+- **`blocked`**: an agent, Lead or not, is `blocked` and has none of the findings above: it waits for someone at its pane, such as at a prompt of its own. So a blocked Lead is `stalled` with no `due`, and `blocked` while its `due` is ahead.
 
 Each finding belongs to an episode:
 
-- The key is machine, Lead and kind, plus the due value for due findings and `missing` for a missing Lead.
-- An episode is notified once, while the patrol state file can be written: a stalled Lead after a configurable number of passes, the other kinds on the first pass.
-- The episode closes on the first successful pass that sees the Lead without the condition, so a Lead that stalls again is notified again.
+- The key is machine, Lead or agent, and kind, plus the due value for due findings and `missing` for a missing Lead. An agent with no name stands as `pane:` and its pane ID; a herdr agent name cannot hold a colon.
+- An episode is notified once, while the patrol state file can be written: a stalled Lead or a blocked agent after a configurable number of passes, the other kinds on the first pass.
+- The episode closes on the first successful pass that sees the Lead or agent without the condition, so a Lead that stalls again, or an agent that blocks again, is notified again.
 - A configured Lead that no live agent has the name of is stalled with status `missing` and needs the same passes. A Lead that lost its name, stopped or finished is not working. The notification lists the panes of agents with no name, so that a Lead that lost its name can be found.
 - A pass that finds the Lead missing keeps its other episodes open. Closing them would notify the same stall or due again when the Lead comes back.
-- The episodes of a Lead removed from the configured Leads close on the next successful pass.
+- When a Lead is removed from the configured Leads, its episodes other than `blocked` close on the next successful pass.
 
 If herdr cannot be read, the pass leaves the patrol state file unchanged and exits with status 75; it only creates the state directory and `patrol.lock` when they are missing. An episode is marked notified only after delivery succeeds, so a failed notification is retried on the next pass instead of being lost or repeated. Passes hold a lock on `patrol.lock` and never interleave.
 

@@ -135,9 +135,8 @@ func TestReplayStalledLeadNotifiesOnce(t *testing.T) {
 
 func TestStalledNotNotifiedWhenDueOrWorking(t *testing.T) {
 	cases := map[string]herdr.Agent{
-		"future due":              lead("lead-a", "idle", map[string]string{"due": "2031-01-01T00:00:00Z"}),
-		"working":                 lead("lead-a", "working", nil),
-		"blocked with future due": lead("lead-a", "blocked", map[string]string{"due": "2031-01-01T00:00:00Z"}),
+		"future due": lead("lead-a", "idle", map[string]string{"due": "2031-01-01T00:00:00Z"}),
+		"working":    lead("lead-a", "working", nil),
 	}
 	for name, agent := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -499,5 +498,157 @@ func TestDueNotifiedOnceAcrossAMissingPass(t *testing.T) {
 	rep = r.mustPass(t)
 	if !reflect.DeepEqual(rep.Closed, []string{key}) {
 		t.Fatalf("closed = %v, want the due episode", rep.Closed)
+	}
+}
+
+// An agent that is not a Lead and is blocked, such as a worker that waits at a
+// prompt of its own after herdr resumed it, is notified once per episode after
+// confirm_passes passes. An agent with no name is keyed by its pane. Agents
+// that are not blocked are not notified.
+func TestBlockedAgentThatIsNotALeadIsNotifiedOnce(t *testing.T) {
+	r := newRig(t, "lead-a")
+	worker := herdr.Agent{Name: "worker-a", PaneID: "w1:p2", TabID: "w1:t1", Status: "blocked"}
+	r.agents.agents = []herdr.Agent{
+		lead("lead-a", "working", nil),
+		worker,
+		{Name: "worker-b", PaneID: "w1:p3", TabID: "w1:t1", Status: "idle"},
+		{PaneID: "w1:p4", TabID: "w1:t1", Status: "blocked"},
+	}
+	start := r.clock
+	var outcomes []string
+	for range 3 {
+		rep := r.mustPass(t)
+		if len(rep.Episodes) != 2 || rep.Episodes[0].Key != "local/worker-a/blocked" ||
+			rep.Episodes[1].Key != "local/pane:w1:p4/blocked" || rep.Episodes[1].Outcome != rep.Episodes[0].Outcome {
+			t.Fatalf("episodes = %+v, want one for worker-a and one for pane w1:p4, with the same outcome", rep.Episodes)
+		}
+		outcomes = append(outcomes, rep.Episodes[0].Outcome)
+	}
+	if want := []string{Pending, Notified, NotifiedBefore}; !reflect.DeepEqual(outcomes, want) {
+		t.Fatalf("outcomes = %v, want %v", outcomes, want)
+	}
+	seen := ". First seen " + stamp(start) + ", last checked " + stamp(start.Add(5*time.Minute)) + "."
+	want := []Notification{
+		{Kind: Blocked, Text: "worker-a is blocked in pane w1:p2: it waits for someone there" + seen},
+		{Kind: Blocked, Text: "An agent with no name is blocked in pane w1:p4: it waits for someone there" + seen},
+	}
+	if !reflect.DeepEqual(r.notifier.sent, want) {
+		t.Fatalf("sent %+v, want %+v", r.notifier.sent, want)
+	}
+
+	// The agent goes on working: the episode closes, and a new block is a
+	// new episode.
+	worker.Status = "working"
+	r.agents.agents[1] = worker
+	if rep := r.mustPass(t); !reflect.DeepEqual(rep.Closed, []string{"local/worker-a/blocked"}) {
+		t.Fatalf("closed = %v, want the blocked episode", rep.Closed)
+	}
+	worker.Status = "blocked"
+	r.agents.agents[1] = worker
+	for range 2 {
+		r.mustPass(t)
+	}
+	if len(r.notifier.sent) != 3 || !strings.HasPrefix(r.notifier.sent[2].Text, "worker-a is blocked in pane w1:p2") {
+		t.Fatalf("sent %+v, want a third notification, about worker-a, after it blocked again", r.notifier.sent)
+	}
+}
+
+// A blocked Lead with no due stays stalled, and an agent listed twice gives
+// one finding.
+func TestEvaluateBlockedAgents(t *testing.T) {
+	agents := []herdr.Agent{
+		lead("lead-a", "blocked", nil),
+		{Name: "worker-a", PaneID: "w1:p2", Status: "blocked"},
+		{Name: "worker-a", PaneID: "w1:p3", Status: "blocked"},
+	}
+	got := Evaluate(rules("lead-a"), agents, now).Findings
+	want := []Finding{
+		{Kind: Stalled, Lead: "lead-a", PaneID: "w1:p1", Status: "blocked"},
+		{Kind: Blocked, Lead: "worker-a", PaneID: "w1:p2", Status: "blocked"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("findings = %+v, want %+v", got, want)
+	}
+}
+
+// A blocked Lead whose due time is still ahead, such as one that herdr
+// resumed at a prompt of its own, is notified as blocked after confirm_passes
+// passes, once per episode.
+func TestBlockedLeadWithFutureDueIsNotifiedOnce(t *testing.T) {
+	r := newRig(t, "lead-a") // confirm_passes = 2
+	r.agents.agents = []herdr.Agent{lead("lead-a", "blocked", map[string]string{"due": "2031-01-01T00:00:00Z"})}
+	start := r.clock
+	var outcomes []string
+	for range 3 {
+		rep := r.mustPass(t)
+		if len(rep.Episodes) != 1 || rep.Episodes[0].Key != "local/lead-a/blocked" || rep.Episodes[0].Due != "" {
+			t.Fatalf("episodes = %+v, want one blocked episode for lead-a, without a due", rep.Episodes)
+		}
+		outcomes = append(outcomes, rep.Episodes[0].Outcome)
+	}
+	if want := []string{Pending, Notified, NotifiedBefore}; !reflect.DeepEqual(outcomes, want) {
+		t.Fatalf("outcomes = %v, want %v", outcomes, want)
+	}
+	want := []Notification{{Kind: Blocked, Text: "lead-a is blocked in pane w1:p1: it waits for someone there. First seen " +
+		stamp(start) + ", last checked " + stamp(start.Add(5*time.Minute)) + "."}}
+	if !reflect.DeepEqual(r.notifier.sent, want) {
+		t.Fatalf("sent %+v, want %+v", r.notifier.sent, want)
+	}
+
+	// The Lead works with the same due: the episode closes.
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", map[string]string{"due": "2031-01-01T00:00:00Z"})}
+	if rep := r.mustPass(t); !reflect.DeepEqual(rep.Closed, []string{"local/lead-a/blocked"}) || len(rep.Findings) != 0 {
+		t.Fatalf("report = %+v, want no finding and the blocked episode closed", rep)
+	}
+	if len(r.open(t)) != 0 || len(r.notifier.sent) != 1 {
+		t.Fatalf("open = %v, sent %+v; want nothing open and one notification", r.open(t), r.notifier.sent)
+	}
+}
+
+// A blocked agent with no name is keyed by its pane: its lead is pane: and the
+// pane ID. It is notified once after confirm_passes passes, with a text that
+// says it has no name, and its episode closes when it is no longer blocked.
+func TestBlockedAgentWithNoNameIsNotifiedOnce(t *testing.T) {
+	r := newRig(t, "lead-a") // confirm_passes = 2
+	unnamed := herdr.Agent{PaneID: "w1:p4", TabID: "w1:t1", Status: "blocked"}
+	r.agents.agents = []herdr.Agent{lead("lead-a", "working", nil), unnamed}
+	start := r.clock
+	key := "local/pane:w1:p4/blocked"
+	var outcomes []string
+	for range 3 {
+		rep := r.mustPass(t)
+		wantFindings := []Finding{{Kind: Blocked, Lead: "pane:w1:p4", PaneID: "w1:p4", Status: "blocked"}}
+		if !reflect.DeepEqual(rep.Findings, wantFindings) || len(rep.Episodes) != 1 || rep.Episodes[0].Key != key {
+			t.Fatalf("findings = %+v, episodes = %+v; want %+v and its episode %s", rep.Findings, rep.Episodes, wantFindings, key)
+		}
+		outcomes = append(outcomes, rep.Episodes[0].Outcome)
+	}
+	if want := []string{Pending, Notified, NotifiedBefore}; !reflect.DeepEqual(outcomes, want) {
+		t.Fatalf("outcomes = %v, want %v", outcomes, want)
+	}
+	stored := r.open(t)[key]
+	if stored.Kind != Blocked || stored.Lead != "pane:w1:p4" || stored.Due != "" || stored.Passes != 3 || stored.NotifiedAt.IsZero() {
+		t.Fatalf("stored episode = %+v, want a notified blocked episode with lead pane:w1:p4 and 3 passes", stored)
+	}
+	want := []Notification{{Kind: Blocked, Text: "An agent with no name is blocked in pane w1:p4: it waits for someone there. First seen " +
+		stamp(start) + ", last checked " + stamp(start.Add(5*time.Minute)) + "."}}
+	if !reflect.DeepEqual(r.notifier.sent, want) {
+		t.Fatalf("sent %+v, want %+v", r.notifier.sent, want)
+	}
+
+	// The agent works: the episode closes, and a new block is a new episode.
+	unnamed.Status = "working"
+	r.agents.agents[1] = unnamed
+	if rep := r.mustPass(t); !reflect.DeepEqual(rep.Closed, []string{key}) || len(r.open(t)) != 0 {
+		t.Fatalf("closed = %v, open = %v; want %s closed and nothing open", rep.Closed, r.open(t), key)
+	}
+	unnamed.Status = "blocked"
+	r.agents.agents[1] = unnamed
+	for range 2 {
+		r.mustPass(t)
+	}
+	again := "An agent with no name is blocked in pane w1:p4: it waits for someone there. First seen "
+	if len(r.notifier.sent) != 2 || !strings.HasPrefix(r.notifier.sent[1].Text, again) {
+		t.Fatalf("sent %+v, want a second no-name notification after the agent blocked again", r.notifier.sent)
 	}
 }

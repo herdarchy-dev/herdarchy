@@ -1,4 +1,5 @@
-// Package patrol finds Leads that need attention and notifies once per episode.
+// Package patrol finds Leads that need attention and agents that are blocked,
+// and notifies once per episode.
 package patrol
 
 import (
@@ -23,7 +24,14 @@ const (
 	Stalled Kind = "stalled"
 	// InvalidDue: the Lead's due value is not a UTC time in the required format.
 	InvalidDue Kind = "invalid_due"
+	// Blocked: an agent, Lead or not, is blocked and has no other finding: it
+	// waits for someone at its pane, such as at a prompt of its own.
+	Blocked Kind = "blocked"
 )
+
+// noName and a pane ID stand for the name of a blocked agent with no name.
+// A herdr agent name cannot hold a colon, so it never matches a named agent.
+const noName = "pane:"
 
 // StatusMissing is the status of the stalled finding of a configured Lead
 // that no live agent has the name of.
@@ -47,7 +55,8 @@ func ParseDue(s string) (time.Time, bool) {
 	return t, true
 }
 
-// Finding is one condition seen on one Lead in one pass.
+// Finding is one condition seen on one Lead or agent in one pass. Lead holds
+// its name, or, for a blocked agent with no name, noName and its pane ID.
 type Finding struct {
 	Kind   Kind   `json:"kind"`
 	Lead   string `json:"lead"`
@@ -63,7 +72,7 @@ type Finding struct {
 func (f Finding) Key() string {
 	k := "local/" + f.Lead + "/" + string(f.Kind)
 	switch {
-	case f.Kind != Stalled:
+	case f.Kind != Stalled && f.Kind != Blocked:
 		k += "/" + f.Due
 	case f.Status == StatusMissing:
 		k += "/" + StatusMissing
@@ -84,8 +93,8 @@ type Result struct {
 	UnnamedPanes []string `json:"unnamed_panes"`
 }
 
-// Evaluate checks each configured Lead in agents at time now.
-// Agents that are not configured Leads are ignored.
+// Evaluate checks each configured Lead in agents at time now, and finds each
+// agent that is blocked and has no other finding.
 func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 	res := Result{Findings: []Finding{}, MissingLeads: []string{}, UnnamedPanes: []string{}}
 	roles := herdr.RolesOf(agents)
@@ -135,6 +144,24 @@ func Evaluate(cfg config.Patrol, agents []herdr.Agent, now time.Time) Result {
 		default:
 			continue
 		}
+		res.Findings = append(res.Findings, f)
+	}
+	found := make(map[string]bool, len(res.Findings))
+	for _, f := range res.Findings {
+		found[f.Lead] = true
+	}
+	for _, a := range agents {
+		if herdr.State(a.Status) != herdr.Blocked {
+			continue
+		}
+		f := Finding{Kind: Blocked, Lead: a.Name, PaneID: a.PaneID, Status: a.Status}
+		if a.Name == "" {
+			f.Lead = noName + a.PaneID
+		}
+		if found[f.Lead] {
+			continue
+		}
+		found[f.Lead] = true
 		res.Findings = append(res.Findings, f)
 	}
 	return res

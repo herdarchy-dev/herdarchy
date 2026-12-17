@@ -24,10 +24,13 @@ const patrolLong = `Check each Lead listed in patrol.leads once and report:
   stalled      it is idle, done or blocked with no due time, or no live agent
                has its name (status missing)
   invalid_due  its due token is not a UTC time like 2030-01-31T09:00:00Z
+Also report each agent that herdr lists, Lead or not, with none of the above:
+  blocked      its status is blocked: it waits for someone at its pane. An
+               agent with no name is shown as pane:PANE_ID.
 
 Each condition is notified once per episode, while the state file can be
-written. A stalled Lead is notified after patrol.confirm_passes passes; the
-other conditions on the first pass.
+written. A stalled Lead and a blocked agent are notified after
+patrol.confirm_passes passes; the other conditions on the first pass.
 
 Config: $XDG_CONFIG_HOME/herdarchy/herdarchy.toml, then private.toml.
 State:  $XDG_STATE_HOME/herdarchy/patrol.json (the patrol state file).
@@ -45,7 +48,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 	var dryRun, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "patrol",
-		Short: "Check the configured Leads once and notify about what needs attention",
+		Short: "Check the configured Leads and blocked agents once and notify about what needs attention",
 		Long:  patrolLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

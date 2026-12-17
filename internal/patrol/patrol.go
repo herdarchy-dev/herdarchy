@@ -12,11 +12,12 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 )
 
-// Episode is a condition on one Lead, open from the first pass that sees it
-// until the first successful pass that sees the Lead without it. A pass that
-// finds the Lead missing opens or continues its missing episode and leaves
-// its other episodes open; a pass after the Lead is removed from the config
-// closes its episodes.
+// Episode is a condition on one Lead or agent, open from the first pass that
+// sees it until the first successful pass that sees the Lead or agent without
+// it. A pass that finds a Lead missing opens or continues its missing episode
+// and leaves its other episodes open; a pass after the Lead is removed from
+// the config closes its episodes, except a blocked one while the agent is
+// still blocked.
 type Episode struct {
 	Key         string    `json:"key"`
 	Kind        Kind      `json:"kind"`
@@ -96,10 +97,10 @@ type Patrol struct {
 // Plan evaluates agents at now against the open episodes and reports what a
 // pass would do: the episode each finding advances or opens, with the outcome
 // Pending, WouldNotify or NotifiedBefore, and the episodes that close. A
-// stalled Lead is due for notification after cfg.ConfirmPasses passes that
-// see the stall, any other kind on its first pass. A pass that finds the
-// Lead missing neither counts nor ends its stall. Plan changes nothing; open
-// is only read.
+// stalled Lead or a blocked agent is due for notification after
+// cfg.ConfirmPasses passes that see it, any other kind on its first pass.
+// A pass that finds a Lead missing neither counts nor ends its other
+// episodes. Plan changes nothing; open is only read.
 func Plan(cfg config.Patrol, open map[string]Episode, agents []herdr.Agent, now time.Time) Report {
 	now = now.UTC().Truncate(time.Second)
 	res := Evaluate(cfg, agents, now)
@@ -198,7 +199,7 @@ func (p Patrol) Pass(ctx context.Context, clock func() time.Time) (Report, error
 }
 
 func passesNeeded(cfg config.Patrol, k Kind) int {
-	if k == Stalled {
+	if k == Stalled || k == Blocked {
 		return cfg.ConfirmPasses
 	}
 	return 1
@@ -227,6 +228,11 @@ func message(ep Episode, f Finding, unnamed []string) string {
 			lead, panes, lead)
 	case f.Kind == Stalled:
 		what = fmt.Sprintf("%s is stalled: status %s and no due time", lead, status)
+	case f.Kind == Blocked && strings.HasPrefix(f.Lead, noName):
+		what = fmt.Sprintf("An agent with no name is blocked in pane %s: it waits for someone there",
+			Printable(f.PaneID))
+	case f.Kind == Blocked:
+		what = fmt.Sprintf("%s is blocked in pane %s: it waits for someone there", lead, Printable(f.PaneID))
 	case f.Kind == InvalidDue:
 		what = fmt.Sprintf("%s has an invalid due value %q; expected a UTC time like 2030-01-31T09:00:00Z", lead, f.Due)
 	default:

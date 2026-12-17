@@ -1,15 +1,15 @@
 # Patrol
 
-`herdarchy patrol` checks the Leads on this machine and tells you which need attention. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks each Lead named in the config, and notifies about each new problem.
+`herdarchy patrol` checks the agents on this machine and tells you which need attention: the Leads named in the config, and any agent that is blocked. It runs no LLM. One pass reads the live agents from `herdr agent list`, checks them, and notifies about each new problem.
 
 Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a schedule](#run-on-a-schedule).
 
 ## Terms
 
-- **Lead**: an agent that patrol checks, named by its herdr agent name in `patrol.leads`. Other agents are ignored.
+- **Lead**: an agent whose due token and status patrol checks, named by its herdr agent name in `patrol.leads`. Patrol checks every agent, Lead or not, for `blocked`.
 - **Status**: the agent status that herdr reports, such as `working`, `idle`, `done` or `blocked`.
 - **Due token**: pane metadata that a Lead sets on its own pane, `due` by default. It holds the Lead's next due time, a UTC time in exactly the form `YYYY-MM-DDTHH:MM:SSZ`, such as `2030-01-31T09:00:00Z`.
-- **Episode**: one finding on one Lead, open from the first pass that sees it to the first successful pass that sees the Lead without it. Patrol notifies once per episode while it can write its state file. A pass that cannot write it exits 1, and the next pass notifies the same episodes again.
+- **Episode**: one finding on one Lead or agent, open from the first pass that sees it to the first successful pass that sees the Lead or agent without it. Patrol notifies once per episode while it can write its state file. A pass that cannot write it exits 1, and the next pass notifies the same episodes again.
 
 ## Findings
 
@@ -19,6 +19,9 @@ Each run is one pass. Nothing in Herdarchy runs it on a schedule: see [Run on a 
 | `stalled` | the Lead is `idle`, `done` or `blocked` and has no due token | after `confirm_passes` passes |
 | `stalled`, status `missing` | no live agent has the Lead's name | after `confirm_passes` passes |
 | `invalid_due` | the due token is not in the form above | on the first pass |
+| `blocked` | an agent, Lead or not, is `blocked` and has none of the findings above: it waits for someone at its pane, such as at a prompt of its own | after `confirm_passes` passes |
+
+So a blocked Lead is `stalled` with no due token, and `blocked` while its due time is ahead. An agent with no name is shown as `pane:` and its pane ID, such as `pane:w1:p4`, where a name would be.
 
 A due value with an offset, such as `+09:00`, or with fractional seconds is not in that form. The due findings do not depend on the status: a Lead that is `working` past its due time is reported too.
 
@@ -28,11 +31,11 @@ A Lead that lost its name, stopped or finished looks the same: no live agent has
 
 ## Episodes
 
-- An episode ends on the first successful pass that sees the Lead without its finding, for example when the Lead starts working or sets a future due time. A Lead that stalls again starts a new episode and is notified again.
+- An episode ends on the first successful pass that sees the Lead or agent without its finding, for example when it starts working or a stalled Lead sets a future due time. One that stalls or blocks again starts a new episode and is notified again.
 - A new due value starts a new episode.
 - A missing Lead has a stalled episode of its own. So a Lead that was notified as idle is notified again when it goes missing.
-- A pass that finds the Lead missing leaves the Lead's other episodes open. When the Lead comes back with the same stall or the same due time, it is not notified again.
-- The episodes of a Lead removed from `patrol.leads` end on the next successful pass.
+- A pass that finds the Lead missing leaves the Lead's other episodes open. When the Lead comes back with the same finding, it is not notified again.
+- When a Lead is removed from `patrol.leads`, its episodes other than `blocked` end on the next successful pass.
 
 ## Publish a due time
 
@@ -55,7 +58,7 @@ Every key and its default:
 [patrol]
 leads = []                # agent names to check; a pass needs at least one
 due_token = "due"         # pane metadata token that holds the due time
-confirm_passes = 2        # passes that must see a stall before it is notified
+confirm_passes = 2        # passes that must see a stall or a block before it is notified
 
 [notify]
 title = "herdarchy"       # title of the herdr notification
@@ -101,7 +104,7 @@ stalled     lead-b  w1:p2  idle     notified
 stalled     lead-c  -      missing  unnamed=w1:p3  notified
 ```
 
-Each line shows the finding, the Lead, its pane, its status, the due value or the panes of agents with no name, and the episode's outcome:
+Each line shows the finding, the Lead or agent, its pane, its status, the due value or the panes of agents with no name, and the episode's outcome:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -123,13 +126,13 @@ Lead names, statuses and pane IDs that hold control characters, such as a newlin
 
 - `checked_at`: the time of the pass, in the due time form.
 - `dry_run`: `true` for `--dry-run`.
-- `findings`: one object per finding, with `kind`, `lead`, `pane_id`, `status` and, for the due findings, `due`.
+- `findings`: one object per finding, with `kind`, `lead`, `pane_id`, `status` and, for the due findings, `due`. `lead` is the name of the Lead or agent, or `pane:` and the pane ID for an agent with no name.
 - `missing_leads`: the configured Leads that no live agent has the name of.
 - `unnamed_panes`: the panes of live agents with no name.
 - `episodes`: one object per finding, in the same order. Each has `key`, `kind`, `lead`, `first_seen`, `last_checked`, `passes`, `outcome` and, for the due findings, `due`. It also has `notified_at` once it was notified, and `error` when its notification failed.
 - `closed`: the keys of the episodes that ended in this pass.
 
-An episode's key is `local/LEAD/KIND`, followed by `/DUE` for the due findings and by `/missing` for a missing Lead.
+An episode's key is `local/LEAD/KIND`, where LEAD is its `lead`, followed by `/DUE` for the due findings and by `/missing` for a missing Lead: for example `local/lead-c/stalled/missing` or `local/pane:w1:p4/blocked`.
 
 ## Notifications
 
@@ -139,6 +142,13 @@ By default each notification is shown with `herdr notification show TITLE --body
 lead-a passed its due time 2024-01-31T09:00:00Z (status idle). First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:18:20Z.
 lead-b is stalled: status idle and no due time. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
 lead-c is missing: no live agent has that name. Panes of agents with no name: w1:p3. If lead-c has finished, remove it from patrol.leads. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
+```
+
+A `blocked` notification names the pane, and says so when the agent has no name:
+
+```text
+worker-a is blocked in pane w1:p4: it waits for someone there. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
+An agent with no name is blocked in pane w1:p5: it waits for someone there. First seen 2026-12-17T01:18:20Z, last checked 2026-12-17T01:23:20Z.
 ```
 
 An `invalid_due` notification quotes the value:

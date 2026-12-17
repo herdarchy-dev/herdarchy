@@ -77,6 +77,29 @@ func TestEvaluate(t *testing.T) {
 			want:  []Finding{{Kind: InvalidDue, Lead: "lead-a", PaneID: "w1:p1", Status: "idle", Due: "tomorrow"}},
 		},
 		{
+			name:  "blocked with future due is blocked",
+			agent: lead("lead-a", "blocked", map[string]string{"due": "2030-01-01T09:00:01Z"}),
+			want:  []Finding{{Kind: Blocked, Lead: "lead-a", PaneID: "w1:p1", Status: "blocked"}},
+		},
+		{
+			name:  "blocked past due is due_passed",
+			agent: lead("lead-a", "blocked", map[string]string{"due": "2030-01-01T08:59:59Z"}),
+			want:  []Finding{{Kind: DuePassed, Lead: "lead-a", PaneID: "w1:p1", Status: "blocked", Due: "2030-01-01T08:59:59Z"}},
+		},
+		{
+			name:  "blocked with invalid due is invalid_due",
+			agent: lead("lead-a", "blocked", map[string]string{"due": "tomorrow"}),
+			want:  []Finding{{Kind: InvalidDue, Lead: "lead-a", PaneID: "w1:p1", Status: "blocked", Due: "tomorrow"}},
+		},
+		{
+			name:  "blocked agent with no name is blocked under its pane; the Lead is missing",
+			agent: herdr.Agent{PaneID: "w1:p9", Status: "blocked"},
+			want: []Finding{
+				{Kind: Stalled, Lead: "lead-a", Status: StatusMissing},
+				{Kind: Blocked, Lead: "pane:w1:p9", PaneID: "w1:p9", Status: "blocked"},
+			},
+		},
+		{
 			name:  "agent that is not a Lead gives no finding; the Lead is missing",
 			agent: lead("worker-a", "idle", nil),
 			want:  []Finding{{Kind: Stalled, Lead: "lead-a", Status: StatusMissing}},
@@ -164,6 +187,8 @@ func TestFindingKey(t *testing.T) {
 		"local/lead-a/stalled":                         {Kind: Stalled, Lead: "lead-a"},
 		"local/lead-a/due_passed/2030-01-01T09:00:00Z": {Kind: DuePassed, Lead: "lead-a", Due: "2030-01-01T09:00:00Z"},
 		"local/lead-a/invalid_due/soon":                {Kind: InvalidDue, Lead: "lead-a", Due: "soon"},
+		"local/worker-a/blocked":                       {Kind: Blocked, Lead: "worker-a", PaneID: "w1:p2", Status: "blocked"},
+		"local/pane:w1:p4/blocked":                     {Kind: Blocked, Lead: "pane:w1:p4", PaneID: "w1:p4", Status: "blocked"},
 	}
 	for want, f := range cases {
 		if got := f.Key(); got != want {

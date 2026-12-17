@@ -141,7 +141,7 @@ func (ep Episode) check() error {
 		return errors.New("no key")
 	}
 	switch ep.Kind {
-	case Stalled:
+	case Stalled, Blocked:
 		if ep.Due != "" {
 			return fmt.Errorf("kind %s with a due value", ep.Kind)
 		}
