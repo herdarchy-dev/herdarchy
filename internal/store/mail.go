@@ -241,11 +241,9 @@ func (t *Tx) returnFiledOn(ask *Message, actor string) error {
 //   - When id is an open reply to role, body is a note to the reply's sender
 //     that wakes nobody, and the reply is closed.
 //
-// Any other id is refused with mail_invalid_re.
+// Any other id is refused with mail_invalid_re, and an empty body, as Send
+// refuses it, with mail_empty_body.
 func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
-	if body == "" {
-		return Message{}, newError(CodeMailBody, "the message has no body")
-	}
 	on, err := t.Message(id)
 	switch {
 	case err != nil:

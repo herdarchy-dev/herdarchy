@@ -71,13 +71,17 @@ func (d deployment) seed() store.Seed {
 	return s
 }
 
+// reportStore is the next action for a store that only the user can set
+// right.
+const reportStore = "Stop and report this to the user. Do not change private.toml or the state root."
+
 // storeNext is the next action for each store error code.
 var storeNext = map[string]string{
 	store.CodeMissing:            "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet.",
-	store.CodeUnenrolled:         "Stop and report this to the user. Do not change private.toml or the state root.",
-	store.CodeEnrollmentMismatch: "Stop and report this to the user. Do not change private.toml or the state root.",
+	store.CodeUnenrolled:         reportStore,
+	store.CodeEnrollmentMismatch: reportStore,
 	store.CodeSchemaUnsupported:  "Stop and report this to the user. Do not move the store files or run store init.",
-	store.CodeCorrupt:            "Stop and report this to the user. Do not change private.toml or the state root.",
+	store.CodeCorrupt:            reportStore,
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath:         "Make the state root a directory owned by you with mode 0700 and its files mode 0600, with no symbolic link on the path.",
 	store.CodeAccessDenied:       "Run as the user that owns the state root.",

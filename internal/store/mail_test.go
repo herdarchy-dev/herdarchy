@@ -733,6 +733,8 @@ func TestSendOn(t *testing.T) {
 			root := mailStore(t)
 			id := tc.setup(t, root)
 			count := storetest.Rows(t, root, `SELECT count(*) FROM messages`)
+			onBefore := storetest.Rows(t, root, `SELECT state, (SELECT count(*) FROM message_events e
+				WHERE e.message_id = m.message_id) FROM messages m WHERE message_id = ?`, id)
 			var sent store.Message
 			err := write(root, mailClock, func(tx *store.Tx) error {
 				var err error
@@ -745,6 +747,10 @@ func TestSendOn(t *testing.T) {
 			if tc.want == nil {
 				if got := storetest.Rows(t, root, `SELECT count(*) FROM messages`); !reflect.DeepEqual(got, count) {
 					t.Fatalf("a refused message was stored")
+				}
+				if got := storetest.Rows(t, root, `SELECT state, (SELECT count(*) FROM message_events e
+					WHERE e.message_id = m.message_id) FROM messages m WHERE message_id = ?`, id); !reflect.DeepEqual(got, onBefore) {
+					t.Fatalf("the message sent on changed to %q from %q", got, onBefore)
 				}
 				return
 			}
