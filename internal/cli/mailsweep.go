@@ -160,6 +160,11 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		// counts as they were. A commit that fails after it leaves the
 		// feed one pass ahead of the counts, until the next pass.
 		feedErr = inboxfeed.Write(dir, now, rows)
+		if feedErr == nil {
+			// The feed now has this pass's lines: when the commit fails,
+			// the failed row goes above them.
+			seen = inboxfeed.Current(dir)
+		}
 		return feedErr
 	})
 	switch {

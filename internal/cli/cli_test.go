@@ -35,6 +35,8 @@ type harness struct {
 	out io.Writer
 	// env adds variables to the CLI's environment.
 	env map[string]string
+	// ctx is the CLI's context when set.
+	ctx context.Context
 	// stdin is the CLI's standard input.
 	stdin string
 	// prompts holds the prompt ID of the turn that runs in each pane, for
@@ -107,7 +109,11 @@ func (h *harness) run(args ...string) int {
 	if h.out != nil {
 		stdout = h.out
 	}
-	return Run(context.Background(), args, Env{
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return Run(ctx, args, Env{
 		Stdin:  strings.NewReader(h.stdin),
 		Stdout: stdout,
 		Stderr: &h.stderr,

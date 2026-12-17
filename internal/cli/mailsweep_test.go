@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1382,6 +1384,88 @@ func TestMailSweepAFailedPassKeepsTheRowThatCountsTheRest(t *testing.T) {
 	}
 	if keys := r.feedKeys(); !slices.Equal(keys, shown) {
 		t.Fatalf("feed keys after the failures %q, want %q", keys, shown)
+	}
+}
+
+// A pass that fails on the store after it waited for it leaves a feed that
+// another pass wrote meanwhile: here while this pass read herdr, after it
+// read the feed.
+func TestMailSweepAFailedPassLeavesAFeedWrittenWhileItRan(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
+	if got := r.passLines(clock.Add(pass)); len(got) != 1 {
+		t.Fatalf("pass 1 = %q, want one gone line", got)
+	}
+	dir := filepath.Dir(r.feedPath())
+	list := r.runner.Handle
+	r.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if err := inboxfeed.Write(dir, clock.Add(3*pass), []inboxfeed.Row{{MessageID: "m1", Cause: "gone", Title: "another pass"}}); err != nil {
+			t.Error(err)
+		}
+		return list(name, args)
+	}
+	newer := inboxfeed.Current(dir)
+	unlock := storetest.LockExclusive(t, r.storeRoot())
+	r.at = clock.Add(2 * pass)
+	code, doc := r.sweep()
+	unlock()
+	assertError(t, code, doc, ExitTempFail, "store_busy")
+	if got := inboxfeed.Current(dir); string(got) == string(newer) {
+		t.Fatal("the feed was not written while the pass ran")
+	} else if keys := r.feedKeys(); !slices.Equal(keys, []string{"mail/m1/gone"}) {
+		t.Fatalf("feed keys %q, want the feed that another pass wrote", keys)
+	}
+}
+
+// A pass whose store commit fails after it wrote its lines to the feed says
+// that it fails, above those lines.
+func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
+	first := r.sweepLinesAt(clock.Add(pass))
+	if len(first) != 1 {
+		t.Fatalf("pass 1 = %+v, want one gone line", first)
+	}
+	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch`)
+	// The pass waits for the lock on the feed directory inside its store
+	// transaction; the context ends there, so the commit fails.
+	d, err := os.Open(filepath.Dir(r.feedPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.ctx = ctx
+	defer func() { r.ctx = nil }()
+	list := r.runner.Handle
+	asked := make(chan struct{})
+	r.runner.Handle = func(name string, args []string) ([]byte, error) {
+		close(asked)
+		return list(name, args)
+	}
+	r.at = clock.Add(2 * pass)
+	done := make(chan int)
+	go func() {
+		code, _ := r.sweep()
+		done <- code
+	}()
+	<-asked
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code == ExitOK {
+		t.Fatal("the pass succeeded, want its commit to fail")
+	}
+	if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !slices.Equal(got, watch) {
+		t.Fatalf("mail_watch = %q, want %q", got, watch)
+	}
+	if keys, want := r.feedKeys(), []string{"mail/sweep/failed", "mail/" + first[0].MessageID + "/gone"}; !slices.Equal(keys, want) {
+		t.Fatalf("feed keys %q, want %q", keys, want)
 	}
 }
 
