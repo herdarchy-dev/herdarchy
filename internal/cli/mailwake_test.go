@@ -99,6 +99,45 @@ func TestAnAPIErrorEpisodeWakesTheAskerOnce(t *testing.T) {
 	}
 }
 
+// Mail that arrives while a turn runs wakes the role when that turn ends on
+// an API error: the mark of the error is taken at the turn's start. Here a
+// worker files DONE to meta while meta's turn runs, and that turn fails.
+func TestMailDuringAFailedTurnWakesTheRole(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(metaPane)
+	h.start(workerPane)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	h.prompt(workerPane)
+	h.stopAgain(workerPane, "Working.")
+	h.prompt(metaPane)
+	h.stopAgain(workerPane, "DONE: the task is finished.")
+	h.endTurn(metaPane, "stopfailure", nil)
+	r := h.hook(metaPane, "wait", fixture(t, "stop", nil), "--for", "1s")
+	if want := (hookResult{ExitRefused, "", fmt.Sprintf(wakeNotice, "meta")}); r != want {
+		t.Fatalf("meta's waiter after the failed turn: %+v, want the wake for new mail %+v", r, want)
+	}
+}
+
+// A turn that the waiter woke starts when the waiter wakes it: when it ends
+// on an API error, the mail it was woken for does not wake the role again,
+// and the waiter only wakes the session at its limit.
+func TestAFailedWokenTurnIsNotWokenAgainForItsMail(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for A")
+	}
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "stopfailure", nil)
+	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms")
+	if want := (hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}); r != want {
+		t.Fatalf("the waiter after the failed woken turn: %+v, want only the wake at its limit %+v", r, want)
+	}
+}
+
 // After an API error the note says nothing of unread mail when the role
 // has none that wakes it.
 func TestAnAPIErrorNoteWithNoUnreadMail(t *testing.T) {

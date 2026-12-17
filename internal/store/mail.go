@@ -443,19 +443,25 @@ type RoleTurn struct {
 	// APIError says that a turn of the session ended on an API error since
 	// one last ended with a Stop.
 	APIError bool
+	// StartEvent is the last message event when the running turn started,
+	// or 0 while no turn runs. A turn that ends on an API error sets
+	// WakeAfterEvent to it, so that mail sent while it ran still wakes the
+	// role.
+	StartEvent int64
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask, prompt_id = excluded.prompt_id,
 			stops = excluded.stops, filed = excluded.filed, wake_after_event = excluded.wake_after_event,
-			api_error = excluded.api_error, changed_at = excluded.changed_at`,
+			api_error = excluded.api_error, start_event = excluded.start_event,
+			changed_at = excluded.changed_at`,
 		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops, nullIfEmpty(rt.Filed),
-		rt.WakeAfterEvent, rt.APIError, stampOf(t.now))
+		rt.WakeAfterEvent, rt.APIError, rt.StartEvent, stampOf(t.now))
 	return err
 }
 
@@ -471,8 +477,9 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
 	var ask, prompt, filed sql.NullString
 	err := s.tx.QueryRowContext(s.ctx, `
-		SELECT session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error FROM role_turns WHERE role = ?`, role).
-		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed, &rt.WakeAfterEvent, &rt.APIError)
+		SELECT session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, start_event
+		FROM role_turns WHERE role = ?`, role).
+		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed, &rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}

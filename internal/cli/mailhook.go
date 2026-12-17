@@ -84,7 +84,8 @@ for the mail left.
                that wakes them when it is the first API error since a
                turn of the session ended with a Stop. An ask held by a
                turn with another prompt_id goes back to unread mail. The
-               mail left unread no longer wakes the role.
+               mail that was unread when the turn started no longer wakes
+               the role; mail sent while it ran still does.
   interrupt    Interrupt: the turn ended; set its ask aside and tell its
                asker, or else the asker of the ask it filed its end on,
                or else the role's parent, in a note that wakes nobody. An
@@ -94,8 +95,9 @@ for the mail left.
   wait         Run with asyncRewake at SessionStart, UserPromptSubmit and
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
-               session. After a StopFailure or an Interrupt, only mail
-               that became unread since counts, until a turn of the
+               session. After a StopFailure, only mail that became unread
+               since its turn started counts, and after an Interrupt,
+               only mail that became unread since, until a turn of the
                session ends with a Stop. The notice shows no mail: the
                hooks of the woken turn show it, one ask per turn, or,
                when the turn that takes the wake in can show no more (it
@@ -455,6 +457,9 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		if rt.Turn == store.TurnIdle {
 			rt.Turn = store.TurnBusy
+			if rt.StartEvent, err = tx.LastEvent(); err != nil {
+				return err
+			}
 			if err := tx.SetTurn(h.role, rt); err != nil {
 				return err
 			}
@@ -600,7 +605,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, Prompt: in.PromptID, Stops: stops, Filed: filed}
 		if reason != "" {
-			next.Turn = store.TurnBusy
+			next.Turn, next.StartEvent = store.TurnBusy, rt.StartEvent
 		}
 		if held != nil {
 			next.Ask = held.ID
@@ -752,9 +757,11 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			}
 			rt.Ask = ""
 		}
-		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, APIError: rt.APIError || apiError}
-		if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
-			return err
+		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, APIError: rt.APIError || apiError, WakeAfterEvent: rt.StartEvent}
+		if !apiError {
+			if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
+				return err
+			}
 		}
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
@@ -1031,6 +1038,9 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 			return err
 		}
 		rt.Turn = store.TurnBusy
+		if rt.StartEvent, err = tx.LastEvent(); err != nil {
+			return err
+		}
 		if err := tx.SetTurn(w.h.role, rt); err != nil {
 			return err
 		}
