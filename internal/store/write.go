@@ -50,5 +50,5 @@ func Write(ctx context.Context, root string, seed Seed, now time.Time, fn func(*
 	if err := fn(&Tx{Snapshot: s, now: now}); err != nil {
 		return classify(err)
 	}
-	return classify(tx.Commit())
+	return commit(ctx, tx)
 }

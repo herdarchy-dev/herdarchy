@@ -186,7 +186,7 @@ func insertSeed(ctx context.Context, db *sql.DB, seed Seed, now time.Time) error
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit(ctx, tx)
 }
 
 // removeDatabase removes the database at path and its sidecars, if present.

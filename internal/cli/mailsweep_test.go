@@ -1600,10 +1600,14 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 		return list(name, args)
 	}
 	r.at = clock.Add(2 * pass)
-	done := make(chan int)
+	type result struct {
+		code int
+		doc  map[string]any
+	}
+	done := make(chan result)
 	go func() {
-		code, _ := r.sweep()
-		done <- code
+		code, doc := r.sweep()
+		done <- result{code, doc}
 	}()
 	<-asked
 	time.Sleep(300 * time.Millisecond)
@@ -1611,10 +1615,10 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	code := <-done
-	if code == ExitOK {
-		t.Fatal("the pass succeeded, want its commit to fail")
-	}
+	// The context ended, so the store is not corrupt: the command was
+	// interrupted, which is store_busy.
+	res := <-done
+	assertError(t, res.code, res.doc, ExitTempFail, "store_busy")
 	if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !slices.Equal(got, watch) {
 		t.Fatalf("mail_watch = %q, want %q", got, watch)
 	}
@@ -1636,11 +1640,13 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := feed.Entries[0]
-	if !strings.HasPrefix(e.Title, "The mail sweep fails with ") ||
-		!strings.HasSuffix(e.Title, ": the store did not count the rows below") ||
-		!strings.HasPrefix(e.Detail, "At "+r.at.Format("15:04")+": ") ||
-		!strings.HasSuffix(e.Detail, " The other rows are this pass's lines, one pass ahead of the counts in the store.") {
-		t.Fatalf("failed row %+v, want it to say that the store did not count the rows below", e)
+	if want := "The mail sweep fails with store_busy: the store did not count the rows below"; e.Title != want {
+		t.Fatalf("failed row title %q, want %q", e.Title, want)
+	}
+	if want := "At " + r.at.Format("15:04") + ": the command stopped before the store committed: context canceled. " +
+		"Run the command again: the store kept nothing of this run. " +
+		"The other rows are this pass's lines, one pass ahead of the counts in the store."; e.Detail != want {
+		t.Fatalf("failed row detail %q, want %q", e.Detail, want)
 	}
 }
 

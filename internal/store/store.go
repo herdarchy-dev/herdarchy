@@ -200,6 +200,19 @@ func checkVersion(ctx context.Context, tx *sql.Tx) error {
 
 // classify gives err a stable code. An error without a better code means the
 // store does not hold what its schema promises.
+// commit commits tx. When ctx has ended, database/sql has rolled tx back,
+// and Commit may say only that the transaction is done, which classify
+// would take for a corrupt store. The command was interrupted: that is
+// store_busy, and the store kept nothing of the transaction.
+func commit(ctx context.Context, tx *sql.Tx) error {
+	err := tx.Commit()
+	if err != nil && ctx.Err() != nil {
+		return &Error{Code: CodeBusy, Err: fmt.Errorf("the command stopped before the store committed: %w", ctx.Err()),
+			Next: "Run the command again: the store kept nothing of this run."}
+	}
+	return classify(err)
+}
+
 func classify(err error) error {
 	var e *Error
 	if err == nil || errors.As(err, &e) {

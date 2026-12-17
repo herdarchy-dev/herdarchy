@@ -239,7 +239,7 @@ A [store out of WAL mode](#a-store-out-of-wal-mode) can also be `store_corrupt`,
 - A command waits at most 1 second for the store's lock.
 - A mail hook tries a write up to 3 times while the store is busy, each time with that wait.
 - `store init` waits at most 1 second for another `store init` of the same state root.
-- A command that is interrupted while it waits fails with `store_busy` too.
+- A command that is interrupted while it waits, or before its write commits, fails with `store_busy` too. The store keeps nothing of that write.
 
 ### `store_unsafe_path`
 
