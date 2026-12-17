@@ -53,7 +53,7 @@ Every key and its default:
 
 ```toml
 [patrol]
-leads = []                # agent names to check; empty means nothing to do
+leads = []                # agent names to check; a pass needs at least one
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # passes that must see a stall before it is notified
 
@@ -72,11 +72,13 @@ herdarchy patrol            # check, notify, store episodes
 herdarchy patrol --json     # print the result as JSON
 ```
 
-With no Leads configured, patrol says so on standard error and exits 0 without calling herdr:
+With no Leads configured, patrol prints this on standard error, without calling herdr or writing a file:
 
 ```text
-herdarchy patrol: no Leads to check; list agent names in patrol.leads in /home/you/.config/herdarchy/private.toml
+herdarchy patrol: no Leads to check; list agent names in patrol.leads in /home/you/.config/herdarchy/private.toml, or run patrol with the XDG_CONFIG_HOME that holds it
 ```
+
+A pass then exits 1, so that a scheduled job that reads the wrong config does not report success. `--dry-run` only shows the line and exits 0.
 
 For an example, take `leads = ["lead-a", "lead-b", "lead-c"]` and the default `confirm_passes = 2`:
 
@@ -169,13 +171,14 @@ Patrol keeps its open episodes in the patrol state file, `$XDG_STATE_HOME/herdar
 
 | Code | Meaning |
 | --- | --- |
-| 0 | done, or no Leads configured |
+| 0 | done; with `--dry-run`, also when no Leads are configured |
 | 1 | an error, listed below |
 | 75 | herdr could not be read, or a notification failed; run again later |
 
 Exit status 1 means one of these:
 
 - bad arguments;
+- no Leads configured, without `--dry-run`;
 - bad config;
 - no config or state directory: neither `XDG_CONFIG_HOME` (or `XDG_STATE_HOME`) nor `HOME` is an absolute path;
 - the state file could not be read, parsed or written;
