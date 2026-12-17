@@ -1257,6 +1257,30 @@ func TestANewSessionIsShownTheAskAgain(t *testing.T) {
 	}
 }
 
+// When a new session of meta starts, such as after /clear, the asks that
+// its Stops showed and it has not answered go back to unread, so that the
+// first Stop of the new session shows them again. Their askers get a note
+// that wakes nobody.
+func TestANewSessionOfMetaIsShownItsAsksAgain(t *testing.T) {
+	h := newMailHarness(t)
+	q := h.send(leadPane, "--to", "meta", "--ask", "--due", "+1h", "Which region?")
+	h.showAsks(metaPane)
+	if r := h.stopAgain(metaPane, "Looking into it."); r != (hookResult{}) {
+		t.Fatalf("meta's later Stop: %+v, want nothing", r)
+	}
+	h.hook(metaPane, "start", fixture(t, "session-start", map[string]any{"source": "clear"}))
+	if got := h.stateOf(q); got != "sent" {
+		t.Fatalf("the ask is %s, want it unread", got)
+	}
+	id := q["id"].(string)
+	got := h.rows(`SELECT recipient, kind, wakes, re, body FROM messages WHERE sender = 'meta'`)
+	want := []string{"lead|note|0|" + id + "|meta: your ask " + id + " is shown again, because the session it was shown to has gone."}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("notes %q, want %q", got, want)
+	}
+	assertBlock(t, h.showAsks(metaPane), "Which region?")
+}
+
 // A session killed while a turn holds an ask and resumed with the same ID
 // gets the ask again: it goes back to unread, its asker is told, and the
 // waiter wakes the session for it.

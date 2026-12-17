@@ -337,15 +337,13 @@ func enterSession(tx *store.Tx, h hook, session string, fresh bool, actor string
 	if err != nil || rt.Session == session && !fresh {
 		return rt, err
 	}
-	if h.role != store.Meta {
-		shown, err := tx.ShownAsks(h.role)
-		if err != nil {
+	shown, err := tx.ShownAsks(h.role)
+	if err != nil {
+		return rt, err
+	}
+	for i := range shown {
+		if err := requeue(tx, h.role, &shown[i], "the session it was shown to has gone", actor); err != nil {
 			return rt, err
-		}
-		for i := range shown {
-			if err := requeue(tx, h.role, &shown[i], "the session it was shown to has gone", actor); err != nil {
-				return rt, err
-			}
 		}
 	}
 	rt = store.RoleTurn{Session: session, Turn: store.TurnIdle}
