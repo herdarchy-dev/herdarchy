@@ -49,9 +49,9 @@ The duties below follow the [design](docs/design.md). Of the limits, Herdarchy e
 
 ### How they talk
 
-Claude Code hooks deliver each agent's mail and file the last message of a turn that was shown an ask. When the first or last line of that message starts with `DONE`, it answers the ask. With `BLOCKED` or `QUESTION`, it goes back to the agent that asked as an ask of its own, once per ask. Other text goes back as a note each time. The first time that happens on an ask, the Stop hook also blocks the end of the turn, once, to ask for one of these words; if it may block that turn no more, it puts the ask back as unread instead.
+Claude Code hooks deliver each agent's mail and file the last message of a turn that was shown an ask. When the first or last line of that message starts with `DONE`, it answers the ask. With `BLOCKED` or `QUESTION`, it goes back to the agent that asked as an ask of its own, once per ask. Other text goes back as a note. The first time on an ask, that note wakes nobody, and the Stop hook blocks the end of the turn once to ask for one of these words, or, if it may block that turn no more, puts the ask back as unread. After that, the note wakes the agent that asked, and the ask stays open.
 
-An idle agent is woken when an ask or a reply arrives for it. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
+An idle agent is woken when an ask or a reply arrives for it. After you press Esc in an agent's turn, the mail it has not read no longer wakes it, until one of its turns ends normally; mail sent after the Esc still does. An agent sends an ask or a note with `herdarchy mail send`, and only the sender of an ask can withdraw it, with `herdarchy mail close`.
 
 ## Status
 
