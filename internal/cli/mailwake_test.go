@@ -1,10 +1,178 @@
 package cli
 
 import (
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
+
+// promptWithWaiter starts a turn of w1 as Claude Code does: the waiter of
+// its UserPromptSubmit runs beside it and outlives the turn. It returns the
+// waiter's result.
+func (h *harness) promptWithWaiter() <-chan hookResult {
+	h.t.Helper()
+	done := make(chan hookResult, 1)
+	go func() { done <- h.hook(workerPane, "wait", fixture(h.t, "user-prompt-submit", nil)) }()
+	h.prompt(workerPane)
+	return done
+}
+
+// assertAsleep checks that the waiter has not woken the session yet.
+func assertAsleep(t *testing.T, waiter <-chan hookResult, why string) {
+	t.Helper()
+	select {
+	case r := <-waiter:
+		t.Fatalf("%s: %+v", why, r)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// assertWoken checks that the waiter wakes the session for mail.
+func assertWoken(t *testing.T, waiter <-chan hookResult, why string) {
+	t.Helper()
+	if r := <-waiter; r.code != ExitRefused || !strings.Contains(r.stderr, "new mail") {
+		t.Fatalf("%s: %+v", why, r)
+	}
+}
+
+// An API error ends a woken turn before its first Stop, so the ask that
+// the turn was woken for was never shown and stays unread. The asker hears
+// of the error once, in a note that wakes it. The waiter does not wake the
+// role again for the mail it had when the error came: each such wake ran
+// into the same error, and each error woke the asker again. Mail sent after
+// the error wakes the role, and an error in that turn tells the asker in a
+// note that wakes nobody. A Stop, which only a turn that reached the API
+// runs, ends the episode: the mail left wakes the role again.
+func TestAnAPIErrorEpisodeWakesTheAskerOnce(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+	if !h.waitWakes() {
+		t.Fatal("the waiter did not wake the session for A")
+	}
+	waiter := h.promptWithWaiter()
+	if r := h.endTurn(workerPane, "stopfailure", nil); r != (hookResult{}) {
+		t.Fatalf("the first StopFailure: %+v", r)
+	}
+	assertAsleep(t, waiter, "the waiter woke the role again for A, which it had before the API error")
+	b := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "B: try again")
+	assertWoken(t, waiter, "the waiter did not wake the role for B, sent after the API error")
+	waiter = h.promptWithWaiter()
+	if r := h.endTurn(workerPane, "stopfailure", nil); r != (hookResult{}) {
+		t.Fatalf("the second StopFailure: %+v", r)
+	}
+	assertAsleep(t, waiter, "the waiter woke the role again for A and B after the second API error")
+	got := h.rows(`SELECT recipient, wakes, body FROM messages WHERE sender = 'w1' AND kind = 'note' ORDER BY seq`)
+	body := "w1 stopped on an API error: rate_limit\nDetails: 429 Too Many Requests\nLast message: API Error: Rate limit reached" +
+		fmt.Sprintf(silencedNote, "w1")
+	if want := []string{"lead|1|" + body, "lead|0|" + body}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notes %q, want one that wakes the asker, then one that wakes nobody: %q", got, want)
+	}
+	if h.stateOf(a) != "sent" || h.stateOf(b) != "sent" {
+		t.Fatalf("A is %s and B %s, want both unread", h.stateOf(a), h.stateOf(b))
+	}
+	// A typed turn reaches the API: its Stop shows A and ends the episode,
+	// and the waiter wakes the role for B.
+	h.prompt(workerPane)
+	assertBlock(t, h.stop(workerPane, "A typed turn ends.").stdout, filedOnAsk(a, "lead"))
+	assertBlock(t, h.stopAgain(workerPane, "DONE: parser built.").stdout, "")
+	assertWoken(t, waiter, "the waiter did not wake the role for B after a turn ended with a Stop")
+	h.prompt(workerPane)
+	if r := h.endTurn(workerPane, "stopfailure", nil); r != (hookResult{}) {
+		t.Fatalf("the StopFailure of a new episode: %+v", r)
+	}
+	got = h.rows(`SELECT wakes FROM messages WHERE sender = 'w1' AND kind = 'note' ORDER BY seq DESC LIMIT 1`)
+	if !reflect.DeepEqual(got, []string{"1"}) {
+		t.Fatalf("the note of a new episode wakes %q, want it to wake the asker", got)
+	}
+}
+
+// After an API error the note says nothing of unread mail when the role
+// has none that wakes it.
+func TestAnAPIErrorNoteWithNoUnreadMail(t *testing.T) {
+	h := newMailHarness(t)
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "stopfailure", nil)
+	if got := h.rows(`SELECT body FROM messages WHERE sender = 'w1'`); len(got) != 1 || strings.Contains(got[0], "not woken again") {
+		t.Fatalf("notes %q, want one that does not speak of unread mail", got)
+	}
+}
+
+// An Interrupt in an episode of API errors neither ends it nor starts a
+// new one: the next API error before a Stop wakes nobody.
+func TestAnInterruptKeepsTheAPIErrorEpisode(t *testing.T) {
+	h := newMailHarness(t)
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "stopfailure", nil)
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "interrupt", nil)
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "stopfailure", nil)
+	got := h.rows(`SELECT wakes, substr(body, 1, 30) FROM messages WHERE sender = 'w1' ORDER BY seq`)
+	want := []string{"1|w1 stopped on an API error: ra", "0|w1: the turn was interrupted (", "0|w1 stopped on an API error: ra"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("notes %q, want %q", got, want)
+	}
+}
+
+// A resumed session is the same session: what an API error or an Esc left
+// unread does not wake it, also when it was killed in a later turn. At its
+// limit the waiter still wakes the idle session once, so that a new waiter
+// starts, with the notice that says so and not the one of new mail.
+func TestAResumedSessionKeepsTheMarkOfAnEsc(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "interrupt", nil)
+	h.prompt(workerPane)
+	h.hook(workerPane, "start", fixture(t, "session-start", map[string]any{"source": "resume"}))
+	if got := h.turn("w1"); got != session+"|idle" {
+		t.Fatalf("after the resume: %q, want idle", got)
+	}
+	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms")
+	if want := (hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}); r != want {
+		t.Fatalf("the waiter of the resumed session: %+v, want only the wake at its limit %+v", r, want)
+	}
+}
+
+// The ask that an API error or an Esc left unread stays visible: the sweep
+// shows it as unread mail of the idle role.
+func TestMailSweepShowsTheAskThatATurnEndLeftUnread(t *testing.T) {
+	for _, step := range []string{"stopfailure", "interrupt"} {
+		t.Run(step, func(t *testing.T) {
+			fastWait(t)
+			r := newReplay(t, hm(t, "20:50:00"), hm(t, "20:52:30"))
+			r.start(workerPane)
+			r.ask("Build the CLI parser")
+			r.at = hm(t, "20:50:10")
+			if !r.waitWakes() {
+				t.Fatal("the waiter did not wake the session")
+			}
+			r.prompt(workerPane)
+			r.set("w1", "working")
+			r.do(hm(t, "20:51:00"))
+			if step == "stopfailure" {
+				r.stopFailure()
+			} else if res := r.endTurn(workerPane, step, nil); res != (hookResult{}) {
+				t.Fatalf("Interrupt: %+v", res)
+			}
+			r.set("w1", "idle")
+			r.readMail()
+			if r.waitWakes() {
+				t.Fatal("the waiter woke the role again for the ask")
+			}
+			r.passTo(hm(t, "20:54:30"))
+			r.assertTimeline([]string{"20:52:30 -", "20:54:30 unread w1 has not read 1 message(s) since 20:50"})
+		})
+	}
+}
 
 // failStop runs the Stop hook of the turn in workerPane on a locked store,
 // so that it fails and the store still records the turn as running.

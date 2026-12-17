@@ -81,25 +81,31 @@ for the mail left.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
                API error to its asker, or else to the asker of the ask it
                filed its end on, or else to the role's parent, in a note
-               that wakes them. An ask held by a turn with another
-               prompt_id goes back to unread mail.
+               that wakes them when it is the first API error since a
+               turn of the session ended with a Stop. An ask held by a
+               turn with another prompt_id goes back to unread mail. The
+               mail left unread no longer wakes the role.
   interrupt    Interrupt: the turn ended; set its ask aside and tell its
                asker, or else the asker of the ask it filed its end on,
                or else the role's parent, in a note that wakes nobody. An
                ask held by a turn with another prompt_id goes back to
-               unread mail.
+               unread mail. The mail left unread no longer wakes the
+               role.
   wait         Run with asyncRewake at SessionStart, UserPromptSubmit and
                Stop: when no turn runs and unread mail wakes the role,
                print a notice on standard error and exit 2 to wake the
-               session. The notice shows no mail: the hooks of the woken
-               turn show it, one ask per turn, or, when the turn that
-               takes the wake in can show no more (it filed its end or is
-               past its 8th Stop), those of the next turn. At its limit it
-               wakes an idle session once, so that the Stop of that turn
-               starts a new waiter. It exits 0 when the store names
-               another session of the role; one that SessionStart starts
-               first waits up to 30 seconds for the start hook to record
-               its session.
+               session. After a StopFailure or an Interrupt, only mail
+               that became unread since counts, until a turn of the
+               session ends with a Stop. The notice shows no mail: the
+               hooks of the woken turn show it, one ask per turn, or,
+               when the turn that takes the wake in can show no more (it
+               filed its end or is past its 8th Stop), those of the next
+               turn. At its limit it wakes an idle session once, also
+               after a StopFailure or an Interrupt, so that the Stop of
+               that turn starts a new waiter; that Stop shows the mail
+               left. It exits 0 when the store names another session of
+               the role; one that SessionStart starts first waits up to
+               30 seconds for the start hook to record its session.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
 when no unread ask is left sends the oldest set-aside ask that waits on no
@@ -377,7 +383,8 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // mail. After compaction, which can happen during a turn, it changes
 // nothing and adds the ask that the turn of the compaction's prompt ID
 // holds to the context again. After /clear the session starts again with
-// nothing shown.
+// nothing shown. A resumed session keeps the mark that an API error or an
+// Interrupt left: only a Stop clears it.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
@@ -391,7 +398,8 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			return err
 		}
 		if rt.Turn != store.TurnIdle {
-			if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}); err != nil {
+			idle := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, WakeAfterEvent: rt.WakeAfterEvent, APIError: rt.APIError}
+			if err := tx.SetTurn(h.role, idle); err != nil {
 				return err
 			}
 		}
@@ -557,7 +565,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return err
 				}
 			}
-			waking, err := tx.Waking(h.role)
+			waking, err := tx.Waking(h.role, 0)
 			if err != nil {
 				return err
 			}
@@ -599,7 +607,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 // deliverIfWaking delivers the unread mail of role with deliver when some
 // of it wakes the role.
 func deliverIfWaking(tx *store.Tx, role string, deliver func(role, actor string) ([]store.Message, error)) ([]store.Message, error) {
-	waking, err := tx.Waking(role)
+	waking, err := tx.Waking(role, 0)
 	if err != nil || !waking {
 		return nil, err
 	}
@@ -690,6 +698,10 @@ func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	return endTurn(ctx, env, h, in, body, true, "hook:stopfailure")
 }
 
+// silencedNote tells the asker that the role's unread mail does not wake
+// it after an API error or an Interrupt.
+const silencedNote = "\n%s is not woken again for the mail it has not read until one of its turns ends with a Stop; mail sent to it from now on wakes it."
+
 func interruptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	body := fmt.Sprintf("%s: the turn was interrupted (source %s, reason %s", h.role, orUnknown(in.Source), orUnknown(in.Reason))
 	if in.Via != "" {
@@ -710,7 +722,14 @@ func orUnknown(s string) string {
 // aside, or of the ask the turn filed its end on, or else to the role's
 // parent. An ask that a turn with another prompt ID holds goes back to
 // unread mail: that turn ended without filing an answer.
-func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wakes bool, actor string) error {
+//
+// The record marks the last message event, so that the waiter does not wake
+// the role for the mail it had: after an API error a woken turn would retry
+// into the same error, and after an Interrupt it would undo the user's Esc.
+// A Stop of the session clears the mark. The note after an API error wakes
+// its recipient only when it is the first since such a Stop, so that one
+// episode of errors wakes the asker once.
+func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, apiError bool, actor string) error {
 	if in.PromptID == "" {
 		return errNoPrompt
 	}
@@ -725,13 +744,17 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wa
 			}
 			rt.Ask = ""
 		}
-		if err := tx.SetTurn(h.role, store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle}); err != nil {
+		next := store.RoleTurn{Session: in.SessionID, Turn: store.TurnIdle, APIError: rt.APIError || apiError}
+		if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
+			return err
+		}
+		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}
 		if h.role == store.Meta {
 			return nil
 		}
-		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: wakes}
+		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: apiError && !rt.APIError}
 		on := rt.Ask
 		if on == "" && rt.Prompt == in.PromptID {
 			on = rt.Filed
@@ -747,6 +770,13 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, wa
 			}
 		} else if m.To, err = tx.ParentOf(h.role); err != nil {
 			return err
+		}
+		silenced, err := tx.Waking(h.role, 0)
+		if err != nil {
+			return err
+		}
+		if silenced {
+			m.Body += fmt.Sprintf(silencedNote, h.role)
 		}
 		_, err = tx.Send(m, actor)
 		return err
@@ -963,16 +993,16 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 	var woke bool
 	err = w.h.write(ctx, env, func(tx *store.Tx) error {
 		woke = false
-		waking, err := tx.Waking(w.h.role)
-		if err != nil {
-			return err
-		}
 		if ready, err := w.ready(tx.Snapshot, limit); err != nil || !ready {
 			return err
 		}
 		// A wake that the running turn takes in goes on with its prompt
 		// ID, so the record keeps its count of Stops.
 		rt, err := tx.Turn(w.h.role)
+		if err != nil {
+			return err
+		}
+		waking, err := tx.Waking(w.h.role, rt.WakeAfterEvent)
 		if err != nil {
 			return err
 		}
@@ -994,7 +1024,8 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 }
 
 // ready reports whether the role's session is this one, no turn of it
-// runs, and the role has unread mail that wakes it or limit is set. A
+// runs, and the role has unread mail that wakes it or limit is set. After
+// an API error only mail that became unread since counts. A
 // record of another session means that this one has gone, since a hook of
 // the session recorded it before the waiter started. A waiter that
 // SessionStart started is the exception: the start hook records its
@@ -1018,7 +1049,7 @@ func (w *waiter) ready(s *store.Snapshot, limit bool) (bool, error) {
 	if limit {
 		return true, nil
 	}
-	return s.Waking(w.h.role)
+	return s.Waking(w.h.role, rt.WakeAfterEvent)
 }
 
 // lockWaiter takes the waiter lock at path. It returns a nil release when

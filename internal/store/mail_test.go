@@ -247,7 +247,7 @@ func TestWakingAndNextAsk(t *testing.T) {
 	check := func(role string, wantWaking bool, wantNext string) {
 		t.Helper()
 		err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
-			waking, err := s.Waking(role)
+			waking, err := s.Waking(role, 0)
 			if err != nil {
 				return err
 			}
@@ -302,6 +302,63 @@ func TestWakingAndNextAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("w1", true, "older ask")
+}
+
+// Waking with an event counts only the mail that became unread after it:
+// sent after it, or put back as unread after it.
+func TestWakingAfterAnEvent(t *testing.T) {
+	root := mailStore(t)
+	waking := func(after int64) bool {
+		t.Helper()
+		var got bool
+		if err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			var err error
+			got, err = s.Waking("w1", after)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	last := func() int64 {
+		t.Helper()
+		var id int64
+		if err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+			var err error
+			id, err = s.LastEvent()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if got := last(); got != 0 {
+		t.Fatalf("LastEvent of an empty store = %d, want 0", got)
+	}
+	a := send(t, root, ask("meta", "w1", "the task"))[0]
+	mark := last()
+	if !waking(0) || waking(mark) {
+		t.Fatalf("Waking(0) %v, Waking(%d) %v: want the ask to count only with no mark", waking(0), mark, waking(mark))
+	}
+	send(t, root, note("meta", "w1", "quiet", false))
+	if waking(mark) {
+		t.Fatal("a note that wakes nobody counted")
+	}
+	send(t, root, note("meta", "w1", "loud", true))
+	if !waking(mark) {
+		t.Fatal("a note that wakes, sent after the mark, did not count")
+	}
+	deliver(t, root, "w1")
+	mark = last()
+	if err := write(root, mailClock, func(tx *store.Tx) error { return tx.ReturnAsk(&a, "hook:test") }); err != nil {
+		t.Fatal(err)
+	}
+	if !waking(mark) {
+		t.Fatal("an ask put back as unread after the mark did not count")
+	}
+	if waking(last()) {
+		t.Fatal("mail counted at the last event")
+	}
 }
 
 func TestFileTurnEnd(t *testing.T) {
@@ -479,6 +536,8 @@ func TestTurn(t *testing.T) {
 		{Session: "s2", Turn: store.TurnBusy, Ask: a.ID, Prompt: "p2", Stops: 1},
 		{Session: "s2", Turn: store.TurnIdle, Prompt: "p2", Stops: 2, Filed: a.ID},
 		{Session: "s2", Turn: store.TurnBusy, Prompt: "p2", Stops: 3, Filed: a.ID},
+		{Session: "s2", Turn: store.TurnIdle, WakeAfterEvent: 7},
+		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 7, APIError: true},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
@@ -501,6 +560,7 @@ func TestTurn(t *testing.T) {
 		{Session: "s1", Turn: store.TurnIdle, Filed: a.ID},
 		{Session: "s1", Turn: store.TurnBusy, Ask: a.ID, Prompt: "p1", Filed: a.ID},
 		{Session: "s1", Turn: store.TurnIdle, Prompt: "p1", Filed: "missing"},
+		{Session: "s1", Turn: store.TurnIdle, WakeAfterEvent: -1},
 	} {
 		if err := set("w1", rt); err == nil {
 			t.Errorf("SetTurn accepted %+v", rt)

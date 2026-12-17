@@ -93,6 +93,11 @@ END;
 -- prompt ID. filed is the ask that the turn with that prompt ID filed its
 -- end on: when another Stop hook keeps the turn going, the last message of
 -- each later Stop of the turn goes to that ask's sender as a note.
+-- wake_after_event is the last message event when a turn of the session
+-- last ended on an API error or an Interrupt, while no turn of it has ended
+-- with a Stop since, and 0 otherwise: mail that became unread at or before
+-- it does not wake the role. api_error says that in that time a turn of
+-- the session ended on an API error.
 CREATE TABLE role_turns (
     role       TEXT NOT NULL PRIMARY KEY CHECK (role <> ''),
     session    TEXT NOT NULL CHECK (session <> ''),
@@ -101,6 +106,8 @@ CREATE TABLE role_turns (
     prompt_id  TEXT CHECK (prompt_id <> ''),
     stops      INTEGER NOT NULL DEFAULT 0 CHECK (stops >= 0),
     filed      TEXT REFERENCES messages (message_id),
+    wake_after_event INTEGER NOT NULL DEFAULT 0 CHECK (wake_after_event >= 0),
+    api_error  INTEGER NOT NULL DEFAULT 0 CHECK (api_error IN (0, 1)),
     changed_at TEXT NOT NULL,
     CHECK (ask IS NULL OR turn = 'busy' AND prompt_id IS NOT NULL),
     CHECK (stops = 0 OR prompt_id IS NOT NULL),

@@ -1319,10 +1319,12 @@ func TestAResumedSessionGetsTheCutTurnsAskAgain(t *testing.T) {
 	assertBlock(t, h.stopAgain(workerPane, "OK.").stdout, filedOnAsk(a, "meta"))
 }
 
-// A woken turn that is interrupted before its Stop leaves the mail unread.
-// The waiter that the turn's UserPromptSubmit started wakes the session
-// again.
-func TestAnInterruptedWokenTurnIsWokenAgain(t *testing.T) {
+// A woken turn that the user interrupts with Esc before its Stop leaves the
+// mail unread. The waiter that the turn's UserPromptSubmit started does not
+// wake the session again for it, which would undo the Esc. Mail that
+// becomes unread after the Esc wakes it, and the Stop of that turn shows
+// the interrupted ask, the oldest unread one.
+func TestAnInterruptedWokenTurnIsWokenOnlyForNewMail(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
 	h.start(workerPane)
@@ -1330,21 +1332,21 @@ func TestAnInterruptedWokenTurnIsWokenAgain(t *testing.T) {
 	if r := h.hook(workerPane, "wait", fixture(t, "session-start", nil)); r.code != ExitRefused {
 		t.Fatalf("wait: %+v", r)
 	}
-	again := make(chan hookResult)
-	go func() { again <- h.hook(workerPane, "wait", fixture(t, "user-prompt-submit", nil)) }()
-	h.prompt(workerPane)
+	again := h.promptWithWaiter()
 	select {
 	case r := <-again:
 		t.Fatalf("the prompt's waiter woke a running turn: %+v", r)
 	case <-time.After(50 * time.Millisecond):
 	}
 	h.endTurn(workerPane, "interrupt", nil)
-	if r := <-again; r.code != ExitRefused {
-		t.Fatalf("the prompt's waiter after the interrupt: %+v", r)
-	}
+	assertAsleep(t, again, "the prompt's waiter woke the session again after the Esc")
 	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, a["id"]); got[0] != "sent" {
 		t.Fatalf("the ask is %s, want it unread for the Stop", got[0])
 	}
+	h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "a new task")
+	assertWoken(t, again, "the prompt's waiter did not wake the session for mail sent after the Esc")
+	h.prompt(workerPane)
+	assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(a, "meta"))
 }
 
 // A typed turn ends while an ask is sent and the waiter of its Stop event

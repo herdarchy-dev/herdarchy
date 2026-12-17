@@ -346,12 +346,23 @@ func (t *Tx) event(id, state, actor string) error {
 	return err
 }
 
-// Waking reports whether role has unread mail that wakes it.
-func (s *Snapshot) Waking(role string) (bool, error) {
+// Waking reports whether role has unread mail that wakes it and that
+// became unread after the message event after: after it was put back as
+// unread, if it was. With after 0 all such mail counts.
+func (s *Snapshot) Waking(role string, after int64) (bool, error) {
 	var n int
-	err := s.tx.QueryRowContext(s.ctx,
-		`SELECT count(*) FROM messages WHERE recipient = ? AND state = 'sent' AND wakes = 1`, role).Scan(&n)
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT count(*) FROM messages m WHERE recipient = ? AND state = 'sent' AND wakes = 1
+		AND (SELECT max(event_id) FROM message_events e WHERE e.message_id = m.message_id AND e.state = 'sent') > ?`,
+		role, after).Scan(&n)
 	return n > 0, err
+}
+
+// LastEvent returns the ID of the last message event, or 0.
+func (s *Snapshot) LastEvent() (int64, error) {
+	var id int64
+	err := s.tx.QueryRowContext(s.ctx, `SELECT coalesce(max(event_id), 0) FROM message_events`).Scan(&id)
+	return id, err
 }
 
 // ShownAsks returns the asks that role was shown and has not answered or
@@ -412,16 +423,27 @@ type RoleTurn struct {
 	// Filed is the ID of the ask that the turn with prompt ID Prompt filed
 	// its end on, or "". It is never Ask.
 	Filed string
+	// WakeAfterEvent is the last message event when a turn of the session
+	// last ended on an API error or an Interrupt, while no turn of it has
+	// ended with a Stop since, or 0. Mail that became unread at or before it
+	// does not wake the role.
+	WakeAfterEvent int64
+	// APIError says that a turn of the session ended on an API error since
+	// one last ended with a Stop.
+	APIError bool
 }
 
 // SetTurn records rt for role.
 func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, filed, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO role_turns (role, session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask, prompt_id = excluded.prompt_id,
-			stops = excluded.stops, filed = excluded.filed, changed_at = excluded.changed_at`,
-		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops, nullIfEmpty(rt.Filed), stampOf(t.now))
+			stops = excluded.stops, filed = excluded.filed, wake_after_event = excluded.wake_after_event,
+			api_error = excluded.api_error, changed_at = excluded.changed_at`,
+		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops, nullIfEmpty(rt.Filed),
+		rt.WakeAfterEvent, rt.APIError, stampOf(t.now))
 	return err
 }
 
@@ -436,8 +458,9 @@ func nullIfEmpty(s string) *string {
 func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
 	var ask, prompt, filed sql.NullString
-	err := s.tx.QueryRowContext(s.ctx, `SELECT session, turn, ask, prompt_id, stops, filed FROM role_turns WHERE role = ?`, role).
-		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed)
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT session, turn, ask, prompt_id, stops, filed, wake_after_event, api_error FROM role_turns WHERE role = ?`, role).
+		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed, &rt.WakeAfterEvent, &rt.APIError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
