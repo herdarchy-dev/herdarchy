@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 // tokyo is the zone of the replays, which is not UTC, so that a line
@@ -172,10 +174,20 @@ func (r *replay) sweepLines() []sweepLine {
 		h.t.Fatal(err)
 	}
 	at := h.now().UnixMilli()
-	if feed.Source != inboxfeed.Source || feed.WrittenAt != at || len(feed.Entries) != len(lines) {
-		h.t.Fatalf("feed %s at %d with %d entries, want %d lines at %d", feed.Source, feed.WrittenAt, len(feed.Entries), len(lines), at)
+	entries := feed.Entries
+	// With no herdr, the feed starts with a row that says so.
+	if r.down {
+		if len(entries) == 0 || entries[0].Key != "mail/sweep/herdr_unavailable" || entries[0].State != "blocked" || entries[0].At != at ||
+			entries[0].Title != "The mail sweep cannot read herdr: it finds no new gone, unread or silent mail" ||
+			!strings.HasPrefix(entries[0].Detail, "At "+h.now().Format("15:04")+", 'herdr agent list' failed: ") {
+			h.t.Fatalf("feed entries %+v with no herdr, want the row that says so first", entries)
+		}
+		entries = entries[1:]
 	}
-	for i, e := range feed.Entries {
+	if feed.Source != inboxfeed.Source || feed.WrittenAt != at || len(entries) != len(lines) {
+		h.t.Fatalf("feed %s at %d with %d entries, want %d lines at %d", feed.Source, feed.WrittenAt, len(entries), len(lines), at)
+	}
+	for i, e := range entries {
 		l := lines[i]
 		if e.Key != "mail/"+l.MessageID+"/"+l.Cause || e.State != "blocked" || e.Title != l.Title || e.Detail != l.Detail || e.At != at {
 			h.t.Fatalf("feed entry %+v, want the line %+v at %d", e, l, at)
@@ -1166,6 +1178,92 @@ func TestMailSweepHerdrDownKeepsNoLineOfAFeedItCannotRead(t *testing.T) {
 	r.herdrUp()
 	if got := r.passLines(clock.Add(3 * pass)); !slices.Equal(got, gone) {
 		t.Fatalf("lines with herdr back = %q, want %q", got, gone)
+	}
+}
+
+// A pass that fails on the store or the config counts nothing. It rewrites
+// the feed with a row that says the sweep fails and why, then the rows the
+// feed showed. The next pass that runs takes that row out.
+func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
+	gone := []string{"gone lead is gone, with meta's ask open: Plan the release"}
+	first := r.sweepLinesAt(clock.Add(pass))
+	if len(first) != 1 || first[0].Cause+" "+first[0].Title != gone[0] {
+		t.Fatalf("pass 1 = %+v, want %q", first, gone)
+	}
+	goneKey := "mail/" + first[0].MessageID + "/gone"
+	watch := r.rows(`SELECT message_id, cause, passes FROM mail_watch`)
+	private := filepath.Join(r.configHome, "herdarchy", "private.toml")
+	for i, s := range []struct {
+		code      string
+		exit      int
+		fail, fix func()
+	}{
+		{"store_busy", ExitTempFail, nil, nil},
+		{"schema_unsupported", ExitError,
+			func() { storetest.RecordNewerSchema(t, r.storeRoot()) },
+			func() {
+				storetest.Exec(t, r.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion+1))
+			}},
+		{"config_unprotected", ExitError,
+			func() {
+				if err := os.Chmod(private, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func() {
+				if err := os.Chmod(private, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		r.at = clock.Add(time.Duration(2+i) * pass)
+		if s.fail == nil {
+			unlock := storetest.LockExclusive(t, r.storeRoot())
+			s.fail, s.fix = func() {}, unlock
+		}
+		s.fail()
+		code, doc := r.sweep()
+		s.fix()
+		assertError(t, code, doc, s.exit, s.code)
+		if got := r.rows(`SELECT message_id, cause, passes FROM mail_watch`); !slices.Equal(got, watch) {
+			t.Fatalf("%s: mail_watch = %q, want %q", s.code, got, watch)
+		}
+		data, err := os.ReadFile(r.feedPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var feed struct {
+			WrittenAt int64 `json:"writtenAt"`
+			Entries   []struct {
+				Key, State, Title, Detail string
+				At                        int64
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(data, &feed); err != nil {
+			t.Fatal(err)
+		}
+		at := r.at.UnixMilli()
+		if keys := r.feedKeys(); feed.WrittenAt != at || !slices.Equal(keys, []string{"mail/sweep/failed", goneKey}) {
+			t.Fatalf("%s: feed at %d with keys %q, want the failed row and the gone row at %d", s.code, feed.WrittenAt, keys, at)
+		}
+		e := feed.Entries[0]
+		if e.State != "blocked" || e.At != at || e.Title != "The mail sweep fails with "+s.code+": it finds no new mail" ||
+			!strings.HasPrefix(e.Detail, "At "+r.at.Format("15:04")+": ") ||
+			!strings.HasSuffix(e.Detail, " The other rows are as the feed showed them before this pass.") {
+			t.Fatalf("%s: failed row %+v", s.code, e)
+		}
+		if g := feed.Entries[1]; g.Title != "lead is gone, with meta's ask open: Plan the release" {
+			t.Fatalf("%s: gone row %+v, want it as the feed showed it", s.code, g)
+		}
+	}
+	// The next pass that runs counts again and takes the failed row out.
+	if got := r.passLines(clock.Add(5 * pass)); !slices.Equal(got, gone) {
+		t.Fatalf("pass after the failures = %q, want %q", got, gone)
+	}
+	if got := r.rows(`SELECT cause, passes FROM mail_watch`); !slices.Equal(got, []string{"gone|2"}) {
+		t.Fatalf("mail_watch = %q after the failures, want gone at 2", got)
 	}
 }
 

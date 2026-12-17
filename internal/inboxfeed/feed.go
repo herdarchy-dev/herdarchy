@@ -44,6 +44,10 @@ const (
 // MoreKey is the key of the row that stands for the rows over MaxRows.
 const MoreKey = "mail/more"
 
+// SweepID stands in the place of a message ID in the key of a row about
+// the sweep itself, mail/sweep/<kind>. No message has it.
+const SweepID = "sweep"
+
 // blocked is the state of every row: each finding waits on someone. Inbox
 // closes rows that are idle or done.
 const blocked = "blocked"
@@ -148,9 +152,9 @@ func Write(dir string, now time.Time, rows []Row) error {
 }
 
 // Read returns the rows of the feed file in dir, in their order, without the
-// row that counts the rows not shown. A missing file has no rows. A file
-// reached through a symbolic link, or one that is not a feed that Write
-// made, is an error.
+// row that counts the rows not shown and without the rows about the sweep
+// itself. A missing file has no rows. A file reached through a symbolic
+// link, or one that is not a feed that Write made, is an error.
 func Read(dir string) ([]Row, error) {
 	path := filepath.Join(dir, FileName)
 	if err := safefs.NoSymlinks(path); errors.Is(err, fs.ErrNotExist) {
@@ -173,7 +177,7 @@ func Read(dir string) ([]Row, error) {
 	}
 	var rows []Row
 	for _, e := range doc.Entries {
-		if e.Key == MoreKey {
+		if e.Key == MoreKey || strings.HasPrefix(e.Key, "mail/"+SweepID+"/") {
 			continue
 		}
 		parts := strings.Split(e.Key, "/")
