@@ -136,6 +136,14 @@ Once `[deployment]` names a local target, the machine is set up for mail. Then a
 Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude hosts:
 
 - **Codex (`--host codex`)**: uses `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`). `turn_id` maps to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
+  - This repository also ships a Codex plugin (`.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and [`hooks/codex-hooks.json`](../hooks/codex-hooks.json)) bundling the 5 hooks and the `herdarchy` skill:
+
+    ```sh
+    codex plugin marketplace add herdarchy-dev/herdarchy --ref main
+    codex plugin add herdarchy@herdarchy
+    ```
+
+    Remove any manual `herdarchy mail hook` entries from `~/.codex/hooks.json` when using the Codex plugin so hooks do not run twice for one event.
 - **Antigravity (`--host agy`)**: uses `SessionStart` (`start`), `PreInvocation` (`prompt`), and `Stop` (`stop`). Inputs use camelCase (`conversationId`, `transcriptPath`, `lastUserInput`, `invocationNum`, `initialNumSteps`, `terminationReason`, `continuationActive`). `PreInvocation` is a fast no-op when `invocationNum > 0`. `start` and `prompt` emit strict protojson `injectSteps` (or `{}`), and `stop` emits `{"decision":"continue","reason":"..."}` (or `{"decision":"allow"}`), reading the last `PLANNER_RESPONSE` from `transcriptPath` and routing `ERROR` / `USER_CANCELED` through `stopfailure` / `interrupt`.
 - **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). Message bodies still travel strictly through hooks, and Claude Code panes are never nudged.
 
