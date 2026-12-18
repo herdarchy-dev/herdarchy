@@ -31,11 +31,12 @@ Mail between roles is kept in a local SQLite store and delivered by hooks rather
 
 ## What works now
 
-- `herdarchy patrol` — checks configured Leads (stalled, invalid `due`, or past `due`) and any `blocked` agent on this machine.
 - `herdarchy store init` / `herdarchy status` — initializes and inspects the local SQLite store.
-- `herdarchy mail send` / `close` / `hook` — carries asks, replies, and notes between Claude Code agents via the bundled [Claude Code plugin](docs/mail.md#enable-the-plugin).
-- `herdarchy mail sweep` — writes unhandled mail to an Inbox feed file (`--remotes` also mirrors enabled remote herdr hosts over SSH).
-- `herdarchy service install` / `uninstall` / `status` — manages the macOS LaunchAgent for periodic mail sweeps.
+- `herdarchy worker spawn` / `list` / `collect` and `herdarchy cleanup` — enforces the Meta -> Lead -> Worker hierarchy, isolates implementation workers in Git worktrees, and cleans up orphaned roles safely.
+- `herdarchy mail send` / `forward` / `reply` / `close` / `hook` / `sync-remotes` — carries asks, replies, and notes across Claude Code, Codex, and Antigravity (`agy`) agents (locally and over SSH), with a bundled [Claude Code plugin](docs/mail.md#enable-the-plugin).
+- `herdarchy mail sweep` and `herdarchy patrol` — writes unhandled mail, Lead/blocked-agent checks, and cross-host infra/quota stops (`--remotes`) to Inbox feed files.
+- `herdarchy handoff prepare` / `stage` / `commit` / `abort` / `status` — transactional Meta rotation and Lead engine switching.
+- `herdarchy service install` / `uninstall` / `status` — manages the macOS LaunchAgent for periodic mail sweeps and patrol.
 
 ## Install
 
@@ -51,10 +52,12 @@ bin/herdarchy patrol --dry-run
 
 ## Docs
 
-- [Design](docs/design.md) — architecture, roles, and open design questions
-- [Patrol](docs/patrol.md) — Lead checks, blocked-agent reporting, and scheduling
+- [Commands](docs/commands.md) — full command tree and quick reference
+- [Design](docs/design.md) — architecture, roles, and design decisions
 - [Store](docs/store.md) — local store setup and `status`
-- [Mail](docs/mail.md) — `mail send`/`close`, Claude Code plugin hooks, and `mail sweep`
+- [Mail](docs/mail.md) — messaging, hooks, SSH relay, and `mail sweep`
+- [Patrol](docs/patrol.md) — Lead checks, blocked-agent reporting, and scheduling
+- [Agent Skill](skills/herdarchy/SKILL.md) — operational guide for agents
 
 ## License
 
