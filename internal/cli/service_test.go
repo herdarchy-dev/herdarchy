@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -208,6 +210,42 @@ func TestServiceRejectsNonDarwinAndBadFlags(t *testing.T) {
 		stderr.Reset()
 		if code := Run(context.Background(), args, env); code != ExitError {
 			t.Fatalf("args %v: exit=%d, want 1", args, code)
+		}
+	}
+}
+
+func TestRenderLaunchAgentPlistEscapesXML(t *testing.T) {
+	raw, err := renderLaunchAgentPlist(
+		"dev.herdarchy.mail-sweep",
+		"/Users/a&b/<bin>/herdarchy",
+		"/Users/a&b",
+		"/Users/a&b/.local/state/herdarchy/mail-sweep.log",
+		2*time.Minute,
+		true,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("renderLaunchAgentPlist: %v", err)
+	}
+	s := string(raw)
+	for _, want := range []string{
+		"<string>/Users/a&amp;b/&lt;bin&gt;/herdarchy</string>",
+		"<string>/Users/a&amp;b/.local/share/mise/shims:/Users/a&amp;b/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>",
+		"<string>/Users/a&amp;b/.local/state/herdarchy/mail-sweep.log</string>",
+		"<integer>120</integer>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("rendered plist missing %q:\n%s", want, s)
+		}
+	}
+	// Verify the rendered plist is well-formed XML from start to EOF.
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	for {
+		if _, err := dec.Token(); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("invalid XML: %v\n%s", err, s)
 		}
 	}
 }
