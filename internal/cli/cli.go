@@ -124,7 +124,15 @@ func newRoot(env Env) *cobra.Command {
 		SilenceUsage:  true,
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newPatrolCmd(env), newStoreCmd(env), newStatusCmd(env), newMailCmd(env), newServiceCmd(env))
+	root.AddCommand(
+		newPatrolCmd(env),
+		newStoreCmd(env),
+		newStatusCmd(env),
+		newMailCmd(env),
+		newServiceCmd(env),
+		newWorkerCmd(env),
+		newCleanupCmd(env),
+	)
 	return root
 }
 

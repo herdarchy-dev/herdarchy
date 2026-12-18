@@ -17,12 +17,15 @@ var ErrUnavailable = errors.New("herdr state unavailable")
 // Agent is one entry of `herdr agent list`.
 // Name is empty for agents that were started without a name.
 type Agent struct {
-	Name   string            `json:"name"`
-	Agent  string            `json:"agent"`
-	PaneID string            `json:"pane_id"`
-	TabID  string            `json:"tab_id"`
-	Status string            `json:"agent_status"`
-	Tokens map[string]string `json:"tokens"`
+	Name          string            `json:"name"`
+	Agent         string            `json:"agent"`
+	PaneID        string            `json:"pane_id"`
+	TabID         string            `json:"tab_id"`
+	WorkspaceID   string            `json:"workspace_id"`
+	CWD           string            `json:"cwd"`
+	ForegroundCWD string            `json:"foreground_cwd"`
+	Status        string            `json:"agent_status"`
+	Tokens        map[string]string `json:"tokens"`
 }
 
 // SupportsNudge reports whether agentCLI is a host without asyncRewake that
@@ -127,6 +130,142 @@ func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
 func (c Client) AgentPrompt(ctx context.Context, target, text string) error {
 	if _, err := c.Runner.Run(ctx, "herdr", "agent", "prompt", target, text); err != nil {
 		return fmt.Errorf("%w: agent prompt %s: %v", ErrUnavailable, target, err)
+	}
+	return nil
+}
+
+// PaneRef identifies a newly created pane/tab/workspace from herdr.
+type PaneRef struct {
+	WorkspaceID  string
+	TabID        string
+	PaneID       string
+	WorktreePath string
+	RepoRoot     string
+}
+
+type herdrCreateResp struct {
+	Result *struct {
+		Workspace *struct {
+			WorkspaceID string `json:"workspace_id"`
+			Worktree    *struct {
+				CheckoutPath string `json:"checkout_path"`
+				RepoRoot     string `json:"repo_root"`
+			} `json:"worktree"`
+		} `json:"workspace"`
+		Tab *struct {
+			TabID string `json:"tab_id"`
+		} `json:"tab"`
+		RootPane *struct {
+			PaneID      string `json:"pane_id"`
+			TabID       string `json:"tab_id"`
+			WorkspaceID string `json:"workspace_id"`
+		} `json:"root_pane"`
+	} `json:"result"`
+}
+
+func parseCreateResp(op string, out []byte) (PaneRef, error) {
+	var resp herdrCreateResp
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return PaneRef{}, fmt.Errorf("%w: %s: %v", ErrUnavailable, op, err)
+	}
+	if resp.Result == nil || resp.Result.RootPane == nil || resp.Result.RootPane.PaneID == "" {
+		return PaneRef{}, fmt.Errorf("%w: %s: missing root_pane in output", ErrUnavailable, op)
+	}
+	ref := PaneRef{
+		PaneID:      resp.Result.RootPane.PaneID,
+		TabID:       resp.Result.RootPane.TabID,
+		WorkspaceID: resp.Result.RootPane.WorkspaceID,
+	}
+	if resp.Result.Tab != nil && resp.Result.Tab.TabID != "" {
+		ref.TabID = resp.Result.Tab.TabID
+	}
+	if resp.Result.Workspace != nil {
+		if resp.Result.Workspace.WorkspaceID != "" {
+			ref.WorkspaceID = resp.Result.Workspace.WorkspaceID
+		}
+		if resp.Result.Workspace.Worktree != nil {
+			ref.WorktreePath = resp.Result.Workspace.Worktree.CheckoutPath
+			ref.RepoRoot = resp.Result.Workspace.Worktree.RepoRoot
+		}
+	}
+	return ref, nil
+}
+
+// TabCreate opens a new background tab in workspaceID at cwd.
+func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string) (PaneRef, error) {
+	args := []string{"tab", "create", "--no-focus"}
+	if workspaceID != "" {
+		args = append(args, "--workspace", workspaceID)
+	}
+	if cwd != "" {
+		args = append(args, "--cwd", cwd)
+	}
+	if label != "" {
+		args = append(args, "--label", label)
+	}
+	out, err := c.Runner.Run(ctx, "herdr", args...)
+	if err != nil {
+		return PaneRef{}, fmt.Errorf("%w: tab create: %v", ErrUnavailable, err)
+	}
+	return parseCreateResp("tab create", out)
+}
+
+// WorktreeCreate creates and opens a Git worktree-backed workspace.
+func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, label string) (PaneRef, error) {
+	args := []string{"worktree", "create", "--no-focus", "--cwd", repoPath, "--branch", branch}
+	if base != "" {
+		args = append(args, "--base", base)
+	}
+	if label != "" {
+		args = append(args, "--label", label)
+	}
+	out, err := c.Runner.Run(ctx, "herdr", args...)
+	if err != nil {
+		return PaneRef{}, fmt.Errorf("%w: worktree create: %v", ErrUnavailable, err)
+	}
+	return parseCreateResp("worktree create", out)
+}
+
+// AgentStart launches kind in paneID as name and waits for readiness.
+func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeoutMs int, extraArgs []string) error {
+	args := []string{"agent", "start", name, "--kind", kind, "--pane", paneID}
+	if timeoutMs > 0 {
+		args = append(args, "--timeout", fmt.Sprintf("%d", timeoutMs))
+	}
+	if len(extraArgs) > 0 {
+		args = append(args, "--")
+		args = append(args, extraArgs...)
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		return fmt.Errorf("%w: agent start %s: %v", ErrUnavailable, name, err)
+	}
+	return nil
+}
+
+// TabClose closes a herdr tab.
+func (c Client) TabClose(ctx context.Context, tabID string) error {
+	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", tabID); err != nil {
+		return fmt.Errorf("%w: tab close %s: %v", ErrUnavailable, tabID, err)
+	}
+	return nil
+}
+
+// WorkspaceClose closes a herdr workspace.
+func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
+	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", workspaceID); err != nil {
+		return fmt.Errorf("%w: workspace close %s: %v", ErrUnavailable, workspaceID, err)
+	}
+	return nil
+}
+
+// WorktreeRemove removes a herdr Git worktree workspace.
+func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bool) error {
+	args := []string{"worktree", "remove", "--workspace", workspaceID}
+	if force {
+		args = append(args, "--force")
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		return fmt.Errorf("%w: worktree remove %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil
 }

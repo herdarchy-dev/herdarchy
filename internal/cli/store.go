@@ -104,8 +104,12 @@ var storeNext = map[string]string{
 		"as +DURATION such as +30m or an RFC 3339 time.",
 	store.CodeMailRe: "Give --re the ID of an ask or a reply to your role " +
 		"that is not answered or closed yet.",
-	store.CodeMailClose: "Close only an open ask that your role sent, or an open reply or note sent to it.",
-	store.CodeMailTask:  "Use a task ID of 1 to 128 characters with no whitespace or control characters.",
+	store.CodeMailClose:          "Close only an open ask that your role sent, or an open reply or note sent to it.",
+	store.CodeMailTask:           "Use a task ID of 1 to 128 characters with no whitespace or control characters.",
+	store.CodeHierarchyRefused:   "Only meta or an active lead may spawn children; workers cannot spawn sub-agents.",
+	store.CodeRoleNotFound:       "Check 'herdarchy worker list' for tracked roles.",
+	store.CodeRoleNotCollectable: "Finish or close open asks and collect active child roles first, or pass --force.",
+	store.CodeHandoffInvalid:     "Check 'herdarchy handoff status' for the current handoff state.",
 }
 
 // storeFailure reports a store error: mail_* codes are refusals of the
@@ -124,6 +128,9 @@ func storeFailure(err error) *failure {
 		f.exit = ExitTempFail
 	case strings.HasPrefix(e.Code, "mail_"):
 		f.scope, f.exit = "mail", ExitRefused
+	case e.Code == store.CodeHierarchyRefused || e.Code == store.CodeRoleNotFound ||
+		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid:
+		f.scope, f.exit = "orchestration", ExitRefused
 	}
 	return f
 }
