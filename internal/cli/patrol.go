@@ -45,19 +45,33 @@ type output struct {
 }
 
 func newPatrolCmd(env Env) *cobra.Command {
-	var dryRun, asJSON bool
+	var dryRun, asJSON, remotes, localSnapshot bool
+	var every time.Duration
 	cmd := &cobra.Command{
 		Use:   "patrol",
 		Short: "Check the configured Leads and blocked agents once and notify about what needs attention",
 		Long:  patrolLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if localSnapshot {
+				return done(runPatrolLocalSnapshot(cmd.Context(), env))
+			}
+			if remotes {
+				return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON))
+			}
 			return done(runPatrol(cmd.Context(), env, dryRun, asJSON))
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"show what a pass would do, given the stored episodes: no notification, no state written")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
+	cmd.Flags().BoolVar(&remotes, "remotes", false,
+		"inspect local and enabled remote herdr hosts over SSH and write the herdarchy-patrol Inbox feed")
+	cmd.Flags().DurationVar(&every, "every", 0,
+		"expected interval between --remotes passes; declares feed liveness (2x interval)")
+	cmd.Flags().BoolVar(&localSnapshot, "local-snapshot", false,
+		"print a JSON health snapshot of the local host for remote patrol aggregation")
+	cmd.MarkFlagsMutuallyExclusive("remotes", "local-snapshot")
 	return cmd
 }
 

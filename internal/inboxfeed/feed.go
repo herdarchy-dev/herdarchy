@@ -198,20 +198,16 @@ func marshalDoc(at, staleAfterMs int64, opts Options, entries []entry) ([]byte, 
 	})
 }
 
-// Write replaces the feed file in dir with rows, as the snapshot of a pass
-// at now. It creates dir with mode 0700 when missing and refuses a symlink,
-// non-owner, or group/world-accessible directory. The file gets mode 0600
-// and is replaced by rename. A row about the sweep (MessageID == SweepID)
-// goes first; at most one sweep row is allowed. All finding rows keep their
-// order without truncation.
-func Write(dir string, now time.Time, opts Options, rows []Row) error {
+// Marshal validates opts and rows and serializes them into a version-1 Inbox
+// feed JSON document without writing to disk.
+func Marshal(now time.Time, opts Options, rows []Row) ([]byte, error) {
 	at, err := checkFeedTime(now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	staleMs, err := checkOptions(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	entries := []entry{}
 	keys := map[string]bool{}
@@ -219,13 +215,13 @@ func Write(dir string, now time.Time, opts Options, rows []Row) error {
 	for _, r := range rows {
 		key, err := validateRow(r)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch {
 		case keys[key]:
-			return fmt.Errorf("feed row %q: the key is listed twice", key)
+			return nil, fmt.Errorf("feed row %q: the key is listed twice", key)
 		case r.MessageID == SweepID && len(entries) > 0:
-			return fmt.Errorf("feed row %q: the feed has another row about the sweep", key)
+			return nil, fmt.Errorf("feed row %q: the feed has another row about the sweep", key)
 		}
 		keys[key] = true
 		e := rowEntry(r, key, at)
@@ -236,7 +232,17 @@ func Write(dir string, now time.Time, opts Options, rows []Row) error {
 		}
 	}
 	entries = append(entries, found...)
-	data, err := marshalDoc(at, staleMs, opts, entries)
+	return marshalDoc(at, staleMs, opts, entries)
+}
+
+// Write replaces the feed file in dir with rows, as the snapshot of a pass
+// at now. It creates dir with mode 0700 when missing and refuses a symlink,
+// non-owner, or group/world-accessible directory. The file gets mode 0600
+// and is replaced by rename. A row about the sweep (MessageID == SweepID)
+// goes first; at most one sweep row is allowed. All finding rows keep their
+// order without truncation.
+func Write(dir string, now time.Time, opts Options, rows []Row) error {
+	data, err := Marshal(now, opts, rows)
 	if err != nil {
 		return err
 	}

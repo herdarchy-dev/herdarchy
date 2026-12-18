@@ -1,0 +1,121 @@
+package patrol
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Generic OpenSSH error and agent API/quota stop classification codes.
+const (
+	InfraSSHCertExpired  = "ssh_cert_expired"
+	InfraSSHAuthFailed   = "ssh_auth_failed"
+	InfraSSHTimeout      = "ssh_timeout"
+	InfraSSHUnreachable  = "ssh_unreachable"
+	InfraSSHError        = "ssh_error"
+	InfraAPIRateLimit    = "api_rate_limit"
+	InfraAPIQuotaLimit   = "api_quota_limit"
+	InfraAPIReconnecting = "api_reconnecting"
+)
+
+var (
+	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?<>]*[ -/]*[@-~]`)
+	ansiOSCRe = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+)
+
+// StripANSI removes terminal escape sequences for text inspection.
+func StripANSI(s string) string {
+	s = ansiOSCRe.ReplaceAllString(s, "")
+	s = ansiCSIRe.ReplaceAllString(s, "")
+	return s
+}
+
+// ClassifySSHError categorizes standard OpenSSH failure text into a stable
+// code, short summary, and generic next action without leaking raw secrets.
+func ClassifySSHError(errText string) (code, summary, nextAction string) {
+	lower := strings.ToLower(errText)
+	switch {
+	case strings.Contains(lower, "certificate expired") ||
+		strings.Contains(lower, "cert expired") ||
+		strings.Contains(lower, "certificate has expired") ||
+		strings.Contains(lower, "invalid certificate"):
+		return InfraSSHCertExpired, "SSH certificate expired",
+			"Renew your SSH certificate and retry."
+	case strings.Contains(lower, "permission denied") ||
+		strings.Contains(lower, "authentication failed") ||
+		strings.Contains(lower, "publickey"):
+		return InfraSSHAuthFailed, "SSH authentication failed",
+			"Check SSH keys, agent forwarding, or certificate validity."
+	case strings.Contains(lower, "connection timed out") ||
+		strings.Contains(lower, "operation timed out") ||
+		strings.Contains(lower, "deadline exceeded"):
+		return InfraSSHTimeout, "SSH connection timed out",
+			"Check network or VPN connectivity and host reachability."
+	case strings.Contains(lower, "could not resolve hostname") ||
+		strings.Contains(lower, "no route to host") ||
+		strings.Contains(lower, "network is unreachable") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "connection closed") ||
+		strings.Contains(lower, "kex_exchange_identification"):
+		return InfraSSHUnreachable, "SSH host unreachable",
+			"Check network/VPN connectivity and the remote SSH daemon."
+	default:
+		return InfraSSHError, "SSH command failed",
+			"Inspect SSH connectivity and ensure herdarchy is installed on the host."
+	}
+}
+
+const quotaInspectTailLines = 25
+
+// DetectQuotaOrAPIStop checks the bottom visible lines of a pane for standard
+// API rate-limit, quota/spend exhaustion, or stalled reconnect banners.
+func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
+	plain := StripANSI(paneText)
+	lines := strings.Split(strings.ReplaceAll(plain, "\r\n", "\n"), "\n")
+	// Drop trailing blank lines so the tail window covers actual visible text.
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > quotaInspectTailLines {
+		lines = lines[len(lines)-quotaInspectTailLines:]
+	}
+	// Scan bottom-up so the most recent stop banner wins.
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		switch {
+		case strings.Contains(lower, "spend_limit_exceeded") ||
+			strings.Contains(lower, "usage limit") ||
+			strings.Contains(lower, "quota exceeded") ||
+			strings.Contains(lower, "insufficient_quota") ||
+			strings.Contains(lower, "credit balance is too low") ||
+			(strings.Contains(lower, "hit your") && strings.Contains(lower, "limit")):
+			return InfraAPIQuotaLimit, trimSnippet(line, 120), true
+		case strings.Contains(lower, "too many requests") ||
+			strings.Contains(lower, "rate limit") ||
+			strings.Contains(lower, "rate_limit") ||
+			strings.Contains(lower, "status 429") ||
+			strings.Contains(lower, "http 429") ||
+			strings.Contains(lower, "error 429"):
+			return InfraAPIRateLimit, trimSnippet(line, 120), true
+		case strings.Contains(lower, "reconnecting...") ||
+			strings.Contains(lower, "stream disconnected"):
+			return InfraAPIReconnecting, trimSnippet(line, 120), true
+		}
+	}
+	return "", "", false
+}
+
+func trimSnippet(s string, maxRunes int) string {
+	s = Printable(s)
+	runes := []rune(s)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
