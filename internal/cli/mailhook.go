@@ -656,7 +656,10 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.LastAssistantMessage != nil {
 		last = *in.LastAssistantMessage
 	}
-	return h.write(ctx, env, func(tx *store.Tx) error {
+	var taskStatus string
+	var taskMsg *store.Message
+	err := h.write(ctx, env, func(tx *store.Tx) error {
+		taskStatus, taskMsg = "", nil
 		rt, err := enterSession(tx, h, in.SessionID, false, "hook:stop")
 		if err != nil {
 			return err
@@ -690,9 +693,20 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			if err != nil {
 				return err
 			}
-			again, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
+			again, filedMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
 			if err != nil {
 				return err
+			}
+			if filedMsg != nil && filedMsg.TaskID != "" {
+				switch filedMsg.Kind {
+				case store.KindReply:
+					if taskStatus, err = taskStatusForAnswer(tx.Snapshot, ask); err != nil {
+						return err
+					}
+					taskMsg = filedMsg
+				case store.KindAsk:
+					taskStatus, taskMsg = taskStatusBlocked, filedMsg
+				}
 			}
 			if again {
 				held = ask
@@ -799,6 +813,10 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		return h.writeStopDecision(env.Stdout, reason)
 	})
+	if err == nil {
+		notifyTask(ctx, env, h.d.taskCommand, taskStatus, taskMsg)
+	}
+	return err
 }
 
 // deliverIfWaking delivers the unread mail of role with deliver when some
@@ -826,7 +844,13 @@ func deliverIfWaking(
 // DONE, so a set-aside ask comes back no more often than role answers asks.
 // When the ask was answered or closed during the turn, last goes to the
 // asker in a note that wakes nobody.
-func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, canBlock bool) (again bool, err error) {
+func fileTurnEnd(
+	tx *store.Tx,
+	role string,
+	ask *store.Message,
+	last string,
+	canBlock bool,
+) (again bool, filed *store.Message, err error) {
 	if strings.TrimSpace(last) == "" {
 		last = noText
 	}
@@ -836,33 +860,34 @@ func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, can
 			From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body,
 		}
 		_, err := tx.Send(note, "hook:stop")
-		return false, err
+		return false, nil, err
 	}
 	// If the role forwarded this ask up the chain during the turn, leave it
 	// delivered waiting on that forward instead of filing or demanding a verdict.
 	if waiting, err := tx.HasOpenForward(ask.ID); err != nil || waiting {
-		return false, err
+		return false, nil, err
 	}
 	verdict := verdictOf(last)
-	if _, err := tx.FileTurnEnd(role, ask, verdict, last, "hook:stop"); err != nil {
-		return false, err
+	filed, err = tx.FileTurnEnd(role, ask, verdict, last, "hook:stop")
+	if err != nil {
+		return false, nil, err
 	}
 	switch verdict {
 	case store.VerdictDone:
 		next, err := tx.NextAsk(role)
 		if err != nil || next == nil || next.State != store.StateDelivered {
-			return false, err
+			return false, filed, err
 		}
-		return false, tx.ReturnAsk(next, "hook:stop")
+		return false, filed, tx.ReturnAsk(next, "hook:stop")
 	case "":
 	default:
-		return false, nil
+		return false, filed, nil
 	}
 	first, err := tx.RequestVerdict(ask.ID)
 	if err != nil || !first || canBlock {
-		return first, err
+		return first, filed, err
 	}
-	return false, tx.ReturnAsk(ask, "hook:stop")
+	return false, filed, tx.ReturnAsk(ask, "hook:stop")
 }
 
 // noteOnFiled sends last, the last message of a Stop of a turn that went
@@ -1082,6 +1107,9 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 		fmt.Fprintf(&b, "\n--- %s %s from %s", m.Kind, m.ID, m.From)
 		if m.Re != nil {
 			fmt.Fprintf(&b, ", re %s", *m.Re)
+		}
+		if m.TaskID != "" {
+			fmt.Fprintf(&b, ", task %s", m.TaskID)
 		}
 		if m.Due != nil {
 			fmt.Fprintf(&b, ", due %s", store.Stamp(*m.Due))

@@ -31,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -61,6 +61,8 @@ const (
 	// CodeMailClose: the message is not open, or the caller may not close
 	// it.
 	CodeMailClose = "mail_cannot_close"
+	// CodeMailTask: a task ID is malformed.
+	CodeMailTask = "mail_invalid_task"
 )
 
 // Error is a refusal with a stable code.

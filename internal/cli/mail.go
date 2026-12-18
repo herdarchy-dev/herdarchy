@@ -39,6 +39,9 @@ or send on a message to the caller.
                  answers it. T is +DURATION, such as +30m, or an RFC 3339
                  time.
   --note         a note. It needs no answer and wakes nobody.
+  --task ID      optional task ID to link the message (and its thread) to an
+                 external task. Inherited automatically by replies, forwards
+                 and notes on the message.
   --re ID        on an open ask to the caller: the reply to its sender,
                  which answers the ask, as a DONE does. On an open reply
                  to the caller: a note to its sender that wakes nobody,
@@ -52,10 +55,10 @@ Exit status: 0 sent, 1 error, 2 refused (mail_* codes), 75 herdr
 unavailable or the store busy.`
 
 func newMailSendCmd(env Env) *cobra.Command {
-	var to, due, re string
+	var to, due, re, taskID string
 	var isAsk, isNote, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "send (--to ROLE (--ask --due T | --note) | --re ID) BODY...|-",
+		Use:   "send (--to ROLE (--ask --due T | --note) [--task ID] | --re ID) BODY...|-",
 		Short: "Send an ask or a note to a role, or answer or close mail",
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
@@ -68,6 +71,8 @@ func newMailSendCmd(env Env) *cobra.Command {
 				return nil
 			case to == "":
 				return errors.New("--to or --re is required, and --to must not be empty")
+			case cmd.Flags().Changed("task") && taskID == "":
+				return errors.New("--task must not be empty")
 			case isAsk && to == store.User && cmd.Flags().Changed("due"):
 				return errors.New("--ask to user takes no --due")
 			case isAsk && to != store.User && due == "":
@@ -87,7 +92,7 @@ func newMailSendCmd(env Env) *cobra.Command {
 			if isAsk {
 				kind = store.KindAsk
 			}
-			a := mailSendArgs{to: to, kind: kind, due: due, re: re}
+			a := mailSendArgs{to: to, kind: kind, due: due, re: re, taskID: taskID}
 			return done(runMailSend(cmd.Context(), env, a, args, asJSON))
 		},
 	}
@@ -96,10 +101,12 @@ func newMailSendCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&isNote, "note", false, "send a note, which needs no answer")
 	cmd.Flags().StringVar(&due, "due", "", "when the answer is due: +DURATION or an RFC 3339 time")
 	cmd.Flags().StringVar(&re, "re", "", "answer the open ask, or close the open reply, with this ID")
+	cmd.Flags().StringVar(&taskID, "task", "", "optional task ID to link the message and its thread")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("ask", "note", "re")
 	cmd.MarkFlagsMutuallyExclusive("to", "re")
 	cmd.MarkFlagsMutuallyExclusive("due", "re")
+	cmd.MarkFlagsMutuallyExclusive("task", "re")
 	cmd.MarkFlagsOneRequired("ask", "note", "re")
 	return writesResult(cmd)
 }
@@ -229,14 +236,29 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		return report(env, asJSON, r)
 	}
 	var replies []store.Message
+	var taskStatus string
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		taskStatus = ""
 		var err error
+		orig, err := tx.Message(id)
+		if err != nil {
+			return err
+		}
 		replies, err = tx.Reply(caller, id, body, "mail reply")
+		if err != nil {
+			return err
+		}
+		if len(replies) > 0 && replies[0].TaskID != "" {
+			taskStatus, err = taskStatusForAnswer(tx.Snapshot, orig)
+		}
 		return err
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	if len(replies) > 0 {
+		notifyTask(ctx, env, d.taskCommand, taskStatus, &replies[0])
 	}
 	targets := map[string]bool{}
 	for _, m := range replies {
@@ -356,6 +378,7 @@ type messageJSON struct {
 	To     string  `json:"to"`
 	Kind   string  `json:"kind"`
 	Re     *string `json:"re"`
+	TaskID string  `json:"task_id,omitempty"`
 	Wakes  bool    `json:"wakes"`
 	Due    *string `json:"due"`
 	State  string  `json:"state"`
@@ -363,8 +386,8 @@ type messageJSON struct {
 }
 
 func toMessageJSON(m store.Message) messageJSON {
-	out := messageJSON{ID: m.ID, From: m.From, To: m.To, Kind: m.Kind, Re: m.Re, Wakes: m.Wakes,
-		State: m.State, SentAt: store.Stamp(m.SentAt)}
+	out := messageJSON{ID: m.ID, From: m.From, To: m.To, Kind: m.Kind, Re: m.Re, TaskID: m.TaskID,
+		Wakes: m.Wakes, State: m.State, SentAt: store.Stamp(m.SentAt)}
 	if m.Due != nil {
 		due := store.Stamp(*m.Due)
 		out.Due = &due
@@ -372,9 +395,9 @@ func toMessageJSON(m store.Message) messageJSON {
 	return out
 }
 
-// mailSendArgs are the flags of mail send: to, kind and due, or re.
+// mailSendArgs are the flags of mail send: to, kind, due and taskID, or re.
 type mailSendArgs struct {
-	to, kind, due, re string
+	to, kind, due, re, taskID string
 }
 
 func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, asJSON bool) int {
@@ -395,19 +418,34 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return report(env, asJSON, r)
 	}
 	now := env.Now()
-	m := store.Message{From: from, To: a.to, Kind: a.kind, Body: body}
+	m := store.Message{From: from, To: a.to, Kind: a.kind, TaskID: a.taskID, Body: body}
 	if a.kind == store.KindAsk && a.due != "" {
 		// PreRunE has checked the form of due.
 		at, _ := parseDue(a.due, now)
 		m.Due = &at
 	}
 	var sent store.Message
+	var taskStatus string
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		taskStatus = ""
 		var err error
 		if a.re != "" {
+			orig, err := tx.Message(a.re)
+			if err != nil {
+				return err
+			}
 			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
-		} else {
-			sent, err = tx.Send(m, "mail send")
+			if err != nil {
+				return err
+			}
+			if sent.Kind == store.KindReply && sent.TaskID != "" {
+				taskStatus, err = taskStatusForAnswer(tx.Snapshot, orig)
+			}
+			return err
+		}
+		sent, err = tx.Send(m, "mail send")
+		if err == nil && sent.Kind == store.KindAsk && sent.TaskID != "" {
+			taskStatus = taskStatusWorking
 		}
 		return err
 	})
@@ -415,6 +453,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
+	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
 	if sent.Wakes && sent.To != store.User {
 		var targets map[string]bool
 		if a.re == "" {
@@ -433,6 +472,9 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			if data.Re != nil {
 				line += ", which closes reply " + *data.Re
 			}
+		}
+		if data.TaskID != "" {
+			line += ", task " + data.TaskID
 		}
 		if data.Due != nil {
 			line += ", due " + *data.Due

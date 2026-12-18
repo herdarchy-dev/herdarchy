@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -36,6 +38,21 @@ func ValidRole(name string) error {
 	}
 	if slices.Contains(ReservedRoles, name) {
 		return newError(CodeMailRole, "%q is a reserved name", name)
+	}
+	return nil
+}
+
+// ValidTaskID returns mail_invalid_task unless id is 1 to 128 non-whitespace,
+// non-control runes.
+func ValidTaskID(id string) error {
+	n := utf8.RuneCountInString(id)
+	if n == 0 || n > 128 {
+		return newError(CodeMailTask, "%q is not a task ID: use 1 to 128 characters with no whitespace", id)
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return newError(CodeMailTask, "%q is not a task ID: use 1 to 128 characters with no whitespace", id)
+		}
 	}
 	return nil
 }
@@ -70,8 +87,10 @@ type Message struct {
 	To   string
 	Kind string
 	// Re is the message this one answers or is about, or nil.
-	Re   *string
-	Body string
+	Re *string
+	// TaskID optionally links the message (and its thread) to an external task ID.
+	TaskID string
+	Body   string
 	// Wakes says whether an idle recipient is woken for the message. Asks
 	// and replies always wake.
 	Wakes bool
@@ -104,6 +123,20 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if m.Body == "" {
 		return Message{}, newError(CodeMailBody, "the message has no body")
 	}
+	if m.TaskID == "" && m.Re != nil {
+		parent, err := t.Message(*m.Re)
+		if err != nil {
+			return Message{}, err
+		}
+		if parent != nil {
+			m.TaskID = parent.TaskID
+		}
+	}
+	if m.TaskID != "" {
+		if err := ValidTaskID(m.TaskID); err != nil {
+			return Message{}, err
+		}
+	}
 	switch {
 	case isAskKind(m.Kind) && m.To == User && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "mail to %s has no due time", User)
@@ -125,10 +158,15 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		s := Stamp(utc)
 		due = &s
 	}
+	var taskID *string
+	if m.TaskID != "" {
+		s := m.TaskID
+		taskID = &s
+	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO messages (message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.From, m.To, m.Kind, m.Re, m.Body, m.Wakes, due, m.State, Stamp(m.SentAt))
+		INSERT INTO messages (message_id, sender, recipient, kind, re, task_id, body, wakes, due, state, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.From, m.To, m.Kind, m.Re, taskID, m.Body, m.Wakes, due, m.State, Stamp(m.SentAt))
 	if err != nil {
 		return Message{}, err
 	}
@@ -793,7 +831,7 @@ func (s *Snapshot) Message(id string) (*Message, error) {
 // messages returns the messages selected by where, which follows FROM.
 func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT message_id, sender, recipient, kind, re, body, wakes, due, state, sent_at
+		SELECT message_id, sender, recipient, kind, re, task_id, body, wakes, due, state, sent_at
 		FROM messages `+where, args...)
 	if err != nil {
 		return nil, err
@@ -802,12 +840,13 @@ func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var due sql.NullString
+		var taskID, due sql.NullString
 		var sent string
-		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re,
+		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re, &taskID,
 			&m.Body, &m.Wakes, &due, &m.State, &sent); err != nil {
 			return nil, err
 		}
+		m.TaskID = taskID.String
 		if m.SentAt, err = parseTime(sent); err != nil {
 			return nil, err
 		}

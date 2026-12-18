@@ -278,4 +278,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `messages`, `message_events`, `role_turns`, `verdict_requests` | the `mail` commands and hooks |
 | `mail_watch` | `mail sweep` |
 
-The schema has a version, 4 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
+The schema has a version, 6 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.

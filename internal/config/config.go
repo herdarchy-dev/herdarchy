@@ -31,11 +31,19 @@ const (
 type Config struct {
 	Patrol Patrol `toml:"patrol"`
 	Notify Notify `toml:"notify"`
+	Mail   Mail   `toml:"mail"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Mail configures optional mail integrations.
+type Mail struct {
+	// TaskCommand, when set, is run best-effort after mail commits that carry
+	// a task_id: `<cmd> <status> --task ID --message ID --from ROLE --to ROLE -- <summary>`.
+	TaskCommand string `toml:"task_command"`
 }
 
 // Patrol configures `herdarchy patrol`.

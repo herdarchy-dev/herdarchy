@@ -17,8 +17,9 @@ import (
 
 // deployment is the active local target and the state root it selects.
 type deployment struct {
-	local config.Local
-	root  string
+	local       config.Local
+	root        string
+	taskCommand string
 }
 
 // loadDeployment reads the protected private.toml and resolves the state
@@ -35,7 +36,9 @@ func loadDeployment(env Env) (deployment, *failure) {
 		var local config.Local
 		local, err = cfg.LocalTarget()
 		if err == nil {
-			return resolveRoot(env, local)
+			d, f := resolveRoot(env, local)
+			d.taskCommand = strings.TrimSpace(cfg.Mail.TaskCommand)
+			return d, f
 		}
 	}
 	var pe *config.ProtectionError
@@ -102,6 +105,7 @@ var storeNext = map[string]string{
 	store.CodeMailRe: "Give --re the ID of an ask or a reply to your role " +
 		"that is not answered or closed yet.",
 	store.CodeMailClose: "Close only an open ask that your role sent, or an open reply or note sent to it.",
+	store.CodeMailTask:  "Use a task ID of 1 to 128 characters with no whitespace or control characters.",
 }
 
 // storeFailure reports a store error: mail_* codes are refusals of the
