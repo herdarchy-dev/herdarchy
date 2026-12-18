@@ -204,6 +204,18 @@ func TestEmptyInput(t *testing.T) {
 	agyCursorOnChar := rule + "\n" +
 		"\x1b[38;5;12m>\x1b[0m \x1b[7ma\x1b[0m\n" +
 		rule + "\n"
+	agyIdleGray256 := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[0m\n" +
+		rule + "\n"
+	agyIdleGray90 := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[90mAsk anything...\x1b[0m\n" +
+		rule + "\n"
+	agyGrayThenTyped := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[38;5;8mhint\x1b[39mtyped\x1b[0m\n" +
+		rule + "\n"
+	codexGray256Typed := codexPad + "\n" +
+		"\x1b[0m› \x1b[38;5;8mnot dim\x1b[0m\n" +
+		codexPad + "\n"
 
 	cases := map[string]struct {
 		cli  string
@@ -228,6 +240,10 @@ func TestEmptyInput(t *testing.T) {
 		"agy private CSI >4;2m typed text":       {"agy", agyPrivateCSI, false},
 		"agy OSC and reverse cursor on space":    {"agy", agyOSCAndCursorSpace, true},
 		"agy reverse cursor on typed char":       {"agy", agyCursorOnChar, false},
+		"agy idle with 256-color gray 38;5;8":    {"agy", agyIdleGray256, true},
+		"agy idle with SGR 90 gray":              {"agy", agyIdleGray90, true},
+		"agy gray then default fg typed text":    {"agy", agyGrayThenTyped, false},
+		"codex 256-color gray is not dim":        {"codex", codexGray256Typed, false},
 		"claude is never nudged":                 {"claude", codexIdle, false},
 		"claude agy-shaped is never true":        {"claude", agyIdle, false},
 		"unknown cli is never true":              {"other", agyIdle, false},

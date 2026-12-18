@@ -516,8 +516,8 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 
 	// Only w-codex-empty and w-agy-empty should be nudged; Claude and reserved "user" are NEVER pane-read!
 	wantPrompts := []string{
-		"p-codex-empty:Herdarchy: new mail",
-		"p-agy-empty:Herdarchy: new mail",
+		"p-codex-empty:" + nudgeText,
+		"p-agy-empty:" + nudgeText,
 	}
 	if strings.Join(prompts, ",") != strings.Join(wantPrompts, ",") {
 		t.Fatalf("prompts after send = %v, want %v", prompts, wantPrompts)
@@ -535,8 +535,8 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("mail sweep: %d %s", code, errOut.String())
 	}
 	wantSweep := []string{
-		"p-agy-empty:Herdarchy: new mail",
-		"p-codex-empty:Herdarchy: new mail",
+		"p-agy-empty:" + nudgeText,
+		"p-codex-empty:" + nudgeText,
 	}
 	if strings.Join(prompts, ",") != strings.Join(wantSweep, ",") {
 		t.Fatalf("prompts after sweep = %v, want %v", prompts, wantSweep)

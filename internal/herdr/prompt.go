@@ -40,7 +40,7 @@ func codexEmptyInput(lines []string) bool {
 		if i+1 >= len(lines) || !isBlankLine(lines[i+1]) {
 			return false
 		}
-		return emptyAfterPrompt(lines[i], '›')
+		return emptyAfterPrompt(lines[i], '›', false)
 	}
 	return false
 }
@@ -57,7 +57,7 @@ func agyEmptyInput(lines []string) bool {
 		if i == 0 || i+1 >= len(lines) || !isRuleLine(lines[i-1]) || !isRuleLine(lines[i+1]) {
 			return false
 		}
-		return emptyAfterPrompt(lines[i], '>')
+		return emptyAfterPrompt(lines[i], '>', true)
 	}
 	return false
 }
@@ -96,15 +96,17 @@ func stripANSI(s string) string {
 
 // emptyAfterPrompt walks raw with ANSI SGR state tracking, skips leading
 // whitespace and the first marker rune, and returns true iff every remaining
-// non-whitespace rune is rendered with SGR dim (attribute 2).
-func emptyAfterPrompt(raw string, marker rune) bool {
+// non-whitespace rune is rendered as placeholder text (SGR dim attribute 2, or
+// muted gray foreground 90 / 38;5;8 when allowMutedGray is true for Antigravity).
+func emptyAfterPrompt(raw string, marker rune, allowMutedGray bool) bool {
 	dim := false
+	mutedGray := false
 	seenMarker := false
 	for i := 0; i < len(raw); {
 		if raw[i] == 0x1b {
 			if params, next, isSGR := parseCSI(raw, i); next > i {
 				if isSGR {
-					dim = applySGRDim(dim, params)
+					dim, mutedGray = applySGRStyle(dim, mutedGray, params)
 				}
 				i = next
 				continue
@@ -129,28 +131,46 @@ func emptyAfterPrompt(raw string, marker rune) bool {
 		if unicode.IsSpace(r) {
 			continue
 		}
-		if !dim {
+		if !dim && !(allowMutedGray && mutedGray) {
 			return false
 		}
 	}
 	return seenMarker
 }
 
-func applySGRDim(dim bool, params string) bool {
+func applySGRStyle(dim, mutedGray bool, params string) (bool, bool) {
 	if params == "" {
-		return false
+		return false, false
 	}
 	parts := strings.Split(params, ";")
 	for i := 0; i < len(parts); i++ {
 		switch parts[i] {
 		case "", "0":
 			dim = false
+			mutedGray = false
 		case "2":
 			dim = true
 		case "22":
 			dim = false
-		case "38", "48", "58":
-			// Extended color sequence: 38;5;N or 38;2;R;G;B (skip sub-parameters).
+		case "90":
+			mutedGray = true
+		case "30", "31", "32", "33", "34", "35", "36", "37", "39",
+			"91", "92", "93", "94", "95", "96", "97":
+			mutedGray = false
+		case "38":
+			// Extended foreground color: 38;5;8 is bright-black (muted gray).
+			if i+1 < len(parts) {
+				switch parts[i+1] {
+				case "5":
+					mutedGray = i+2 < len(parts) && parts[i+2] == "8"
+					i += 2
+				case "2":
+					mutedGray = false
+					i += 4
+				}
+			}
+		case "48", "58":
+			// Extended background/underline color: skip sub-parameters.
 			if i+1 < len(parts) {
 				switch parts[i+1] {
 				case "5":
@@ -161,7 +181,7 @@ func applySGRDim(dim bool, params string) bool {
 			}
 		}
 	}
-	return dim
+	return dim, mutedGray
 }
 
 // parseCSI checks for an ANSI CSI sequence starting at s[i] == 0x1b.
