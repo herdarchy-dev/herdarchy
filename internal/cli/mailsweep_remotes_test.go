@@ -112,8 +112,10 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		t.Fatalf("exit=%d, want 0; stderr=%s", code, stderr.String())
 	}
 
-	// Verify SSH options and targets (deduplicated, unsafe skipped).
+	// Verify SSH options and targets (deduplicated, unsafe skipped), and that
+	// export-relay runs before remote mail sweep so meta-bound asks are synced first.
 	var sweepTargets, relayTargets []string
+	seenSweep := false
 	for _, call := range runner.sshCalls {
 		sep := slices.Index(call, "--")
 		if sep < 0 {
@@ -133,8 +135,12 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		rcmd := call[sep+2]
 		switch {
 		case strings.Contains(rcmd, `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail sweep --every '2m0s'`):
+			seenSweep = true
 			sweepTargets = append(sweepTargets, target)
 		case strings.Contains(rcmd, `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail export-relay --json`):
+			if seenSweep {
+				t.Fatalf("export-relay ran after remote mail sweep; must run before")
+			}
 			relayTargets = append(relayTargets, target)
 		default:
 			t.Fatalf("unexpected remote cmd: %s", rcmd)

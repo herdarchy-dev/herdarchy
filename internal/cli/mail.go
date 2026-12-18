@@ -44,6 +44,8 @@ or send on a message to the caller.
   --task ID      optional task ID to link the message (and its thread) to an
                  external task. Inherited automatically by replies, forwards
                  and notes on the message.
+  --machine M    deliver over SSH to a role on enabled remote herdr machine M
+                 (only meta may send cross-host mail).
   --re ID        on an open ask to the caller: the reply to its sender,
                  which answers the ask, as a DONE does. On an open reply
                  to the caller: a note to its sender that wakes nobody,

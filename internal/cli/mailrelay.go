@@ -21,6 +21,7 @@ import (
 const (
 	remoteRelayTimeout = 15 * time.Second
 	maxRelayPayloadB64 = 65536
+	ackRelayBatchSize  = 100
 	remotePathSetup    = `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy`
 )
 
@@ -156,17 +157,28 @@ func deliverPayloadOverSSH(ctx context.Context, env Env, target string, p relayP
 	if err := json.Unmarshal(out, &resp); err != nil {
 		return "", fmt.Errorf("decode remote receive-relay response: %v", err)
 	}
-	if resp.Outcome != OutcomeOK || resp.Data.Message.ID == "" {
+	if resp.Outcome != OutcomeOK {
 		if resp.Error != nil {
 			return "", fmt.Errorf("remote rejected relay (%s): %s", resp.Error.Code, resp.Error.Message)
 		}
-		return "", errors.New("remote receive-relay returned empty message id")
+		return "", errors.New("remote receive-relay returned non-ok outcome")
+	}
+	if !safeRelayToken(resp.Data.Message.ID) {
+		return "", fmt.Errorf("remote receive-relay returned invalid message id %q", resp.Data.Message.ID)
 	}
 	return resp.Data.Message.ID, nil
 }
 
 func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine string, a mailSendArgs, body string, asJSON bool) int {
 	r := reply{command: "mail send", outcome: OutcomeError}
+	if from != store.Meta {
+		r.failure = &failure{
+			code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
+			message: fmt.Sprintf("only %s may send cross-host mail with --machine (caller is %q)", store.Meta, from),
+			next:    "Report to your local parent role; meta coordinates cross-host mail.",
+		}
+		return report(env, asJSON, r)
+	}
 	rm, f := findRemoteMachine(ctx, env, machine)
 	if f != nil {
 		r.failure = f
@@ -269,7 +281,21 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		return tx.MarkOutboundRelayDelivered(relay.RelayID, remoteMsgID, "mail send")
 	}); err != nil {
+		data := remoteSendJSON{
+			Message:         toMessageJSON(sent),
+			Machine:         rm.Label,
+			RelayID:         relay.RelayID,
+			RemoteMessageID: remoteMsgID,
+			Delivered:       true,
+		}
+		r.outcome = OutcomePartial
+		r.data = data
 		r.failure = storeFailure(err)
+		r.human = func(w io.Writer) error {
+			_, herr := fmt.Fprintf(w, "delivered %s %s to %s@%s (remote %s), but failed to update local relay state\n",
+				sent.Kind, sent.ID, sent.To, rm.Label, remoteMsgID)
+			return herr
+		}
 		return report(env, asJSON, r)
 	}
 	sent.State = store.StateDelivered
@@ -314,6 +340,12 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 	r := reply{command: "mail receive-relay", outcome: OutcomeError}
 	var raw []byte
 	if payloadStdin {
+		if env.Stdin == nil {
+			r.failure = &failure{code: "input_unreadable", scope: "cli", exit: ExitError,
+				message: "stdin is not readable",
+				next:    "Provide a JSON relay payload on stdin or use --payload-b64."}
+			return report(env, asJSON, r)
+		}
 		var err error
 		raw, err = io.ReadAll(io.LimitReader(env.Stdin, maxRelayPayloadB64+1))
 		if err != nil {
@@ -356,6 +388,12 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: "relay payload has invalid remote_machine or remote_message_id",
 			next:    "Provide non-empty remote_machine and remote_message_id tokens without whitespace or control characters."}
+		return report(env, asJSON, r)
+	}
+	if p.ReRemoteID != "" && !safeRelayToken(p.ReRemoteID) {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "relay payload has invalid re_remote_id",
+			next:    "Provide a valid re_remote_id token or omit it."}
 		return report(env, asJSON, r)
 	}
 	var due *time.Time
@@ -634,11 +672,21 @@ func syncMachines(ctx context.Context, env Env, d deployment, machines []remoteM
 	return results
 }
 
+func appendSyncErr(res *syncMachineResult, msg string) {
+	if res.Error == "" {
+		res.Error = msg
+	} else {
+		res.Error += "; " + msg
+	}
+}
+
 func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
 
 	// Phase A: retry any pending outbound relays to rm.
+	// Continue to Phase B/C even if one pending item hits a non-transport error,
+	// so inbound replies for meta are never starved.
 	var pending []store.PendingOutboundRelay
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
@@ -668,8 +716,8 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 		}
 		remoteID, err := deliverPayloadOverSSH(ctx, env, rm.Target, payload)
 		if err != nil {
-			res.Error = fmt.Sprintf("flush outbound %s: %v", p.Message.ID, err)
-			return res, wake
+			appendSyncErr(&res, fmt.Sprintf("flush outbound %s: %v", p.Message.ID, err))
+			continue
 		}
 		storeMu.Lock()
 		werr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
@@ -677,8 +725,8 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 		})
 		storeMu.Unlock()
 		if werr != nil {
-			res.Error = fmt.Sprintf("record delivery %s: %v", p.Message.ID, werr)
-			return res, wake
+			appendSyncErr(&res, fmt.Sprintf("record delivery %s: %v", p.Message.ID, werr))
+			continue
 		}
 		res.FlushedOutbound++
 	}
@@ -686,7 +734,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 	// Phase B: pull pending meta-bound messages from rm.
 	out, err := runRemoteSSH(ctx, env, rm.Target, remotePathSetup+" mail export-relay --json", remoteRelayTimeout)
 	if err != nil {
-		res.Error = fmt.Sprintf("export-relay: %v", err)
+		appendSyncErr(&res, fmt.Sprintf("export-relay: %v", err))
 		return res, wake
 	}
 	var exportResp struct {
@@ -695,14 +743,14 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 		Error   *ErrorInfo      `json:"error"`
 	}
 	if err := json.Unmarshal(out, &exportResp); err != nil {
-		res.Error = fmt.Sprintf("decode export-relay: %v", err)
+		appendSyncErr(&res, fmt.Sprintf("decode export-relay: %v", err))
 		return res, wake
 	}
 	if exportResp.Outcome != OutcomeOK {
 		if exportResp.Error != nil {
-			res.Error = fmt.Sprintf("remote export-relay (%s): %s", exportResp.Error.Code, exportResp.Error.Message)
+			appendSyncErr(&res, fmt.Sprintf("remote export-relay (%s): %s", exportResp.Error.Code, exportResp.Error.Message))
 		} else {
-			res.Error = "remote export-relay failed"
+			appendSyncErr(&res, "remote export-relay failed")
 		}
 		return res, wake
 	}
@@ -710,76 +758,105 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 		return res, wake
 	}
 
+	// Validate and import each message in isolation so one malformed entry
+	// cannot poison-pill the batch or leak uncommitted counts/wakes on rollback.
 	ackIDs := make([]string, 0, len(exportResp.Data.Messages))
-	storeMu.Lock()
-	importErr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-		for _, em := range exportResp.Data.Messages {
-			if !safeRelayToken(em.RemoteMessageID) {
-				continue
+	for _, em := range exportResp.Data.Messages {
+		if !safeRelayToken(em.RemoteMessageID) {
+			appendSyncErr(&res, fmt.Sprintf("rejected export with invalid remote_message_id %q", em.RemoteMessageID))
+			continue
+		}
+		if em.To != store.Meta {
+			appendSyncErr(&res, fmt.Sprintf("rejected export %s addressed to %q (only %s allowed)", em.RemoteMessageID, em.To, store.Meta))
+			continue
+		}
+		if em.ReRemoteID != "" && !safeRelayToken(em.ReRemoteID) {
+			appendSyncErr(&res, fmt.Sprintf("rejected export %s with invalid re_remote_id", em.RemoteMessageID))
+			continue
+		}
+		if len(em.Body) > maxRelayPayloadB64 {
+			appendSyncErr(&res, fmt.Sprintf("rejected export %s exceeding max body size", em.RemoteMessageID))
+			continue
+		}
+		var due *time.Time
+		if em.Due != nil && strings.TrimSpace(*em.Due) != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, *em.Due); perr == nil {
+				due = &parsed
 			}
-			var due *time.Time
-			if em.Due != nil && strings.TrimSpace(*em.Due) != "" {
-				if parsed, perr := time.Parse(time.RFC3339Nano, *em.Due); perr == nil {
-					due = &parsed
-				}
-			}
-			msg, dup, ierr := tx.ReceiveInboundRelay(store.InboundRelayInput{
+		}
+		var stored store.Message
+		var dup bool
+		storeMu.Lock()
+		ierr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+			var err error
+			stored, dup, err = tx.ReceiveInboundRelay(store.InboundRelayInput{
 				RemoteMachine:   rm.Label,
 				RemoteMessageID: em.RemoteMessageID,
 				From:            em.From,
-				To:              em.To,
+				To:              store.Meta,
 				Kind:            em.Kind,
 				ReRemoteID:      em.ReRemoteID,
 				TaskID:          em.TaskID,
 				Body:            em.Body,
 				Due:             due,
 			}, "mail sync-remotes")
-			if ierr != nil {
-				return ierr
-			}
-			if dup {
-				res.Duplicates++
-			} else {
-				res.Imported++
-				if msg.Wakes && msg.To != store.User {
-					wake[msg.To] = true
-				}
-			}
-			ackIDs = append(ackIDs, em.RemoteMessageID)
+			return err
+		})
+		storeMu.Unlock()
+		if ierr != nil {
+			appendSyncErr(&res, fmt.Sprintf("import %s: %v", em.RemoteMessageID, ierr))
+			continue
 		}
-		return nil
-	})
-	storeMu.Unlock()
-	if importErr != nil {
-		res.Error = fmt.Sprintf("import inbound: %v", importErr)
-		return res, wake
+		if dup {
+			res.Duplicates++
+		} else {
+			res.Imported++
+			if stored.Wakes && stored.To != store.User {
+				wake[stored.To] = true
+			}
+		}
+		ackIDs = append(ackIDs, em.RemoteMessageID)
 	}
 
 	if len(ackIDs) == 0 {
 		return res, wake
 	}
 
-	// Phase C: acknowledge stored messages on the remote host so they are not re-exported.
-	var cmd strings.Builder
-	cmd.WriteString(remotePathSetup)
-	cmd.WriteString(" mail ack-relay --machine ")
-	cmd.WriteString(shellQuote(d.seed().MachineID))
-	cmd.WriteString(" --json --")
-	for _, id := range ackIDs {
-		cmd.WriteByte(' ')
-		cmd.WriteString(shellQuote(id))
-	}
-	ackOut, err := runRemoteSSH(ctx, env, rm.Target, cmd.String(), remoteRelayTimeout)
-	if err != nil {
-		res.Error = fmt.Sprintf("ack-relay: %v", err)
-		return res, wake
-	}
-	var ackResp struct {
-		Outcome Outcome      `json:"outcome"`
-		Data    ackRelayJSON `json:"data"`
-	}
-	if err := json.Unmarshal(ackOut, &ackResp); err == nil && ackResp.Outcome == OutcomeOK {
-		res.Acked = ackResp.Data.Acked
+	// Phase C: acknowledge stored messages on the remote host in bounded chunks.
+	for start := 0; start < len(ackIDs); start += ackRelayBatchSize {
+		chunk := ackIDs[start:min(start+ackRelayBatchSize, len(ackIDs))]
+		var cmd strings.Builder
+		cmd.WriteString(remotePathSetup)
+		cmd.WriteString(" mail ack-relay --machine ")
+		cmd.WriteString(shellQuote(d.seed().MachineID))
+		cmd.WriteString(" --json --")
+		for _, id := range chunk {
+			cmd.WriteByte(' ')
+			cmd.WriteString(shellQuote(id))
+		}
+		ackOut, err := runRemoteSSH(ctx, env, rm.Target, cmd.String(), remoteRelayTimeout)
+		if err != nil {
+			appendSyncErr(&res, fmt.Sprintf("ack-relay: %v", err))
+			return res, wake
+		}
+		var ackResp struct {
+			Outcome Outcome      `json:"outcome"`
+			Data    ackRelayJSON `json:"data"`
+			Error   *ErrorInfo   `json:"error"`
+		}
+		if err := json.Unmarshal(ackOut, &ackResp); err != nil {
+			appendSyncErr(&res, fmt.Sprintf("decode ack-relay: %v", err))
+			return res, wake
+		}
+		if ackResp.Outcome != OutcomeOK {
+			if ackResp.Error != nil {
+				appendSyncErr(&res, fmt.Sprintf("remote ack-relay (%s): %s", ackResp.Error.Code, ackResp.Error.Message))
+			} else {
+				appendSyncErr(&res, "remote ack-relay returned non-ok outcome")
+			}
+			return res, wake
+		}
+		res.Acked += ackResp.Data.Acked
 	}
 	return res, wake
 }

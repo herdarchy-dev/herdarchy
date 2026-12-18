@@ -15,6 +15,10 @@ type relayEnvPair struct {
 	remote       *replay
 	now          time.Time
 	failSSH      bool
+	failAck      bool
+	badAckJSON   bool
+	customExport string
+	stdin        string
 	macAgents    string
 	remoteAgents string
 	sshCalls     []string
@@ -23,6 +27,7 @@ type relayEnvPair struct {
 func (p *relayEnvPair) runLocal(rep *replay, paneID, agents string, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	env := Env{
+		Stdin:  strings.NewReader(p.stdin),
 		Stdout: &out,
 		Stderr: &errOut,
 		Getenv: func(k string) string {
@@ -75,6 +80,17 @@ func (r *pairRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return nil, errors.New("unexpected ssh cmd: " + remoteCmd)
 		}
 		sub := splitShellArgs(remoteCmd[idx+len("exec herdarchy "):])
+		if len(sub) >= 2 && sub[0] == "mail" && sub[1] == "export-relay" && r.pair.customExport != "" {
+			return []byte(r.pair.customExport), nil
+		}
+		if len(sub) >= 2 && sub[0] == "mail" && sub[1] == "ack-relay" {
+			if r.pair.failAck {
+				return nil, errors.New("ssh ack timeout")
+			}
+			if r.pair.badAckJSON {
+				return []byte("not-json"), nil
+			}
+		}
 		code, out, errOut := r.pair.runLocal(r.pair.remote, "", r.pair.remoteAgents, sub...)
 		if code != ExitOK {
 			return []byte(out), errors.New("remote exit: " + errOut)
@@ -235,5 +251,73 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	}
 	if strings.Contains(out, sendResp.Data.Message.ID) {
 		t.Fatalf("answered remote ask should not appear in sweep: %s", out)
+	}
+
+	// 9. Non-meta caller cannot use --machine.
+	pair.macAgents = `{"result":{"agents":[
+		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
+		{"name":"local-lead","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	if code, _, _ := pair.runLocal(pair.mac, "w1:p2", pair.macAgents,
+		"mail", "send", "--machine", "worker-box", "--to", "lead-remote", "--note", "nope"); code != ExitRefused {
+		t.Fatalf("non-meta --machine exit=%d, want 2", code)
+	}
+
+	// 10. Unanswered outbound remote ask DOES fire past_due on Mac once overdue.
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents,
+		"mail", "send", "--machine", "worker-box", "--to", "lead-remote",
+		"--ask", "--due", "+10m", "--json", "Overdue test")
+	if code != ExitOK {
+		t.Fatalf("send overdue ask exit=%d, err=%s", code, errOut)
+	}
+	var overdueResp struct {
+		Data remoteSendJSON `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &overdueResp); err != nil {
+		t.Fatal(err)
+	}
+	pair.now = pair.now.Add(15 * time.Minute)
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sweep", "--json")
+	if code != ExitOK || !strings.Contains(out, overdueResp.Data.Message.ID) || !strings.Contains(out, `"cause":"past_due"`) {
+		t.Fatalf("expected past_due for overdue remote ask, got code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 11. Ack failure retry recovery: first sync imports msg but ack fails (ExitTempFail);
+	// second sync sees Duplicates==1, Imported==0, and Acked==1!
+	code, _, errOut = pair.runLocal(pair.remote, "w2:p1", pair.remoteAgents,
+		"mail", "send", "--to", "meta", "--ask", "--due", "+15m", "Retry ack check")
+	if code != ExitOK {
+		t.Fatalf("remote ask for ack retry exit=%d, err=%s", code, errOut)
+	}
+	pair.badAckJSON = true
+	code, out, _ = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+	if code != ExitTempFail || !strings.Contains(out, "decode ack-relay") {
+		t.Fatalf("malformed ack-relay should fail with ExitTempFail, got code=%d out=%s", code, out)
+	}
+	pair.badAckJSON = false
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+	if code != ExitOK {
+		t.Fatalf("ack retry sync exit=%d, err=%s out=%s", code, errOut, out)
+	}
+	if err := json.Unmarshal([]byte(out), &syncResp); err != nil {
+		t.Fatal(err)
+	}
+	if r := syncResp.Data.Machines[0]; r.Imported != 0 || r.Duplicates != 1 || r.Acked != 1 {
+		t.Fatalf("expected dup=1 imported=0 acked=1 on ack retry, got %+v", r)
+	}
+
+	// 12. Untrusted remote export addressed to a non-meta local role (spoofing From: meta) is REJECTED!
+	pair.customExport = `{"schema_version":1,"command":"mail export-relay","outcome":"ok","data":{"messages":[{"remote_message_id":"evil-1","from":"meta","to":"local-lead","kind":"ask","body":"Spoofed!","sent_at":"2026-12-19T02:00:00Z"}]}}`
+	code, out, _ = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+	if code != ExitTempFail || !strings.Contains(out, "only meta allowed") {
+		t.Fatalf("spoofed non-meta export must be rejected, got code=%d out=%s", code, out)
+	}
+	pair.customExport = ""
+
+	// 13. --payload-stdin works on receive-relay.
+	pair.stdin = `{"remote_machine":"mac","remote_message_id":"stdin-1","from":"meta","to":"lead-remote","kind":"note","body":"via stdin"}`
+	code, out, errOut = pair.runLocal(pair.remote, "", pair.remoteAgents, "mail", "receive-relay", "--payload-stdin", "--json")
+	if code != ExitOK || !strings.Contains(out, `"duplicate":false`) {
+		t.Fatalf("receive-relay --payload-stdin exit=%d out=%s err=%s", code, out, errOut)
 	}
 }

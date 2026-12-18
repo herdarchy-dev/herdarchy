@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -183,5 +184,91 @@ func TestCrossHostRelayRoundTripAndIdempotency(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("remote ack: %v", err)
+	}
+}
+
+func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	seed := Seed{Target: "mac", MachineID: "mac"}
+	t0 := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	due := t0.Add(30 * time.Minute)
+	var ask1, ask2 Message
+	var r1, r2 RelayRecord
+	if err := Write(ctx, root, seed, t0, func(tx *Tx) error {
+		var err error
+		ask1, err = tx.Send(Message{From: Meta, To: "lead-a", Kind: KindAsk, Body: "Task A", Due: &due}, "test")
+		if err != nil {
+			return err
+		}
+		r1, err = tx.RecordOutboundRelay("box1", "lead-a", ask1.ID)
+		if err != nil {
+			return err
+		}
+		if err := tx.MarkOutboundRelayDelivered(r1.RelayID, "rem-1", "test"); err != nil {
+			return err
+		}
+		ask2, err = tx.Send(Message{From: Meta, To: "lead-b", Kind: KindAsk, Body: "Task B", Due: &due}, "test")
+		if err != nil {
+			return err
+		}
+		r2, err = tx.RecordOutboundRelay("box1", "lead-b", ask2.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Duplicate remote_message_id on MarkOutboundRelayDelivered returns CodeMailRe, NOT CodeCorrupt.
+	err = Write(ctx, root, seed, t0.Add(time.Second), func(tx *Tx) error {
+		return tx.MarkOutboundRelayDelivered(r2.RelayID, "rem-1", "test")
+	})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeMailRe {
+		t.Fatalf("duplicate remote_message_id err = %v, want CodeMailRe", err)
+	}
+
+	// 2. Mismatched sender (lead-b trying to reply to lead-a's ask rem-1) MUST NOT answer ask1!
+	if err := Write(ctx, root, seed, t0.Add(2*time.Second), func(tx *Tx) error {
+		msg, dup, err := tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine: "box1", RemoteMessageID: "spoof-reply-1",
+			From: "lead-b", To: Meta, Kind: KindReply, ReRemoteID: "rem-1",
+			Body: "Spoofed DONE",
+		}, "test")
+		if err != nil || dup {
+			t.Fatalf("mismatched reply = (%+v, %v, %v)", msg, dup, err)
+		}
+		if msg.Kind != KindNote || !msg.Wakes || msg.Re != nil {
+			t.Fatalf("mismatched reply should fall back to waking note with Re=nil, got %+v", msg)
+		}
+		a1, err := tx.Message(ask1.ID)
+		if err != nil || a1.State != StateDelivered {
+			t.Fatalf("ask1 should remain delivered (unanswered), got %+v, %v", a1, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Orphan reply (unknown ReRemoteID) falls back to waking KindNote without violating SQLite CHECK.
+	if err := Write(ctx, root, seed, t0.Add(3*time.Second), func(tx *Tx) error {
+		msg, dup, err := tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine: "box1", RemoteMessageID: "orphan-reply-1",
+			From: "lead-a", To: Meta, Kind: KindReply, ReRemoteID: "unknown-id",
+			Body: "Orphan DONE",
+		}, "test")
+		if err != nil || dup || msg.Kind != KindNote || !msg.Wakes {
+			t.Fatalf("orphan reply = (%+v, dup=%v, err=%v)", msg, dup, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -99,16 +99,30 @@ func (t *Tx) MarkOutboundRelayDelivered(relayID, remoteMessageID, actor string) 
 	if strings.TrimSpace(relayID) == "" || strings.TrimSpace(remoteMessageID) == "" {
 		return newError(CodeMailRe, "relay_id and remote_message_id are required")
 	}
-	var localID string
+	var localID, remoteMachine string
 	err := t.tx.QueryRowContext(t.ctx,
-		`SELECT local_message_id FROM remote_relays WHERE relay_id = ? AND direction = ?`,
+		`SELECT local_message_id, remote_machine FROM remote_relays WHERE relay_id = ? AND direction = ?`,
 		relayID, RelayOutbound,
-	).Scan(&localID)
+	).Scan(&localID, &remoteMachine)
 	if errors.Is(err, sql.ErrNoRows) {
 		return newError(CodeMailRe, "outbound relay %q not found", relayID)
 	}
 	if err != nil {
 		return classify(err)
+	}
+	// Check for dedup collision explicitly so untrusted remote IDs never surface as store_corrupt.
+	var conflictRelayID string
+	cerr := t.tx.QueryRowContext(t.ctx, `
+		SELECT relay_id FROM remote_relays
+		WHERE direction = ? AND remote_machine = ? AND remote_message_id = ? AND relay_id <> ?`,
+		RelayOutbound, remoteMachine, remoteMessageID, relayID,
+	).Scan(&conflictRelayID)
+	if cerr == nil {
+		return newError(CodeMailRe, "remote_message_id %q on %q is already mapped to outbound relay %s",
+			remoteMessageID, remoteMachine, conflictRelayID)
+	}
+	if !errors.Is(cerr, sql.ErrNoRows) {
+		return classify(cerr)
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `
 		UPDATE remote_relays
@@ -192,7 +206,10 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 				return Message{}, false, classify(qerr)
 			}
 		}
-		if localAsk != nil && isAskKind(localAsk.Kind) && (localAsk.State == StateSent || localAsk.State == StateDelivered) {
+		if localAsk != nil &&
+			isAskKind(localAsk.Kind) &&
+			(localAsk.State == StateSent || localAsk.State == StateDelivered) &&
+			localAsk.To == in.From && localAsk.From == in.To {
 			if localAsk.State == StateSent {
 				if err := t.setState(localAsk, StateDelivered, actor); err != nil {
 					return Message{}, false, err
@@ -202,6 +219,11 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 				return Message{}, false, err
 			}
 			askID := localAsk.ID
+			replyDue := in.Due
+			if replyDue == nil || !replyDue.After(t.now) {
+				clamped := t.now.Add(FiledDue)
+				replyDue = &clamped
+			}
 			stored, err = t.Send(Message{
 				From:   in.From,
 				To:     in.To,
@@ -209,13 +231,15 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 				Re:     &askID,
 				TaskID: in.TaskID,
 				Body:   in.Body,
+				Due:    replyDue,
 				Wakes:  true,
 			}, actor)
 		} else {
-			// No open local ask matches; store as a waking note so the recipient
-			// is still notified and SQLite's reply-requires-re constraint holds.
+			// No matching open local ask (or sender/recipient mismatch): store as a
+			// waking note so the recipient is notified and SQLite constraints hold
+			// without falsely answering an unrelated ask.
 			var rePtr *string
-			if localAsk != nil {
+			if localAsk != nil && localAsk.To == in.From && localAsk.From == in.To {
 				id := localAsk.ID
 				rePtr = &id
 			}

@@ -92,7 +92,8 @@ func listRemoteMachines(ctx context.Context, env Env) []remoteMachine {
 
 func remoteSweepCommand(every time.Duration, source, display string) string {
 	var b strings.Builder
-	b.WriteString(`PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail sweep`)
+	b.WriteString(remotePathSetup)
+	b.WriteString(" mail sweep")
 	if every > 0 {
 		b.WriteString(" --every ")
 		b.WriteString(shellQuote(every.String()))
@@ -115,6 +116,10 @@ func sweepRemotes(ctx context.Context, env Env, every time.Duration) {
 	if len(machines) == 0 {
 		return
 	}
+	// Sync relays FIRST so pending meta-bound messages on remote hosts are pulled
+	// and closed via ack-relay before generating the mirrored remote sweep feeds.
+	syncRemotesQuiet(ctx, env, machines)
+
 	workers := min(remoteSweepConcurrency, len(machines))
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -134,7 +139,6 @@ func sweepRemotes(ctx context.Context, env Env, every time.Duration) {
 		}(m)
 	}
 	wg.Wait()
-	syncRemotesQuiet(ctx, env, machines)
 }
 
 func sweepOneRemote(ctx context.Context, env Env, feedsDir string, every time.Duration, m remoteMachine, logf func(string, ...any)) {
