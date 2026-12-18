@@ -62,16 +62,16 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | Workspaces, tabs, panes, agent state | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
 | Task tree, open blockers, parent-child links with machine ID, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
-| Mail between roles, and each role's Claude Code session and turn | Herdarchy's SQLite store |
+| Mail between roles, and each role's agent session and turn | Herdarchy's SQLite store |
 | Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
 
 The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints) and older stores are refused as `schema_unsupported` rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule. It checks configured Leads on the local machine (`due_passed`, `stalled`, `invalid_due`) and any `blocked` agent, tracking open episodes in `patrol.json` under `patrol.lock`. See [patrol.md](patrol.md) for findings, episode lifecycle, notifications, and exit codes.
+`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule. Locally it checks configured Leads (`due_passed`, `stalled`, `invalid_due`) and any `blocked` agent, tracking open episodes in `patrol.json` under `patrol.lock`. With `--remotes` (and when enabled via `mail sweep --remotes --with-patrol`), it also probes enabled remote `herdr` hosts over SSH, classifies transport/SSH and API-quota stops, and writes the `herdarchy-patrol` Inbox feed. See [patrol.md](patrol.md) for findings, episode lifecycle, notifications, and exit codes.
 
-Later versions are expected to add unreachable machines, budget or API limit stops, connectivity probes, uncollected finished Workers, handoff reminders, and remote herdr version checks.
+Later versions may add connectivity probes, uncollected finished Workers, handoff reminders, and remote `herdr` version checks.
 
 ## CLI shape (proposed)
 
