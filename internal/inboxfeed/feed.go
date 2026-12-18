@@ -4,7 +4,8 @@
 // Inbox reads each .json file in its feed directory as a whole snapshot of
 // one source and matches rows by key: a key in the snapshot opens or updates
 // a row, and a key left out closes it. So each pass writes the whole file,
-// with one stable key per message and cause.
+// with one stable key per message and cause, and lets Inbox apply its own
+// row cap, text clipping, liveness and rejection checks.
 package inboxfeed
 
 import (
@@ -18,7 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf16"
 
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
@@ -28,45 +28,28 @@ const (
 	FileName = "herdarchy-mail.json"
 	// Source names this feed in the file.
 	Source = "herdarchy-mail"
-	// MaxRows is the most rows Inbox takes from one feed file.
-	MaxRows = 40
-	// MaxFindings is the most rows of findings in one feed file. One of
-	// the MaxRows is kept for a row about the sweep, so that a pass that
-	// adds one shows the same findings.
-	MaxFindings = MaxRows - 1
+	// DisplayName is the human-readable name Inbox shows for this feed.
+	DisplayName = "Herdarchy mail"
+	// TargetAsks tells Inbox to show open entries as tasks in Asks.
+	TargetAsks = "asks"
+	// SweepID stands in the place of a message ID in the key of a row about
+	// the sweep itself, mail/sweep/<kind>. No message has it.
+	SweepID = "sweep"
 )
 
-// Limits that Inbox enforces on one feed file. It ignores the whole file
-// when the file is too big or a key too long, and it cuts a longer title or
-// detail. Write cuts them itself, so that no cut falls inside a character.
-// Text lengths count UTF-16 code units, as JavaScript does.
 const (
-	maxKey    = 100
-	maxTitle  = 120
-	maxDetail = 600
-	maxBytes  = 256 * 1024
+	sweepPrefix = "mail/" + SweepID + "/"
+	openState   = "working"
 )
 
-// MoreKey is the key of the row that stands for the findings that the feed
-// does not show.
-const MoreKey = "mail/more"
+// Options configures feed-level metadata declared to Inbox.
+type Options struct {
+	// StaleAfter, when positive, writes staleAfterMs into the feed so Inbox
+	// reports the writer stopped if the feed stops updating.
+	StaleAfter time.Duration
+}
 
-// moreTitle is the title of the row with MoreKey, with the number of
-// findings that it stands for.
-const moreTitle = "%d more mail findings are not shown"
-
-// SweepID stands in the place of a message ID in the key of a row about
-// the sweep itself, mail/sweep/<kind>. No message has it.
-const SweepID = "sweep"
-
-// sweepPrefix starts the key of every row about the sweep itself.
-const sweepPrefix = "mail/" + SweepID + "/"
-
-// blocked is the state of every row: each finding waits on someone. Inbox
-// closes rows that are idle or done.
-const blocked = "blocked"
-
-// Row is one open finding about a message.
+// Row is one open finding about a message (or about the sweep itself).
 type Row struct {
 	MessageID string
 	Cause     string
@@ -96,40 +79,36 @@ type entry struct {
 }
 
 type document struct {
-	Version   int     `json:"version"`
-	Source    string  `json:"source"`
-	WrittenAt int64   `json:"writtenAt"`
-	Entries   []entry `json:"entries"`
+	Version      int     `json:"version"`
+	Source       string  `json:"source"`
+	DisplayName  string  `json:"displayName,omitempty"`
+	Target       string  `json:"target,omitempty"`
+	NoExpiry     bool    `json:"noExpiry,omitempty"`
+	StaleAfterMs int64   `json:"staleAfterMs,omitempty"`
+	WrittenAt    int64   `json:"writtenAt"`
+	Entries      []entry `json:"entries"`
 }
 
-// Write replaces the feed file in dir with rows, as the snapshot of a pass
-// at now. It creates dir with mode 0700 when it is missing and refuses a
-// directory that is reached through a symbolic link, is not the user's own
-// or is open to other users. The file gets mode 0600 and is replaced by a
-// rename, so Inbox reads either the old snapshot or the new one.
-//
-// Every row is stamped with now: Inbox closes a row whose time is six hours
-// old, so a finding that holds that long must not keep its first time.
-// A row about the sweep, with SweepID for its message id, goes first; a
-// feed has at most one. The rows of findings keep their order. hidden
-// counts the findings that rows leave out and that the feed does not show.
-// When there are more than MaxFindings rows of findings, or hidden is not
-// 0, the rows from MaxFindings-1 on are folded into one row with key
-// MoreKey that says how many are not shown, hidden included. Text over
-// Inbox's limits is cut short.
-//
-// Every row is blocked: each finding waits on someone.
-//
-// It returns an error, and leaves the old file as it was, when a row has an
-// empty title, a message id or cause that is empty or
-// holds a slash, or a key that another row has, when a second row is
-// about the sweep, or when hidden is below 0.
 func checkFeedTime(now time.Time) (int64, error) {
 	at := now.UnixMilli()
 	if at < 0 {
 		return 0, fmt.Errorf("the feed time %s is before 1970", now)
 	}
 	return at, nil
+}
+
+func checkOptions(opts Options) (int64, error) {
+	if opts.StaleAfter < 0 {
+		return 0, fmt.Errorf("stale-after duration %s must not be negative", opts.StaleAfter)
+	}
+	if opts.StaleAfter == 0 {
+		return 0, nil
+	}
+	ms := opts.StaleAfter.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	return ms, nil
 }
 
 func validateRow(r Row) (string, error) {
@@ -139,8 +118,6 @@ func validateRow(r Row) (string, error) {
 		strings.Contains(r.MessageID, "/") || strings.Contains(r.Cause, "/"):
 		return "", fmt.Errorf(
 			"feed row %q: the message id and the cause must be non-empty and hold no slash", key)
-	case units(key) > maxKey:
-		return "", fmt.Errorf("feed row %q: the key is over %d characters", key, maxKey)
 	case strings.TrimSpace(r.Title) == "":
 		return "", fmt.Errorf("feed row %q: the title is empty", key)
 	}
@@ -150,31 +127,40 @@ func validateRow(r Row) (string, error) {
 func rowEntry(r Row, key string, at int64) entry {
 	return entry{
 		Key:    key,
-		State:  blocked,
-		Title:  clip(r.Title, maxTitle),
-		Detail: clip(r.Detail, maxDetail),
+		State:  openState,
+		Title:  r.Title,
+		Detail: r.Detail,
 		At:     at,
 	}
 }
 
-func marshalDoc(at int64, entries []entry) ([]byte, error) {
-	data, err := json.Marshal(document{Version: 1, Source: Source, WrittenAt: at, Entries: entries})
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxBytes {
-		return nil, fmt.Errorf("the feed is %d bytes; Inbox reads at most %d", len(data), maxBytes)
-	}
-	return data, nil
+func marshalDoc(at, staleAfterMs int64, entries []entry) ([]byte, error) {
+	return json.Marshal(document{
+		Version:      1,
+		Source:       Source,
+		DisplayName:  DisplayName,
+		Target:       TargetAsks,
+		NoExpiry:     true,
+		StaleAfterMs: staleAfterMs,
+		WrittenAt:    at,
+		Entries:      entries,
+	})
 }
 
-func Write(dir string, now time.Time, rows []Row, hidden int) error {
+// Write replaces the feed file in dir with rows, as the snapshot of a pass
+// at now. It creates dir with mode 0700 when missing and refuses a symlink,
+// non-owner, or group/world-accessible directory. The file gets mode 0600
+// and is replaced by rename. A row about the sweep (MessageID == SweepID)
+// goes first; at most one sweep row is allowed. All finding rows keep their
+// order without truncation.
+func Write(dir string, now time.Time, opts Options, rows []Row) error {
 	at, err := checkFeedTime(now)
 	if err != nil {
 		return err
 	}
-	if hidden < 0 {
-		return fmt.Errorf("the feed cannot hide %d findings", hidden)
+	staleMs, err := checkOptions(opts)
+	if err != nil {
+		return err
 	}
 	entries := []entry{}
 	keys := map[string]bool{}
@@ -198,22 +184,8 @@ func Write(dir string, now time.Time, rows []Row, hidden int) error {
 			found = append(found, e)
 		}
 	}
-	if n := len(found); n > MaxFindings || hidden > 0 {
-		shown := min(n, MaxFindings-1)
-		more := hidden + n - shown
-		found = append(found[:shown], entry{
-			Key:   MoreKey,
-			State: blocked,
-			Title: fmt.Sprintf(moreTitle, more),
-			Detail: fmt.Sprintf(
-				"Inbox takes at most %d rows from one feed, one of them kept for a row about the sweep. "+
-					"The %d others appear here as the rows above close.",
-				MaxRows, more),
-			At: at,
-		})
-	}
 	entries = append(entries, found...)
-	data, err := marshalDoc(at, entries)
+	data, err := marshalDoc(at, staleMs, entries)
 	if err != nil {
 		return err
 	}
@@ -228,48 +200,37 @@ func Write(dir string, now time.Time, rows []Row, hidden int) error {
 	return replace(dir, data)
 }
 
-// Read returns the rows of the feed file in dir, in their order, without the
-// row that counts the rows not shown and without the rows about the sweep
-// itself, and the number of findings that the row that counts them stands
-// for. A missing file has no rows. A file reached through a symbolic link,
-// or one that is not a feed that Write made, is an error.
-func Read(dir string) ([]Row, int, error) {
-	entries, err := load(dir)
-	if err != nil {
-		return nil, 0, err
+// Read returns the finding rows of the feed file in dir, in their order,
+// without rows about the sweep itself. A missing file has no rows. A file
+// reached through a symbolic link, or one that is not a feed that Write
+// made, is an error.
+func Read(dir string) ([]Row, error) {
+	doc, err := load(dir)
+	if err != nil || doc == nil {
+		return nil, err
 	}
 	var rows []Row
-	hidden := 0
-	for _, e := range entries {
-		if e.Key == MoreKey {
-			if _, err := fmt.Sscanf(e.Title, moreTitle, &hidden); err != nil || hidden < 1 {
-				return nil, 0, fmt.Errorf("the feed %s counts the rows not shown in %q",
-					filepath.Join(dir, FileName), e.Title)
-			}
-			continue
-		}
+	for _, e := range doc.Entries {
 		if strings.HasPrefix(e.Key, sweepPrefix) {
 			continue
 		}
 		parts := strings.Split(e.Key, "/")
 		rows = append(rows, Row{MessageID: parts[1], Cause: parts[2], Title: e.Title, Detail: e.Detail})
 	}
-	return rows, hidden, nil
+	return rows, nil
 }
 
 // Prepend rewrites the feed in dir as the snapshot of a pass at now that
-// found nothing new: row, which is about the sweep, first, then the rows of
-// findings that the feed shows, the row that counts the rest included. It
-// drops an earlier row about the sweep. Write keeps a place for that row,
-// so no finding is folded. A feed that cannot be read gets row alone. Every
-// row is stamped with now.
-//
-// seen is the feed as Current returned it when the pass began. When the
-// feed is no longer that, another pass wrote it since, and Prepend leaves
-// it as it is. Write and Prepend hold a lock on dir while they replace the
-// feed, so no pass writes the feed between this check and the rename.
-func Prepend(dir string, now time.Time, row Row, seen []byte) error {
+// found nothing new: row (about the sweep) first, followed by the existing
+// finding rows (dropping any earlier sweep row). A feed that cannot be read
+// gets row alone. When the feed on disk no longer matches seen, another pass
+// wrote it since and Prepend leaves it unchanged.
+func Prepend(dir string, now time.Time, opts Options, row Row, seen []byte) error {
 	at, err := checkFeedTime(now)
+	if err != nil {
+		return err
+	}
+	staleMs, err := checkOptions(opts)
 	if err != nil {
 		return err
 	}
@@ -295,14 +256,17 @@ func Prepend(dir string, now time.Time, row Row, seen []byte) error {
 		return nil
 	}
 	entries := []entry{rowEntry(row, key, at)}
-	old, _ := parse(filepath.Join(dir, FileName), data)
-	for _, e := range old {
-		if !strings.HasPrefix(e.Key, sweepPrefix) {
-			e.At = at
-			entries = append(entries, e)
+	if old, err := parse(filepath.Join(dir, FileName), data); err == nil && old != nil {
+		if staleMs == 0 {
+			staleMs = old.StaleAfterMs
+		}
+		for _, e := range old.Entries {
+			if !strings.HasPrefix(e.Key, sweepPrefix) {
+				entries = append(entries, e)
+			}
 		}
 	}
-	data, err = marshalDoc(at, entries)
+	data, err = marshalDoc(at, staleMs, entries)
 	if err != nil {
 		return err
 	}
@@ -316,11 +280,6 @@ func Current(dir string) []byte {
 	return data
 }
 
-// lock takes an exclusive lock on dir and returns the function that
-// releases it. A pass that failed on the store holds no store lock, so this
-// lock is what keeps it from writing the feed while a pass that holds the
-// store lock replaces it. The lock is on the directory, so it needs no file
-// of its own, and it ends with the process.
 func lock(dir string) (func(), error) {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -339,10 +298,7 @@ func lock(dir string) (func(), error) {
 	return func() { d.Close() }, nil
 }
 
-// load returns the entries of the feed file in dir. A missing file has
-// none. A file reached through a symbolic link, or one that is not a feed
-// that Write made, is an error.
-func load(dir string) ([]entry, error) {
+func load(dir string) (*document, error) {
 	data, err := raw(dir)
 	if err != nil {
 		return nil, err
@@ -350,8 +306,6 @@ func load(dir string) ([]entry, error) {
 	return parse(filepath.Join(dir, FileName), data)
 }
 
-// raw returns the bytes of the feed file in dir: nil for a missing file,
-// and an error for one reached through a symbolic link.
 func raw(dir string) ([]byte, error) {
 	path := filepath.Join(dir, FileName)
 	if err := safefs.NoSymlinks(path); errors.Is(err, fs.ErrNotExist) {
@@ -366,10 +320,7 @@ func raw(dir string) ([]byte, error) {
 	return data, err
 }
 
-// parse returns the entries of the feed at path with the bytes data. No
-// bytes have no entries. Bytes that are not a feed that Write made are an
-// error.
-func parse(path string, data []byte) ([]entry, error) {
+func parse(path string, data []byte) (*document, error) {
 	if data == nil {
 		return nil, nil
 	}
@@ -381,51 +332,18 @@ func parse(path string, data []byte) ([]entry, error) {
 		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q",
 			path, doc.Version, doc.Source, Source)
 	}
-	found := 0
 	for _, e := range doc.Entries {
 		if strings.HasPrefix(e.Key, sweepPrefix) {
 			continue
 		}
-		if parts := strings.Split(e.Key, "/"); e.Key != MoreKey &&
-			(len(parts) != 3 || parts[0] != "mail" || parts[1] == "" || parts[2] == "") {
+		parts := strings.Split(e.Key, "/")
+		if len(parts) != 3 || parts[0] != "mail" || parts[1] == "" || parts[2] == "" {
 			return nil, fmt.Errorf("the feed %s has the key %q, not mail/<message-id>/<cause>", path, e.Key)
 		}
-		found++
 	}
-	if found > MaxFindings {
-		return nil, fmt.Errorf("the feed %s has %d rows of findings, over %d", path, found, MaxFindings)
-	}
-	return doc.Entries, nil
+	return &doc, nil
 }
 
-// replace writes data to a new mode 0600 file in dir and renames it to
-// FileName.
 func replace(dir string, data []byte) error {
 	return safefs.WritePrivateFile(filepath.Join(dir, FileName), "."+FileName+".*.tmp", data)
-}
-
-// units returns the length of s in UTF-16 code units.
-func units(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
-	}
-	return n
-}
-
-// clip cuts s to at most limit UTF-16 code units, ending it with "…" when it
-// cuts, and never inside a character.
-func clip(s string, limit int) string {
-	if units(s) <= limit {
-		return s
-	}
-	n := 0
-	for i, r := range s {
-		w := utf16.RuneLen(r)
-		if n+w > limit-1 {
-			return s[:i] + "…"
-		}
-		n += w
-	}
-	return s
 }

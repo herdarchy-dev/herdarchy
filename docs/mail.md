@@ -253,7 +253,7 @@ When the Stop hook fails, the store keeps what the hooks before it wrote: a runn
 
 `herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file with one line for each message it finds. A line leaves the feed at the first pass in which its cause no longer holds.
 
-Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer.
+Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer, passing `--every 2m` so the feed declares its liveness bound (`staleAfterMs`: 2× the interval) to Inbox.
 
 ```console
 $ herdarchy mail sweep
@@ -296,11 +296,10 @@ An agent that does not wait is silent in one of two ways:
 
 When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
 
-The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile. It also keeps the row that counts the lines the feed does not show, less the `past_due` lines in that row, which the pass finds again.
+The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile.
 
 - The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line.
-- The pass has only the number of the lines in the row that counts the rest, so they are not in the `lines` of the JSON result. A `gone` line in that row keeps its message too. An `unread` or `silent` line in it stays counted, also when its message gets a `past_due` line.
-- A feed that cannot be read keeps no line and no count.
+- A feed that cannot be read keeps no line.
 
 The feed then starts with a row that says that the sweep cannot read herdr, titled "The mail sweep cannot read herdr: it finds no new gone, unread or silent mail". The result is `partial`, with the error code `herdr_unavailable`, and the command exits 75.
 
@@ -316,18 +315,18 @@ Rows about the sweep itself come first, keyed `mail/sweep/herdr_unavailable` and
 - The title or the detail gives the times, in the machine's local time. A `gone` or `silent` detail also quotes the start of the agent's last note. A `past_due` or `unread` detail quotes no note, and more of the message instead.
 - A line shows no message ID: IDs are taken out of the text it quotes, and only the key, which Inbox does not show, names the message.
 
-Every row is in the state `blocked`, and carries the time of the pass, so that Inbox does not drop a row that holds for more than 6 hours. Inbox takes at most 40 rows from a feed, and the feed keeps one of them for a row about the sweep, so it shows at most 39 lines. Over 39 lines, or while a pass without herdr counts lines that it cannot show, the feed shows 38 at most and a row that counts the rest.
+The feed declares `displayName: "Herdarchy mail"`, `target: "asks"`, `noExpiry: true`, and (when `--every` is set) `staleAfterMs`. Herdarchy writes all open findings in order with any sweep status row first, and leaves row caps, text clipping, liveness checks, and rejected-file alerts to Inbox.
 
 ### Counts
 
 The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message.
 
-A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail", or "The mail sweep fails with CODE: the store did not count the rows below" when its commit failed after it wrote its lines. The rows about messages that the feed already shows follow it, with the row that counts the rest. An earlier row about the sweep is dropped.
+A pass that fails on the config or the store changes no count. It rewrites the feed with a row that says that the sweep fails and why, titled "The mail sweep fails with CODE: it finds no new mail", or "The mail sweep fails with CODE: the store did not count the rows below" when its commit failed after it wrote its lines. The rows about messages that the feed already shows follow it. An earlier row about the sweep is dropped.
 
 - When another pass wrote the feed after this pass began, this pass leaves the feed as it is.
 - When the store fails to commit after the pass wrote its lines to the feed, the row that says the sweep fails goes above those lines, which are one pass ahead of the counts.
 - A row about the sweep stays until the feed is written again. A pass that reads herdr writes its lines with no such row.
-- When the feed cannot be written, the exit status and standard error are all there is. Inbox closes the feed's rows 6 hours after the last pass that wrote them.
+- When the feed cannot be written, the exit status and standard error are all there is. When `--every` was declared, Inbox reports the sweep stopped once the liveness bound passes.
 
 With `--json` the result data is the feed path, `feed`, and its lines, `lines`. Each line has `message_id`, `cause`, `passes`, `title` and `detail`.
 
