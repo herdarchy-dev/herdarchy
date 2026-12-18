@@ -1,0 +1,507 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+)
+
+const maxHandoffNotesBytes = 128 * 1024
+
+func newHandoffCmd(env Env) *cobra.Command {
+	return newParent(
+		"handoff",
+		"Manage transactional role handoffs for Meta rotation and Lead engine switching",
+		newHandoffPrepareCmd(env),
+		newHandoffStageCmd(env),
+		newHandoffCommitCmd(env),
+		newHandoffAbortCmd(env),
+		newHandoffStatusCmd(env),
+	)
+}
+
+func newHandoffPrepareCmd(env Env) *cobra.Command {
+	var role, targetKind, notesFile string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "prepare --role ROLE --target-kind KIND [--notes-file PATH]",
+		Short: "Snapshot role state and open asks into a handoff bundle (state=preparing)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffPrepare(cmd.Context(), env, role, targetKind, notesFile, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&role, "role", store.Meta, "role being handed off (e.g. meta or a lead name)")
+	cmd.Flags().StringVar(&targetKind, "target-kind", "", "incoming agent kind: claude, codex, or agy (required)")
+	cmd.Flags().StringVar(&notesFile, "notes-file", "", "optional file with operator/agent handoff notes")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	_ = cmd.MarkFlagRequired("target-kind")
+	return writesResult(cmd)
+}
+
+func newHandoffStageCmd(env Env) *cobra.Command {
+	var id, paneID string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "stage --id HANDOFF_ID --pane PANE_ID",
+		Short: "Verify the replacement pane is live in herdr and mark the handoff staged",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffStage(cmd.Context(), env, id, paneID, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&id, "id", "", "handoff ID returned by handoff prepare")
+	cmd.Flags().StringVar(&paneID, "pane", "", "replacement herdr pane ID")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	_ = cmd.MarkFlagRequired("id")
+	_ = cmd.MarkFlagRequired("pane")
+	return writesResult(cmd)
+}
+
+func newHandoffCommitCmd(env Env) *cobra.Command {
+	var id string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "commit --id HANDOFF_ID",
+		Short: "Atomically rebind the role to the staged pane and complete the handoff",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffCommit(cmd.Context(), env, id, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&id, "id", "", "staged handoff ID to commit")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	_ = cmd.MarkFlagRequired("id")
+	return writesResult(cmd)
+}
+
+func newHandoffAbortCmd(env Env) *cobra.Command {
+	var id string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "abort --id HANDOFF_ID",
+		Short: "Abort an open preparing or staged handoff without modifying the role",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffAbort(cmd.Context(), env, id, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&id, "id", "", "open handoff ID to abort")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	_ = cmd.MarkFlagRequired("id")
+	return writesResult(cmd)
+}
+
+func newHandoffStatusCmd(env Env) *cobra.Command {
+	var role string
+	var all, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show open (or all) handoff records",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffStatus(cmd.Context(), env, role, all, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&role, "role", "", "filter handoffs to one role")
+	cmd.Flags().BoolVar(&all, "all", false, "include committed and aborted handoffs")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+type handoffBundle struct {
+	Version        int           `json:"version"`
+	HandoffID      string        `json:"handoff_id"`
+	Role           string        `json:"role"`
+	FromPaneID     string        `json:"from_pane_id,omitempty"`
+	TargetKind     string        `json:"target_kind"`
+	PreparedAt     string        `json:"prepared_at"`
+	ActiveChildren []string      `json:"active_children"`
+	OpenAsks       []messageJSON `json:"open_asks"`
+	Notes          string        `json:"notes,omitempty"`
+}
+
+type handoffStatusJSON struct {
+	Handoffs []store.HandoffRecord `json:"handoffs"`
+}
+
+func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile string, asJSON bool) int {
+	r := reply{command: "handoff prepare", outcome: OutcomeError}
+	if err := store.ValidRole(role); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	if targetKind != "claude" && targetKind != "codex" && targetKind != "agy" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("--target-kind must be claude, codex, or agy (got %q)", targetKind),
+			next:    "Pass --target-kind claude, --target-kind codex, or --target-kind agy."}
+		return report(env, asJSON, r)
+	}
+
+	var notes string
+	if notesFile != "" {
+		raw, err := os.ReadFile(notesFile)
+		if err != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("read --notes-file %s: %v", notesFile, err),
+				next:    "Check that --notes-file exists and is readable."}
+			return report(env, asJSON, r)
+		}
+		if len(raw) > maxHandoffNotesBytes {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("--notes-file %s exceeds %d bytes", notesFile, maxHandoffNotesBytes),
+				next:    "Keep handoff notes concise (under 128 KiB)."}
+			return report(env, asJSON, r)
+		}
+		notes = strings.TrimSpace(string(raw))
+	}
+
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+
+	var fromPane string
+	var children []string
+	var openAsks []store.Message
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		if open, ok, err := s.OpenHandoffForRole(role); err != nil {
+			return err
+		} else if ok {
+			return &store.Error{
+				Code: store.CodeHandoffInvalid,
+				Err:  fmt.Errorf("role %q already has an open handoff %s (state=%s)", role, open.HandoffID, open.State),
+			}
+		}
+		if rec, ok, err := s.Role(role); err != nil {
+			return err
+		} else if ok {
+			fromPane = rec.PaneID
+		}
+		var err error
+		children, err = s.ActiveChildren(role)
+		if err != nil {
+			return err
+		}
+		openAsks, err = s.OpenAsksForRole(role)
+		return err
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+		for _, a := range agents {
+			if a.Name == role && a.PaneID != "" {
+				fromPane = a.PaneID
+				break
+			}
+		}
+	}
+
+	handoffID := uuid.NewString()
+	bundleDir := filepath.Join(d.root, "handoffs")
+	if err := safefs.PrivateDir(bundleDir); err != nil {
+		r.failure = &failure{code: "store_unsafe_path", scope: "store", exit: ExitError,
+			message: err.Error(),
+			next:    "Ensure the state root is owner-only (0700) without symlinks."}
+		return report(env, asJSON, r)
+	}
+	bundlePath := filepath.Join(bundleDir, handoffID+".json")
+	now := env.Now()
+	askJSON := make([]messageJSON, 0, len(openAsks))
+	for _, m := range openAsks {
+		askJSON = append(askJSON, toMessageJSON(m))
+	}
+	if children == nil {
+		children = []string{}
+	}
+	bundle := handoffBundle{
+		Version:        1,
+		HandoffID:      handoffID,
+		Role:           role,
+		FromPaneID:     fromPane,
+		TargetKind:     targetKind,
+		PreparedAt:     now.UTC().Format(time.RFC3339Nano),
+		ActiveChildren: children,
+		OpenAsks:       askJSON,
+		Notes:          notes,
+	}
+	rawBundle, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		r.failure = &failure{code: "handoff_bundle_error", scope: "handoff", exit: ExitError,
+			message: err.Error(),
+			next:    "Retry handoff prepare."}
+		return report(env, asJSON, r)
+	}
+	rawBundle = append(rawBundle, '\n')
+	if err := safefs.WritePrivateFile(bundlePath, ".handoff.*.tmp", rawBundle); err != nil {
+		r.failure = &failure{code: "handoff_bundle_error", scope: "handoff", exit: ExitError,
+			message: err.Error(),
+			next:    "Verify write permissions in the state root."}
+		return report(env, asJSON, r)
+	}
+
+	var rec store.HandoffRecord
+	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		var werr error
+		rec, werr = tx.PrepareHandoff(handoffID, role, fromPane, targetKind, bundlePath)
+		return werr
+	}); err != nil {
+		_ = os.Remove(bundlePath)
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	r.outcome, r.data = OutcomeOK, rec
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "prepared handoff %s for %s -> %s (bundle %s)\n",
+			rec.HandoffID, rec.Role, rec.TargetKind, rec.BundlePath)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func runHandoffStage(ctx context.Context, env Env, id, paneID string, asJSON bool) int {
+	r := reply{command: "handoff stage", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var current store.HandoffRecord
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		rec, ok, err := s.Handoff(id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
+		}
+		current = rec
+		return nil
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Retry when 'herdr agent list' answers."}
+		return report(env, asJSON, r)
+	}
+	var target *herdr.Agent
+	for i := range agents {
+		if agents[i].PaneID == paneID {
+			target = &agents[i]
+			break
+		}
+	}
+	if target == nil {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("pane %q is not a live agent in herdr", paneID),
+			next:    "Start the replacement agent in herdr before staging the handoff."}
+		return report(env, asJSON, r)
+	}
+	if target.Agent != "" && target.Agent != current.TargetKind {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s runs %q, expected target kind %q", paneID, target.Agent, current.TargetKind),
+			next:    "Stage a pane running the prepared --target-kind, or abort and re-prepare."}
+		return report(env, asJSON, r)
+	}
+	if target.Name != "" && target.Name != current.Role {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s is already named %q, cannot stage for role %q", paneID, target.Name, current.Role),
+			next:    "Use a fresh replacement pane for the target role."}
+		return report(env, asJSON, r)
+	}
+
+	var staged store.HandoffRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		staged, werr = tx.StageHandoff(id, paneID)
+		return werr
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	r.outcome, r.data = OutcomeOK, staged
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "staged handoff %s for %s -> pane %s (%s)\n",
+			staged.HandoffID, staged.Role, staged.ToPaneID, staged.TargetKind)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int {
+	r := reply{command: "handoff commit", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var current store.HandoffRecord
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		rec, ok, err := s.Handoff(id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
+		}
+		current = rec
+		return nil
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	if current.State != store.HandoffStaged || current.ToPaneID == "" {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("handoff %s is %s; stage a replacement pane before committing", id, current.State),
+			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
+		return report(env, asJSON, r)
+	}
+
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Retry when 'herdr agent list' answers."}
+		return report(env, asJSON, r)
+	}
+	var target *herdr.Agent
+	for i := range agents {
+		if agents[i].PaneID == current.ToPaneID {
+			target = &agents[i]
+			break
+		}
+	}
+	if target == nil {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("staged pane %q is no longer live in herdr", current.ToPaneID),
+			next:    "Abort this handoff or restart the replacement pane before committing."}
+		return report(env, asJSON, r)
+	}
+	if target.Agent != "" && target.Agent != current.TargetKind {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("staged pane %s now runs %q, expected %q", current.ToPaneID, target.Agent, current.TargetKind),
+			next:    "Abort this handoff or restart the expected agent kind in the staged pane."}
+		return report(env, asJSON, r)
+	}
+	if target.Name != "" && target.Name != current.Role {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+			message: fmt.Sprintf("staged pane %s is now named %q, cannot commit for role %q", current.ToPaneID, target.Name, current.Role),
+			next:    "Abort this handoff and prepare a new one with a dedicated pane."}
+		return report(env, asJSON, r)
+	}
+
+	var committed store.HandoffRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		committed, werr = tx.CommitHandoff(id, target.TabID, target.WorkspaceID)
+		return werr
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	r.outcome, r.data = OutcomeOK, committed
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "committed handoff %s: %s bound to pane %s (%s)\n",
+			committed.HandoffID, committed.Role, committed.ToPaneID, committed.TargetKind)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func runHandoffAbort(ctx context.Context, env Env, id string, asJSON bool) int {
+	r := reply{command: "handoff abort", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var aborted store.HandoffRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		aborted, werr = tx.AbortHandoff(id)
+		return werr
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	r.outcome, r.data = OutcomeOK, aborted
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "aborted handoff %s (%s)\n", aborted.HandoffID, aborted.Role)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func runHandoffStatus(ctx context.Context, env Env, role string, all, asJSON bool) int {
+	r := reply{command: "handoff status", outcome: OutcomeError}
+	if role != "" {
+		if err := store.ValidRole(role); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, asJSON, r)
+		}
+	}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var rows []store.HandoffRecord
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		var err error
+		rows, err = s.Handoffs(role, all)
+		return err
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	r.outcome, r.data = OutcomeOK, handoffStatusJSON{Handoffs: rows}
+	r.human = func(w io.Writer) error {
+		if len(rows) == 0 {
+			_, err := fmt.Fprintln(w, "no handoffs")
+			return err
+		}
+		for _, h := range rows {
+			if _, err := fmt.Fprintf(w, "%-36s %-14s %-10s %-6s from=%-8s to=%s\n",
+				h.HandoffID, h.Role, h.State, h.TargetKind, h.FromPaneID, h.ToPaneID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return report(env, asJSON, r)
+}

@@ -1,0 +1,47 @@
+package patrol
+
+import "testing"
+
+func TestClassifySSHError(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"ssh: exit status 255: \"Certificate expired for user\"", InfraSSHCertExpired},
+		{"Permission denied (publickey).", InfraSSHAuthFailed},
+		{"ssh: connect to host box port 22: Connection timed out", InfraSSHTimeout},
+		{"ssh: Could not resolve hostname box: nodename nor servname provided", InfraSSHUnreachable},
+		{"ssh: connect to host box port 22: No route to host", InfraSSHUnreachable},
+		{"something else failed", InfraSSHError},
+	}
+	for _, tc := range cases {
+		got, summary, next := ClassifySSHError(tc.in)
+		if got != tc.want || summary == "" || next == "" {
+			t.Errorf("ClassifySSHError(%q) = (%q, %q, %q), want code %q", tc.in, got, summary, next, tc.want)
+		}
+	}
+}
+
+func TestDetectQuotaOrAPIStop(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+		ok   bool
+	}{
+		{"clean idle prompt", "All tests passed.\n> \n", "", false},
+		{"quota hit banner with ansi", "done\n\x1b[31mYou've hit your usage limit. Try again at 3pm.\x1b[0m\n", InfraAPIQuotaLimit, true},
+		{"spend limit", "API Error: spend_limit_exceeded\n", InfraAPIQuotaLimit, true},
+		{"rate limit 429", "Error: HTTP 429 Too Many Requests\n", InfraAPIRateLimit, true},
+		{"reconnecting stall", "Reconnecting... attempt 4/5\n", InfraAPIReconnecting, true},
+		{"unrelated 429 number in code", "const port = 4290\n> ", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, ok := DetectQuotaOrAPIStop(tc.text)
+			if ok != tc.ok || code != tc.want {
+				t.Fatalf("DetectQuotaOrAPIStop = (%q, %v), want (%q, %v)", code, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}

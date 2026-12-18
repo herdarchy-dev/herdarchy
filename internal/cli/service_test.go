@@ -88,6 +88,7 @@ func TestServiceInstallStatusUninstallMacOS(t *testing.T) {
 		"<string>--every</string>",
 		"<string>2m0s</string>",
 		"<string>--remotes</string>",
+		"<string>--with-patrol</string>",
 		"<integer>120</integer>",
 		"<true/>",
 		filepath.Join(home, ".local", "state", "herdarchy", "mail-sweep.log"),

@@ -47,16 +47,17 @@ func newServiceCmd(env Env) *cobra.Command {
 
 func newServiceInstallCmd(env Env) *cobra.Command {
 	var every time.Duration
-	var remotes, noLoad bool
+	var remotes, patrol, noLoad bool
 	var label, bin string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install and load the macOS LaunchAgent for periodic mail sweeps",
+		Short: "Install and load the macOS LaunchAgent for periodic mail sweeps and patrol",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runServiceInstall(cmd.Context(), env, serviceInstallOpts{
 				every:   every,
 				remotes: remotes,
+				patrol:  patrol,
 				noLoad:  noLoad,
 				label:   label,
 				bin:     bin,
@@ -65,6 +66,7 @@ func newServiceInstallCmd(env Env) *cobra.Command {
 	}
 	cmd.Flags().DurationVar(&every, "every", defaultServiceEvery, "interval between sweep passes (minimum 10s)")
 	cmd.Flags().BoolVar(&remotes, "remotes", true, "include --remotes to mirror enabled remote herdr hosts")
+	cmd.Flags().BoolVar(&patrol, "patrol", true, "include --with-patrol to refresh the cross-host herdarchy-patrol feed")
 	cmd.Flags().BoolVar(&noLoad, "no-load", false, "write the plist without calling launchctl")
 	cmd.Flags().StringVar(&label, "label", defaultServiceLabel, "LaunchAgent label")
 	cmd.Flags().StringVar(&bin, "bin", "", "path to the herdarchy executable (default: mise shim or current binary)")
@@ -102,6 +104,7 @@ func newServiceStatusCmd(env Env) *cobra.Command {
 type serviceInstallOpts struct {
 	every   time.Duration
 	remotes bool
+	patrol  bool
 	noLoad  bool
 	label   string
 	bin     string
@@ -146,10 +149,13 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-func renderLaunchAgentPlist(label, bin, home, logPath string, every time.Duration, remotes bool) []byte {
+func renderLaunchAgentPlist(label, bin, home, logPath string, every time.Duration, remotes, withPatrol bool) []byte {
 	args := []string{bin, "mail", "sweep", "--every", every.String()}
 	if remotes {
 		args = append(args, "--remotes")
+	}
+	if withPatrol {
+		args = append(args, "--with-patrol")
 	}
 	pathEnv := strings.Join([]string{
 		filepath.Join(home, ".local", "share", "mise", "shims"),
@@ -217,7 +223,7 @@ func runServiceInstall(ctx context.Context, env Env, opts serviceInstallOpts) in
 		return ExitError
 	}
 	logPath := filepath.Join(stateDir, "mail-sweep.log")
-	plist := renderLaunchAgentPlist(opts.label, bin, env.Getenv("HOME"), logPath, opts.every, opts.remotes)
+	plist := renderLaunchAgentPlist(opts.label, bin, env.Getenv("HOME"), logPath, opts.every, opts.remotes, opts.patrol)
 	if err := safefs.WritePrivateFile(plistPath, "."+opts.label+".*.plist.tmp", plist); err != nil {
 		fmt.Fprintf(env.Stderr, "herdarchy service install: write %s: %v\n", plistPath, err)
 		return ExitError

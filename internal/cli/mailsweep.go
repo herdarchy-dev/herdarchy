@@ -75,7 +75,7 @@ Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
-	var asJSON, printFeed, remotes bool
+	var asJSON, printFeed, remotes, withPatrol bool
 	var every time.Duration
 	var source, displayName string
 	cmd := &cobra.Command{
@@ -88,6 +88,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 				asJSON:      asJSON,
 				printFeed:   printFeed,
 				remotes:     remotes,
+				withPatrol:  withPatrol,
 				every:       every,
 				source:      source,
 				displayName: displayName,
@@ -99,6 +100,8 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&printFeed, "print-feed", false, "write the generated Inbox feed JSON to stdout")
 	cmd.Flags().BoolVar(&remotes, "remotes", false,
 		"also sweep enabled remote herdr machines over SSH and mirror their Inbox feeds")
+	cmd.Flags().BoolVar(&withPatrol, "with-patrol", false,
+		"also run cross-host patrol and refresh the herdarchy-patrol Inbox feed")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().StringVar(&source, "source", "",
@@ -107,6 +110,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 		"override the Inbox feed display name (default \"Herdarchy mail\")")
 	cmd.MarkFlagsMutuallyExclusive("json", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "print-feed")
+	cmd.MarkFlagsMutuallyExclusive("with-patrol", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "source")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "display-name")
 	return writesResult(cmd)
@@ -116,6 +120,7 @@ type mailSweepOpts struct {
 	asJSON      bool
 	printFeed   bool
 	remotes     bool
+	withPatrol  bool
 	every       time.Duration
 	source      string
 	displayName string
@@ -163,6 +168,9 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 	code := runMailSweepLocal(ctx, env, opts, feedOpts)
 	if opts.remotes {
 		sweepRemotes(ctx, env, opts.every)
+	}
+	if opts.withPatrol {
+		patrolRemotesQuiet(ctx, env, opts.every)
 	}
 	return code
 }

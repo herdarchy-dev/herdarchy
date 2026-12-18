@@ -1,0 +1,114 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestHandoffStateMachine(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	seed := Seed{Target: "mac", MachineID: "mac"}
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prepare handoff for meta -> codex.
+	var h HandoffRecord
+	if err := Write(ctx, root, seed, t0, func(tx *Tx) error {
+		var err error
+		h, err = tx.PrepareHandoff("hf-1", Meta, "w1:p1", "codex", "/tmp/hf-1.json")
+		return err
+	}); err != nil {
+		t.Fatalf("PrepareHandoff: %v", err)
+	}
+	if h.State != HandoffPreparing {
+		t.Fatalf("state = %q, want preparing", h.State)
+	}
+
+	// Second concurrent handoff for meta is refused with CodeHandoffInvalid (not CodeCorrupt).
+	err = Write(ctx, root, seed, t0.Add(time.Second), func(tx *Tx) error {
+		_, err := tx.PrepareHandoff("hf-2", Meta, "w1:p1", "agy", "/tmp/hf-2.json")
+		return err
+	})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+		t.Fatalf("duplicate open handoff err = %v, want CodeHandoffInvalid", err)
+	}
+
+	// Commit before staging is refused.
+	err = Write(ctx, root, seed, t0.Add(2*time.Second), func(tx *Tx) error {
+		_, err := tx.CommitHandoff("hf-1", "w1:t2", "w1")
+		return err
+	})
+	if !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+		t.Fatalf("commit before stage err = %v, want CodeHandoffInvalid", err)
+	}
+
+	// Staging with same pane as outgoing is refused.
+	err = Write(ctx, root, seed, t0.Add(3*time.Second), func(tx *Tx) error {
+		_, err := tx.StageHandoff("hf-1", "w1:p1")
+		return err
+	})
+	if !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+		t.Fatalf("stage same pane err = %v, want CodeHandoffInvalid", err)
+	}
+
+	// Stage replacement pane w1:p2, then commit -> rebinds meta role atomically.
+	if err := Write(ctx, root, seed, t0.Add(4*time.Second), func(tx *Tx) error {
+		st, err := tx.StageHandoff("hf-1", "w1:p2")
+		if err != nil || st.State != HandoffStaged || st.ToPaneID != "w1:p2" {
+			t.Fatalf("StageHandoff = (%+v, %v)", st, err)
+		}
+		cm, err := tx.CommitHandoff("hf-1", "w1:t2", "w1")
+		if err != nil || cm.State != HandoffCommitted {
+			t.Fatalf("CommitHandoff = (%+v, %v)", cm, err)
+		}
+		role, ok, err := tx.Role(Meta)
+		if err != nil || !ok || role.PaneID != "w1:p2" || role.AgentKind != "codex" || role.Tier != TierMeta {
+			t.Fatalf("rebound meta role = (%+v, %v, %v)", role, ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Aborting an already committed handoff is refused.
+	err = Write(ctx, root, seed, t0.Add(5*time.Second), func(tx *Tx) error {
+		_, err := tx.AbortHandoff("hf-1")
+		return err
+	})
+	if !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+		t.Fatalf("abort committed err = %v, want CodeHandoffInvalid", err)
+	}
+
+	// Prepare and abort a second handoff cleanly.
+	if err := Write(ctx, root, seed, t0.Add(6*time.Second), func(tx *Tx) error {
+		if _, err := tx.PrepareHandoff("hf-3", Meta, "w1:p2", "claude", "/tmp/hf-3.json"); err != nil {
+			return err
+		}
+		ab, err := tx.AbortHandoff("hf-3")
+		if err != nil || ab.State != HandoffAborted {
+			t.Fatalf("AbortHandoff = (%+v, %v)", ab, err)
+		}
+		open, err := tx.Handoffs(Meta, false)
+		if err != nil || len(open) != 0 {
+			t.Fatalf("open handoffs = %+v, %v", open, err)
+		}
+		all, err := tx.Handoffs(Meta, true)
+		if err != nil || len(all) != 2 {
+			t.Fatalf("all handoffs = %+v, %v (want 2)", all, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
