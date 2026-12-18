@@ -55,45 +55,38 @@ When 'herdr agent list' fails, the pass still writes the past_due lines,
 which need no herdr. It keeps the gone, unread and silent lines that the
 feed shows, and their counts, as the last pass that read herdr left them,
 also when their mail is answered meanwhile, and ends partial with
-herdr_unavailable. It keeps the row that counts the lines that the feed
-does not show, less the past_due lines in it, which it finds again; it has
-no line for the others, only their number. A feed that cannot be read
-keeps no line and no count. The feed then starts with a row that says the
-sweep cannot read herdr.
-
-That row takes the place of no line: Inbox takes at most 40 rows from a
-feed, and the feed shows at most 39 lines. Over 39, or while it counts
-lines that it cannot show, it shows 38 at most and a row that counts the
-rest.
+herdr_unavailable. A feed that cannot be read keeps no line. The feed then
+starts with a row that says the sweep cannot read herdr.
 
 The store counts the passes in a row in which each cause holds. A pass that
 fails on the config or the store changes no count. It rewrites the feed
 with a row that says the sweep fails and why, followed by the rows that
-the feed already shows, the row that counts the rest included. When
-another pass wrote the feed while it ran, it leaves that feed as it is.
-When the store fails to commit after the pass wrote the feed, the row
-that says the sweep fails goes above that pass's lines, which are one
-pass ahead of the counts. A row about the sweep stays until the feed is
-written again, and a pass that reads herdr writes none. When the feed
-cannot be written, the exit status and standard error are all there is,
-and Inbox closes the feed's rows 6 hours after the last pass that wrote
-them.
+the feed already shows. When another pass wrote the feed while it ran, it
+leaves that feed as it is. When the store fails to commit after the pass
+wrote the feed, the row that says the sweep fails goes above that pass's
+lines, which are one pass ahead of the counts. A row about the sweep stays
+until the feed is written again, and a pass that reads herdr writes none.
+With --every D, the feed declares a liveness bound of 2*D so Inbox reports
+the sweep stopped if the feed stops updating.
 
 Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
 	var asJSON bool
+	var every time.Duration
 	cmd := &cobra.Command{
 		Use:   "sweep",
 		Short: "Run one sweep pass and rewrite the Inbox feed",
 		Long:  mailSweepLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runMailSweep(cmd.Context(), env, asJSON))
+			return done(runMailSweep(cmd.Context(), env, asJSON, every))
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	cmd.Flags().DurationVar(&every, "every", 0,
+		"expected interval between passes; declares feed liveness (2x interval)")
 	return writesResult(cmd)
 }
 
@@ -116,8 +109,15 @@ type sweepLineJSON struct {
 	Detail string `json:"detail"`
 }
 
-func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
+func runMailSweep(ctx context.Context, env Env, asJSON bool, every time.Duration) int {
 	r := reply{command: "mail sweep", outcome: OutcomeError}
+	if every < 0 {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("--every %s must not be negative", every),
+			next:    "Pass a positive duration such as --every 2m, or omit --every."}
+		return report(env, asJSON, r)
+	}
+	feedOpts := inboxfeed.Options{StaleAfter: 2 * every}
 	dir, dirErr := inboxfeed.Dir(env.Getenv)
 	// The feed as this pass finds it, before it waits for the store: a pass
 	// that fails leaves a feed that another pass wrote since.
@@ -129,7 +129,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	if f != nil {
 		r.failure = f
 		if dirErr == nil {
-			failedPass(dir, seen, env.Now(), f, false)
+			failedPass(dir, seen, env.Now(), feedOpts, f, false)
 		}
 		return report(env, asJSON, r)
 	}
@@ -144,12 +144,11 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 	var wrote bool
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var lines []sweepLineJSON
-		var hidden int
 		var err error
 		if herdrErr == nil {
 			lines, err = sweepPass(tx, herdr.RolesOf(agents), now)
 		} else {
-			lines, hidden, err = pastDuePass(tx, dir, now)
+			lines, err = pastDuePass(tx, dir, now)
 		}
 		if err != nil {
 			return err
@@ -171,7 +170,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		// The feed is written last, so that a failed write leaves the
 		// counts as they were. A commit that fails after it leaves the
 		// feed one pass ahead of the counts, until the next pass.
-		feedErr = inboxfeed.Write(dir, now, rows, hidden)
+		feedErr = inboxfeed.Write(dir, now, feedOpts, rows)
 		if feedErr == nil {
 			// The feed now has this pass's lines: when the commit fails,
 			// the failed row goes above them.
@@ -185,7 +184,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	case err != nil:
 		r.failure = storeFailure(err)
-		failedPass(dir, seen, now, r.failure, wrote)
+		failedPass(dir, seen, now, feedOpts, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
 	r.outcome, r.data = OutcomeOK, out
@@ -224,7 +223,7 @@ func sweepRow(kind, title, detail string) inboxfeed.Row {
 // exit status and standard error of f are all there is. wrote says that the
 // pass wrote its lines to the feed before its commit failed: the row then
 // says that the store did not count them.
-func failedPass(dir string, seen []byte, now time.Time, f *failure, wrote bool) {
+func failedPass(dir string, seen []byte, now time.Time, opts inboxfeed.Options, f *failure, wrote bool) {
 	detail := fmt.Sprintf("At %s: %s.", now.Format("15:04"), strings.TrimSuffix(f.message, "."))
 	if f.next != "" {
 		detail += " " + f.next
@@ -236,7 +235,7 @@ func failedPass(dir string, seen []byte, now time.Time, f *failure, wrote bool) 
 		rest = " The other rows are this pass's lines, one pass ahead of the counts in the store."
 	}
 	row := sweepRow("failed", title, detail+rest)
-	_ = inboxfeed.Prepend(dir, now, row, seen)
+	_ = inboxfeed.Prepend(dir, now, opts, row, seen)
 }
 
 func feedFailure(err error) *failure {
@@ -259,30 +258,21 @@ func sweepPass(tx *store.Tx, roles herdr.Roles, now time.Time) ([]sweepLineJSON,
 // pastDuePass runs a pass with no agent list. It finds past_due, which needs
 // none, and keeps the lines of the other causes that the feed in dir shows
 // and the store still counts, with their counts, as the last pass that read
-// the list left them. It returns too how many of their findings the feed
-// counts in the row that counts the rest, for the feed to count still: the
-// past_due findings in that row leave it, since this pass finds them again.
-// The causes keep their order: a kept gone line, or a counted gone finding,
-// takes its message before past_due does, and past_due takes its message
-// before a kept unread or silent line. A feed that cannot be read keeps no
-// line and counts none.
-func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, int, error) {
+// the list left them. The causes keep their order: a kept gone line takes
+// its message before past_due does, and past_due takes its message before a
+// kept unread or silent line. A feed that cannot be read keeps no line.
+func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, error) {
 	counts, err := tx.Watching(store.Causes)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	rows, hidden, _ := inboxfeed.Read(dir)
+	rows, _ := inboxfeed.Read(dir)
 	kept := map[store.Cause][]sweepLineJSON{}
 	taken := map[string]bool{}
-	shown := map[store.Finding]bool{}
 	for _, row := range rows {
 		f := store.Finding{MessageID: row.MessageID, Cause: store.Cause(row.Cause)}
 		n, ok := counts[f]
-		if !ok {
-			continue
-		}
-		shown[f] = true
-		if f.Cause == store.CausePastDue {
+		if !ok || f.Cause == store.CausePastDue {
 			continue
 		}
 		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
@@ -291,35 +281,17 @@ func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, int,
 			taken[f.MessageID] = true
 		}
 	}
-	// The store counts the past_due lines of the last pass, since one pass
-	// makes a past_due line; those that the feed does not show are in the
-	// row that counts the rest.
-	for f := range counts {
-		if f.Cause == store.CausePastDue && !shown[f] {
-			hidden--
-		}
-	}
-	hidden = max(hidden, 0)
-	// One pass makes a gone line too, so the store counts the gone lines of
-	// the last pass that read herdr. While that row counts findings of the
-	// other causes, those gone lines that the feed does not show are in it,
-	// and they keep their messages as the shown ones do.
-	for f := range counts {
-		if hidden > 0 && f.Cause == store.CauseGone && !shown[f] {
-			taken[f.MessageID] = true
-		}
-	}
 	msgs, err := tx.SweepMessages()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	p := &sweeper{s: tx.Snapshot, now: now, taken: taken}
 	if err := p.pastDue(msgs); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	pastDue, err := watch(tx, []store.Cause{store.CausePastDue}, p.found)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	lines := kept[store.CauseGone]
 	lines = append(lines, pastDue...)
@@ -330,7 +302,7 @@ func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, int,
 			}
 		}
 	}
-	return lines, hidden, nil
+	return lines, nil
 }
 
 // watch counts the findings of a pass that decided the causes in decided,

@@ -51,9 +51,6 @@ type replay struct {
 	last []sweepLine
 	// down: herdr does not answer.
 	down bool
-	// counted is how many findings the feed counts in its last row, which
-	// counts the findings not shown; 0 when it has no such row.
-	counted int
 }
 
 const pass = 120 * time.Second
@@ -134,12 +131,13 @@ type sweepLine struct {
 	Detail    string `json:"detail"`
 }
 
-// sweep runs mail sweep --json and returns its exit code and result.
-func (h *harness) sweep() (int, map[string]any) {
+// sweep runs mail sweep --json with optional extra args and returns its exit code and result.
+func (h *harness) sweep(extra ...string) (int, map[string]any) {
 	h.t.Helper()
 	h.env = map[string]string{"HOME": h.home()}
 	defer func() { h.env = nil }()
-	return h.result("mail", "sweep")
+	args := append([]string{"mail", "sweep"}, extra...)
+	return h.result(args...)
 }
 
 // sweepLines runs a pass and returns its lines, after checking that the
@@ -164,9 +162,12 @@ func (r *replay) sweepLines() []sweepLine {
 		h.t.Fatal(err)
 	}
 	var feed struct {
-		Source    string `json:"source"`
-		WrittenAt int64  `json:"writtenAt"`
-		Entries   []struct {
+		Source      string `json:"source"`
+		DisplayName string `json:"displayName"`
+		Target      string `json:"target"`
+		NoExpiry    bool   `json:"noExpiry"`
+		WrittenAt   int64  `json:"writtenAt"`
+		Entries     []struct {
 			Key, State, Title, Detail string
 			At                        int64
 		} `json:"entries"`
@@ -182,27 +183,21 @@ func (r *replay) sweepLines() []sweepLine {
 	entries := feed.Entries
 	// With no herdr, the feed starts with a row that says so.
 	if r.down {
-		if len(entries) == 0 || entries[0].Key != "mail/sweep/herdr_unavailable" || entries[0].State != "blocked" || entries[0].At != at ||
+		if len(entries) == 0 || entries[0].Key != "mail/sweep/herdr_unavailable" || entries[0].State != "working" || entries[0].At != at ||
 			entries[0].Title != "The mail sweep cannot read herdr: it finds no new gone, unread or silent mail" ||
 			!strings.HasPrefix(entries[0].Detail, "At "+h.now().Format("15:04")+", 'herdr agent list' failed: ") {
 			h.t.Fatalf("feed entries %+v with no herdr, want the row that says so first", entries)
 		}
 		entries = entries[1:]
 	}
-	// The row that counts the findings not shown comes last.
-	if r.counted > 0 {
-		title := fmt.Sprintf("%d more mail findings are not shown", r.counted)
-		if n := len(entries); n == 0 || entries[n-1].Key != inboxfeed.MoreKey || entries[n-1].State != "blocked" || entries[n-1].At != at || entries[n-1].Title != title {
-			h.t.Fatalf("feed entries %+v, want the row %q last", entries, title)
-		}
-		entries = entries[:len(entries)-1]
-	}
-	if feed.Source != inboxfeed.Source || feed.WrittenAt != at || len(entries) != len(lines) {
-		h.t.Fatalf("feed %s at %d with %d entries, want %d lines at %d", feed.Source, feed.WrittenAt, len(entries), len(lines), at)
+	if feed.Source != inboxfeed.Source || feed.DisplayName != inboxfeed.DisplayName ||
+		feed.Target != inboxfeed.TargetAsks || !feed.NoExpiry ||
+		feed.WrittenAt != at || len(entries) != len(lines) {
+		h.t.Fatalf("feed %+v with %d entries, want %d lines at %d", feed, len(entries), len(lines), at)
 	}
 	for i, e := range entries {
 		l := lines[i]
-		if e.Key != "mail/"+l.MessageID+"/"+l.Cause || e.State != "blocked" || e.Title != l.Title || e.Detail != l.Detail || e.At != at {
+		if e.Key != "mail/"+l.MessageID+"/"+l.Cause || e.State != "working" || e.Title != l.Title || e.Detail != l.Detail || e.At != at {
 			h.t.Fatalf("feed entry %+v, want the line %+v at %d", e, l, at)
 		}
 	}
@@ -1131,24 +1126,23 @@ func (r *replay) feedKeys() []string {
 	return keys
 }
 
-// findingKeys returns the keys of the feed rows that show findings: not
-// the row about the sweep, nor the row that counts the rows not shown.
+// findingKeys returns the keys of the feed rows that show findings,
+// excluding rows about the sweep itself.
 func (r *replay) findingKeys() []string {
 	r.t.Helper()
 	var keys []string
 	for _, k := range r.feedKeys() {
-		if k != inboxfeed.MoreKey && !strings.HasPrefix(k, "mail/"+inboxfeed.SweepID+"/") {
+		if !strings.HasPrefix(k, "mail/"+inboxfeed.SweepID+"/") {
 			keys = append(keys, k)
 		}
 	}
 	return keys
 }
 
-// The row that says the sweep cannot read herdr takes the place of no
-// finding: every pass with no herdr shows the findings that the last pass
-// that read herdr showed, under that row, within the rows Inbox takes.
-func TestMailSweepHerdrDownShowsTheFindingsOfTheLastHerdrPass(t *testing.T) {
-	for _, n := range []int{inboxfeed.MaxRows - 1, inboxfeed.MaxRows, inboxfeed.MaxRows + 1} {
+// Every pass with no herdr keeps all findings of the last pass that read
+// herdr (even over 40), under the herdr_unavailable sweep row.
+func TestMailSweepHerdrDownShowsAllFindingsOfTheLastHerdrPass(t *testing.T) {
+	for _, n := range []int{3, 45} {
 		t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
 			r := newReplay(t, clock, clock)
 			for i := range n {
@@ -1159,6 +1153,9 @@ func TestMailSweepHerdrDownShowsTheFindingsOfTheLastHerdrPass(t *testing.T) {
 				t.Fatalf("pass with herdr: exit %d, %v", code, doc)
 			}
 			shown := r.findingKeys()
+			if len(shown) != n {
+				t.Fatalf("pass with herdr wrote %d findings, want %d", len(shown), n)
+			}
 			r.herdrDown()
 			for k := 2; k <= 3; k++ {
 				r.at = clock.Add(time.Duration(k) * pass)
@@ -1166,40 +1163,18 @@ func TestMailSweepHerdrDownShowsTheFindingsOfTheLastHerdrPass(t *testing.T) {
 					t.Fatalf("pass %d with no herdr: exit %d, %v", k, code, doc)
 				}
 				keys := r.feedKeys()
-				if len(keys) > inboxfeed.MaxRows || keys[0] != "mail/"+inboxfeed.SweepID+"/herdr_unavailable" {
-					t.Fatalf("pass %d with no herdr: %d rows starting with %q, want at most %d, the herdr row first", k, len(keys), keys[0], inboxfeed.MaxRows)
+				if len(keys) != n+1 || keys[0] != "mail/"+inboxfeed.SweepID+"/herdr_unavailable" {
+					t.Fatalf("pass %d with no herdr: %d rows starting with %q, want %d with herdr row first",
+						k, len(keys), keys[0], n+1)
 				}
 				if got := r.findingKeys(); !slices.Equal(got, shown) {
-					t.Fatalf("pass %d with no herdr shows %d findings, want the %d that the pass with herdr showed", k, len(got), len(shown))
+					t.Fatalf("pass %d with no herdr shows %d findings, want %d", k, len(got), len(shown))
 				}
 			}
 		})
 	}
 }
 
-// countTitle returns the title of the feed row that counts the rows not
-// shown, or "" when the feed has none.
-func (r *replay) countTitle() string {
-	r.t.Helper()
-	data, err := os.ReadFile(r.feedPath())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var feed struct {
-		Entries []struct{ Key, Title string } `json:"entries"`
-	}
-	if err := json.Unmarshal(data, &feed); err != nil {
-		r.t.Fatal(err)
-	}
-	for _, e := range feed.Entries {
-		if e.Key == inboxfeed.MoreKey {
-			return e.Title
-		}
-	}
-	return ""
-}
-
-// lineCauses returns the cause of each line of a mail sweep result.
 func lineCauses(t *testing.T, doc map[string]any) []string {
 	t.Helper()
 	var causes []string
@@ -1209,156 +1184,73 @@ func lineCauses(t *testing.T, doc map[string]any) []string {
 	return causes
 }
 
-// A pass with no herdr keeps the row that counts the rest, as well as the
-// findings that the feed shows: no finding of the last pass that read herdr
-// goes uncounted while herdr does not answer.
-func TestMailSweepHerdrDownKeepsTheRowThatCountsTheRest(t *testing.T) {
-	for _, n := range []int{inboxfeed.MaxRows - 1, inboxfeed.MaxRows, inboxfeed.MaxRows + 1} {
-		t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
-			r := newReplay(t, clock, clock)
-			for i := range n {
-				r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
-			}
-			r.at = clock.Add(pass)
-			if code, doc := r.sweep(); code != ExitOK {
-				t.Fatalf("pass with herdr: exit %d, %v", code, doc)
-			}
-			count := ""
-			if n > inboxfeed.MaxFindings {
-				count = fmt.Sprintf("%d more mail findings are not shown", n-(inboxfeed.MaxFindings-1))
-			}
-			if got := r.countTitle(); got != count {
-				t.Fatalf("pass with herdr counts %q, want %q", got, count)
-			}
-			shown := r.feedKeys()
-			r.herdrDown()
-			for k := 2; k <= 3; k++ {
-				r.at = clock.Add(time.Duration(k) * pass)
-				if code, doc := r.sweep(); code != ExitTempFail {
-					t.Fatalf("pass %d with no herdr: exit %d, %v", k, code, doc)
-				}
-				keys, want := r.feedKeys(), append([]string{"mail/sweep/herdr_unavailable"}, shown...)
-				if !slices.Equal(keys, want) || len(keys) > inboxfeed.MaxRows {
-					t.Fatalf("pass %d with no herdr: feed keys %q, want %q", k, keys, want)
-				}
-				if got := r.countTitle(); got != count {
-					t.Fatalf("pass %d with no herdr counts %q, want %q", k, got, count)
-				}
-			}
-		})
-	}
-}
-
-// While herdr does not answer, the row that counts the rest counts each
-// finding once. A gone finding in it keeps its message, as a gone line
-// does, so that message gets no past_due line. A past_due finding in it is
-// one that the pass finds again, so it leaves the count.
-func TestMailSweepHerdrDownCountsEachFindingOnce(t *testing.T) {
-	t.Run("a counted gone finding keeps its message", func(t *testing.T) {
-		r := newReplay(t, clock, clock)
-		for i := range inboxfeed.MaxRows {
-			r.send(metaPane, "--to", "lead", "--ask", "--due", "+5m", fmt.Sprintf("Plan step %d", i+1))
-		}
-		r.at = clock.Add(pass)
-		if code, doc := r.sweep(); code != ExitOK {
-			t.Fatalf("pass with herdr: exit %d, %v", code, doc)
-		}
-		shown, count := r.feedKeys(), r.countTitle()
-		if count != "2 more mail findings are not shown" {
-			t.Fatalf("pass with herdr counts %q", count)
-		}
-		r.herdrDown()
-		r.at = clock.Add(3 * pass)
-		code, doc := r.sweep()
-		if code != ExitTempFail {
-			t.Fatalf("pass with no herdr after the due time: exit %d, %v", code, doc)
-		}
-		if causes := lineCauses(t, doc); slices.Contains(causes, "past_due") {
-			t.Fatalf("lines with no herdr = %q, want no past_due line on a message that a gone finding keeps", causes)
-		}
-		if keys, want := r.feedKeys(), append([]string{"mail/sweep/herdr_unavailable"}, shown...); !slices.Equal(keys, want) {
-			t.Fatalf("feed keys with no herdr %q, want %q", keys, want)
-		}
-		if got := r.countTitle(); got != count {
-			t.Fatalf("pass with no herdr counts %q, want %q", got, count)
-		}
-	})
-	t.Run("a counted past_due finding is found again", func(t *testing.T) {
-		r := newReplay(t, clock, clock)
-		for i := range inboxfeed.MaxRows - 3 {
-			r.send(metaPane, "--to", "lead", "--ask", "--due", "+60m", fmt.Sprintf("Plan step %d", i+1))
-		}
-		for i := range 3 {
-			r.send(metaPane, "--to", "w1", "--ask", "--due", "+3m", fmt.Sprintf("Review %d", i+1))
-		}
-		r.at = clock.Add(2 * pass)
-		if code, doc := r.sweep(); code != ExitOK {
-			t.Fatalf("pass with herdr: exit %d, %v", code, doc)
-		}
-		shown, count := r.feedKeys(), r.countTitle()
-		if count != "2 more mail findings are not shown" {
-			t.Fatalf("pass with herdr counts %q", count)
-		}
-		r.herdrDown()
-		r.at = clock.Add(3 * pass)
-		code, doc := r.sweep()
-		if code != ExitTempFail {
-			t.Fatalf("pass with no herdr: exit %d, %v", code, doc)
-		}
-		if got := len(lineCauses(t, doc)); got != inboxfeed.MaxRows {
-			t.Fatalf("%d lines with no herdr, want %d: the kept gone lines and every past_due line", got, inboxfeed.MaxRows)
-		}
-		if keys, want := r.feedKeys(), append([]string{"mail/sweep/herdr_unavailable"}, shown...); !slices.Equal(keys, want) {
-			t.Fatalf("feed keys with no herdr %q, want %q", keys, want)
-		}
-		if got := r.countTitle(); got != count {
-			t.Fatalf("pass with no herdr counts %q, want %q", got, count)
-		}
-	})
-}
-
-// A pass with no herdr keeps the lines that the feed shows. Over 39 lines,
-// the feed shows 38 and a row that counts the rest, so those are not kept
-// as lines: that row counts them still.
-func TestMailSweepHerdrDownKeepsOnlyTheLinesTheFeedShows(t *testing.T) {
+func TestMailSweepHerdrDownKeepsGoneAndRecomputesPastDue(t *testing.T) {
 	r := newReplay(t, clock, clock)
-	n := inboxfeed.MaxRows + 1
-	for i := range n {
-		r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
+	for i := range 42 {
+		r.send(metaPane, "--to", "lead", "--ask", "--due", "+5m", fmt.Sprintf("Plan step %d", i+1))
 	}
+	r.send(metaPane, "--to", "w1", "--ask", "--due", "+3m", "Review docs")
 	r.at = clock.Add(pass)
-	code, doc := r.sweep()
-	if code != ExitOK {
+	if code, doc := r.sweep(); code != ExitOK {
 		t.Fatalf("pass with herdr: exit %d, %v", code, doc)
 	}
-	if got := len(doc["data"].(map[string]any)["lines"].([]any)); got != n {
-		t.Fatalf("%d lines with herdr, want %d", got, n)
-	}
-	if keys := r.feedKeys(); len(keys) != inboxfeed.MaxFindings || keys[len(keys)-1] != inboxfeed.MoreKey {
-		t.Fatalf("feed keys %q, want %d rows ending with %s", keys, inboxfeed.MaxFindings, inboxfeed.MoreKey)
-	}
 	r.herdrDown()
-	r.counted = n - (inboxfeed.MaxFindings - 1)
-	var titles []string
-	for _, l := range r.sweepLinesAt(clock.Add(2 * pass)) {
-		titles = append(titles, l.Cause+" "+l.Title)
-	}
-	var want []string
-	for i := range inboxfeed.MaxFindings - 1 {
-		want = append(want, fmt.Sprintf("gone lead is gone, with meta's ask open: Plan step %d", i+1))
-	}
-	if !slices.Equal(titles, want) {
-		t.Fatalf("lines with no herdr = %q, want the %d the feed showed", titles, len(want))
-	}
-	r.herdrUp()
 	r.at = clock.Add(3 * pass)
-	code, doc = r.sweep()
+	code, doc := r.sweep()
+	if code != ExitTempFail {
+		t.Fatalf("pass with no herdr: exit %d, %v", code, doc)
+	}
+	causes := lineCauses(t, doc)
+	goneCount, pastDueCount := 0, 0
+	for _, c := range causes {
+		switch c {
+		case "gone":
+			goneCount++
+		case "past_due":
+			pastDueCount++
+		}
+	}
+	if goneCount != 42 || pastDueCount != 1 {
+		t.Fatalf("causes = %d gone, %d past_due; want 42 gone and 1 past_due (gone keeps its messages)", goneCount, pastDueCount)
+	}
+}
+
+func TestMailSweepEveryDeclaresStaleAfterAndRejectsNegative(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.at = clock.Add(pass)
+	code, doc := r.sweep("--every", "2m")
 	if code != ExitOK {
-		t.Fatalf("pass with herdr back: exit %d, %v", code, doc)
+		t.Fatalf("sweep --every 2m: exit %d, %v", code, doc)
 	}
-	if got := len(doc["data"].(map[string]any)["lines"].([]any)); got != n {
-		t.Fatalf("%d lines with herdr back, want %d", got, n)
+	readStale := func() int64 {
+		t.Helper()
+		data, err := os.ReadFile(r.feedPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var feed struct {
+			StaleAfterMs int64 `json:"staleAfterMs"`
+		}
+		if err := json.Unmarshal(data, &feed); err != nil {
+			t.Fatal(err)
+		}
+		return feed.StaleAfterMs
 	}
+	if got := readStale(); got != 240_000 {
+		t.Fatalf("staleAfterMs = %d, want 240000", got)
+	}
+	// A failed pass with --every keeps staleAfterMs on the feed.
+	unlock := storetest.LockExclusive(t, r.storeRoot())
+	r.at = clock.Add(2 * pass)
+	code, doc = r.sweep("--every", "2m")
+	unlock()
+	assertError(t, code, doc, ExitTempFail, "store_busy")
+	if got := readStale(); got != 240_000 {
+		t.Fatalf("staleAfterMs after failed pass = %d, want 240000", got)
+	}
+	// Negative --every is rejected.
+	code, doc = r.sweep("--every", "-1m")
+	assertError(t, code, doc, ExitError, "invalid_invocation")
 }
 
 // A pass with no herdr keeps no line from a feed that it cannot read.
@@ -1464,7 +1356,7 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 		errInfo := doc["error"].(map[string]any)
 		detail := "At " + r.at.Format("15:04") + ": " + strings.TrimSuffix(errInfo["message"].(string), ".") + ". " +
 			errInfo["next_action"].(string) + " The other rows are as the feed showed them before this pass."
-		if e.State != "blocked" || e.At != at || e.Title != "The mail sweep fails with "+s.code+": it finds no new mail" || e.Detail != detail {
+		if e.State != "working" || e.At != at || e.Title != "The mail sweep fails with "+s.code+": it finds no new mail" || e.Detail != detail {
 			t.Fatalf("%s: failed row %+v, want the detail %q", s.code, e, detail)
 		}
 		if g := feed.Entries[1]; g.Title != "lead is gone, with meta's ask open: Plan the release" {
@@ -1480,66 +1372,6 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 	}
 }
 
-// A failed pass keeps the row that counts the lines the feed does not show,
-// and the pass after it shows the lines as before.
-func TestMailSweepAFailedPassKeepsTheRowThatCountsTheRest(t *testing.T) {
-	r := newReplay(t, clock, clock)
-	n := inboxfeed.MaxRows + 1
-	for i := range n {
-		r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", fmt.Sprintf("Plan step %d", i+1))
-	}
-	r.at = clock.Add(pass)
-	if code, doc := r.sweep(); code != ExitOK {
-		t.Fatalf("pass 1: exit %d, %v", code, doc)
-	}
-	shown := r.feedKeys()
-	if len(shown) != inboxfeed.MaxFindings || shown[len(shown)-1] != inboxfeed.MoreKey {
-		t.Fatalf("feed keys %q, want %d rows ending with %s", shown, inboxfeed.MaxFindings, inboxfeed.MoreKey)
-	}
-	more := func() string {
-		t.Helper()
-		data, err := os.ReadFile(r.feedPath())
-		if err != nil {
-			t.Fatal(err)
-		}
-		var feed struct {
-			Entries []struct{ Key, Title string } `json:"entries"`
-		}
-		if err := json.Unmarshal(data, &feed); err != nil {
-			t.Fatal(err)
-		}
-		last := feed.Entries[len(feed.Entries)-1]
-		if last.Key != inboxfeed.MoreKey {
-			t.Fatalf("last row %+v, want %s", last, inboxfeed.MoreKey)
-		}
-		return last.Title
-	}
-	const count = "3 more mail findings are not shown"
-	if got := more(); got != count {
-		t.Fatalf("pass 1 counts %q, want %q", got, count)
-	}
-	for i := range 2 {
-		r.at = clock.Add(time.Duration(2+i) * pass)
-		unlock := storetest.LockExclusive(t, r.storeRoot())
-		code, doc := r.sweep()
-		unlock()
-		assertError(t, code, doc, ExitTempFail, "store_busy")
-		if keys, want := r.feedKeys(), append([]string{"mail/sweep/failed"}, shown...); !slices.Equal(keys, want) {
-			t.Fatalf("failed pass %d: feed keys %q, want %q", i+1, keys, want)
-		}
-		if got := more(); got != count {
-			t.Fatalf("failed pass %d counts %q, want %q", i+1, got, count)
-		}
-	}
-	r.at = clock.Add(4 * pass)
-	if code, doc := r.sweep(); code != ExitOK {
-		t.Fatalf("pass after the failures: exit %d, %v", code, doc)
-	}
-	if keys := r.feedKeys(); !slices.Equal(keys, shown) {
-		t.Fatalf("feed keys after the failures %q, want %q", keys, shown)
-	}
-}
-
 // A pass that fails on the store after it waited for it leaves a feed that
 // another pass wrote meanwhile: here while this pass read herdr, after it
 // read the feed.
@@ -1552,7 +1384,7 @@ func TestMailSweepAFailedPassLeavesAFeedWrittenWhileItRan(t *testing.T) {
 	dir := filepath.Dir(r.feedPath())
 	list := r.runner.Handle
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
-		if err := inboxfeed.Write(dir, clock.Add(3*pass), []inboxfeed.Row{{MessageID: "m1", Cause: "gone", Title: "another pass"}}, 0); err != nil {
+		if err := inboxfeed.Write(dir, clock.Add(3*pass), inboxfeed.Options{}, []inboxfeed.Row{{MessageID: "m1", Cause: "gone", Title: "another pass"}}); err != nil {
 			t.Error(err)
 		}
 		return list(name, args)
