@@ -409,9 +409,10 @@ type sweepFinding struct {
 
 // sweeper applies the sweep rules to one snapshot.
 type sweeper struct {
-	s     *store.Snapshot
-	roles herdr.Roles
-	now   time.Time
+	s        *store.Snapshot
+	roles    herdr.Roles
+	now      time.Time
+	outbound map[string]string
 	// taken holds the messages that have a finding: each has one at most.
 	taken map[string]bool
 	found []sweepFinding
@@ -424,7 +425,11 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, now time.Time) ([]sweep
 	if err != nil {
 		return nil, err
 	}
-	p := &sweeper{s: s, roles: roles, now: now, taken: map[string]bool{}}
+	outbound, err := s.OutboundRelayMessageIDs()
+	if err != nil {
+		return nil, err
+	}
+	p := &sweeper{s: s, roles: roles, now: now, outbound: outbound, taken: map[string]bool{}}
 	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
@@ -467,6 +472,9 @@ func (p *sweeper) userAsk(msgs []store.Message) error {
 func (p *sweeper) gone(msgs []store.Message) error {
 	for i := range msgs {
 		m := &msgs[i]
+		if p.outbound[m.ID] != "" {
+			continue
+		}
 		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) ||
 			m.To == store.User || p.roles.State(m.To) != herdr.Gone {
 			continue
@@ -492,7 +500,7 @@ func (p *sweeper) unread(msgs []store.Message) error {
 	byRole := map[string][]*store.Message{}
 	for i := range msgs {
 		m := &msgs[i]
-		if m.State != store.StateSent || !m.Wakes || p.taken[m.ID] {
+		if p.outbound[m.ID] != "" || m.State != store.StateSent || !m.Wakes || p.taken[m.ID] {
 			continue
 		}
 		if byRole[m.To] == nil {
@@ -544,6 +552,9 @@ func (p *sweeper) silent(msgs []store.Message) error {
 		m := &msgs[i]
 		if m.Due != nil {
 			own[m.From] = m.ID
+		}
+		if p.outbound[m.ID] != "" {
+			continue
 		}
 		switch {
 		case (m.Kind == store.KindAsk || m.Kind == store.KindForward) && m.State == store.StateSent:

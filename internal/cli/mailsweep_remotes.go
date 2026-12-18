@@ -44,16 +44,14 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func listRemoteMachines(ctx context.Context, env Env) []remoteMachine {
+func listRemoteMachinesStrict(ctx context.Context, env Env) ([]remoteMachine, error) {
 	out, err := env.Runner.Run(ctx, "herdr", "machine", "list", "--json")
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "herdarchy mail sweep --remotes: herdr machine list failed: %v\n", err)
-		return nil
+		return nil, fmt.Errorf("herdr machine list failed: %w", err)
 	}
 	var rows []remoteMachine
 	if err := json.Unmarshal(out, &rows); err != nil {
-		fmt.Fprintf(env.Stderr, "herdarchy mail sweep --remotes: invalid machine list JSON: %v\n", err)
-		return nil
+		return nil, fmt.Errorf("invalid machine list JSON: %w", err)
 	}
 	seen := map[string]bool{}
 	var machines []remoteMachine
@@ -67,11 +65,11 @@ func listRemoteMachines(ctx context.Context, env Env) []remoteMachine {
 			target = label
 		}
 		if !safeRemoteLabelRe.MatchString(label) {
-			fmt.Fprintf(env.Stderr, "herdarchy mail sweep --remotes: skipping unsafe machine label %q\n", label)
+			fmt.Fprintf(env.Stderr, "herdarchy: skipping unsafe machine label %q\n", label)
 			continue
 		}
 		if !validSSHTarget(target) {
-			fmt.Fprintf(env.Stderr, "herdarchy mail sweep --remotes: skipping %q with unsafe ssh target %q\n", label, target)
+			fmt.Fprintf(env.Stderr, "herdarchy: skipping %q with unsafe ssh target %q\n", label, target)
 			continue
 		}
 		if seen[label] {
@@ -79,6 +77,15 @@ func listRemoteMachines(ctx context.Context, env Env) []remoteMachine {
 		}
 		seen[label] = true
 		machines = append(machines, remoteMachine{Label: label, Target: target, Enabled: true})
+	}
+	return machines, nil
+}
+
+func listRemoteMachines(ctx context.Context, env Env) []remoteMachine {
+	machines, err := listRemoteMachinesStrict(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "herdarchy mail sweep --remotes: %v\n", err)
+		return nil
 	}
 	return machines
 }
@@ -127,6 +134,7 @@ func sweepRemotes(ctx context.Context, env Env, every time.Duration) {
 		}(m)
 	}
 	wg.Wait()
+	syncRemotesQuiet(ctx, env, machines)
 }
 
 func sweepOneRemote(ctx context.Context, env Env, feedsDir string, every time.Duration, m remoteMachine, logf func(string, ...any)) {
@@ -136,16 +144,7 @@ func sweepOneRemote(ctx context.Context, env Env, feedsDir string, every time.Du
 		display = display[:80]
 	}
 	remoteCmd := remoteSweepCommand(every, source, display)
-	rctx, cancel := context.WithTimeout(ctx, remoteSweepTimeout)
-	defer cancel()
-	out, err := env.Runner.Run(rctx, "ssh",
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=5",
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
-		"-o", "ControlPersist=no",
-		"--", m.Target, remoteCmd,
-	)
+	out, err := runRemoteSSH(ctx, env, m.Target, remoteCmd, remoteSweepTimeout)
 	if err != nil {
 		var exitErr *command.ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitTempFail {
