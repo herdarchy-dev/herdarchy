@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -212,6 +213,43 @@ func TestPrependOnAFeedItCannotRead(t *testing.T) {
 				t.Fatalf("keys %q, want the row alone", keys)
 			}
 		})
+	}
+}
+
+func TestCustomSourceAndDisplayName(t *testing.T) {
+	dir := feedDir(t)
+	opts := Options{
+		Source:      "herdarchy-mail-gpu1",
+		DisplayName: "Herdarchy (gpu1)",
+		StaleAfter:  4 * time.Minute,
+	}
+	if err := Write(dir, clock, opts, []Row{row("m1", "gone", "w1 is gone")}); err != nil {
+		t.Fatal(err)
+	}
+	var doc document
+	if err := json.Unmarshal(Current(dir), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Source != "herdarchy-mail-gpu1" || doc.DisplayName != "Herdarchy (gpu1)" || doc.StaleAfterMs != 240000 {
+		t.Fatalf("doc = %+v", doc)
+	}
+	rows, err := ReadSource(dir, "herdarchy-mail-gpu1")
+	if err != nil || len(rows) != 1 || rows[0].MessageID != "m1" {
+		t.Fatalf("ReadSource = (%+v, %v)", rows, err)
+	}
+	if _, err := Read(dir); err == nil {
+		t.Fatal("Read with default source should reject custom source feed")
+	}
+	for _, bad := range []Options{
+		{Source: "bad/slash"},
+		{Source: "bad space"},
+		{DisplayName: "   "},
+		{DisplayName: "bad\nline"},
+		{DisplayName: strings.Repeat("a", 81)},
+	} {
+		if err := ValidateOptions(bad); err == nil {
+			t.Errorf("ValidateOptions(%+v) = nil, want error", bad)
+		}
 	}
 }
 

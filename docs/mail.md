@@ -342,6 +342,8 @@ Rows about the sweep itself come first, keyed `mail/sweep/herdr_unavailable` and
 
 The feed declares `displayName: "Herdarchy mail"`, `target: "asks"`, `noExpiry: true`, and (when `--every` is set) `staleAfterMs`. Herdarchy writes all open findings in order with any sweep status row first, and leaves row caps, text clipping, liveness checks, and rejected-file alerts to Inbox.
 
+For remote hosts swept over SSH, `--source NAME` and `--display-name NAME` override the feed's `source` and `displayName` fields, and `--print-feed` (mutually exclusive with `--json`) writes the generated feed JSON document to standard output so a collector can atomically mirror it into another machine's Inbox feed directory.
+
 ### Counts
 
 The store counts, in the table `mail_watch`, the passes in a row in which each cause holds for a message.
@@ -375,6 +377,7 @@ The store and config errors are those of the store commands, listed in [store.md
 | `mail_invalid_due` | the due time is not in the future |
 | `mail_invalid_re` | `--re` names no open ask or reply to the caller |
 | `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
+| `mail_invalid_task` | `--task` is empty, longer than 128 characters, or holds whitespace or control characters |
 | `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, on a `partial` result |
 | `input_unreadable` | the body or the reason could not be read from standard input |
 | `feed_unwritable` | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
@@ -44,9 +46,29 @@ const (
 
 // Options configures feed-level metadata declared to Inbox.
 type Options struct {
+	// Source overrides the feed's "source" field when non-empty.
+	Source string
+	// DisplayName overrides the feed's "displayName" field when non-empty.
+	DisplayName string
 	// StaleAfter, when positive, writes staleAfterMs into the feed so Inbox
 	// reports the writer stopped if the feed stops updating.
 	StaleAfter time.Duration
+}
+
+// EffectiveSource returns opts.Source when set, or the default Source.
+func (opts Options) EffectiveSource() string {
+	if opts.Source != "" {
+		return opts.Source
+	}
+	return Source
+}
+
+// EffectiveDisplayName returns opts.DisplayName when set, or the default DisplayName.
+func (opts Options) EffectiveDisplayName() string {
+	if opts.DisplayName != "" {
+		return opts.DisplayName
+	}
+	return DisplayName
 }
 
 // Row is one open finding about a message (or about the sweep itself).
@@ -97,7 +119,36 @@ func checkFeedTime(now time.Time) (int64, error) {
 	return at, nil
 }
 
+// ValidateOptions checks that opts holds valid feed metadata.
+func ValidateOptions(opts Options) error {
+	_, err := checkOptions(opts)
+	return err
+}
+
 func checkOptions(opts Options) (int64, error) {
+	if opts.Source != "" {
+		if strings.ContainsAny(opts.Source, "/\\") {
+			return 0, fmt.Errorf("feed source %q must not contain path separators", opts.Source)
+		}
+		for _, r := range opts.Source {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return 0, fmt.Errorf("feed source %q must not contain whitespace or control characters", opts.Source)
+			}
+		}
+	}
+	if opts.DisplayName != "" {
+		if strings.TrimSpace(opts.DisplayName) == "" {
+			return 0, errors.New("feed display name must not be blank")
+		}
+		for _, r := range opts.DisplayName {
+			if unicode.IsControl(r) {
+				return 0, fmt.Errorf("feed display name %q must not contain control characters", opts.DisplayName)
+			}
+		}
+		if len(utf16.Encode([]rune(opts.DisplayName))) > 80 {
+			return 0, errors.New("feed display name must be at most 80 UTF-16 code units")
+		}
+	}
 	if opts.StaleAfter < 0 {
 		return 0, fmt.Errorf("stale-after duration %s must not be negative", opts.StaleAfter)
 	}
@@ -134,11 +185,11 @@ func rowEntry(r Row, key string, at int64) entry {
 	}
 }
 
-func marshalDoc(at, staleAfterMs int64, entries []entry) ([]byte, error) {
+func marshalDoc(at, staleAfterMs int64, opts Options, entries []entry) ([]byte, error) {
 	return json.Marshal(document{
 		Version:      1,
-		Source:       Source,
-		DisplayName:  DisplayName,
+		Source:       opts.EffectiveSource(),
+		DisplayName:  opts.EffectiveDisplayName(),
 		Target:       TargetAsks,
 		NoExpiry:     true,
 		StaleAfterMs: staleAfterMs,
@@ -185,7 +236,7 @@ func Write(dir string, now time.Time, opts Options, rows []Row) error {
 		}
 	}
 	entries = append(entries, found...)
-	data, err := marshalDoc(at, staleMs, entries)
+	data, err := marshalDoc(at, staleMs, opts, entries)
 	if err != nil {
 		return err
 	}
@@ -200,12 +251,21 @@ func Write(dir string, now time.Time, opts Options, rows []Row) error {
 	return replace(dir, data)
 }
 
-// Read returns the finding rows of the feed file in dir, in their order,
-// without rows about the sweep itself. A missing file has no rows. A file
-// reached through a symbolic link, or one that is not a feed that Write
-// made, is an error.
+// Read returns the finding rows of the feed file in dir for the default Source,
+// in their order, without rows about the sweep itself.
 func Read(dir string) ([]Row, error) {
-	doc, err := load(dir)
+	return ReadSource(dir, Source)
+}
+
+// ReadSource returns the finding rows of the feed file in dir expecting source
+// (or the default Source when source is empty). A missing file has no rows.
+// A file reached through a symbolic link, or one that is not a feed that Write
+// made for source, is an error.
+func ReadSource(dir, source string) ([]Row, error) {
+	if source == "" {
+		source = Source
+	}
+	doc, err := load(dir, source)
 	if err != nil || doc == nil {
 		return nil, err
 	}
@@ -256,7 +316,7 @@ func Prepend(dir string, now time.Time, opts Options, row Row, seen []byte) erro
 		return nil
 	}
 	entries := []entry{rowEntry(row, key, at)}
-	if old, err := parse(filepath.Join(dir, FileName), data); err == nil && old != nil {
+	if old, err := parse(filepath.Join(dir, FileName), data, opts.EffectiveSource()); err == nil && old != nil {
 		if staleMs == 0 {
 			staleMs = old.StaleAfterMs
 		}
@@ -266,7 +326,7 @@ func Prepend(dir string, now time.Time, opts Options, row Row, seen []byte) erro
 			}
 		}
 	}
-	data, err = marshalDoc(at, staleMs, entries)
+	data, err = marshalDoc(at, staleMs, opts, entries)
 	if err != nil {
 		return err
 	}
@@ -298,12 +358,12 @@ func lock(dir string) (func(), error) {
 	return func() { d.Close() }, nil
 }
 
-func load(dir string) (*document, error) {
+func load(dir, source string) (*document, error) {
 	data, err := raw(dir)
 	if err != nil {
 		return nil, err
 	}
-	return parse(filepath.Join(dir, FileName), data)
+	return parse(filepath.Join(dir, FileName), data, source)
 }
 
 func raw(dir string) ([]byte, error) {
@@ -320,7 +380,7 @@ func raw(dir string) ([]byte, error) {
 	return data, err
 }
 
-func parse(path string, data []byte) (*document, error) {
+func parse(path string, data []byte, source string) (*document, error) {
 	if data == nil {
 		return nil, nil
 	}
@@ -328,9 +388,9 @@ func parse(path string, data []byte) (*document, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("the feed %s: %w", path, err)
 	}
-	if doc.Version != 1 || doc.Source != Source {
+	if doc.Version != 1 || doc.Source != source {
 		return nil, fmt.Errorf("the feed %s is version %d of %q, not version 1 of %q",
-			path, doc.Version, doc.Source, Source)
+			path, doc.Version, doc.Source, source)
 	}
 	for _, e := range doc.Entries {
 		if strings.HasPrefix(e.Key, sweepPrefix) {
