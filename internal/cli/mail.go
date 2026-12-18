@@ -24,8 +24,9 @@ of each turn. 'mail sweep' writes the Inbox feed file of the mail that no
 role acts on.`
 
 func newMailCmd(env Env) *cobra.Command {
-	cmd := newParent("mail", "Send and close mail between roles, run the mail hooks and the sweep",
-		newMailSendCmd(env), newMailCloseCmd(env), newMailHookCmd(env), newMailSweepCmd(env))
+	cmd := newParent("mail", "Send, forward, reply to and close mail between roles, run hooks and sweep",
+		newMailSendCmd(env), newMailForwardCmd(env), newMailReplyCmd(env),
+		newMailCloseCmd(env), newMailHookCmd(env), newMailSweepCmd(env))
 	cmd.Long = mailLong
 	return cmd
 }
@@ -67,12 +68,14 @@ func newMailSendCmd(env Env) *cobra.Command {
 				return nil
 			case to == "":
 				return errors.New("--to or --re is required, and --to must not be empty")
-			case isAsk && due == "":
+			case isAsk && to == store.User && cmd.Flags().Changed("due"):
+				return errors.New("--ask to user takes no --due")
+			case isAsk && to != store.User && due == "":
 				return errors.New("--ask needs --due")
 			case isNote && cmd.Flags().Changed("due"):
 				return errors.New("--note takes no --due")
 			}
-			if isAsk {
+			if isAsk && due != "" {
 				if _, err := parseDue(due, time.Time{}); err != nil {
 					return err
 				}
@@ -99,6 +102,154 @@ func newMailSendCmd(env Env) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("due", "re")
 	cmd.MarkFlagsOneRequired("ask", "note", "re")
 	return writesResult(cmd)
+}
+
+const mailForwardLong = `Forward an open ask or forward addressed to the caller's role up the chain
+to --to ROLE (or to 'user' when the caller is meta). When BODY is omitted,
+the original message body is kept verbatim. Answering the forward relays
+the answer back down the chain in the same transaction.
+
+Exit status: 0 forwarded, 1 error, 2 refused (mail_* codes), 75 herdr
+unavailable or the store busy.`
+
+func newMailForwardCmd(env Env) *cobra.Command {
+	var to string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "forward ID --to ROLE [BODY...|-]",
+		Short: "Forward an open ask or forward to another role or to user",
+		Long:  mailForwardLong,
+		Args:  cobra.MinimumNArgs(1),
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			if to == "" {
+				return errors.New("--to is required and must not be empty")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return done(runMailForward(cmd.Context(), env, args[0], to, args[1:], asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&to, "to", "", "the recipient role (or user when caller is meta)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []string, asJSON bool) int {
+	r := reply{command: "mail forward", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	from, f := callerRole(ctx, env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	body := ""
+	if len(bodyArgs) > 0 {
+		body, f = readBody(env, bodyArgs)
+		if f != nil {
+			r.failure = f
+			return report(env, asJSON, r)
+		}
+	}
+	var sent store.Message
+	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var err error
+		sent, err = tx.Forward(from, id, to, body, "mail forward")
+		return err
+	})
+	if err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	data := toMessageJSON(sent)
+	r.outcome, r.data = OutcomeOK, data
+	r.human = func(w io.Writer) error {
+		line := fmt.Sprintf("forwarded %s as %s from %s to %s", id, data.ID, data.From, data.To)
+		if data.Due != nil {
+			line += ", due " + *data.Due
+		}
+		_, err := fmt.Fprintln(w, line)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+const mailReplyLong = `Reply to an open ask or forward addressed to the caller's role (or, for
+meta, an open ask or forward addressed to user). When ID is a forward, the
+same transaction relays the answer down to every open ancestor in the chain.
+
+BODY is the remaining arguments joined by spaces, or standard input when
+it is a single "-".
+
+Exit status: 0 replied, 1 error, 2 refused (mail_* codes), 75 herdr
+unavailable or the store busy.`
+
+type replyJSON struct {
+	Reply   messageJSON   `json:"reply"`
+	Relayed []messageJSON `json:"relayed"`
+}
+
+func newMailReplyCmd(env Env) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "reply ID BODY...|-",
+		Short: "Answer an open ask or forward, relaying answers down any forward chain",
+		Long:  mailReplyLong,
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return done(runMailReply(cmd.Context(), env, args[0], args[1:], asJSON))
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON bool) int {
+	r := reply{command: "mail reply", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	caller, f := callerRole(ctx, env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	body, f := readBody(env, args)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var replies []store.Message
+	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var err error
+		replies, err = tx.Reply(caller, id, body, "mail reply")
+		return err
+	})
+	if err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
+	for _, m := range replies[1:] {
+		out.Relayed = append(out.Relayed, toMessageJSON(m))
+	}
+	r.outcome, r.data = OutcomeOK, out
+	r.human = func(w io.Writer) error {
+		line := fmt.Sprintf("replied %s on %s from %s to %s",
+			out.Reply.ID, id, out.Reply.From, out.Reply.To)
+		if len(out.Relayed) > 0 {
+			line += fmt.Sprintf(" (relayed %d answer(s) down the chain)", len(out.Relayed))
+		}
+		_, err := fmt.Fprintln(w, line)
+		return err
+	}
+	return report(env, asJSON, r)
 }
 
 const mailCloseLong = `Close an open message to or from the caller's role, and send REASON to the
@@ -230,7 +381,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	}
 	now := env.Now()
 	m := store.Message{From: from, To: a.to, Kind: a.kind, Body: body}
-	if a.kind == store.KindAsk {
+	if a.kind == store.KindAsk && a.due != "" {
 		// PreRunE has checked the form of due.
 		at, _ := parseDue(a.due, now)
 		m.Due = &at

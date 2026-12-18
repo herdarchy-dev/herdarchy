@@ -272,7 +272,7 @@ func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, erro
 	for _, row := range rows {
 		f := store.Finding{MessageID: row.MessageID, Cause: store.Cause(row.Cause)}
 		n, ok := counts[f]
-		if !ok || f.Cause == store.CausePastDue {
+		if !ok || f.Cause == store.CausePastDue || f.Cause == store.CauseUserAsk {
 			continue
 		}
 		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
@@ -286,15 +286,26 @@ func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, erro
 		return nil, err
 	}
 	p := &sweeper{s: tx.Snapshot, now: now, taken: taken}
+	if err := p.userAsk(msgs); err != nil {
+		return nil, err
+	}
 	if err := p.pastDue(msgs); err != nil {
 		return nil, err
 	}
-	pastDue, err := watch(tx, []store.Cause{store.CausePastDue}, p.found)
+	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CausePastDue}, p.found)
 	if err != nil {
 		return nil, err
 	}
-	lines := kept[store.CauseGone]
-	lines = append(lines, pastDue...)
+	var userLines, pastDueLines []sweepLineJSON
+	for _, l := range fresh {
+		if l.Cause == string(store.CauseUserAsk) {
+			userLines = append(userLines, l)
+		} else {
+			pastDueLines = append(pastDueLines, l)
+		}
+	}
+	lines := append(userLines, kept[store.CauseGone]...)
+	lines = append(lines, pastDueLines...)
 	for _, c := range []store.Cause{store.CauseUnread, store.CauseSilent} {
 		for _, l := range kept[c] {
 			if !p.taken[l.MessageID] {
@@ -352,7 +363,7 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, now time.Time) ([]sweep
 		return nil, err
 	}
 	p := &sweeper{s: s, roles: roles, now: now, taken: map[string]bool{}}
-	for _, step := range []func([]store.Message) error{p.gone, p.pastDue, p.unread, p.silent} {
+	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
 		}
@@ -370,20 +381,46 @@ func (p *sweeper) add(m *store.Message, cause store.Cause, after int, title, det
 	})
 }
 
+func (p *sweeper) userAsk(msgs []store.Message) error {
+	for i := range msgs {
+		m := &msgs[i]
+		if m.To != store.User || (m.Kind != store.KindAsk && m.Kind != store.KindForward) {
+			continue
+		}
+		origin, err := p.s.OriginOf(m)
+		if err != nil {
+			return err
+		}
+		who := origin
+		if origin != m.From {
+			who = fmt.Sprintf("%s (via %s)", origin, m.From)
+		}
+		p.add(m, store.CauseUserAsk, 1,
+			fmt.Sprintf("Question for you from %s: %s", who, excerpt(m.Body, 80)),
+			fmt.Sprintf("Sent at %s. Answer in %s's chat: %s", p.clock(m.SentAt), store.Meta, excerpt(m.Body, 400)))
+	}
+	return nil
+}
+
 func (p *sweeper) gone(msgs []store.Message) error {
 	for i := range msgs {
 		m := &msgs[i]
-		if m.Kind != store.KindAsk || p.roles.State(m.To) != herdr.Gone {
+		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) ||
+			m.To == store.User || p.roles.State(m.To) != herdr.Gone {
 			continue
 		}
 		note, err := p.lastNote(m.To)
 		if err != nil {
 			return err
 		}
+		due := ""
+		if m.Due != nil {
+			due = fmt.Sprintf(" and is due at %s", p.clock(*m.Due))
+		}
 		p.add(m, store.CauseGone, 1,
 			fmt.Sprintf("%s is gone, with %s's ask open: %s", m.To, m.From, excerpt(m.Body, 60)),
-			fmt.Sprintf("herdr does not list %s. The ask was sent at %s and is due at %s.%s",
-				m.To, p.clock(m.SentAt), p.clock(*m.Due), note))
+			fmt.Sprintf("herdr does not list %s. The ask was sent at %s%s.%s",
+				m.To, p.clock(m.SentAt), due, note))
 	}
 	return nil
 }
@@ -447,9 +484,9 @@ func (p *sweeper) silent(msgs []store.Message) error {
 			own[m.From] = m.ID
 		}
 		switch {
-		case m.Kind == store.KindAsk && m.State == store.StateSent:
+		case (m.Kind == store.KindAsk || m.Kind == store.KindForward) && m.State == store.StateSent:
 			unreadAsk[m.To] = true
-		case m.Kind == store.KindAsk && m.State == store.StateDelivered:
+		case (m.Kind == store.KindAsk || m.Kind == store.KindForward) && m.State == store.StateDelivered:
 			shown[m.To] = append(shown[m.To], m)
 		}
 	}
