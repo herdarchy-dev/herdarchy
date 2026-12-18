@@ -31,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -63,6 +63,14 @@ const (
 	CodeMailClose = "mail_cannot_close"
 	// CodeMailTask: a task ID is malformed.
 	CodeMailTask = "mail_invalid_task"
+	// CodeHierarchyRefused: a role hierarchy rule (D-1 Option A) refused the action.
+	CodeHierarchyRefused = "hierarchy_refused"
+	// CodeRoleNotFound: the named role is not tracked in the store.
+	CodeRoleNotFound = "role_not_found"
+	// CodeRoleNotCollectable: a role still has open asks or active child roles.
+	CodeRoleNotCollectable = "role_not_collectable"
+	// CodeHandoffInvalid: a handoff transition is not allowed in the current state.
+	CodeHandoffInvalid = "handoff_invalid"
 )
 
 // Error is a refusal with a stable code.

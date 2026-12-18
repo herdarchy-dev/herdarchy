@@ -256,3 +256,40 @@ func TestEmptyInput(t *testing.T) {
 		})
 	}
 }
+
+func TestSafeArgAndCloseDoubleDash(t *testing.T) {
+	fake := &commandtest.Fake{Handle: func(_ string, _ []string) ([]byte, error) {
+		return []byte(`{"result":{"ok":true}}`), nil
+	}}
+	c := Client{Runner: fake}
+
+	if _, err := c.WorktreeCreate(context.Background(), "/repo", "--bad", "", "w1"); err == nil {
+		t.Fatal("expected WorktreeCreate to reject leading '-' branch")
+	}
+	if _, err := c.TabCreate(context.Background(), "-w1", "/work", "w1"); err == nil {
+		t.Fatal("expected TabCreate to reject leading '-' workspace")
+	}
+	if err := c.AgentStart(context.Background(), "w1\n", "claude", "w1:p1", 1000, nil); err == nil {
+		t.Fatal("expected AgentStart to reject control char in name")
+	}
+	if err := c.TabClose(context.Background(), "--all"); err == nil {
+		t.Fatal("expected TabClose to reject leading '-' tabID")
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatalf("unsafe calls reached runner: %+v", fake.Calls())
+	}
+
+	if err := c.TabClose(context.Background(), "w1:t2"); err != nil {
+		t.Fatalf("TabClose: %v", err)
+	}
+	if err := c.WorkspaceClose(context.Background(), "w2"); err != nil {
+		t.Fatalf("WorkspaceClose: %v", err)
+	}
+	calls := fake.Calls()
+	if !slices.Equal(calls[0].Args, []string{"tab", "close", "--", "w1:t2"}) {
+		t.Fatalf("TabClose args = %v", calls[0].Args)
+	}
+	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "--", "w2"}) {
+		t.Fatalf("WorkspaceClose args = %v", calls[1].Args)
+	}
+}

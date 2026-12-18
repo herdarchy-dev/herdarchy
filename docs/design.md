@@ -87,45 +87,36 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 
 `herdarchy mail hook wait` exits 2 for another reason: on that code, Claude Code wakes the session that runs the hook.
 
-## Open decisions
+## Decisions
 
-### D-1: Who may start more agents (open)
+### D-1: Who may start more agents (decided: A)
 
-- **A**: the data model is a general parent-child tree, but only a parent may start a sub-Lead, explicitly. Workers cannot start children.
-- **B**: a Worker may promote itself and start children.
-- **C**: fixed three levels, Meta → Lead → Worker, with no sub-Leads.
+- **A (decided)**: the data model is a general parent-child tree (`roles`), and only Meta or an active Lead may spawn children (`worker spawn --as worker|lead`). Workers cannot spawn sub-agents (`hierarchy_refused`, exit 2).
 
-### D-2: Messaging and completion (partially decided)
+### D-2: Messaging and completion (decided)
 
 Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see [mail.md](mail.md)):
 
 - **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
 - **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short empty-input-guarded nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) while message bodies still travel strictly through `--host codex` / `--host agy` hooks.
+- **Cross-machine messaging (decided: SSH relay)**: zero remote daemons (compatible with systemd-less Docker containers). `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` pulls replies/asks addressed to `meta` back to Mac idempotently.
 
-Cross-machine messaging and task-completion collection remain open.
+### D-3: Command set (decided: A)
 
-### D-3: Command set (open)
+- **A (decided)**: few, atomic commands. `worker spawn` enforces D-1 and workspace placement (`--implementation --repo --branch` creates a dedicated Git worktree workspace; non-implementation opens a tab in the parent workspace), starts the agent, records the hierarchy, and optionally files the initial ask (`--ask` / `--prompt-file`). `worker list --tree` shows the tree; `worker collect` verifies completion and cleanliness.
 
-- **A**: few, atomic commands. `worker spawn --prompt-file` creates the pane, waits for the shell, starts the agent, sends the first prompt and confirms receipt. `send` covers follow-up prompts; `status --tree` shows the tree.
-- **B**: separate commands for starting, first dispatch and follow-up.
+### D-4: Handoff (decided: A)
 
-### D-4: Handoff (open)
+- **A (decided)**: one `prepare → stage → commit | abort` state machine (`handoffs` table) for both a Lead changing agent engines and Meta's periodic rotation.
 
-- **A**: one `prepare → stage → commit → abort` state machine for both a Lead changing agent engines and Meta's periodic rotation.
-- **B**: a strict handoff for Leads and a lighter one for Meta.
+### D-5: Collect and cleanup (decided: A)
 
-### D-5: Collect and cleanup (open)
-
-- **A**: `collect` handles normal completion; `audit` finds orphaned resources; `cleanup --dry-run` shows them before an explicit cleanup, with low, medium and high risk tiers. High-risk items need a force flag or the User's approval.
-- **B**: one `collect --all` that also removes orphans.
+- **A (decided)**: `worker collect` handles normal completion with open-ask, active-child, and dirty-worktree guards; `cleanup --dry-run` (default) audits orphans by risk tier (`low`, `medium`, `high`), and `cleanup --apply` executes safe cleanups while high-risk items (dirty worktrees or open asks) require `--force`.
 
 ### D-6: Where state lives (decided: A)
 
 Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store holds the logical state and the patrol state file holds patrol's episodes. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
 
-### D-7: How it runs (open)
+### D-7: How it runs (decided: A)
 
-Herdarchy is a standalone CLI in both options.
-
-- **A**: no herdr plugin. `wait` and a scheduled `patrol` only.
-- **B**: as A, plus an optional local herdr plugin that runs Herdarchy once when an agent's state changes. Remote machines are still polled.
+- **A (decided)**: standalone CLI with no herdr plugin. `wait` hooks and a scheduled LaunchAgent (`herdarchy service install --every 2m --remotes`).

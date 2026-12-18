@@ -1,0 +1,297 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type workerFlowRunner struct {
+	agents          string
+	wtDir           string
+	dirtyByPath     map[string]bool
+	failStart       bool
+	failWorktreeRem bool
+	calls           [][]string
+}
+
+func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if name == "git" && len(args) >= 4 && args[0] == "-C" && args[2] == "status" {
+		if r.dirtyByPath[args[1]] {
+			return []byte(" M dirty.go\n"), nil
+		}
+		return []byte(""), nil
+	}
+	if name != "herdr" || len(args) < 2 {
+		return nil, errors.New("unexpected command: " + name)
+	}
+	switch args[0] + " " + args[1] {
+	case "agent list":
+		return []byte(r.agents), nil
+	case "worktree create":
+		return []byte(fmt.Sprintf(
+			`{"result":{"workspace":{"workspace_id":"w99","worktree":{"checkout_path":%q,"repo_root":"/tmp/repo"}},"tab":{"tab_id":"w99:t1"},"root_pane":{"pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99"}}}`,
+			r.wtDir,
+		)), nil
+	case "tab create":
+		return []byte(`{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}`), nil
+	case "agent start":
+		if r.failStart {
+			return nil, errors.New("start failed")
+		}
+		return []byte(`{"result":{"type":"agent_started"}}`), nil
+	case "pane read":
+		return []byte(""), nil
+	case "worktree remove":
+		if r.failWorktreeRem {
+			return nil, errors.New("worktree remove failed")
+		}
+		return []byte(`{"result":{"type":"ok"}}`), nil
+	case "tab close", "workspace close":
+		return []byte(`{"result":{"type":"ok"}}`), nil
+	}
+	return nil, errors.New("unexpected herdr command: " + strings.Join(args, " "))
+}
+
+func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	wtDir := filepath.Join(rep.home(), "wt-impl")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &workerFlowRunner{
+		wtDir: wtDir,
+		agents: fmt.Sprintf(`{"result":{"agents":[
+			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}
+		]}}`),
+		dirtyByPath: map[string]bool{},
+	}
+
+	runCLI := func(paneID string, args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		env := Env{
+			Stdout: &out,
+			Stderr: &errOut,
+			Getenv: func(k string) string {
+				switch k {
+				case "HOME":
+					return rep.home()
+				case "XDG_CONFIG_HOME":
+					return rep.configHome
+				case "XDG_STATE_HOME":
+					return rep.stateHome
+				case "HERDR_PANE_ID":
+					return paneID
+				}
+				return ""
+			},
+			Runner: runner,
+			Now:    func() time.Time { return time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC) },
+		}
+		return Run(context.Background(), args, env), out.String(), errOut.String()
+	}
+
+	// 1. Input validation checks.
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--implementation"); code != ExitError {
+		t.Fatalf("missing --repo/--branch exit=%d, want 1", code)
+	}
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--implementation", "--repo", "/tmp/r", "--branch", "--flag"); code != ExitError {
+		t.Fatalf("leading '-' --branch exit=%d, want 1", code)
+	}
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--implementation", "--repo", "/tmp/r", "--branch", "ok", "--cwd", "/tmp"); code != ExitError {
+		t.Fatalf("--cwd with --implementation exit=%d, want 1", code)
+	}
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--branch", "feat/x"); code != ExitError {
+		t.Fatalf("--branch without --implementation exit=%d, want 1", code)
+	}
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--ask", "   "); code != ExitError {
+		t.Fatalf("blank --ask exit=%d, want 1", code)
+	}
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-bad", "--kind", "codex", "--timeout", "1s"); code != ExitError {
+		t.Fatalf("too-short --timeout exit=%d, want 1", code)
+	}
+
+	// 2. Meta spawns an implementation worker in a dedicated worktree with an initial ask.
+	code, out, errOut := runCLI("w1:p1", "worker", "spawn", "w-impl",
+		"--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/x",
+		"--ask", "Implement feature X", "--due", "+30m", "--json")
+	if code != ExitOK {
+		t.Fatalf("spawn w-impl exit=%d, stderr=%s", code, errOut)
+	}
+	var spawnResp struct {
+		Data struct {
+			Role struct {
+				Role         string `json:"role"`
+				ParentRole   string `json:"parent_role"`
+				Tier         string `json:"tier"`
+				WorktreePath string `json:"worktree_path"`
+			} `json:"role"`
+			InitialID string `json:"initial_ask_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &spawnResp); err != nil {
+		t.Fatalf("decode spawn: %v (%s)", err, out)
+	}
+	if spawnResp.Data.Role.Role != "w-impl" || spawnResp.Data.Role.ParentRole != "meta" ||
+		spawnResp.Data.Role.Tier != "worker" || spawnResp.Data.Role.WorktreePath != wtDir ||
+		spawnResp.Data.InitialID == "" {
+		t.Fatalf("unexpected spawn data: %+v", spawnResp.Data)
+	}
+
+	// Now w-impl is live in herdr.
+	runner.agents = fmt.Sprintf(`{"result":{"agents":[
+		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"},
+		{"name":"w-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"}
+	]}}`, wtDir)
+
+	// 3. D-1 Option A: w-impl (a worker) cannot spawn a child!
+	if code, _, errOut := runCLI("w99:p1", "worker", "spawn", "rogue", "--kind", "claude"); code != ExitRefused {
+		t.Fatalf("worker spawning child exit=%d, want 2 (stderr=%s)", code, errOut)
+	}
+
+	// 4. Meta spawns a non-implementation sub-lead (tab in parent workspace).
+	if code, _, errOut := runCLI("w1:p1", "worker", "spawn", "lead-sub", "--kind", "claude", "--as", "lead"); code != ExitOK {
+		t.Fatalf("spawn lead-sub exit=%d, stderr=%s", code, errOut)
+	}
+	runner.agents = fmt.Sprintf(`{"result":{"agents":[
+		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"},
+		{"name":"w-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"},
+		{"name":"lead-sub","agent":"claude","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/work","agent_status":"idle"}
+	]}}`, wtDir)
+
+	// 5. --remove-worktree on a non-worktree tab role is refused and never touches parent workspace!
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "lead-sub", "--remove-worktree"); code != ExitError {
+		t.Fatalf("collect tab role with --remove-worktree exit=%d, want 1", code)
+	}
+	for _, c := range runner.calls {
+		if len(c) >= 3 && c[1] == "worktree" && c[2] == "remove" {
+			t.Fatalf("must not invoke worktree remove for tab role: %v", runner.calls)
+		}
+	}
+
+	// 6. Collecting meta is refused.
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "meta", "--force"); code != ExitRefused {
+		t.Fatalf("collect meta exit=%d, want 2", code)
+	}
+
+	// 7. worker list --json wraps in {"roles":[...]} and --tree prints hierarchy.
+	code, out, errOut = runCLI("w1:p1", "worker", "list", "--json")
+	if code != ExitOK {
+		t.Fatalf("worker list --json exit=%d err=%s", code, errOut)
+	}
+	var listResp struct {
+		Data struct {
+			Roles []map[string]any `json:"roles"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &listResp); err != nil || len(listResp.Data.Roles) < 3 {
+		t.Fatalf("unexpected worker list --json: %s (err=%v)", out, err)
+	}
+	code, out, errOut = runCLI("w1:p1", "worker", "list", "--tree")
+	if code != ExitOK || !strings.Contains(out, "meta") || !strings.Contains(out, "w-impl") || !strings.Contains(out, "lead-sub") {
+		t.Fatalf("worker list --tree exit=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 8. Dirty worktree blocks bare worker collect w-impl even before DB write.
+	runner.dirtyByPath[wtDir] = true
+	if code, _, errOut := runCLI("w1:p1", "worker", "collect", "w-impl"); code != ExitRefused || !strings.Contains(errOut, "uncommitted changes") {
+		t.Fatalf("dirty bare collect exit=%d, stderr=%s", code, errOut)
+	}
+	runner.dirtyByPath[wtDir] = false
+
+	// 9. Clean worktree but open initial ask -> refused without --force.
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "w-impl"); code != ExitRefused {
+		t.Fatalf("collect with open ask exit=%d, want 2", code)
+	}
+
+	// 10. Force-collect with --remove-worktree when herdr fails leaves role in collected (recoverable via cleanup).
+	runner.failWorktreeRem = true
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "w-impl", "--remove-worktree", "--force"); code != ExitTempFail {
+		t.Fatalf("failing remove-worktree exit=%d, want 75", code)
+	}
+	runner.failWorktreeRem = false
+
+	// 11. Because w-impl still has an open ask, cleanup classifies it HIGH risk and refuses without --force!
+	code, out, errOut = runCLI("w1:p1", "cleanup", "--dry-run", "--json")
+	if code != ExitOK {
+		t.Fatalf("cleanup --dry-run --json exit=%d err=%s", code, errOut)
+	}
+	var cleanResp struct {
+		Data struct {
+			Items []cleanupItem `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &cleanResp); err != nil || len(cleanResp.Data.Items) != 1 || cleanResp.Data.Items[0].Risk != RiskHigh {
+		t.Fatalf("expected 1 high-risk cleanup item for open ask, got %s (err=%v)", out, err)
+	}
+
+	// --dry-run and --apply are mutually exclusive.
+	if code, _, _ := runCLI("w1:p1", "cleanup", "--dry-run", "--apply"); code != ExitError {
+		t.Fatalf("--dry-run --apply exit=%d, want 1", code)
+	}
+
+	// cleanup --apply --force when herdr fails reports partial failure (ExitTempFail), never silently succeeds!
+	runner.failWorktreeRem = true
+	code, out, _ = runCLI("w1:p1", "cleanup", "--apply", "--force")
+	if code != ExitTempFail || !strings.Contains(out, "failed") {
+		t.Fatalf("cleanup failure exit=%d, want 75, out=%q", code, out)
+	}
+	runner.failWorktreeRem = false
+
+	// cleanup --apply --force now removes w-impl's worktree cleanly.
+	runner.calls = nil
+	code, out, errOut = runCLI("w1:p1", "cleanup", "--apply", "--force")
+	if code != ExitOK || !strings.Contains(out, "[high] applied w-impl") {
+		t.Fatalf("cleanup --apply --force exit=%d out=%q err=%q", code, out, errOut)
+	}
+	foundRemove := false
+	for _, c := range runner.calls {
+		if slices.Equal(c, []string{"herdr", "worktree", "remove", "--workspace", "w99", "--force"}) {
+			foundRemove = true
+		}
+	}
+	if !foundRemove {
+		t.Fatalf("expected herdr worktree remove --workspace w99 --force in calls: %v", runner.calls)
+	}
+
+	// 12. Startup failure rolls back freshly created tab with `--` AND implementation worktree with `worktree remove --force`.
+	runner.failStart = true
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-fail-tab", "--kind", "claude"); code != ExitTempFail {
+		t.Fatalf("failed tab start exit=%d, want 75", code)
+	}
+	rolledBackTab := false
+	for _, c := range runner.calls {
+		if slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"}) {
+			rolledBackTab = true
+		}
+	}
+	if !rolledBackTab {
+		t.Fatalf("expected rollback tab close -- w1:t9, calls=%v", runner.calls)
+	}
+
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p1", "worker", "spawn", "w-fail-wt", "--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/fail"); code != ExitTempFail {
+		t.Fatalf("failed impl start exit=%d, want 75", code)
+	}
+	rolledBackWT := false
+	for _, c := range runner.calls {
+		if slices.Equal(c, []string{"herdr", "worktree", "remove", "--workspace", "w99", "--force"}) {
+			rolledBackWT = true
+		}
+	}
+	if !rolledBackWT {
+		t.Fatalf("expected rollback worktree remove --force, calls=%v", runner.calls)
+	}
+}

@@ -1,0 +1,647 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+)
+
+func newWorkerCmd(env Env) *cobra.Command {
+	return newParent(
+		"worker",
+		"Spawn, inspect, and collect roles in the agent hierarchy",
+		newWorkerSpawnCmd(env),
+		newWorkerListCmd(env),
+		newWorkerCollectCmd(env),
+	)
+}
+
+type workerSpawnOpts struct {
+	name           string
+	kind           string
+	tier           string
+	implementation bool
+	repo           string
+	branch         string
+	base           string
+	cwd            string
+	ask            string
+	askSet         bool
+	promptFile     string
+	due            string
+	taskID         string
+	timeout        time.Duration
+	asJSON         bool
+	extraArgs      []string
+}
+
+func newWorkerSpawnCmd(env Env) *cobra.Command {
+	var o workerSpawnOpts
+	cmd := &cobra.Command{
+		Use:   "spawn NAME [flags] [-- AGENT_ARGS...]",
+		Short: "Spawn a Worker or sub-Lead in a herdr tab or dedicated Git worktree workspace",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			o.name = args[0]
+			if len(args) > 1 {
+				o.extraArgs = args[1:]
+			}
+			o.askSet = cmd.Flags().Changed("ask")
+			return done(runWorkerSpawn(cmd.Context(), env, o))
+		},
+	}
+	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required)")
+	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
+	cmd.Flags().BoolVar(&o.implementation, "implementation", false, "create a dedicated Git worktree workspace (requires --repo and --branch)")
+	cmd.Flags().StringVar(&o.repo, "repo", "", "Git repository root for --implementation worktree creation")
+	cmd.Flags().StringVar(&o.branch, "branch", "", "branch name for --implementation worktree creation")
+	cmd.Flags().StringVar(&o.base, "base", "", "optional base ref for --implementation worktree creation")
+	cmd.Flags().StringVar(&o.cwd, "cwd", "", "working directory for non-implementation tab (defaults to parent CWD)")
+	cmd.Flags().StringVar(&o.ask, "ask", "", "optional initial ask body to file immediately after startup")
+	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
+	cmd.Flags().StringVar(&o.due, "due", "+30m", "due time for the initial ask (+DURATION or RFC 3339)")
+	cmd.Flags().StringVar(&o.taskID, "task", "", "optional external task ID linked to the initial ask")
+	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup readiness timeout for herdr agent start")
+	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
+	cmd.MarkFlagsMutuallyExclusive("ask", "prompt-file")
+	return writesResult(cmd)
+}
+
+func newWorkerListCmd(env Env) *cobra.Command {
+	var tree, all, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List tracked roles and their live herdr state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runWorkerList(cmd.Context(), env, tree, all, asJSON))
+		},
+	}
+	cmd.Flags().BoolVar(&tree, "tree", false, "display the parent-child hierarchy as an indented tree")
+	cmd.Flags().BoolVar(&all, "all", false, "include collected and closed roles")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func newWorkerCollectCmd(env Env) *cobra.Command {
+	var closePane, removeWorktree, force, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "collect NAME",
+		Short: "Collect a finished role after verifying no open asks, active children, or dirty worktree",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return done(runWorkerCollect(cmd.Context(), env, args[0], closePane, removeWorktree, force, asJSON))
+		},
+	}
+	cmd.Flags().BoolVar(&closePane, "close", false, "also close the role's herdr tab or workspace")
+	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "also remove a clean linked Git worktree workspace")
+	cmd.Flags().BoolVar(&force, "force", false, "override open-ask, active-child, and dirty-worktree safety refusals")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+type workerSpawnJSON struct {
+	Role      store.RoleRecord `json:"role"`
+	InitialID string           `json:"initial_ask_id,omitempty"`
+}
+
+func validGitRefArg(s string) bool {
+	if s == "" || s[0] == '-' {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
+	r := reply{command: "worker spawn", outcome: OutcomeError}
+	if o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("--kind must be claude, codex, or agy (got %q)", o.kind),
+			next:    "Pass --kind claude, --kind codex, or --kind agy."}
+		return report(env, o.asJSON, r)
+	}
+	if o.timeout < 5*time.Second || o.timeout > 5*time.Minute {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("--timeout must be between 5s and 5m (got %s)", o.timeout),
+			next:    "Pass a startup timeout between 5s and 5m."}
+		return report(env, o.asJSON, r)
+	}
+	if o.implementation {
+		if strings.TrimSpace(o.repo) == "" || strings.TrimSpace(o.branch) == "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--implementation requires both --repo and --branch",
+				next:    "Pass --repo <git-repo-path> --branch <branch-name> so implementation workers always run in their own worktree workspace."}
+			return report(env, o.asJSON, r)
+		}
+		if strings.TrimSpace(o.cwd) != "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--cwd cannot be combined with --implementation",
+				next:    "Remove --cwd; herdr manages the worktree checkout path for --implementation workers."}
+			return report(env, o.asJSON, r)
+		}
+		if !validGitRefArg(o.branch) {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("invalid --branch %q", o.branch),
+				next:    "Pass a branch name without leading '-', whitespace, or control characters."}
+			return report(env, o.asJSON, r)
+		}
+		if o.base != "" && !validGitRefArg(o.base) {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("invalid --base %q", o.base),
+				next:    "Pass a base ref without leading '-', whitespace, or control characters."}
+			return report(env, o.asJSON, r)
+		}
+	} else if o.repo != "" || o.branch != "" || o.base != "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "--repo, --branch, and --base require --implementation",
+			next:    "Add --implementation to spawn in a Git worktree, or omit --repo/--branch/--base for a tab worker."}
+		return report(env, o.asJSON, r)
+	}
+
+	var repoAbs, cwdAbs string
+	if o.implementation {
+		var absErr error
+		repoAbs, absErr = filepath.Abs(o.repo)
+		if absErr != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("resolve --repo %q: %v", o.repo, absErr),
+				next:    "Pass a valid Git repository path."}
+			return report(env, o.asJSON, r)
+		}
+	} else if o.cwd != "" {
+		var absErr error
+		cwdAbs, absErr = filepath.Abs(o.cwd)
+		if absErr != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("resolve --cwd %q: %v", o.cwd, absErr),
+				next:    "Pass a valid working directory path."}
+			return report(env, o.asJSON, r)
+		}
+	}
+
+	initialBody := strings.TrimSpace(o.ask)
+	if o.askSet && initialBody == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "--ask cannot be empty",
+			next:    "Pass a non-empty ask body or omit --ask."}
+		return report(env, o.asJSON, r)
+	}
+	if o.promptFile != "" {
+		raw, err := os.ReadFile(o.promptFile)
+		if err != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("read --prompt-file %s: %v", o.promptFile, err),
+				next:    "Check that --prompt-file exists and is readable."}
+			return report(env, o.asJSON, r)
+		}
+		initialBody = strings.TrimSpace(string(raw))
+		if initialBody == "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("--prompt-file %s is empty", o.promptFile),
+				next:    "Write a non-empty ask body in the prompt file."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	if o.taskID != "" {
+		if initialBody == "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--task requires --ask or --prompt-file",
+				next:    "Provide an initial ask with --ask/--prompt-file, or omit --task."}
+			return report(env, o.asJSON, r)
+		}
+		if err := store.ValidTaskID(o.taskID); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, o.asJSON, r)
+		}
+	}
+	now := env.Now()
+	var dueAt *time.Time
+	if initialBody != "" {
+		t, err := parseDue(o.due, now)
+		if err != nil || !t.After(now) {
+			r.failure = &failure{code: store.CodeMailDue, scope: "mail", exit: ExitRefused,
+				message: fmt.Sprintf("invalid --due %q for initial ask", o.due),
+				next:    storeNext[store.CodeMailDue]}
+			return report(env, o.asJSON, r)
+		}
+		dueAt = &t
+	}
+
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, o.asJSON, r)
+	}
+	caller, agents, f := callerRoleAndAgents(ctx, env)
+	if f != nil {
+		r.failure = f
+		return report(env, o.asJSON, r)
+	}
+
+	// Refuse if a live herdr agent already uses this name (even if untracked in store).
+	var parentAgent herdr.Agent
+	for _, a := range agents {
+		if a.Name == caller {
+			parentAgent = a
+		}
+		if a.Name == o.name {
+			r.failure = &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
+				message: fmt.Sprintf("herdr already has a live agent named %q (pane %s)", o.name, a.PaneID),
+				next:    "Choose a different role name or stop the existing agent first."}
+			return report(env, o.asJSON, r)
+		}
+	}
+
+	// Enforce D-1 Option A BEFORE creating any pane or worktree.
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		return s.CanSpawn(caller, o.name, o.tier)
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+
+	client := herdr.Client{Runner: env.Runner}
+	var ref herdr.PaneRef
+	var err error
+	if o.implementation {
+		ref, err = client.WorktreeCreate(ctx, repoAbs, o.branch, o.base, o.name)
+		if err == nil && ref.RepoRoot == "" {
+			ref.RepoRoot = repoAbs
+		}
+	} else {
+		cwd := cwdAbs
+		if cwd == "" {
+			cwd = parentAgent.CWD
+		}
+		ref, err = client.TabCreate(ctx, parentAgent.WorkspaceID, cwd, o.name)
+	}
+	if err != nil {
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Check that herdr is running and the workspace/repository is valid."}
+		return report(env, o.asJSON, r)
+	}
+
+	cleanupOnFail := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if o.implementation && ref.WorkspaceID != "" {
+			_ = client.WorktreeRemove(cctx, ref.WorkspaceID, true)
+		} else if ref.TabID != "" {
+			_ = client.TabClose(cctx, ref.TabID)
+		}
+	}
+
+	startCtx, cancelStart := context.WithTimeout(ctx, o.timeout+10*time.Second)
+	err = client.AgentStart(startCtx, o.name, o.kind, ref.PaneID, int(o.timeout.Milliseconds()), o.extraArgs)
+	cancelStart()
+	if err != nil {
+		cleanupOnFail()
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Inspect the agent CLI availability and startup logs, then retry."}
+		return report(env, o.asJSON, r)
+	}
+
+	var saved store.RoleRecord
+	var initialMsg store.Message
+	var taskStatus string
+	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		saved, werr = tx.RegisterRole(store.RoleRecord{
+			Role:         o.name,
+			ParentRole:   caller,
+			Tier:         o.tier,
+			Machine:      "local",
+			PaneID:       ref.PaneID,
+			TabID:        ref.TabID,
+			WorkspaceID:  ref.WorkspaceID,
+			WorktreePath: ref.WorktreePath,
+			RepoRoot:     ref.RepoRoot,
+			AgentKind:    o.kind,
+		})
+		if werr != nil {
+			return werr
+		}
+		if initialBody != "" {
+			initialMsg, werr = tx.Send(store.Message{
+				From:   caller,
+				To:     o.name,
+				Kind:   store.KindAsk,
+				Body:   initialBody,
+				Due:    dueAt,
+				TaskID: o.taskID,
+			}, "worker spawn")
+			if werr != nil {
+				return werr
+			}
+			if initialMsg.TaskID != "" {
+				taskStatus = taskStatusWorking
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		cleanupOnFail()
+		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+
+	if initialMsg.ID != "" {
+		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
+		if freshAgents, aerr := client.AgentList(ctx); aerr == nil {
+			nudgeWaiting(ctx, env, d.root, freshAgents, map[string]bool{o.name: true})
+		}
+	}
+
+	data := workerSpawnJSON{Role: saved, InitialID: initialMsg.ID}
+	r.outcome, r.data = OutcomeOK, data
+	r.human = func(w io.Writer) error {
+		line := fmt.Sprintf("spawned %s (%s, %s) in pane %s", saved.Role, saved.Tier, saved.AgentKind, saved.PaneID)
+		if saved.WorktreePath != "" {
+			line += " worktree " + saved.WorktreePath
+		}
+		if initialMsg.ID != "" {
+			line += " ask " + initialMsg.ID
+		}
+		_, err := fmt.Fprintln(w, line)
+		return err
+	}
+	return report(env, o.asJSON, r)
+}
+
+type workerListRow struct {
+	store.RoleRecord
+	LiveState string `json:"live_state"`
+	OpenAsks  int    `json:"open_asks"`
+}
+
+type workerListJSON struct {
+	Roles []workerListRow `json:"roles"`
+}
+
+func runWorkerList(ctx context.Context, env Env, tree, all, asJSON bool) int {
+	r := reply{command: "worker list", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var roles []store.RoleRecord
+	openCounts := map[string]int{}
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		var err error
+		roles, err = s.Roles()
+		if err != nil {
+			return err
+		}
+		for _, rl := range roles {
+			n, err := s.OpenAsksCount(rl.Role)
+			if err != nil {
+				return err
+			}
+			openCounts[rl.Role] = n
+		}
+		return nil
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	liveRoles := herdr.Roles{}
+	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+		liveRoles = herdr.RolesOf(agents)
+	}
+
+	rows := make([]workerListRow, 0, len(roles))
+	for _, rl := range roles {
+		if !all && rl.State != store.RoleActive {
+			continue
+		}
+		rows = append(rows, workerListRow{
+			RoleRecord: rl,
+			LiveState:  string(liveRoles.State(rl.Role)),
+			OpenAsks:   openCounts[rl.Role],
+		})
+	}
+	r.outcome, r.data = OutcomeOK, workerListJSON{Roles: rows}
+	r.human = func(w io.Writer) error {
+		if len(rows) == 0 {
+			_, err := fmt.Fprintln(w, "no tracked roles")
+			return err
+		}
+		if tree {
+			return printRoleTree(w, rows)
+		}
+		for _, row := range rows {
+			if _, err := fmt.Fprintf(w, "%-20s %-6s %-9s live=%-7s asks=%d pane=%s\n",
+				row.Role, row.Tier, row.State, row.LiveState, row.OpenAsks, row.PaneID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return report(env, asJSON, r)
+}
+
+func printRoleTree(w io.Writer, rows []workerListRow) error {
+	byRole := map[string]workerListRow{}
+	children := map[string][]string{}
+	var roots []string
+	for _, row := range rows {
+		byRole[row.Role] = row
+	}
+	for _, row := range rows {
+		if row.ParentRole == "" || byRole[row.ParentRole].Role == "" {
+			roots = append(roots, row.Role)
+		} else {
+			children[row.ParentRole] = append(children[row.ParentRole], row.Role)
+		}
+	}
+	visited := map[string]bool{}
+	var walk func(name string, depth int) error
+	walk = func(name string, depth int) error {
+		if visited[name] {
+			return nil
+		}
+		visited[name] = true
+		row := byRole[name]
+		indent := strings.Repeat("  ", depth)
+		if _, err := fmt.Fprintf(w, "%s%s (%s, %s, live=%s, asks=%d)\n",
+			indent, row.Role, row.Tier, row.State, row.LiveState, row.OpenAsks); err != nil {
+			return err
+		}
+		for _, c := range children[name] {
+			if err := walk(c, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, root := range roots {
+		if err := walk(root, 0); err != nil {
+			return err
+		}
+	}
+	// Print any remaining roles if a corrupted parent link disconnected them from roots.
+	for _, row := range rows {
+		if !visited[row.Role] {
+			if err := walk(row.Role, 0); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
+	if dir == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return false, nil
+	}
+	out, err := env.Runner.Run(ctx, "git", "-C", dir, "status", "--porcelain")
+	if err != nil {
+		return true, err
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
+func runWorkerCollect(ctx context.Context, env Env, name string, closePane, removeWorktree, force, asJSON bool) int {
+	r := reply{command: "worker collect", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	var rec store.RoleRecord
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		if name == store.Meta {
+			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("cannot collect reserved role %q", store.Meta)}
+		}
+		var ok bool
+		var err error
+		rec, ok, err = s.Role(name)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("role %q is not tracked in the store", name)}
+		}
+		return nil
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	if removeWorktree && rec.WorktreePath == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("role %q does not have a linked worktree; refusing --remove-worktree", name),
+			next:    "Use --close to close a tab role without touching the parent workspace."}
+		return report(env, asJSON, r)
+	}
+
+	// Always verify worktree cleanliness before collecting a worktree role unless --force.
+	if rec.WorktreePath != "" && !force {
+		dirty, err := worktreeDirty(ctx, env, rec.WorktreePath)
+		if err != nil {
+			r.failure = &failure{code: "worktree_dirty", scope: "git", exit: ExitRefused,
+				message: fmt.Sprintf("could not verify cleanliness of worktree %s: %v", rec.WorktreePath, err),
+				next:    "Inspect the worktree with git status, or pass --force to override."}
+			return report(env, asJSON, r)
+		}
+		if dirty {
+			r.failure = &failure{code: "worktree_dirty", scope: "git", exit: ExitRefused,
+				message: fmt.Sprintf("worktree %s has uncommitted changes", rec.WorktreePath),
+				next:    "Commit or discard changes in the worktree before collecting, or pass --force."}
+			return report(env, asJSON, r)
+		}
+	}
+
+	// Step 1: mark role as collected first (never closed before herdr teardown succeeds).
+	var updated store.RoleRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var err error
+		updated, err = tx.CollectRole(name, false, force)
+		return err
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	// Step 2: execute requested herdr teardown using the freshly updated record,
+	// then mark closed only when no unremoved worktree remains on disk.
+	client := herdr.Client{Runner: env.Runner}
+	shouldMarkClosed := false
+	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
+		if err := client.WorktreeRemove(ctx, updated.WorkspaceID, force); err != nil {
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: err.Error(),
+				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
+			return report(env, asJSON, r)
+		}
+		shouldMarkClosed = true
+	} else if closePane {
+		var closeErr error
+		if updated.WorktreePath != "" && updated.WorkspaceID != "" {
+			// WorkspaceClose closes the UI workspace but leaves the Git worktree on disk,
+			// so keep state=collected for later cleanup --apply / --remove-worktree.
+			closeErr = client.WorkspaceClose(ctx, updated.WorkspaceID)
+		} else {
+			if updated.TabID != "" {
+				closeErr = client.TabClose(ctx, updated.TabID)
+			}
+			if closeErr == nil {
+				shouldMarkClosed = true
+			}
+		}
+		if closeErr != nil {
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: closeErr.Error(),
+				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to finish closing."}
+			return report(env, asJSON, r)
+		}
+	}
+
+	if shouldMarkClosed {
+		if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+			var err error
+			updated, err = tx.CollectRole(name, true, force)
+			return err
+		}); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, asJSON, r)
+		}
+	}
+
+	r.outcome, r.data = OutcomeOK, updated
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "collected %s (state=%s)\n", updated.Role, updated.State)
+		return err
+	}
+	return report(env, asJSON, r)
+}
