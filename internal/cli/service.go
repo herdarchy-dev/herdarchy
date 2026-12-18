@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -143,13 +145,30 @@ func resolveServiceBin(env Env, explicit string) (string, error) {
 	return filepath.Clean(exe), nil
 }
 
+//go:embed templates/launchagent.plist.tmpl
+var launchAgentPlistTemplateSource string
+
+var launchAgentPlistTemplate = template.Must(
+	template.New("launchagent.plist.tmpl").
+		Funcs(template.FuncMap{"xml": xmlEscape}).
+		Parse(launchAgentPlistTemplateSource),
+)
+
+type launchAgentPlistData struct {
+	Label            string
+	ProgramArguments []string
+	PathEnv          string
+	StartInterval    int
+	LogPath          string
+}
+
 func xmlEscape(s string) string {
 	var b bytes.Buffer
 	_ = xml.EscapeText(&b, []byte(s))
 	return b.String()
 }
 
-func renderLaunchAgentPlist(label, bin, home, logPath string, every time.Duration, remotes, withPatrol bool) []byte {
+func renderLaunchAgentPlist(label, bin, home, logPath string, every time.Duration, remotes, withPatrol bool) ([]byte, error) {
 	args := []string{bin, "mail", "sweep", "--every", every.String()}
 	if remotes {
 		args = append(args, "--remotes")
@@ -157,37 +176,25 @@ func renderLaunchAgentPlist(label, bin, home, logPath string, every time.Duratio
 	if withPatrol {
 		args = append(args, "--with-patrol")
 	}
-	pathEnv := strings.Join([]string{
-		filepath.Join(home, ".local", "share", "mise", "shims"),
-		filepath.Join(home, ".local", "bin"),
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		"/bin",
-	}, ":")
-	interval := int(every.Seconds())
-
-	var b strings.Builder
-	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-	b.WriteString("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
-	b.WriteString("<plist version=\"1.0\">\n")
-	b.WriteString("<dict>\n")
-	fmt.Fprintf(&b, "  <key>Label</key>\n  <string>%s</string>\n", xmlEscape(label))
-	b.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
-	for _, a := range args {
-		fmt.Fprintf(&b, "    <string>%s</string>\n", xmlEscape(a))
+	data := launchAgentPlistData{
+		Label:            label,
+		ProgramArguments: args,
+		PathEnv: strings.Join([]string{
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".local", "bin"),
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+			"/usr/bin",
+			"/bin",
+		}, ":"),
+		StartInterval: int(every.Seconds()),
+		LogPath:       logPath,
 	}
-	b.WriteString("  </array>\n")
-	b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
-	fmt.Fprintf(&b, "    <key>PATH</key>\n    <string>%s</string>\n", xmlEscape(pathEnv))
-	b.WriteString("  </dict>\n")
-	fmt.Fprintf(&b, "  <key>StartInterval</key>\n  <integer>%d</integer>\n", interval)
-	b.WriteString("  <key>RunAtLoad</key>\n  <true/>\n")
-	fmt.Fprintf(&b, "  <key>StandardOutPath</key>\n  <string>%s</string>\n", xmlEscape(logPath))
-	fmt.Fprintf(&b, "  <key>StandardErrorPath</key>\n  <string>%s</string>\n", xmlEscape(logPath))
-	b.WriteString("</dict>\n")
-	b.WriteString("</plist>\n")
-	return []byte(b.String())
+	var b bytes.Buffer
+	if err := launchAgentPlistTemplate.Execute(&b, data); err != nil {
+		return nil, fmt.Errorf("render launch agent plist: %w", err)
+	}
+	return b.Bytes(), nil
 }
 
 func runServiceInstall(ctx context.Context, env Env, opts serviceInstallOpts) int {
@@ -223,7 +230,11 @@ func runServiceInstall(ctx context.Context, env Env, opts serviceInstallOpts) in
 		return ExitError
 	}
 	logPath := filepath.Join(stateDir, "mail-sweep.log")
-	plist := renderLaunchAgentPlist(opts.label, bin, env.Getenv("HOME"), logPath, opts.every, opts.remotes, opts.patrol)
+	plist, err := renderLaunchAgentPlist(opts.label, bin, env.Getenv("HOME"), logPath, opts.every, opts.remotes, opts.patrol)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "herdarchy service install: %v\n", err)
+		return ExitError
+	}
 	if err := safefs.WritePrivateFile(plistPath, "."+opts.label+".*.plist.tmp", plist); err != nil {
 		fmt.Fprintf(env.Stderr, "herdarchy service install: write %s: %v\n", plistPath, err)
 		return ExitError
