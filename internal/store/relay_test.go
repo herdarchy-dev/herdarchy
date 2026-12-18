@@ -1,0 +1,274 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCrossHostRelayRoundTripAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	macRoot := filepath.Join(base, "mac-state")
+	remoteRoot := filepath.Join(base, "remote-state")
+	macSeed := Seed{Target: "mac", MachineID: "mac"}
+	remoteSeed := Seed{Target: "linux", MachineID: "worker-host"}
+	t0 := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+
+	if _, err := Init(ctx, macRoot, macSeed, t0); err != nil {
+		t.Fatalf("Init mac: %v", err)
+	}
+	if _, err := Init(ctx, remoteRoot, remoteSeed, t0); err != nil {
+		t.Fatalf("Init remote: %v", err)
+	}
+
+	// 1. Mac records outbound ask from meta -> lead-remote on worker-host.
+	due := t0.Add(30 * time.Minute)
+	var macAsk Message
+	var outRelay RelayRecord
+	if err := Write(ctx, macRoot, macSeed, t0, func(tx *Tx) error {
+		var err error
+		macAsk, err = tx.Send(Message{
+			From: Meta, To: "lead-remote", Kind: KindAsk, TaskID: "T-42",
+			Body: "Run benchmark suite", Due: &due,
+		}, "mail send")
+		if err != nil {
+			return err
+		}
+		outRelay, err = tx.RecordOutboundRelay("worker-host", "lead-remote", macAsk.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("mac outbound: %v", err)
+	}
+
+	// 2. Remote receives the ask idempotently (twice -> second is duplicate).
+	var remoteAsk Message
+	if err := Write(ctx, remoteRoot, remoteSeed, t0.Add(time.Second), func(tx *Tx) error {
+		var dup bool
+		var err error
+		remoteAsk, dup, err = tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine:   "mac",
+			RemoteMessageID: macAsk.ID,
+			From:            Meta,
+			To:              "lead-remote",
+			Kind:            KindAsk,
+			TaskID:          "T-42",
+			Body:            "Run benchmark suite",
+			Due:             &due,
+		}, "mail receive-relay")
+		if err != nil || dup {
+			t.Fatalf("first receive = (%+v, dup=%v, err=%v)", remoteAsk, dup, err)
+		}
+		dupMsg, dup2, err := tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine:   "mac",
+			RemoteMessageID: macAsk.ID,
+			From:            Meta,
+			To:              "lead-remote",
+			Kind:            KindAsk,
+			TaskID:          "T-42",
+			Body:            "Run benchmark suite",
+			Due:             &due,
+		}, "mail receive-relay")
+		if err != nil || !dup2 || dupMsg.ID != remoteAsk.ID {
+			t.Fatalf("second receive = (%+v, dup=%v, err=%v)", dupMsg, dup2, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("remote receive: %v", err)
+	}
+
+	// 3. Mac marks outbound relay delivered with remoteAsk.ID.
+	if err := Write(ctx, macRoot, macSeed, t0.Add(2*time.Second), func(tx *Tx) error {
+		if err := tx.MarkOutboundRelayDelivered(outRelay.RelayID, remoteAsk.ID, "mail send"); err != nil {
+			return err
+		}
+		m, err := tx.Message(macAsk.ID)
+		if err != nil || m.State != StateDelivered {
+			t.Fatalf("macAsk after delivery = %+v, %v", m, err)
+		}
+		outMap, err := tx.OutboundRelayMessageIDs()
+		if err != nil || outMap[macAsk.ID] != "worker-host" {
+			t.Fatalf("OutboundRelayMessageIDs = %v, %v", outMap, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mark delivered: %v", err)
+	}
+
+	// 4. Remote lead delivers and replies DONE to meta, plus sends an unsolicited ask to meta.
+	if err := Write(ctx, remoteRoot, remoteSeed, t0.Add(5*time.Minute), func(tx *Tx) error {
+		if _, err := tx.Deliver("lead-remote", "hook"); err != nil {
+			return err
+		}
+		if _, err := tx.Reply("lead-remote", remoteAsk.ID, "DONE benchmark passed", "mail reply"); err != nil {
+			return err
+		}
+		askDue := t0.Add(20 * time.Minute)
+		if _, err := tx.Send(Message{
+			From: "lead-remote", To: Meta, Kind: KindAsk, Body: "Need decision on batch size", Due: &askDue,
+		}, "mail send"); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("remote reply/ask: %v", err)
+	}
+
+	// 5. Remote exports 2 pending messages for meta.
+	var exported []ExportedRelayMessage
+	if err := Read(ctx, remoteRoot, func(s *Snapshot) error {
+		var err error
+		exported, err = s.ExportPendingForMeta()
+		return err
+	}); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if len(exported) != 2 {
+		t.Fatalf("exported len = %d, want 2: %+v", len(exported), exported)
+	}
+
+	// 6. Mac imports both exported messages (even past-due asks are clamped cleanly).
+	macSyncTime := t0.Add(25 * time.Minute)
+	var ackIDs []string
+	if err := Write(ctx, macRoot, macSeed, macSyncTime, func(tx *Tx) error {
+		for _, em := range exported {
+			var d *time.Time
+			if em.Due != nil {
+				parsed, err := time.Parse(time.RFC3339Nano, *em.Due)
+				if err != nil {
+					return err
+				}
+				d = &parsed
+			}
+			msg, dup, err := tx.ReceiveInboundRelay(InboundRelayInput{
+				RemoteMachine:   "worker-host",
+				RemoteMessageID: em.RemoteMessageID,
+				From:            em.From,
+				To:              em.To,
+				Kind:            em.Kind,
+				ReRemoteID:      em.ReRemoteID,
+				TaskID:          em.TaskID,
+				Body:            em.Body,
+				Due:             d,
+			}, "mail sync-remotes")
+			if err != nil || dup {
+				t.Fatalf("mac import %+v -> (%+v, dup=%v, err=%v)", em, msg, dup, err)
+			}
+			ackIDs = append(ackIDs, em.RemoteMessageID)
+		}
+		// Original macAsk must now be answered!
+		orig, err := tx.Message(macAsk.ID)
+		if err != nil || orig.State != StateAnswered {
+			t.Fatalf("macAsk after inbound reply = %+v, %v (want answered)", orig, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mac import: %v", err)
+	}
+
+	// 7. Remote acks exported messages -> subsequent export returns 0 messages.
+	if err := Write(ctx, remoteRoot, remoteSeed, macSyncTime.Add(time.Second), func(tx *Tx) error {
+		n, err := tx.AckExportedToMeta("mac", ackIDs, "mail ack-relay")
+		if err != nil || n != 2 {
+			t.Fatalf("AckExportedToMeta = (%d, %v), want 2", n, err)
+		}
+		rem, err := tx.ExportPendingForMeta()
+		if err != nil || len(rem) != 0 {
+			t.Fatalf("remaining exports = %+v, %v (want 0)", rem, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("remote ack: %v", err)
+	}
+}
+
+func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	seed := Seed{Target: "mac", MachineID: "mac"}
+	t0 := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	due := t0.Add(30 * time.Minute)
+	var ask1, ask2 Message
+	var r1, r2 RelayRecord
+	if err := Write(ctx, root, seed, t0, func(tx *Tx) error {
+		var err error
+		ask1, err = tx.Send(Message{From: Meta, To: "lead-a", Kind: KindAsk, Body: "Task A", Due: &due}, "test")
+		if err != nil {
+			return err
+		}
+		r1, err = tx.RecordOutboundRelay("box1", "lead-a", ask1.ID)
+		if err != nil {
+			return err
+		}
+		if err := tx.MarkOutboundRelayDelivered(r1.RelayID, "rem-1", "test"); err != nil {
+			return err
+		}
+		ask2, err = tx.Send(Message{From: Meta, To: "lead-b", Kind: KindAsk, Body: "Task B", Due: &due}, "test")
+		if err != nil {
+			return err
+		}
+		r2, err = tx.RecordOutboundRelay("box1", "lead-b", ask2.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Duplicate remote_message_id on MarkOutboundRelayDelivered returns CodeMailRe, NOT CodeCorrupt.
+	err = Write(ctx, root, seed, t0.Add(time.Second), func(tx *Tx) error {
+		return tx.MarkOutboundRelayDelivered(r2.RelayID, "rem-1", "test")
+	})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeMailRe {
+		t.Fatalf("duplicate remote_message_id err = %v, want CodeMailRe", err)
+	}
+
+	// 2. Mismatched sender (lead-b trying to reply to lead-a's ask rem-1) MUST NOT answer ask1!
+	if err := Write(ctx, root, seed, t0.Add(2*time.Second), func(tx *Tx) error {
+		msg, dup, err := tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine: "box1", RemoteMessageID: "spoof-reply-1",
+			From: "lead-b", To: Meta, Kind: KindReply, ReRemoteID: "rem-1",
+			Body: "Spoofed DONE",
+		}, "test")
+		if err != nil || dup {
+			t.Fatalf("mismatched reply = (%+v, %v, %v)", msg, dup, err)
+		}
+		if msg.Kind != KindNote || !msg.Wakes || msg.Re != nil {
+			t.Fatalf("mismatched reply should fall back to waking note with Re=nil, got %+v", msg)
+		}
+		a1, err := tx.Message(ask1.ID)
+		if err != nil || a1.State != StateDelivered {
+			t.Fatalf("ask1 should remain delivered (unanswered), got %+v, %v", a1, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Orphan reply (unknown ReRemoteID) falls back to waking KindNote without violating SQLite CHECK.
+	if err := Write(ctx, root, seed, t0.Add(3*time.Second), func(tx *Tx) error {
+		msg, dup, err := tx.ReceiveInboundRelay(InboundRelayInput{
+			RemoteMachine: "box1", RemoteMessageID: "orphan-reply-1",
+			From: "lead-a", To: Meta, Kind: KindReply, ReRemoteID: "unknown-id",
+			Body: "Orphan DONE",
+		}, "test")
+		if err != nil || dup || msg.Kind != KindNote || !msg.Wakes {
+			t.Fatalf("orphan reply = (%+v, dup=%v, err=%v)", msg, dup, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

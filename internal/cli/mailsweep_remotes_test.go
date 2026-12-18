@@ -68,6 +68,12 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 			{"label":"opt-inject","target":"-oProxyCommand=evil","enabled":true}
 		]`,
 		sshFn: func(target, remoteCmd string) ([]byte, error) {
+			if strings.Contains(remoteCmd, "mail export-relay --json") {
+				if target == "down-host" {
+					return nil, &command.ExitError{Name: "ssh", Code: 255, Stderr: "Connection timed out"}
+				}
+				return []byte(`{"schema_version":1,"command":"mail export-relay","outcome":"ok","data":{"messages":[]},"operation_id":null,"error":null}`), nil
+			}
 			switch target {
 			case "gpu1":
 				return []byte(`{"version":1,"source":"herdarchy-mail-gpu1","displayName":"Herdarchy (gpu1)","target":"asks","noExpiry":true,"staleAfterMs":240000,"writtenAt":1,"entries":[]}`), nil
@@ -106,8 +112,10 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		t.Fatalf("exit=%d, want 0; stderr=%s", code, stderr.String())
 	}
 
-	// Verify SSH options and targets (deduplicated, unsafe skipped).
-	var targets []string
+	// Verify SSH options and targets (deduplicated, unsafe skipped), and that
+	// export-relay runs before remote mail sweep so meta-bound asks are synced first.
+	var sweepTargets, relayTargets []string
+	seenSweep := false
 	for _, call := range runner.sshCalls {
 		sep := slices.Index(call, "--")
 		if sep < 0 {
@@ -123,16 +131,29 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		if !slices.Equal(call[:sep], wantOpts) {
 			t.Fatalf("ssh opts = %v, want %v", call[:sep], wantOpts)
 		}
-		targets = append(targets, call[sep+1])
+		target := call[sep+1]
 		rcmd := call[sep+2]
-		if !strings.Contains(rcmd, `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail sweep --every '2m0s'`) {
+		switch {
+		case strings.Contains(rcmd, `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail sweep --every '2m0s'`):
+			seenSweep = true
+			sweepTargets = append(sweepTargets, target)
+		case strings.Contains(rcmd, `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy mail export-relay --json`):
+			if seenSweep {
+				t.Fatalf("export-relay ran after remote mail sweep; must run before")
+			}
+			relayTargets = append(relayTargets, target)
+		default:
 			t.Fatalf("unexpected remote cmd: %s", rcmd)
 		}
 	}
-	slices.Sort(targets)
+	slices.Sort(sweepTargets)
+	slices.Sort(relayTargets)
 	wantTargets := []string{"bad-exit", "down-host", "gpu1", "gpu2"}
-	if !slices.Equal(targets, wantTargets) {
-		t.Fatalf("targets = %v, want %v", targets, wantTargets)
+	if !slices.Equal(sweepTargets, wantTargets) {
+		t.Fatalf("sweep targets = %v, want %v", sweepTargets, wantTargets)
+	}
+	if !slices.Equal(relayTargets, wantTargets) {
+		t.Fatalf("relay targets = %v, want %v", relayTargets, wantTargets)
 	}
 
 	for _, name := range []string{"gpu1", "gpu2"} {

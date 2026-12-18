@@ -26,7 +26,9 @@ role acts on.`
 func newMailCmd(env Env) *cobra.Command {
 	cmd := newParent("mail", "Send, forward, reply to and close mail between roles, run hooks and sweep",
 		newMailSendCmd(env), newMailForwardCmd(env), newMailReplyCmd(env),
-		newMailCloseCmd(env), newMailHookCmd(env), newMailSweepCmd(env))
+		newMailCloseCmd(env), newMailHookCmd(env), newMailSweepCmd(env),
+		newMailReceiveRelayCmd(env), newMailExportRelayCmd(env),
+		newMailAckRelayCmd(env), newMailSyncRemotesCmd(env))
 	cmd.Long = mailLong
 	return cmd
 }
@@ -42,6 +44,8 @@ or send on a message to the caller.
   --task ID      optional task ID to link the message (and its thread) to an
                  external task. Inherited automatically by replies, forwards
                  and notes on the message.
+  --machine M    deliver over SSH to a role on enabled remote herdr machine M
+                 (only meta may send cross-host mail).
   --re ID        on an open ask to the caller: the reply to its sender,
                  which answers the ask, as a DONE does. On an open reply
                  to the caller: a note to its sender that wakes nobody,
@@ -55,10 +59,10 @@ Exit status: 0 sent, 1 error, 2 refused (mail_* codes), 75 herdr
 unavailable or the store busy.`
 
 func newMailSendCmd(env Env) *cobra.Command {
-	var to, due, re, taskID string
+	var to, due, re, taskID, machine string
 	var isAsk, isNote, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "send (--to ROLE (--ask --due T | --note) [--task ID] | --re ID) BODY...|-",
+		Use:   "send (--to ROLE (--ask --due T | --note) [--task ID] [--machine LABEL] | --re ID) BODY...|-",
 		Short: "Send an ask or a note to a role, or answer or close mail",
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
@@ -71,6 +75,10 @@ func newMailSendCmd(env Env) *cobra.Command {
 				return nil
 			case to == "":
 				return errors.New("--to or --re is required, and --to must not be empty")
+			case cmd.Flags().Changed("machine") && machine == "":
+				return errors.New("--machine must not be empty")
+			case machine != "" && to == store.User:
+				return errors.New("--machine cannot be used when sending to user")
 			case cmd.Flags().Changed("task") && taskID == "":
 				return errors.New("--task must not be empty")
 			case isAsk && to == store.User && cmd.Flags().Changed("due"):
@@ -92,7 +100,7 @@ func newMailSendCmd(env Env) *cobra.Command {
 			if isAsk {
 				kind = store.KindAsk
 			}
-			a := mailSendArgs{to: to, kind: kind, due: due, re: re, taskID: taskID}
+			a := mailSendArgs{to: to, kind: kind, due: due, re: re, taskID: taskID, machine: machine}
 			return done(runMailSend(cmd.Context(), env, a, args, asJSON))
 		},
 	}
@@ -102,11 +110,13 @@ func newMailSendCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&due, "due", "", "when the answer is due: +DURATION or an RFC 3339 time")
 	cmd.Flags().StringVar(&re, "re", "", "answer the open ask, or close the open reply, with this ID")
 	cmd.Flags().StringVar(&taskID, "task", "", "optional task ID to link the message and its thread")
+	cmd.Flags().StringVar(&machine, "machine", "", "deliver over SSH to a role on this enabled remote herdr machine")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("ask", "note", "re")
 	cmd.MarkFlagsMutuallyExclusive("to", "re")
 	cmd.MarkFlagsMutuallyExclusive("due", "re")
 	cmd.MarkFlagsMutuallyExclusive("task", "re")
+	cmd.MarkFlagsMutuallyExclusive("machine", "re")
 	cmd.MarkFlagsOneRequired("ask", "note", "re")
 	return writesResult(cmd)
 }
@@ -395,9 +405,9 @@ func toMessageJSON(m store.Message) messageJSON {
 	return out
 }
 
-// mailSendArgs are the flags of mail send: to, kind, due and taskID, or re.
+// mailSendArgs are the flags of mail send: to, kind, due, taskID, machine, or re.
 type mailSendArgs struct {
-	to, kind, due, re, taskID string
+	to, kind, due, re, taskID, machine string
 }
 
 func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, asJSON bool) int {
@@ -416,6 +426,9 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
+	}
+	if a.machine != "" {
+		return runMailSendRemote(ctx, env, d, from, a.machine, a, body, asJSON)
 	}
 	now := env.Now()
 	m := store.Message{From: from, To: a.to, Kind: a.kind, TaskID: a.taskID, Body: body}
