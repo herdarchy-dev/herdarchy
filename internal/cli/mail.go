@@ -142,7 +142,7 @@ func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []stri
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	from, f := callerRole(ctx, env)
+	from, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
@@ -164,6 +164,9 @@ func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []stri
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	if sent.Wakes && sent.To != store.User {
+		nudgeWaiting(ctx, env, d.root, agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -215,7 +218,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	caller, f := callerRole(ctx, env)
+	caller, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
@@ -234,6 +237,15 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	targets := map[string]bool{}
+	for _, m := range replies {
+		if m.Wakes && m.To != store.User {
+			targets[m.To] = true
+		}
+	}
+	if len(targets) > 0 {
+		nudgeWaiting(ctx, env, d.root, agents, targets)
 	}
 	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
 	for _, m := range replies[1:] {
@@ -289,7 +301,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	role, f := callerRole(ctx, env)
+	role, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
@@ -308,6 +320,9 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	if sent.Wakes && sent.To != store.User {
+		nudgeWaiting(ctx, env, d.root, agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -369,7 +384,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	from, f := callerRole(ctx, env)
+	from, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
@@ -399,6 +414,13 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	if sent.Wakes && sent.To != store.User {
+		var targets map[string]bool
+		if a.re == "" {
+			targets = map[string]bool{sent.To: true}
+		}
+		nudgeWaiting(ctx, env, d.root, agents, targets)
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -438,42 +460,48 @@ func readBody(env Env, args []string) (string, *failure) {
 }
 
 // callerName returns the name of the herdr agent in the pane that
-// HERDR_PANE_ID names. When there is none, name is empty and missing says
-// why. err wraps herdr.ErrUnavailable when herdr cannot be asked.
-func callerName(ctx context.Context, env Env) (name, missing string, err error) {
+// HERDR_PANE_ID names, along with the full agent list. When there is none,
+// name is empty and missing says why. err wraps herdr.ErrUnavailable when
+// herdr cannot be asked.
+func callerName(ctx context.Context, env Env) (name, missing string, agents []herdr.Agent, err error) {
 	pane := env.Getenv("HERDR_PANE_ID")
 	if pane == "" {
-		return "", "HERDR_PANE_ID is not set", nil
+		return "", "HERDR_PANE_ID is not set", nil, nil
 	}
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	agents, err = herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	for _, a := range agents {
 		if a.PaneID != pane {
 			continue
 		}
 		if a.Name == "" {
-			return "", fmt.Sprintf("the agent in pane %s has no name", pane), nil
+			return "", fmt.Sprintf("the agent in pane %s has no name", pane), agents, nil
 		}
-		return a.Name, "", nil
+		return a.Name, "", agents, nil
 	}
-	return "", fmt.Sprintf("herdr lists no agent in pane %s", pane), nil
+	return "", fmt.Sprintf("herdr lists no agent in pane %s", pane), agents, nil
 }
 
 // callerRole returns the caller's role, or the failure that refuses it.
 func callerRole(ctx context.Context, env Env) (string, *failure) {
-	name, missing, err := callerName(ctx, env)
+	name, _, f := callerRoleAndAgents(ctx, env)
+	return name, f
+}
+
+func callerRoleAndAgents(ctx context.Context, env Env) (string, []herdr.Agent, *failure) {
+	name, missing, agents, err := callerName(ctx, env)
 	switch {
 	case err != nil:
-		return "", &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
+		return "", nil, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
 			next: "Retry when 'herdr agent list' answers."}
 	case missing != "":
-		return "", &failure{code: "mail_no_caller", scope: "caller", exit: ExitRefused, message: missing,
+		return "", nil, &failure{code: "mail_no_caller", scope: "caller", exit: ExitRefused, message: missing,
 			next: "Run it from the pane of a named herdr agent; its name is the sender's role."}
 	}
 	if err := store.ValidRole(name); err != nil {
-		return "", storeFailure(err)
+		return "", nil, storeFailure(err)
 	}
-	return name, nil
+	return name, agents, nil
 }

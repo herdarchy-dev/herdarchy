@@ -164,39 +164,47 @@ type hookStep struct {
 
 var hookSteps = []hookStep{
 	{"start", "SessionStart: record the session; show replies and notes", startHook},
-	{"prompt", "UserPromptSubmit: start a turn; show replies and notes", promptHook},
+	{"prompt", "UserPromptSubmit / PreInvocation: start a turn; show replies and notes", promptHook},
 	{"stop", "Stop: file the last message on the turn's ask, or else show mail and one ask", stopHook},
 	{"stopfailure", "StopFailure: end the turn; wake its asker with the API error", stopFailureHook},
 	{"interrupt", "Interrupt: end the turn; tell its asker in a quiet note", interruptHook},
+	{"model-request", "PostModelRequest (Codex): note a failed request without ending the turn", modelRequestHook},
 }
 
 func newMailHookCmd(env Env) *cobra.Command {
-	cmd := newParent("hook", "Run a mail step from a Claude Code hook", newHookWaitCmd(env))
+	var host string
+	cmd := newParent("hook", "Run a mail step from an agent hook (--host claude|codex|agy)", newHookWaitCmd(env, &host))
 	cmd.Long = mailHookLong
+	cmd.PersistentFlags().StringVar(&host, "host", hostClaude,
+		"agent host format: claude, codex, or agy")
 	for _, step := range hookSteps {
-		cmd.AddCommand(newHookStepCmd(env, step))
+		cmd.AddCommand(newHookStepCmd(env, step, &host))
 	}
 	return cmd
 }
 
-func newHookStepCmd(env Env, step hookStep) *cobra.Command {
+func newHookStepCmd(env Env, step hookStep, host *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   step.name,
 		Short: step.short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runHook(cmd.Context(), env, step))
+			return done(runHook(cmd.Context(), env, step, *host))
 		},
 	}
 }
 
-func newHookWaitCmd(env Env) *cobra.Command {
+func newHookWaitCmd(env Env, host *string) *cobra.Command {
 	var limit time.Duration
 	cmd := &cobra.Command{
 		Use:   "wait [--for DURATION]",
 		Short: "asyncRewake: wake an idle session for mail that wakes the role",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if *host != hostClaude {
+				return done(hookExit(env, "wait",
+					fmt.Errorf("wait is only supported for --host %s (got %q)", hostClaude, *host)))
+			}
 			return done(runWait(cmd.Context(), env, limit))
 		},
 	}
@@ -206,11 +214,12 @@ func newHookWaitCmd(env Env) *cobra.Command {
 	return cmd
 }
 
-// hookInput holds the fields of the Claude Code hook input that the hooks
-// read.
+// hookInput holds the fields of the Claude Code, Codex, and Antigravity hook
+// inputs that the hooks read.
 type hookInput struct {
 	SessionID            string  `json:"session_id"`
 	PromptID             string  `json:"prompt_id"`
+	TurnID               string  `json:"turn_id"`
 	Prompt               string  `json:"prompt"`
 	HookEventName        string  `json:"hook_event_name"`
 	LastAssistantMessage *string `json:"last_assistant_message"`
@@ -219,6 +228,18 @@ type hookInput struct {
 	Source               string  `json:"source"`
 	Reason               string  `json:"reason"`
 	Via                  string  `json:"via"`
+	Status               string  `json:"status"`
+	StopHookActive       bool    `json:"stop_hook_active"`
+
+	// Antigravity (camelCase) hook fields.
+	ConversationID     string `json:"conversationId"`
+	TranscriptPath     string `json:"transcriptPath"`
+	LastUserInput      string `json:"lastUserInput"`
+	AgyHookEventName   string `json:"hookEventName"`
+	InvocationNum      int    `json:"invocationNum"`
+	InitialNumSteps    int    `json:"initialNumSteps"`
+	TerminationReason  string `json:"terminationReason"`
+	ContinuationActive bool   `json:"continuationActive"`
 }
 
 func isUserPrompt(prompt string) bool {
@@ -226,7 +247,9 @@ func isUserPrompt(prompt string) bool {
 	if s == "" {
 		return false
 	}
-	return !strings.HasPrefix(s, "<task-notification>") && !strings.HasPrefix(s, "Herdarchy:")
+	return !strings.HasPrefix(s, "<task-notification>") &&
+		!strings.HasPrefix(s, "Herdarchy:") &&
+		!strings.HasPrefix(s, "Herdarchy mail:")
 }
 
 // readHookInput reads the first JSON value on r. It does not wait for the
@@ -243,10 +266,11 @@ func readHookInput(r io.Reader) (hookInput, error) {
 	return in, nil
 }
 
-// hook is the role a hook runs for and its store.
+// hook is the role a hook runs for, its store, and its agent host adapter.
 type hook struct {
 	d    deployment
 	role string
+	host string
 }
 
 // errNoHook means the hook has nothing to do.
@@ -331,13 +355,27 @@ func isHerdrDown(err error) bool {
 }
 
 // runHook runs one hook step and returns its exit code: 0, or 1 on a fault.
-func runHook(ctx context.Context, env Env, step hookStep) int {
+func runHook(ctx context.Context, env Env, step hookStep, host string) int {
+	if err := validHost(host); err != nil {
+		return hookExit(env, step.name, err)
+	}
 	in, err := readHookInput(env.Stdin)
 	if err == nil {
+		in = normalizeHookInput(host, in)
+		// Antigravity PreInvocation fires before every model call in a turn;
+		// skip non-initial invocations immediately with a valid empty JSON object.
+		if host == hostAgy && step.name == "prompt" && in.InvocationNum > 0 {
+			writeAgyNoop(env.Stdout, step.name)
+			return ExitOK
+		}
 		var h hook
 		h, err = resolveHook(ctx, env)
+		h.host = host
 		switch {
 		case err != nil:
+			if host == hostAgy && errors.Is(err, errNoHook) {
+				writeAgyNoop(env.Stdout, step.name)
+			}
 		case in.SessionID == "":
 			err = errNoSession
 		default:
@@ -441,10 +479,14 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				return err
 			}
 		}
-		if err := showNotes(tx, env, h, "hook:start"); err != nil {
+		var out strings.Builder
+		if err := collectNotes(tx, &out, h, "hook:start"); err != nil {
 			return err
 		}
-		return showOpenUserAsks(tx.Snapshot, env, h.role)
+		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
+			return err
+		}
+		return h.writeContext(env.Stdout, out.String())
 	})
 }
 
@@ -467,11 +509,10 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 		text = compactedNotice + mail
 		return err
 	})
-	if err != nil || text == "" {
+	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(env.Stdout, text)
-	return err
+	return h.writeContext(env.Stdout, text)
 }
 
 const compactedNotice = "Herdarchy: the conversation was compacted during this turn. " +
@@ -488,15 +529,21 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			return err
 		}
 		changed := false
-		if rt.Turn == store.TurnIdle || (in.PromptID != "" && rt.TurnID != in.PromptID) {
-			rt.Turn, rt.TurnID = store.TurnBusy, in.PromptID
+		isAgyContinuation := h.host == hostAgy &&
+			rt.Turn == store.TurnBusy && rt.Prompt != "" && rt.TurnID == rt.Prompt
+		promptID := in.PromptID
+		if h.host == hostAgy && promptID == "" && rt.Turn == store.TurnIdle {
+			promptID = fmt.Sprintf("agy:%s:%d", in.SessionID, in.InitialNumSteps)
+		}
+		if rt.Turn == store.TurnIdle || (promptID != "" && rt.TurnID != promptID) {
+			rt.Turn, rt.TurnID = store.TurnBusy, promptID
 			rt.UserSpoke, rt.UserAnswerBlocked = false, false
 			if rt.StartEvent, err = tx.LastEvent(); err != nil {
 				return err
 			}
 			changed = true
 		}
-		if h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
+		if !isAgyContinuation && h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
 			rt.UserSpoke = true
 			changed = true
 		}
@@ -505,14 +552,18 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				return err
 			}
 		}
-		if err := showNotes(tx, env, h, "hook:prompt"); err != nil {
+		var out strings.Builder
+		if err := collectNotes(tx, &out, h, "hook:prompt"); err != nil {
 			return err
 		}
-		return showOpenUserAsks(tx.Snapshot, env, h.role)
+		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
+			return err
+		}
+		return h.writeContext(env.Stdout, out.String())
 	})
 }
 
-func showOpenUserAsks(s *store.Snapshot, env Env, role string) error {
+func collectOpenUserAsks(s *store.Snapshot, b *strings.Builder, role string) error {
 	if role != store.Meta {
 		return nil
 	}
@@ -520,7 +571,6 @@ func showOpenUserAsks(s *store.Snapshot, env Env, role string) error {
 	if err != nil || len(asks) == 0 {
 		return err
 	}
-	var b strings.Builder
 	b.WriteString("Open asks to user (file the user's answer with `herdarchy mail reply ID \"...\"`):\n")
 	for i := range asks {
 		a := &asks[i]
@@ -528,10 +578,9 @@ func showOpenUserAsks(s *store.Snapshot, env Env, role string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(&b, "  %s (from %s): %s\n", a.ID, origin, excerpt(a.Body, 120))
+		fmt.Fprintf(b, "  %s (from %s): %s\n", a.ID, origin, excerpt(a.Body, 120))
 	}
-	_, err = io.WriteString(env.Stdout, b.String())
-	return err
+	return nil
 }
 
 // releaseHeld returns the ask that the turn record rt holds, if it is still
@@ -551,10 +600,9 @@ func releaseHeld(tx *store.Tx, role string, rt store.RoleTurn, why, actor string
 	return requeue(tx, role, ask, why, actor)
 }
 
-// showNotes prints the role's unread replies and notes, which Claude Code
-// adds to the context. They are printed before the transaction commits, so
-// a failed write loses none.
-func showNotes(tx *store.Tx, env Env, h hook, actor string) error {
+// collectNotes appends the role's unread replies and notes to b, which the
+// host adds to the context.
+func collectNotes(tx *store.Tx, b *strings.Builder, h hook, actor string) error {
 	msgs, err := tx.DeliverNotes(h.role, actor)
 	if err != nil || len(msgs) == 0 {
 		return err
@@ -563,8 +611,8 @@ func showNotes(tx *store.Tx, env Env, h hook, actor string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(env.Stdout, text)
-	return err
+	b.WriteString(text)
+	return nil
 }
 
 // stopDecision is the Stop hook output that keeps the turn going.
@@ -573,20 +621,35 @@ type stopDecision struct {
 	Reason   string `json:"reason"`
 }
 
-func block(w io.Writer, reason string) error {
-	data, err := json.Marshal(stopDecision{Decision: "block", Reason: reason})
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(append(data, '\n'))
-	return err
-}
-
 // noText is filed when a turn ends with no text.
 const noText = "(The turn ended with no text.)"
 
 func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
-	if in.PromptID == "" {
+	if h.host == hostAgy {
+		switch in.TerminationReason {
+		case "ERROR":
+			if err := stopFailureHook(ctx, env, h, in); err != nil {
+				return err
+			}
+			return h.writeStopDecision(env.Stdout, "")
+		case "USER_CANCELED":
+			if in.Source == "" {
+				in.Source = hostAgy
+			}
+			if in.Reason == "" {
+				in.Reason = in.TerminationReason
+			}
+			if err := interruptHook(ctx, env, h, in); err != nil {
+				return err
+			}
+			return h.writeStopDecision(env.Stdout, "")
+		}
+		if in.LastAssistantMessage == nil && in.TranscriptPath != "" {
+			if msg := lastAgyAssistantMessage(in.TranscriptPath); msg != "" {
+				in.LastAssistantMessage = &msg
+			}
+		}
+	} else if in.PromptID == "" {
 		return errNoPrompt
 	}
 	last := ""
@@ -598,8 +661,12 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err != nil {
 			return err
 		}
+		promptID := in.PromptID
+		if promptID == "" && h.host == hostAgy {
+			promptID = agyStopPromptID(rt, in, env.Now())
+		}
 		stops := 1
-		if rt.Prompt == in.PromptID {
+		if rt.Prompt == promptID {
 			stops = rt.Stops + 1
 		}
 		canBlock := stops <= stopLimit(env)
@@ -609,7 +676,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		filed := ""
 		reason := ""
 		switch {
-		case rt.Prompt != in.PromptID:
+		case rt.Prompt != promptID:
 			if err := releaseHeld(tx, h.role, rt, unfiledWhy, "hook:stop"); err != nil {
 				return err
 			}
@@ -678,12 +745,12 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		next := store.RoleTurn{
 			Session: in.SessionID,
 			Turn:    store.TurnIdle,
-			Prompt:  in.PromptID,
+			Prompt:  promptID,
 			Stops:   stops,
 			Filed:   filed,
 		}
 		if reason == "" && canBlock && h.role == store.Meta &&
-			rt.TurnID == in.PromptID && rt.UserSpoke && !rt.UserAnswerBlocked {
+			rt.TurnID == promptID && rt.UserSpoke && !rt.UserAnswerBlocked {
 			openAsks, err := tx.OpenUserAsksBefore(rt.StartEvent)
 			if err != nil {
 				return err
@@ -713,8 +780,8 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			}
 		}
 		if reason != "" {
-			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
-			sameTurn := rt.Turn == store.TurnBusy && rt.TurnID == in.PromptID
+			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, promptID, rt.StartEvent
+			sameTurn := rt.Turn == store.TurnBusy && rt.TurnID == promptID
 			if sameTurn {
 				next.UserSpoke = rt.UserSpoke
 				if !next.UserAnswerBlocked {
@@ -727,10 +794,10 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if held != nil {
 			next.Ask = held.ID
 		}
-		if err := tx.SetTurn(h.role, next); err != nil || reason == "" {
+		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}
-		return block(env.Stdout, reason)
+		return h.writeStopDecision(env.Stdout, reason)
 	})
 }
 
@@ -889,7 +956,7 @@ func orUnknown(s string) string {
 // its recipient only when it is the first since such a Stop, so that one
 // episode of errors wakes the asker once.
 func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, apiError bool, actor string) error {
-	if in.PromptID == "" {
+	if in.PromptID == "" && h.host == hostClaude {
 		return errNoPrompt
 	}
 	return h.write(ctx, env, func(tx *store.Tx) error {
@@ -897,7 +964,20 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 		if err != nil {
 			return err
 		}
-		if rt.Ask != "" && rt.Prompt != in.PromptID {
+		promptID := in.PromptID
+		if promptID == "" {
+			switch h.host {
+			case hostAgy:
+				promptID = agyStopPromptID(rt, in, env.Now())
+			case hostCodex:
+				if rt.Turn == store.TurnBusy && rt.TurnID != "" {
+					promptID = rt.TurnID
+				} else {
+					promptID = fmt.Sprintf("codex:%s:%s:%d", in.SessionID, actor, env.Now().UnixNano())
+				}
+			}
+		}
+		if rt.Ask != "" && rt.Prompt != promptID {
 			if err := releaseHeld(tx, h.role, rt, unfiledWhy, actor); err != nil {
 				return err
 			}
@@ -909,7 +989,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			APIError: rt.APIError || apiError,
 		}
 		markedAt := markAtEnd
-		if apiError && rt.Turn == store.TurnBusy && rt.TurnID == in.PromptID {
+		if apiError && rt.Turn == store.TurnBusy && rt.TurnID == promptID {
 			next.WakeAfterEvent, markedAt = rt.StartEvent, markAtStart
 		} else if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
 			return err
@@ -922,7 +1002,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 		}
 		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: apiError && !rt.APIError}
 		on := rt.Ask
-		if on == "" && rt.Prompt == in.PromptID {
+		if on == "" && rt.Prompt == promptID {
 			on = rt.Filed
 		}
 		if on != "" {

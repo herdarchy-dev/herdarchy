@@ -189,6 +189,9 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool, every time.Duration
 		failedPass(dir, seen, now, feedOpts, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
+	if herdrErr == nil {
+		nudgeWaiting(ctx, env, d.root, agents, nil)
+	}
 	r.outcome, r.data = OutcomeOK, out
 	if herdrErr != nil {
 		r.outcome = OutcomePartial

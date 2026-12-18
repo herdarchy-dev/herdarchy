@@ -120,3 +120,123 @@ func TestRolesOfAnOddList(t *testing.T) {
 		})
 	}
 }
+
+func TestPaneReadAndAgentPrompt(t *testing.T) {
+	fake := &commandtest.Fake{Handle: func(_ string, args []string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "pane" {
+			return []byte("\x1b[0m>\x1b[0m\n"), nil
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	}}
+	c := Client{Runner: fake}
+	pane, err := c.PaneRead(context.Background(), "w1:p2")
+	if err != nil || pane != "\x1b[0m>\x1b[0m\n" {
+		t.Fatalf("PaneRead = (%q, %v)", pane, err)
+	}
+	if err := c.AgentPrompt(context.Background(), "w1:p2", "Herdarchy: new mail"); err != nil {
+		t.Fatalf("AgentPrompt: %v", err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %+v, want 2", calls)
+	}
+	if !slices.Equal(calls[0].Args, []string{"pane", "read", "--source", "visible", "--raw", "w1:p2"}) {
+		t.Fatalf("call 0 = %+v", calls[0])
+	}
+	if !slices.Equal(calls[1].Args, []string{"agent", "prompt", "w1:p2", "Herdarchy: new mail"}) {
+		t.Fatalf("call 1 = %+v", calls[1])
+	}
+}
+
+func TestEmptyInput(t *testing.T) {
+	rule := "\x1b[0m\x1b[38;5;8m────────────────────────────────────────\x1b[0m"
+	codexPad := "\x1b[0m\x1b[48;2;30;30;30m                                        \x1b[0m"
+	codexIdle := codexPad + "\n" +
+		"\x1b[0m\x1b[1m\x1b[48;2;30;30;30m›\x1b[0m\x1b[48;2;30;30;30m \x1b[0m\x1b[2m\x1b[48;2;30;30;30mAsk Codex to do anything\x1b[0m\n" +
+		codexPad + "\n" +
+		"  GPT-6-Luna medium · Context 89% left\n"
+	codexTyped := codexPad + "\n" +
+		"\x1b[0m\x1b[1m\x1b[48;2;30;30;30m›\x1b[0m\x1b[48;2;30;30;30m fix the flaky test\x1b[0m\n" +
+		codexPad + "\n"
+	codexMultiline := codexPad + "\n" +
+		"\x1b[0m\x1b[1m\x1b[48;2;30;30;30m›\x1b[0m\n" +
+		"\x1b[0m\x1b[48;2;30;30;30m  second draft line\x1b[0m\n" +
+		codexPad + "\n"
+	codexPicker := codexPad + "\n" +
+		"\x1b[0m\x1b[1m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248m› 1. Use session directory (/tmp)\x1b[0m\n" +
+		"  2. Use current directory (/work)\n"
+	agyIdle := "  Finished phase 1.\n\n" +
+		rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m\n" +
+		rule + "\n" +
+		"  ? for shortcuts\n"
+	agyIdlePlaceholder := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[2mAsk anything...\x1b[0m\n" +
+		rule + "\n"
+	agyTyped := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m hello world\n" +
+		rule + "\n"
+	agyMultiline := rule + "\n" +
+		"\x1b[0m\x1b[38;5;12m>\x1b[0m\n" +
+		"  second line\n" +
+		rule + "\n"
+	agyMultilineBelowStale := agyIdle + "\n" + agyMultiline
+	agyPickerBelowEmpty := agyIdle + "\n" +
+		"  Select an option:\n" +
+		"  > 1. Approve\n" +
+		"    2. Deny\n"
+	codexRowZero := "\x1b[0m\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n" + codexPad + "\n"
+	codexTrueColorTwo := codexPad + "\n" +
+		"\x1b[0m› \x1b[38;2;2;2;2mtyped text\x1b[0m\n" +
+		codexPad + "\n"
+	codexColor256Two := codexPad + "\n" +
+		"\x1b[0m› \x1b[38;5;2mgreen text\x1b[0m\n" +
+		codexPad + "\n"
+	codexDimThenNormal := codexPad + "\n" +
+		"\x1b[0m› \x1b[2mdim\x1b[22mnormal\x1b[0m\n" +
+		codexPad + "\n"
+	agyPrivateCSI := rule + "\n" +
+		"\x1b[0m>\x1b[>4;2m typed\x1b[0m\n" +
+		rule + "\n"
+	agyOSCAndCursorSpace := rule + "\n" +
+		"\x1b]0;title\x07\x1b[38;5;12m>\x1b[0m \x1b[7m \x1b[0m\n" +
+		rule + "\n"
+	agyCursorOnChar := rule + "\n" +
+		"\x1b[38;5;12m>\x1b[0m \x1b[7ma\x1b[0m\n" +
+		rule + "\n"
+
+	cases := map[string]struct {
+		cli  string
+		pane string
+		want bool
+	}{
+		"codex idle with dim placeholder":        {"codex", codexIdle, true},
+		"codex typed text":                       {"codex", codexTyped, false},
+		"codex multiline draft":                  {"codex", codexMultiline, false},
+		"codex resume directory picker":          {"codex", codexPicker, false},
+		"codex row 0 without top padding":        {"codex", codexRowZero, false},
+		"codex truecolor 38;2;2;2;2 typed text":  {"codex", codexTrueColorTwo, false},
+		"codex 256-color 38;5;2 typed text":      {"codex", codexColor256Two, false},
+		"codex SGR 2 then 22 typed text":         {"codex", codexDimThenNormal, false},
+		"codex empty pane":                       {"codex", "", false},
+		"agy idle bare prompt":                   {"agy", agyIdle, true},
+		"agy idle with dim placeholder":          {"agy", agyIdlePlaceholder, true},
+		"agy typed text":                         {"agy", agyTyped, false},
+		"agy multiline draft":                    {"agy", agyMultiline, false},
+		"agy multiline below stale empty prompt": {"agy", agyMultilineBelowStale, false},
+		"agy picker below empty prompt":          {"agy", agyPickerBelowEmpty, false},
+		"agy private CSI >4;2m typed text":       {"agy", agyPrivateCSI, false},
+		"agy OSC and reverse cursor on space":    {"agy", agyOSCAndCursorSpace, true},
+		"agy reverse cursor on typed char":       {"agy", agyCursorOnChar, false},
+		"claude is never nudged":                 {"claude", codexIdle, false},
+		"claude agy-shaped is never true":        {"claude", agyIdle, false},
+		"unknown cli is never true":              {"other", agyIdle, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := EmptyInput(tc.cli, tc.pane); got != tc.want {
+				t.Fatalf("EmptyInput(%q) = %v, want %v", tc.cli, got, tc.want)
+			}
+		})
+	}
+}
