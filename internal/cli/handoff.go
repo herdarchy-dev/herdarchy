@@ -152,11 +152,19 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 
 	var notes string
 	if notesFile != "" {
-		raw, err := os.ReadFile(notesFile)
+		nf, err := os.Open(notesFile)
 		if err != nil {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-				message: fmt.Sprintf("read --notes-file %s: %v", notesFile, err),
+				message: fmt.Sprintf("open --notes-file %s: %v", notesFile, err),
 				next:    "Check that --notes-file exists and is readable."}
+			return report(env, asJSON, r)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(nf, maxHandoffNotesBytes+1))
+		_ = nf.Close()
+		if rerr != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("read --notes-file %s: %v", notesFile, rerr),
+				next:    "Check that --notes-file is a readable file."}
 			return report(env, asJSON, r)
 		}
 		if len(raw) > maxHandoffNotesBytes {
@@ -304,6 +312,13 @@ func runHandoffStage(ctx context.Context, env Env, id, paneID string, asJSON boo
 		return report(env, asJSON, r)
 	}
 
+	if current.State != store.HandoffPreparing {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("handoff %s is %s; only preparing handoffs can be staged", id, current.State),
+			next:    "Check 'herdarchy handoff status --all' before staging."}
+		return report(env, asJSON, r)
+	}
+
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -319,19 +334,19 @@ func runHandoffStage(ctx context.Context, env Env, id, paneID string, asJSON boo
 		}
 	}
 	if target == nil {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("pane %q is not a live agent in herdr", paneID),
 			next:    "Start the replacement agent in herdr before staging the handoff."}
 		return report(env, asJSON, r)
 	}
-	if target.Agent != "" && target.Agent != current.TargetKind {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+	if target.Agent != current.TargetKind {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("pane %s runs %q, expected target kind %q", paneID, target.Agent, current.TargetKind),
 			next:    "Stage a pane running the prepared --target-kind, or abort and re-prepare."}
 		return report(env, asJSON, r)
 	}
 	if target.Name != "" && target.Name != current.Role {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("pane %s is already named %q, cannot stage for role %q", paneID, target.Name, current.Role),
 			next:    "Use a fresh replacement pane for the target role."}
 		return report(env, asJSON, r)
@@ -382,7 +397,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	if current.State != store.HandoffStaged || current.ToPaneID == "" {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("handoff %s is %s; stage a replacement pane before committing", id, current.State),
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
 		return report(env, asJSON, r)
@@ -403,19 +418,19 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		}
 	}
 	if target == nil {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("staged pane %q is no longer live in herdr", current.ToPaneID),
 			next:    "Abort this handoff or restart the replacement pane before committing."}
 		return report(env, asJSON, r)
 	}
-	if target.Agent != "" && target.Agent != current.TargetKind {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+	if target.Agent != current.TargetKind {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("staged pane %s now runs %q, expected %q", current.ToPaneID, target.Agent, current.TargetKind),
 			next:    "Abort this handoff or restart the expected agent kind in the staged pane."}
 		return report(env, asJSON, r)
 	}
 	if target.Name != "" && target.Name != current.Role {
-		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "handoff", exit: ExitRefused,
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("staged pane %s is now named %q, cannot commit for role %q", current.ToPaneID, target.Name, current.Role),
 			next:    "Abort this handoff and prepare a new one with a dedicated pane."}
 		return report(env, asJSON, r)

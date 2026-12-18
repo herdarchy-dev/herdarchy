@@ -151,4 +151,73 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 	if feedDoc["source"] != "herdarchy-patrol" || feedDoc["staleAfterMs"] != float64(240000) {
 		t.Fatalf("unexpected feed metadata: %v", feedDoc)
 	}
+
+	// 3. Negative --every is rejected.
+	if code, _, _ := runCLI("patrol", "--remotes", "--every", "-1m"); code != ExitError {
+		t.Fatalf("negative --every exit=%d, want 1", code)
+	}
+
+	// 4. --local-snapshot outputs JSON (and returns ExitTempFail when herdr fails).
+	code, out, errOut = runCLI("patrol", "--local-snapshot")
+	if code != ExitOK || !strings.Contains(out, `"agent_count":3`) {
+		t.Fatalf("--local-snapshot exit=%d out=%s err=%s", code, out, errOut)
+	}
+	origAgents := runner.localAgents
+	runner.localAgents = "not-json"
+	if code, out, _ := runCLI("patrol", "--local-snapshot"); code != ExitTempFail || !strings.Contains(out, `"herdr_unavailable"`) {
+		t.Fatalf("--local-snapshot herdr error exit=%d out=%s", code, out)
+	}
+	runner.localAgents = origAgents
+
+	// 5. Untrusted/malformed remote snapshots ({}, invalid JSON, >100 issues, '/' and ANSI injection) are sanitized/flagged.
+	runner.machines = `[
+		{"label":"empty-obj","target":"empty-obj","enabled":true},
+		{"label":"noisy","target":"noisy","enabled":true}
+	]`
+	var noisyIssues []patrolIssue
+	for i := 0; i < 120; i++ {
+		noisyIssues = append(noisyIssues, patrolIssue{
+			Kind: "bad/kind", Subject: "sub/ject", PaneID: "w1:p" + string(rune('a'+(i%26))),
+			Title: "", Detail: "\x1b[31msecret\x1b[0m",
+		})
+	}
+	noisyPayload, _ := json.Marshal(localPatrolSnapshot{
+		CheckedAt: "2026-12-19T06:00:00Z", AgentCount: -5, Issues: noisyIssues,
+	})
+	runner.sshFn = func(target, _ string) ([]byte, error) {
+		switch target {
+		case "empty-obj":
+			return []byte(`{}`), nil
+		case "noisy":
+			return noisyPayload, nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}
+	code, out, errOut = runCLI("patrol", "--remotes", "--json")
+	if code != ExitOK {
+		t.Fatalf("untrusted remote patrol exit=%d, err=%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	foundInvalidSnap := false
+	for _, h := range rep.Hosts {
+		if h.Machine == "empty-obj" && !h.OK && h.ErrorCode == "invalid_snapshot" {
+			foundInvalidSnap = true
+		}
+		if h.Machine == "noisy" && (h.AgentCount < 0 || h.IssueCount > maxRemoteIssues) {
+			t.Fatalf("noisy host not clamped/capped: %+v", h)
+		}
+	}
+	if !foundInvalidSnap {
+		t.Fatalf("expected invalid_snapshot for {} remote response: %+v", rep.Hosts)
+	}
+
+	// 6. herdr machine list failure emits machine_list_failed instead of clearing remote alerts silently!
+	runner.machines = "not-json"
+	code, out, errOut = runCLI("patrol", "--remotes", "--json")
+	if code != ExitOK || !strings.Contains(out, `"machine_list_failed"`) || !strings.Contains(errOut, "herdarchy patrol --remotes:") {
+		t.Fatalf("machine list failure not surfaced: code=%d out=%s err=%s", code, out, errOut)
+	}
 }

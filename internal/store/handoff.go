@@ -157,6 +157,35 @@ func (t *Tx) PrepareHandoff(handoffID, role, fromPaneID, targetKind, bundlePath 
 	return rec, nil
 }
 
+func (s *Snapshot) checkPaneAvailableForHandoff(handoffID, role, paneID string) error {
+	var ownerRole string
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT role FROM roles WHERE pane_id = ? AND state = ? AND role <> ?`,
+		paneID, RoleActive, role,
+	).Scan(&ownerRole)
+	if err == nil {
+		return newError(CodeHandoffInvalid,
+			"pane %s is already bound to active role %q", paneID, ownerRole)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return classify(err)
+	}
+	var otherID, otherRole string
+	err = s.tx.QueryRowContext(s.ctx, `
+		SELECT handoff_id, role FROM handoffs
+		WHERE to_pane_id = ? AND state = ? AND handoff_id <> ?`,
+		paneID, HandoffStaged, handoffID,
+	).Scan(&otherID, &otherRole)
+	if err == nil {
+		return newError(CodeHandoffInvalid,
+			"pane %s is already staged by handoff %s for role %q", paneID, otherID, otherRole)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return classify(err)
+	}
+	return nil
+}
+
 // StageHandoff transitions a preparing handoff to staged once the replacement pane is live.
 func (t *Tx) StageHandoff(handoffID, toPaneID string) (HandoffRecord, error) {
 	toPaneID = strings.TrimSpace(toPaneID)
@@ -177,6 +206,9 @@ func (t *Tx) StageHandoff(handoffID, toPaneID string) (HandoffRecord, error) {
 	if rec.FromPaneID != "" && toPaneID == rec.FromPaneID {
 		return HandoffRecord{}, newError(CodeHandoffInvalid,
 			"replacement pane %s must differ from outgoing pane %s", toPaneID, rec.FromPaneID)
+	}
+	if err := t.checkPaneAvailableForHandoff(handoffID, rec.Role, toPaneID); err != nil {
+		return HandoffRecord{}, err
 	}
 	ts := Stamp(t.now)
 	if _, err := t.tx.ExecContext(t.ctx, `
@@ -204,6 +236,9 @@ func (t *Tx) CommitHandoff(handoffID, toTabID, toWorkspaceID string) (HandoffRec
 	if rec.State != HandoffStaged || rec.ToPaneID == "" {
 		return HandoffRecord{}, newError(CodeHandoffInvalid,
 			"handoff %s is %s; stage a replacement pane before committing", handoffID, rec.State)
+	}
+	if err := t.checkPaneAvailableForHandoff(handoffID, rec.Role, rec.ToPaneID); err != nil {
+		return HandoffRecord{}, err
 	}
 	if err := t.RebindRolePane(rec.Role, rec.ToPaneID, toTabID, toWorkspaceID, rec.TargetKind); err != nil {
 		return HandoffRecord{}, err

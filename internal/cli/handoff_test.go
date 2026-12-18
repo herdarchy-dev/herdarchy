@@ -125,20 +125,68 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 		t.Fatalf("worker list after commit: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// 6. Prepare and abort a second handoff cleanly.
-	code, out, errOut = runCLI("w1:p1", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--json")
+	// 6. Staging an already committed handoff is refused without needing herdr.
+	if code, _, _ := runCLI("w1:p1", "handoff", "stage", "--id", hid, "--pane", "w1:p2"); code != ExitRefused {
+		t.Fatalf("stage committed handoff exit=%d, want 2", code)
+	}
+
+	// 7. Oversized --notes-file (>128 KiB) is refused cleanly.
+	bigNotes := filepath.Join(rep.home(), "big-notes.md")
+	if err := os.WriteFile(bigNotes, bytes.Repeat([]byte("a"), maxHandoffNotesBytes+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCLI("w1:p1", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--notes-file", bigNotes); code != ExitError {
+		t.Fatalf("oversized notes exit=%d, want 1", code)
+	}
+
+	// 8. Commit re-checks pane liveness, kind, and ownership if pane changes after stage!
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
+		{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"},
+		{"name":"","agent":"","pane_id":"w1:p4","tab_id":"w1:t4","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	code, out, errOut = runCLI("w1:p2", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--json")
 	if code != ExitOK {
 		t.Fatalf("second prepare exit=%d, stderr=%s", code, errOut)
 	}
 	if err := json.Unmarshal([]byte(out), &prepResp); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := runCLI("w1:p1", "handoff", "abort", "--id", prepResp.Data.HandoffID); code != ExitOK {
+	hid2 := prepResp.Data.HandoffID
+	// Unknown agent kind (empty target.Agent) must be rejected on stage.
+	if code, _, _ := runCLI("w1:p2", "handoff", "stage", "--id", hid2, "--pane", "w1:p4"); code != ExitRefused {
+		t.Fatalf("stage empty-kind pane exit=%d, want 2", code)
+	}
+	if code, _, errOut := runCLI("w1:p2", "handoff", "stage", "--id", hid2, "--pane", "w1:p3"); code != ExitOK {
+		t.Fatalf("stage w1:p3 exit=%d, stderr=%s", code, errOut)
+	}
+	// If w1:p3 disappears or changes kind/owner before commit, commit refuses!
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
+		{"name":"","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+		t.Fatalf("commit after kind drift exit=%d, want 2", code)
+	}
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
+		{"name":"other-lead","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+		t.Fatalf("commit after owner hijack exit=%d, want 2", code)
+	}
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
+	]}}`
+	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+		t.Fatalf("commit after pane died exit=%d, want 2", code)
+	}
+	if code, _, errOut := runCLI("w1:p2", "handoff", "abort", "--id", hid2); code != ExitOK {
 		t.Fatalf("abort exit=%d, stderr=%s", code, errOut)
 	}
 
-	// 7. handoff status --all --json returns both handoffs in {"handoffs":[...]}.
-	code, out, errOut = runCLI("w1:p1", "handoff", "status", "--all", "--json")
+	// 9. handoff status --all --json returns both handoffs in {"handoffs":[...]}.
+	code, out, errOut = runCLI("w1:p2", "handoff", "status", "--all", "--json")
 	if code != ExitOK {
 		t.Fatalf("status --all exit=%d, stderr=%s", code, errOut)
 	}

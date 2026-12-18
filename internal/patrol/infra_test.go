@@ -1,6 +1,10 @@
 package patrol
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestClassifySSHError(t *testing.T) {
 	cases := []struct {
@@ -23,6 +27,10 @@ func TestClassifySSHError(t *testing.T) {
 }
 
 func TestDetectQuotaOrAPIStop(t *testing.T) {
+	oldScrollback := "API Error: spend_limit_exceeded\n" + strings.Repeat("normal output line\n", 30)
+	trailingBlanks := "Error: HTTP 429 Too Many Requests\n" + strings.Repeat("\n", 40)
+	multibyte := "Error: rate limit — " + strings.Repeat("日本語テスト", 30) + "\n"
+
 	cases := []struct {
 		name string
 		text string
@@ -30,17 +38,27 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 		ok   bool
 	}{
 		{"clean idle prompt", "All tests passed.\n> \n", "", false},
+		{"fresh cleared session context 0% used", "Context 0% used\n> \n", "", false},
 		{"quota hit banner with ansi", "done\n\x1b[31mYou've hit your usage limit. Try again at 3pm.\x1b[0m\n", InfraAPIQuotaLimit, true},
 		{"spend limit", "API Error: spend_limit_exceeded\n", InfraAPIQuotaLimit, true},
 		{"rate limit 429", "Error: HTTP 429 Too Many Requests\n", InfraAPIRateLimit, true},
 		{"reconnecting stall", "Reconnecting... attempt 4/5\n", InfraAPIReconnecting, true},
 		{"unrelated 429 number in code", "const port = 4290\n> ", "", false},
+		{"stale scrollback above 25-line window ignored", oldScrollback, "", false},
+		{"trailing blank lines trimmed before window", trailingBlanks, InfraAPIRateLimit, true},
+		{"multibyte utf8 snippet stays valid", multibyte, InfraAPIRateLimit, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, _, ok := DetectQuotaOrAPIStop(tc.text)
+			code, excerpt, ok := DetectQuotaOrAPIStop(tc.text)
 			if ok != tc.ok || code != tc.want {
-				t.Fatalf("DetectQuotaOrAPIStop = (%q, %v), want (%q, %v)", code, ok, tc.want, tc.ok)
+				t.Fatalf("DetectQuotaOrAPIStop = (%q, %q, %v), want (%q, %v)", code, excerpt, ok, tc.want, tc.ok)
+			}
+			if !utf8.ValidString(excerpt) {
+				t.Fatalf("excerpt is invalid UTF-8: %q", excerpt)
+			}
+			if len([]rune(excerpt)) > 120 {
+				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
 	}

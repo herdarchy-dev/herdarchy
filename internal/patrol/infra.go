@@ -101,17 +101,21 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			strings.Contains(lower, "error 429"):
 			return InfraAPIRateLimit, trimSnippet(line, 120), true
 		case strings.Contains(lower, "reconnecting...") ||
-			strings.Contains(lower, "context 0% used"):
+			strings.Contains(lower, "stream disconnected"):
 			return InfraAPIReconnecting, trimSnippet(line, 120), true
 		}
 	}
 	return "", "", false
 }
 
-func trimSnippet(s string, maxLen int) string {
+func trimSnippet(s string, maxRunes int) string {
 	s = Printable(s)
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }

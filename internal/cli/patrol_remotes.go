@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ const (
 	patrolFeedSource      = "herdarchy-patrol"
 	patrolFeedDisplayName = "Herdarchy patrol"
 	maxPaneReadsPerHost   = 12
+	maxRemoteIssues       = 100
 	remotePatrolTimeout   = 15 * time.Second
 )
 
@@ -34,7 +36,7 @@ type patrolIssue struct {
 	Detail  string `json:"detail"`
 }
 
-// localPatrolSnapshot is emitted by `herdarchy patrol --local-snapshot --json`
+// localPatrolSnapshot is emitted by `herdarchy patrol --local-snapshot`
 // and consumed by `herdarchy patrol --remotes`.
 type localPatrolSnapshot struct {
 	CheckedAt  string        `json:"checked_at"`
@@ -60,6 +62,15 @@ type remotePatrolReport struct {
 	Issues    []patrolIssue             `json:"issues"`
 }
 
+func normalizeAgentState(raw string) herdr.State {
+	switch herdr.State(raw) {
+	case herdr.Working, herdr.Idle, herdr.Done, herdr.Blocked, herdr.Unknown:
+		return herdr.State(raw)
+	default:
+		return herdr.Unknown
+	}
+}
+
 func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string) localPatrolSnapshot {
 	now := env.Now().UTC()
 	snap := localPatrolSnapshot{
@@ -69,7 +80,10 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 
 	var patrolCfg config.Patrol
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
-		if cfg, cerr := config.Load(dir); cerr == nil {
+		cfg, cerr := config.Load(dir)
+		if cerr != nil {
+			fmt.Fprintf(env.Stderr, "herdarchy patrol: config load warning: %v\n", cerr)
+		} else {
 			patrolCfg = cfg.Patrol
 		}
 	}
@@ -77,7 +91,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)
 	if err != nil {
-		snap.Error = err.Error()
+		snap.Error = patrol.Printable(err.Error())
 		snap.Issues = append(snap.Issues, patrolIssue{
 			Machine: machineLabel,
 			Kind:    "herdr_unavailable",
@@ -110,7 +124,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 
-	// Inspect bottom visible lines of idle/unknown/blocked panes (bounded) for API/quota/reconnect stops.
+	// Inspect bottom visible lines of non-working panes (bounded) for API/quota/reconnect stops.
 	inspected := 0
 	for _, a := range agents {
 		if inspected >= maxPaneReadsPerHost {
@@ -119,8 +133,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		if a.PaneID == "" {
 			continue
 		}
-		st := herdr.State(a.Status)
-		if st != herdr.Idle && st != herdr.Unknown && st != herdr.Blocked && st != herdr.Done {
+		st := normalizeAgentState(a.Status)
+		if st == herdr.Working {
 			continue
 		}
 		inspected++
@@ -185,11 +199,29 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	if localSnap.Error != "" {
 		localHost.ErrorCode = "herdr_unavailable"
 	}
-	rep.Hosts = append(rep.Hosts, localHost)
 	rep.Issues = append(rep.Issues, localSnap.Issues...)
 
-	// 2. Inspect enabled remote hosts concurrently over hardened SSH.
-	machines := listRemoteMachines(ctx, env)
+	// 2. Discover and inspect enabled remote hosts concurrently over hardened SSH.
+	// Surface discovery failure as a patrol issue so remote alerts are never silently cleared.
+	machines, listErr := listRemoteMachinesStrict(ctx, env)
+	if listErr != nil {
+		fmt.Fprintf(env.Stderr, "herdarchy patrol --remotes: %v\n", listErr)
+		localHost.OK = false
+		if localHost.ErrorCode == "" {
+			localHost.ErrorCode = "machine_list_failed"
+			localHost.Error = patrol.Printable(listErr.Error())
+		}
+		localHost.IssueCount++
+		rep.Issues = append(rep.Issues, patrolIssue{
+			Machine: "local",
+			Kind:    "machine_list_failed",
+			Subject: "remotes",
+			Title:   "[local] failed to list remote machines",
+			Detail:  patrol.Printable(listErr.Error()),
+		})
+	}
+	rep.Hosts = append(rep.Hosts, localHost)
+
 	if len(machines) > 0 {
 		remoteHosts := make([]remotePatrolHostSummary, len(machines))
 		remoteIssues := make([][]patrolIssue, len(machines))
@@ -214,7 +246,7 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		}
 	}
 
-	// Sort issues deterministically by machine, kind, subject.
+	// Sort issues deterministically by machine, kind, subject, pane.
 	slices.SortFunc(rep.Issues, func(a, b patrolIssue) int {
 		if a.Machine != b.Machine {
 			return strings.Compare(a.Machine, b.Machine)
@@ -222,7 +254,10 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		if a.Kind != b.Kind {
 			return strings.Compare(a.Kind, b.Kind)
 		}
-		return strings.Compare(a.Subject, b.Subject)
+		if a.Subject != b.Subject {
+			return strings.Compare(a.Subject, b.Subject)
+		}
+		return strings.Compare(a.PaneID, b.PaneID)
 	})
 
 	// 3. Write F2 Inbox feed unless --dry-run.
@@ -308,7 +343,7 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 			Detail:  next,
 		}}
 	}
-	if decErr != nil {
+	if decErr != nil || snap.CheckedAt == "" {
 		summary.OK = false
 		summary.ErrorCode = "invalid_snapshot"
 		summary.Error = "invalid remote patrol snapshot JSON"
@@ -323,7 +358,6 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 	}
 
 	// Re-label and sanitize remote issues so an untrusted remote cannot break feed marshaling.
-	const maxRemoteIssues = 100
 	limit := min(len(snap.Issues), maxRemoteIssues)
 	issues := make([]patrolIssue, 0, limit)
 	for _, iss := range snap.Issues[:limit] {
@@ -341,11 +375,16 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 		iss.Detail = patrol.Printable(iss.Detail)
 		issues = append(issues, iss)
 	}
-	summary.OK = snap.Error == ""
-	summary.AgentCount = snap.AgentCount
+	agentCount := snap.AgentCount
+	if agentCount < 0 {
+		agentCount = 0
+	}
+	snapErr := strings.TrimSpace(patrol.Printable(snap.Error))
+	summary.OK = snapErr == ""
+	summary.AgentCount = agentCount
 	summary.IssueCount = len(issues)
-	summary.Error = snap.Error
-	if snap.Error != "" {
+	summary.Error = snapErr
+	if snapErr != "" {
 		summary.ErrorCode = "herdr_unavailable"
 	}
 	return summary, issues
@@ -362,10 +401,6 @@ func sanitizeFeedToken(s string) string {
 
 func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration) {
 	qEnv := env
-	qEnv.Stdout = ioDiscard{}
+	qEnv.Stdout = io.Discard
 	_ = runPatrolRemotes(ctx, qEnv, every, false, false)
 }
-
-type ioDiscard struct{}
-
-func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }

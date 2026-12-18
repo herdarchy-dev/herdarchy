@@ -62,11 +62,24 @@ func TestHandoffStateMachine(t *testing.T) {
 		t.Fatalf("stage same pane err = %v, want CodeHandoffInvalid", err)
 	}
 
-	// Stage replacement pane w1:p2, then commit -> rebinds meta role atomically.
+	// Seed a role_turns row for meta to verify CommitHandoff clears stale turn tracking.
+	if err := Write(ctx, root, seed, t0.Add(3*time.Second+500*time.Millisecond), func(tx *Tx) error {
+		return tx.SetTurn(Meta, RoleTurn{Session: "sess-old", Turn: TurnBusy})
+	}); err != nil {
+		t.Fatalf("seed role_turns: %v", err)
+	}
+
+	// Stage replacement pane w1:p2, then verify a second concurrent handoff for lead-a cannot also stage w1:p2!
 	if err := Write(ctx, root, seed, t0.Add(4*time.Second), func(tx *Tx) error {
 		st, err := tx.StageHandoff("hf-1", "w1:p2")
 		if err != nil || st.State != HandoffStaged || st.ToPaneID != "w1:p2" {
 			t.Fatalf("StageHandoff = (%+v, %v)", st, err)
+		}
+		if _, err := tx.PrepareHandoff("hf-lead", "lead-a", "w1:p5", "codex", "/tmp/hf-lead.json"); err != nil {
+			t.Fatalf("prepare lead-a: %v", err)
+		}
+		if _, err := tx.StageHandoff("hf-lead", "w1:p2"); !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+			t.Fatalf("stage duplicate pane by lead-a err = %v, want CodeHandoffInvalid", err)
 		}
 		cm, err := tx.CommitHandoff("hf-1", "w1:t2", "w1")
 		if err != nil || cm.State != HandoffCommitted {
@@ -75,6 +88,28 @@ func TestHandoffStateMachine(t *testing.T) {
 		role, ok, err := tx.Role(Meta)
 		if err != nil || !ok || role.PaneID != "w1:p2" || role.AgentKind != "codex" || role.Tier != TierMeta {
 			t.Fatalf("rebound meta role = (%+v, %v, %v)", role, ok, err)
+		}
+		// Verify role_turns was cleared on commit.
+		var turnCount int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT count(*) FROM role_turns WHERE role = ?`, Meta).Scan(&turnCount); err != nil {
+			t.Fatal(err)
+		}
+		if turnCount != 0 {
+			t.Fatalf("role_turns count for meta = %d, want 0", turnCount)
+		}
+		// Now that meta owns active pane w1:p2, lead-a still cannot stage w1:p2.
+		if _, err := tx.StageHandoff("hf-lead", "w1:p2"); !errors.As(err, &se) || se.Code != CodeHandoffInvalid {
+			t.Fatalf("stage active role's pane err = %v, want CodeHandoffInvalid", err)
+		}
+		// Stage lead-a on w1:p6 then abort -> lead-a remains absent from roles.
+		if _, err := tx.StageHandoff("hf-lead", "w1:p6"); err != nil {
+			t.Fatalf("stage lead-a w1:p6: %v", err)
+		}
+		if ab, err := tx.AbortHandoff("hf-lead"); err != nil || ab.State != HandoffAborted {
+			t.Fatalf("abort staged lead-a = (%+v, %v)", ab, err)
+		}
+		if _, ok, err := tx.Role("lead-a"); err != nil || ok {
+			t.Fatalf("aborted staged handoff should not bind role, got ok=%v err=%v", ok, err)
 		}
 		return nil
 	}); err != nil {

@@ -130,6 +130,20 @@ func TestServiceInstallStatusUninstallMacOS(t *testing.T) {
 	if _, err := os.Stat(plistPath); !os.IsNotExist(err) {
 		t.Fatalf("plist still exists after uninstall: err=%v", err)
 	}
+
+	// Install with --patrol=false omits --with-patrol from the plist.
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"service", "install", "--no-load", "--patrol=false"}, env); code != ExitOK {
+		t.Fatalf("install --patrol=false exit=%d, stderr=%s", code, stderr.String())
+	}
+	rawNoPatrol, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawNoPatrol), "--with-patrol") {
+		t.Fatalf("--patrol=false should omit --with-patrol:\n%s", string(rawNoPatrol))
+	}
 }
 
 func TestServiceInstallSkipsLoadWithoutGUISession(t *testing.T) {
