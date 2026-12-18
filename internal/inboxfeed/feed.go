@@ -407,3 +407,37 @@ func parse(path string, data []byte, source string) (*document, error) {
 func replace(dir string, data []byte) error {
 	return safefs.WritePrivateFile(filepath.Join(dir, FileName), "."+FileName+".*.tmp", data)
 }
+
+// WriteSnapshot validates a pre-serialized version-1 Inbox feed JSON snapshot
+// for source and writes it atomically to <dir>/<source>.json with mode 0600.
+func WriteSnapshot(dir, source string, data []byte) error {
+	if source == "" || source == "." || source == ".." || strings.Contains(source, "..") {
+		return fmt.Errorf("invalid feed source %q", source)
+	}
+	if _, err := checkOptions(Options{Source: source}); err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("feed snapshot is empty")
+	}
+	fileName := source + ".json"
+	path := filepath.Join(dir, fileName)
+	doc, err := parse(path, trimmed, source)
+	if err != nil {
+		return err
+	}
+	if doc == nil || doc.Entries == nil {
+		return fmt.Errorf("the feed %s has no entries array", path)
+	}
+	if err := safefs.PrivateDir(dir); err != nil {
+		return err
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	payload := append(bytes.Clone(trimmed), '\n')
+	return safefs.WritePrivateFile(path, "."+fileName+".*.tmp", payload)
+}

@@ -482,3 +482,36 @@ func TestDir(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteSnapshotValidatesAndWritesAtomically(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "feeds")
+	valid := []byte(`{"version":1,"source":"herdarchy-mail-gpu1","displayName":"Herdarchy (gpu1)","target":"asks","writtenAt":1,"entries":[]}`)
+	if err := WriteSnapshot(dir, "herdarchy-mail-gpu1", valid); err != nil {
+		t.Fatalf("WriteSnapshot: %v", err)
+	}
+	p := filepath.Join(dir, "herdarchy-mail-gpu1.json")
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 0600", info.Mode().Perm())
+	}
+	for _, tc := range []struct {
+		name, src string
+		data      []byte
+	}{
+		{"wrong source", "herdarchy-mail-gpu2", valid},
+		{"path traversal", "../evil", valid},
+		{"missing entries", "herdarchy-mail-gpu1", []byte(`{"version":1,"source":"herdarchy-mail-gpu1"}`)},
+		{"empty", "herdarchy-mail-gpu1", []byte("   ")},
+	} {
+		if err := WriteSnapshot(dir, tc.src, tc.data); err == nil {
+			t.Fatalf("%s: expected error", tc.name)
+		}
+	}
+}

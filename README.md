@@ -34,7 +34,8 @@ Mail between roles is kept in a local SQLite store and delivered by hooks rather
 - `herdarchy patrol` — checks configured Leads (stalled, invalid `due`, or past `due`) and any `blocked` agent on this machine.
 - `herdarchy store init` / `herdarchy status` — initializes and inspects the local SQLite store.
 - `herdarchy mail send` / `close` / `hook` — carries asks, replies, and notes between Claude Code agents via the bundled [Claude Code plugin](docs/mail.md#enable-the-plugin).
-- `herdarchy mail sweep` — writes unhandled mail to an Inbox feed file.
+- `herdarchy mail sweep` — writes unhandled mail to an Inbox feed file (`--remotes` also mirrors enabled remote herdr hosts over SSH).
+- `herdarchy service install` / `uninstall` / `status` — manages the macOS LaunchAgent for periodic mail sweeps.
 
 ## Install
 

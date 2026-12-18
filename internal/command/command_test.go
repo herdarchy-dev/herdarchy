@@ -75,3 +75,14 @@ func TestExecReportsMissingProgram(t *testing.T) {
 		t.Fatal("Run succeeded, want an error")
 	}
 }
+
+func TestExecPreservesStdoutOnNonZeroExit(t *testing.T) {
+	out, err := Exec{Timeout: 5 * time.Second}.Run(context.Background(), "sh", "-c", "printf partial-out; echo warn >&2; exit 75")
+	var ee *ExitError
+	if !errors.As(err, &ee) || ee.Code != 75 || ee.Stderr != "warn" {
+		t.Fatalf("err = %v, want ExitError{Code:75, Stderr:warn}", err)
+	}
+	if string(out) != "partial-out" {
+		t.Fatalf("stdout = %q, want partial-out", string(out))
+	}
+}
