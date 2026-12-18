@@ -544,6 +544,10 @@ func releaseHeld(tx *store.Tx, role string, rt store.RoleTurn, why, actor string
 	if err != nil || ask.State != store.StateDelivered {
 		return err
 	}
+	waiting, err := tx.HasOpenForward(ask.ID)
+	if err != nil || waiting {
+		return err
+	}
 	return requeue(tx, role, ask, why, actor)
 }
 
@@ -680,7 +684,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		if reason == "" && canBlock && h.role == store.Meta &&
 			rt.TurnID == in.PromptID && rt.UserSpoke && !rt.UserAnswerBlocked {
-			openAsks, err := tx.OpenUserAsks()
+			openAsks, err := tx.OpenUserAsksBefore(rt.StartEvent)
 			if err != nil {
 				return err
 			}
@@ -710,14 +714,14 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		if reason != "" {
 			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
-			next.UserSpoke = rt.UserSpoke
-			if !next.UserAnswerBlocked {
-				next.UserAnswerBlocked = rt.UserAnswerBlocked
-			}
-			if rt.Turn != store.TurnBusy || rt.TurnID != in.PromptID {
-				if next.StartEvent, err = tx.LastEvent(); err != nil {
-					return err
+			sameTurn := rt.Turn == store.TurnBusy && rt.TurnID == in.PromptID
+			if sameTurn {
+				next.UserSpoke = rt.UserSpoke
+				if !next.UserAnswerBlocked {
+					next.UserAnswerBlocked = rt.UserAnswerBlocked
 				}
+			} else if next.StartEvent, err = tx.LastEvent(); err != nil {
+				return err
 			}
 		}
 		if held != nil {
@@ -765,6 +769,11 @@ func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, can
 			From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body,
 		}
 		_, err := tx.Send(note, "hook:stop")
+		return false, err
+	}
+	// If the role forwarded this ask up the chain during the turn, leave it
+	// delivered waiting on that forward instead of filing or demanding a verdict.
+	if waiting, err := tx.HasOpenForward(ask.ID); err != nil || waiting {
 		return false, err
 	}
 	verdict := verdictOf(last)

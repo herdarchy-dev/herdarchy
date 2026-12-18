@@ -66,6 +66,10 @@ func TestForwardAndRelayChain(t *testing.T) {
 		if next, err := tx.NextAsk("lead"); err != nil || next != nil {
 			t.Fatalf("NextAsk(lead) while forwarded = %v, %v; want nil", next, err)
 		}
+		// 3-hop cycle back to original sender w1 is refused.
+		if _, err = tx.Forward("meta", f2.ID, "w1", "", "mail forward"); code(err) != store.CodeMailRe {
+			t.Fatalf("3-hop cycle forward to w1 = %v, want %s", err, store.CodeMailRe)
+		}
 		f3, err = tx.Forward("meta", f2.ID, store.User, "Worker asks: A or B?", "mail forward")
 		if err != nil {
 			return err

@@ -23,6 +23,8 @@ $HOME/.local/state/inbox/feeds/herdarchy-mail.json with one line for each
 message found. A line leaves the feed at the first pass in which its cause
 no longer holds.
 
+  user_ask  An open ask or forward addressed to user. Shows at once,
+            also while herdr does not answer.
   gone      An open ask is to a role that herdr does not list.
             The line shows at once.
   past_due  An open message is past its due time: an ask that is not

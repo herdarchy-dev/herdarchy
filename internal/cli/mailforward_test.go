@@ -26,7 +26,14 @@ func TestMailForwardReplySweepAndMetaStopCheck4(t *testing.T) {
 	}
 	q1 := q1s[0]
 
-	// 2. Lead forwards q1 to meta; meta forwards f2 to user.
+	// 2. Lead receives q1 via Stop hook, forwards q1 to meta, and ends its turn cleanly
+	//    without being blocked or prematurely answering q1.
+	r.runHook("lead", "start", `{"session_id":"s-lead"}`)
+	r.runHook("lead", "prompt", `{"session_id":"s-lead","prompt_id":"pl1"}`)
+	leadShow := r.runHook("lead", "stop", `{"session_id":"s-lead","prompt_id":"pl1","last_assistant_message":"checking"}`)
+	if !strings.Contains(leadShow, q1) {
+		t.Fatalf("lead stop did not show q1 %s: %q", q1, leadShow)
+	}
 	r.env = map[string]string{"HERDR_PANE_ID": leadPane}
 	code, doc := r.result("mail", "forward", q1, "--to", "meta")
 	r.env = nil
@@ -34,6 +41,13 @@ func TestMailForwardReplySweepAndMetaStopCheck4(t *testing.T) {
 		t.Fatalf("lead forward: exit %d, %v", code, doc)
 	}
 	f2 := doc["data"].(map[string]any)["id"].(string)
+	leadEnd := r.runHook("lead", "stop", `{"session_id":"s-lead","prompt_id":"pl1","last_assistant_message":"Forwarded to meta."}`)
+	if strings.TrimSpace(leadEnd) != "" {
+		t.Fatalf("lead stop after forwarding blocked: %q, want empty", leadEnd)
+	}
+	if states := r.rows(`SELECT state FROM messages WHERE message_id = ?`, q1); !slices.Equal(states, []string{"delivered"}) {
+		t.Fatalf("q1 state after lead forwarded and ended turn = %v, want [delivered]", states)
+	}
 
 	r.env = map[string]string{"HERDR_PANE_ID": metaPane}
 	code, doc = r.result("mail", "forward", f2, "--to", "user", "w1 asks: keep old flag?")
@@ -114,6 +128,9 @@ func TestMailForwardReplySweepAndMetaStopCheck4(t *testing.T) {
 	}
 
 	// Meta can also send a direct --ask to user without --due, and --due is rejected.
+	// Creating a brand-new user ask during a turn where the user spoke must NOT
+	// trigger Stop check 4 on that same turn.
+	r.runHook("meta", "prompt", `{"session_id":"s-meta","prompt_id":"pm4","prompt":"Can we release?"}`)
 	r.env = map[string]string{"HERDR_PANE_ID": metaPane}
 	code, doc = r.result("mail", "send", "--to", "user", "--ask", "--due", "+5m", "Approve?")
 	assertError(t, code, doc, ExitError, "invalid_invocation")
@@ -121,6 +138,10 @@ func TestMailForwardReplySweepAndMetaStopCheck4(t *testing.T) {
 	r.env = nil
 	if code != ExitOK {
 		t.Fatalf("meta direct ask to user: exit %d, %v", code, doc)
+	}
+	stop4 := r.runHook("meta", "stop", `{"session_id":"s-meta","prompt_id":"pm4","last_assistant_message":"Asked you above."}`)
+	if strings.TrimSpace(stop4) != "" {
+		t.Fatalf("meta stop blocked on brand-new user ask created in same turn: %q", stop4)
 	}
 	uDirect := doc["data"].(map[string]any)["id"].(string)
 	r.at = clock.Add(5 * pass)

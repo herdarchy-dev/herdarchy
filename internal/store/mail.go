@@ -92,7 +92,7 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		}
 	}
 	if m.To == User {
-		if m.From != Meta || (m.Kind == KindNote && m.Re == nil) {
+		if m.From != Meta || (!isAskKind(m.Kind) && !(m.Kind == KindNote && m.Re != nil)) {
 			return Message{}, newError(CodeMailRole, "only %s can send asks or forwards to %s", Meta, User)
 		}
 	} else if err := ValidRole(m.To); err != nil {
@@ -307,8 +307,30 @@ func (t *Tx) Forward(from, id, to, body, actor string) (Message, error) {
 		return Message{}, newError(CodeMailRe, "message %s is to %s, not to %s", id, orig.To, from)
 	case orig.State != StateSent && orig.State != StateDelivered:
 		return Message{}, newError(CodeMailRe, "%s %s is %s already", orig.Kind, id, orig.State)
-	case to == orig.From:
-		return Message{}, newError(CodeMailRe, "cannot forward %s back to its sender %s", id, orig.From)
+	}
+	if to == User {
+		if from != Meta {
+			return Message{}, newError(CodeMailRole, "only %s can send asks or forwards to %s", Meta, User)
+		}
+	} else if err := ValidRole(to); err != nil {
+		return Message{}, err
+	}
+	if to == from {
+		return Message{}, newError(CodeMailToSelf, "%s cannot send mail to itself", from)
+	}
+	// Reject forwarding to any sender already in the chain (prevents role cycles).
+	for cur := orig; cur != nil; {
+		if cur.From == to {
+			return Message{}, newError(CodeMailRe, "cannot forward %s back to %s in its chain", id, to)
+		}
+		if cur.Kind != KindForward || cur.Re == nil {
+			break
+		}
+		var err error
+		cur, err = t.Message(*cur.Re)
+		if err != nil {
+			return Message{}, err
+		}
 	}
 	var openForwards int
 	if err := t.tx.QueryRowContext(t.ctx,
@@ -582,6 +604,16 @@ func (s *Snapshot) NextAsk(role string) (*Message, error) {
 func (s *Snapshot) OpenUserAsks() ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
 		AND state IN ('sent', 'delivered') ORDER BY seq`, User)
+}
+
+// OpenUserAsksBefore returns open asks and forwards addressed to User whose
+// initial sent event occurred at or before eventID, oldest first.
+func (s *Snapshot) OpenUserAsksBefore(eventID int64) ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
+		AND state IN ('sent', 'delivered')
+		AND (SELECT min(event_id) FROM message_events e
+		     WHERE e.message_id = messages.message_id AND e.state = 'sent') <= ?
+		ORDER BY seq`, User, eventID)
 }
 
 // UserAskActedSince reports whether any ask or forward addressed to User was
