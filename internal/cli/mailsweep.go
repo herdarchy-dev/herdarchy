@@ -75,7 +75,7 @@ Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
-	var asJSON, printFeed bool
+	var asJSON, printFeed, remotes bool
 	var every time.Duration
 	var source, displayName string
 	cmd := &cobra.Command{
@@ -87,6 +87,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 			opts := mailSweepOpts{
 				asJSON:      asJSON,
 				printFeed:   printFeed,
+				remotes:     remotes,
 				every:       every,
 				source:      source,
 				displayName: displayName,
@@ -96,6 +97,8 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.Flags().BoolVar(&printFeed, "print-feed", false, "write the generated Inbox feed JSON to stdout")
+	cmd.Flags().BoolVar(&remotes, "remotes", false,
+		"also sweep enabled remote herdr machines over SSH and mirror their Inbox feeds")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().StringVar(&source, "source", "",
@@ -103,12 +106,16 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&displayName, "display-name", "",
 		"override the Inbox feed display name (default \"Herdarchy mail\")")
 	cmd.MarkFlagsMutuallyExclusive("json", "print-feed")
+	cmd.MarkFlagsMutuallyExclusive("remotes", "print-feed")
+	cmd.MarkFlagsMutuallyExclusive("remotes", "source")
+	cmd.MarkFlagsMutuallyExclusive("remotes", "display-name")
 	return writesResult(cmd)
 }
 
 type mailSweepOpts struct {
 	asJSON      bool
 	printFeed   bool
+	remotes     bool
 	every       time.Duration
 	source      string
 	displayName string
@@ -153,6 +160,16 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 			next:    "Pass a valid --source and --display-name, or omit them for the defaults."}
 		return report(env, asJSON, r)
 	}
+	code := runMailSweepLocal(ctx, env, opts, feedOpts)
+	if opts.remotes {
+		sweepRemotes(ctx, env, opts.every)
+	}
+	return code
+}
+
+func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpts inboxfeed.Options) int {
+	asJSON := opts.asJSON
+	r := reply{command: "mail sweep", outcome: OutcomeError}
 	dir, dirErr := inboxfeed.Dir(env.Getenv)
 	// The feed as this pass finds it, before it waits for the store: a pass
 	// that fails leaves a feed that another pass wrote since.

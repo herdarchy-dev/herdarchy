@@ -27,8 +27,24 @@ type Exec struct {
 // maxStderr bounds the standard error kept in an error message.
 const maxStderr = 512
 
+// ExitError reports a non-zero exit status from a subprocess.
+type ExitError struct {
+	Name   string
+	Code   int
+	Stderr string
+}
+
+func (e *ExitError) Error() string {
+	if e.Stderr != "" {
+		// Quoted: the program's text may hold control characters.
+		return fmt.Sprintf("%s: exit status %d: %q", e.Name, e.Code, e.Stderr)
+	}
+	return fmt.Sprintf("%s: exit status %d", e.Name, e.Code)
+}
+
 // Run starts name with args, waits for it, and returns its standard output.
-// The process is killed when the timeout or ctx expires.
+// The process is killed when the timeout or ctx expires. When the program
+// exits with a non-zero status, Run returns stdout alongside an *ExitError.
 func (e Exec) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if e.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -58,11 +74,7 @@ func (e Exec) Run(ctx context.Context, name string, args ...string) ([]byte, err
 		if len(msg) > maxStderr {
 			msg = msg[len(msg)-maxStderr:]
 		}
-		if msg != "" {
-			// Quoted: the program's text may hold control characters.
-			return nil, fmt.Errorf("%s: exit status %d: %q", name, exitErr.ExitCode(), msg)
-		}
-		return nil, fmt.Errorf("%s: exit status %d", name, exitErr.ExitCode())
+		return stdout.Bytes(), &ExitError{Name: name, Code: exitErr.ExitCode(), Stderr: msg}
 	}
 	return nil, fmt.Errorf("%s: %w", name, err)
 }
