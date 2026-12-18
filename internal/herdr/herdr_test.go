@@ -180,24 +180,57 @@ func TestEmptyInput(t *testing.T) {
 		"\x1b[0m\x1b[38;5;12m>\x1b[0m\n" +
 		"  second line\n" +
 		rule + "\n"
+	agyMultilineBelowStale := agyIdle + "\n" + agyMultiline
+	agyPickerBelowEmpty := agyIdle + "\n" +
+		"  Select an option:\n" +
+		"  > 1. Approve\n" +
+		"    2. Deny\n"
+	codexRowZero := "\x1b[0m\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n" + codexPad + "\n"
+	codexTrueColorTwo := codexPad + "\n" +
+		"\x1b[0m› \x1b[38;2;2;2;2mtyped text\x1b[0m\n" +
+		codexPad + "\n"
+	codexColor256Two := codexPad + "\n" +
+		"\x1b[0m› \x1b[38;5;2mgreen text\x1b[0m\n" +
+		codexPad + "\n"
+	codexDimThenNormal := codexPad + "\n" +
+		"\x1b[0m› \x1b[2mdim\x1b[22mnormal\x1b[0m\n" +
+		codexPad + "\n"
+	agyPrivateCSI := rule + "\n" +
+		"\x1b[0m>\x1b[>4;2m typed\x1b[0m\n" +
+		rule + "\n"
+	agyOSCAndCursorSpace := rule + "\n" +
+		"\x1b]0;title\x07\x1b[38;5;12m>\x1b[0m \x1b[7m \x1b[0m\n" +
+		rule + "\n"
+	agyCursorOnChar := rule + "\n" +
+		"\x1b[38;5;12m>\x1b[0m \x1b[7ma\x1b[0m\n" +
+		rule + "\n"
 
 	cases := map[string]struct {
 		cli  string
 		pane string
 		want bool
 	}{
-		"codex idle with dim placeholder": {"codex", codexIdle, true},
-		"codex typed text":                {"codex", codexTyped, false},
-		"codex multiline draft":           {"codex", codexMultiline, false},
-		"codex resume directory picker":   {"codex", codexPicker, false},
-		"codex empty pane":                {"codex", "", false},
-		"agy idle bare prompt":            {"agy", agyIdle, true},
-		"agy idle with dim placeholder":   {"agy", agyIdlePlaceholder, true},
-		"agy typed text":                  {"agy", agyTyped, false},
-		"agy multiline draft":             {"agy", agyMultiline, false},
-		"claude is never nudged":          {"claude", codexIdle, false},
-		"claude agy-shaped is never true": {"claude", agyIdle, false},
-		"unknown cli is never true":       {"other", agyIdle, false},
+		"codex idle with dim placeholder":        {"codex", codexIdle, true},
+		"codex typed text":                       {"codex", codexTyped, false},
+		"codex multiline draft":                  {"codex", codexMultiline, false},
+		"codex resume directory picker":          {"codex", codexPicker, false},
+		"codex row 0 without top padding":        {"codex", codexRowZero, false},
+		"codex truecolor 38;2;2;2;2 typed text":  {"codex", codexTrueColorTwo, false},
+		"codex 256-color 38;5;2 typed text":      {"codex", codexColor256Two, false},
+		"codex SGR 2 then 22 typed text":         {"codex", codexDimThenNormal, false},
+		"codex empty pane":                       {"codex", "", false},
+		"agy idle bare prompt":                   {"agy", agyIdle, true},
+		"agy idle with dim placeholder":          {"agy", agyIdlePlaceholder, true},
+		"agy typed text":                         {"agy", agyTyped, false},
+		"agy multiline draft":                    {"agy", agyMultiline, false},
+		"agy multiline below stale empty prompt": {"agy", agyMultilineBelowStale, false},
+		"agy picker below empty prompt":          {"agy", agyPickerBelowEmpty, false},
+		"agy private CSI >4;2m typed text":       {"agy", agyPrivateCSI, false},
+		"agy OSC and reverse cursor on space":    {"agy", agyOSCAndCursorSpace, true},
+		"agy reverse cursor on typed char":       {"agy", agyCursorOnChar, false},
+		"claude is never nudged":                 {"claude", codexIdle, false},
+		"claude agy-shaped is never true":        {"claude", agyIdle, false},
+		"unknown cli is never true":              {"other", agyIdle, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

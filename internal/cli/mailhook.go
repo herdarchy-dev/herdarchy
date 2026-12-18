@@ -247,7 +247,9 @@ func isUserPrompt(prompt string) bool {
 	if s == "" {
 		return false
 	}
-	return !strings.HasPrefix(s, "<task-notification>") && !strings.HasPrefix(s, "Herdarchy:")
+	return !strings.HasPrefix(s, "<task-notification>") &&
+		!strings.HasPrefix(s, "Herdarchy:") &&
+		!strings.HasPrefix(s, "Herdarchy mail:")
 }
 
 // readHookInput reads the first JSON value on r. It does not wait for the
@@ -527,6 +529,8 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			return err
 		}
 		changed := false
+		isAgyContinuation := h.host == hostAgy &&
+			rt.Turn == store.TurnBusy && rt.Prompt != "" && rt.TurnID == rt.Prompt
 		promptID := in.PromptID
 		if h.host == hostAgy && promptID == "" && rt.Turn == store.TurnIdle {
 			promptID = fmt.Sprintf("agy:%s:%d", in.SessionID, in.InitialNumSteps)
@@ -539,7 +543,7 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			}
 			changed = true
 		}
-		if h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
+		if !isAgyContinuation && h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
 			rt.UserSpoke = true
 			changed = true
 		}

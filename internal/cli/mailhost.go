@@ -131,7 +131,7 @@ func agyStopPromptID(rt store.RoleTurn, in hookInput, now time.Time) string {
 	if in.PromptID != "" {
 		return in.PromptID
 	}
-	if (in.ContinuationActive || (rt.Turn == store.TurnBusy && rt.TurnID == rt.Prompt)) && rt.Prompt != "" {
+	if in.ContinuationActive && rt.Prompt != "" {
 		return rt.Prompt
 	}
 	if rt.Turn == store.TurnBusy && rt.TurnID != "" && rt.TurnID != rt.Prompt {
@@ -179,11 +179,18 @@ func scanAgyTranscript(path string, targetLine int) (lineNo int, content string,
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 && (targetLine < 0 || idx == targetLine) {
 			var entry agyTranscriptEntry
-			if json.Unmarshal(line, &entry) == nil && entry.Type == "PLANNER_RESPONSE" {
-				if s, ok := entry.Content.(string); ok && strings.TrimSpace(s) != "" {
-					lineNo = idx
-					content = s
-					truncated = slices.Contains(entry.TruncatedFields, "content")
+			if json.Unmarshal(line, &entry) == nil {
+				switch entry.Type {
+				case "USER_INPUT", "SYSTEM_MESSAGE":
+					if targetLine < 0 {
+						lineNo, content, truncated = -1, "", false
+					}
+				case "PLANNER_RESPONSE":
+					if s, ok := entry.Content.(string); ok && strings.TrimSpace(s) != "" {
+						lineNo = idx
+						content = s
+						truncated = slices.Contains(entry.TruncatedFields, "content")
+					}
 				}
 			}
 			if targetLine >= 0 && idx == targetLine {
@@ -203,11 +210,10 @@ func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error 
 	if in.Status != "failed" {
 		return nil
 	}
-	turnKey := in.PromptID
-	if turnKey == "" {
-		turnKey = in.SessionID
+	actor := "hook:model-request:" + h.role + ":" + in.SessionID
+	if in.PromptID != "" {
+		actor += ":" + in.PromptID
 	}
-	actor := "hook:model-request:" + h.role + ":" + turnKey
 	body := fmt.Sprintf("%s: model request failed: %s", h.role, orUnknown(in.Error))
 	if in.ErrorDetails != nil {
 		details, ok := in.ErrorDetails.(string)

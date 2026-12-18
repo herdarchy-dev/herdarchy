@@ -278,6 +278,131 @@ func TestAntigravityHooksLifecycleAndTranscript(t *testing.T) {
 	}
 }
 
+func TestAntigravityCutoffTurnRequeuesAndTranscriptResets(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.set("lead", "idle")
+	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Task A.")["id"].(string)
+
+	// Start turn and show askID on Stop #1.
+	runHostHook(t, r, "w1", "agy", "start", map[string]any{"conversationId": "conv-cut"})
+	runHostHook(t, r, "w1", "agy", "prompt", map[string]any{
+		"conversationId": "conv-cut", "invocationNum": 0, "initialNumSteps": 1, "lastUserInput": "Herdarchy: new mail",
+	})
+	code, out, _ := runHostHook(t, r, "w1", "agy", "stop", map[string]any{
+		"conversationId": "conv-cut", "terminationReason": "NO_TOOL_CALL", "continuationActive": false,
+	})
+	if code != ExitOK || !strings.Contains(out, askID) {
+		t.Fatalf("stop 1 = (%d, %q)", code, out)
+	}
+
+	// Simulate cut-off turn: a brand-new turn (continuationActive: false) ends with DONE in transcript.
+	// It must NOT answer askID; instead releaseHeld requeues askID and shows it to the fresh turn.
+	dir := t.TempDir()
+	tr := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(tr, []byte(
+		`{"type":"PLANNER_RESPONSE","content":"DONE unrelated chat"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runHostHook(t, r, "w1", "agy", "stop", map[string]any{
+		"conversationId":     "conv-cut",
+		"terminationReason":  "NO_TOOL_CALL",
+		"continuationActive": false,
+		"transcriptPath":     tr,
+	})
+	if code != ExitOK {
+		t.Fatalf("cut-off fresh stop exited %d", code)
+	}
+	states := r.rows(`SELECT state FROM messages WHERE message_id = ?`, askID)
+	if len(states) != 1 || states[0] == "answered" {
+		t.Fatalf("askID must not be answered by unrelated turn, state = %v", states)
+	}
+	var dec stopDecision
+	if err := json.Unmarshal([]byte(out), &dec); err != nil || dec.Decision != "continue" || !strings.Contains(dec.Reason, askID) {
+		t.Fatalf("expected requeued askID to be re-shown, got %q", out)
+	}
+
+	// Transcript reset check: Turn 1 DONE followed by Turn 2 USER_INPUT with no PLANNER_RESPONSE -> "".
+	tr2 := filepath.Join(dir, "transcript2.jsonl")
+	if err := os.WriteFile(tr2, []byte(
+		`{"type":"USER_INPUT","content":"turn 1"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","content":"DONE from turn 1"}`+"\n"+
+			`{"type":"USER_INPUT","content":"turn 2"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastAgyAssistantMessage(tr2); got != "" {
+		t.Fatalf("lastAgyAssistantMessage across USER_INPUT = %q, want empty", got)
+	}
+}
+
+func TestAntigravityMetaStopCheck4(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.set("meta", "idle")
+	r.set("lead", "idle")
+
+	// Open an ask to user so Meta has a pre-existing open user ask.
+	uAsk := r.send(metaPane, "--to", "user", "--ask", "Ship release?")["id"].(string)
+	// Also send a waking ask from lead to meta.
+	lAsk := r.send(leadPane, "--to", "meta", "--ask", "--due", "+30m", "Status update?")["id"].(string)
+
+	runHostHook(t, r, "meta", "agy", "start", map[string]any{"conversationId": "m-conv"})
+	// Nudged turn starts with "Herdarchy: new mail" (not a human prompt).
+	runHostHook(t, r, "meta", "agy", "prompt", map[string]any{
+		"conversationId": "m-conv", "invocationNum": 0, "initialNumSteps": 1, "lastUserInput": "Herdarchy: new mail",
+	})
+	// Stop #1 delivers lead's waking ask and continues.
+	code, out, _ := runHostHook(t, r, "meta", "agy", "stop", map[string]any{
+		"conversationId": "m-conv", "terminationReason": "NO_TOOL_CALL", "continuationActive": false,
+	})
+	if code != ExitOK || !strings.Contains(out, lAsk) {
+		t.Fatalf("meta stop 1 = (%d, %q)", code, out)
+	}
+	// Continuation PreInvocation may carry stale/non-empty lastUserInput; must NOT set UserSpoke!
+	runHostHook(t, r, "meta", "agy", "prompt", map[string]any{
+		"conversationId": "m-conv", "invocationNum": 0, "initialNumSteps": 4, "lastUserInput": "prior human text",
+	})
+	// Stop #2 must allow stop (no spurious Meta Stop check 4 block!).
+	code, out, _ = runHostHook(t, r, "meta", "agy", "stop", map[string]any{
+		"conversationId": "m-conv", "terminationReason": "NO_TOOL_CALL", "continuationActive": true,
+	})
+	if code != ExitOK || strings.TrimSpace(out) != `{"decision":"allow"}` {
+		t.Fatalf("meta continuation stop 2 = (%d, %q), want allow", code, out)
+	}
+
+	// Now a real human turn speaks to Meta while uAsk is still open -> Stop blocks once with continue.
+	runHostHook(t, r, "meta", "agy", "prompt", map[string]any{
+		"conversationId": "m-conv", "invocationNum": 0, "initialNumSteps": 10, "lastUserInput": "Yes, ship it!",
+	})
+	code, out, _ = runHostHook(t, r, "meta", "agy", "stop", map[string]any{
+		"conversationId": "m-conv", "terminationReason": "NO_TOOL_CALL", "continuationActive": false,
+	})
+	var dec stopDecision
+	if code != ExitOK || json.Unmarshal([]byte(out), &dec) != nil ||
+		dec.Decision != "continue" || !strings.Contains(dec.Reason, uAsk) {
+		t.Fatalf("meta user-spoke stop = (%d, %q), want continue mentioning %s", code, out, uAsk)
+	}
+}
+
+func TestCodexModelRequestDedupScopedBySession(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.set("lead", "idle")
+	r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Work.")
+
+	for _, sess := range []string{"codex-s1", "codex-s2"} {
+		code, _, errOut := runHostHook(t, r, "w1", "codex", "model-request", map[string]any{
+			"session_id": sess, "turn_id": "turn-1", "status": "failed", "error": "timeout",
+		})
+		if code != ExitOK || errOut != "" {
+			t.Fatalf("model-request %s = (%d, %q)", sess, code, errOut)
+		}
+	}
+	notes := r.rows(`SELECT message_id FROM messages WHERE sender = 'w1' AND recipient = 'lead' AND kind = 'note'`)
+	if len(notes) != 2 {
+		t.Fatalf("notes across two sessions with same turn_id = %d, want 2", len(notes))
+	}
+}
+
 func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -296,6 +421,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		{"w-codex-blocked", "codex", "p-codex-blocked", "blocked", testCodexIdlePane},
 		{"w-agy-empty", "agy", "p-agy-empty", "done", testAgyIdlePane},
 		{"w-agy-typed", "agy", "p-agy-typed", "idle", testAgyTypedPane},
+		{"user", "codex", "p-user", "idle", testCodexIdlePane},
 	}
 
 	var mu sync.Mutex
@@ -382,7 +508,13 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		}
 	}
 
-	// Only w-codex-empty and w-agy-empty should be nudged; Claude is NEVER even pane-read!
+	// Also send an open ask to user; a pane named "user" must NEVER be nudged.
+	env, _, errOut = makeEnv("p-meta")
+	if code := Run(context.Background(), []string{"mail", "send", "--to", "user", "--ask", "Need approval?"}, env); code != ExitOK {
+		t.Fatalf("mail send to user: %d %s", code, errOut.String())
+	}
+
+	// Only w-codex-empty and w-agy-empty should be nudged; Claude and reserved "user" are NEVER pane-read!
 	wantPrompts := []string{
 		"p-codex-empty:Herdarchy: new mail",
 		"p-agy-empty:Herdarchy: new mail",
@@ -391,12 +523,12 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("prompts after send = %v, want %v", prompts, wantPrompts)
 	}
 	for _, rd := range reads {
-		if rd == "p-claude" || rd == "p-codex-blocked" {
+		if rd == "p-claude" || rd == "p-codex-blocked" || rd == "p-user" {
 			t.Fatalf("pane read must not be called for %s (reads=%v)", rd, reads)
 		}
 	}
 
-	// Reset and run mail sweep: still nudges only empty Codex & Agy, never Claude or typed/blocked panes.
+	// Reset and run mail sweep: still nudges only empty Codex & Agy, never Claude, reserved "user", or typed/blocked panes.
 	prompts, reads = nil, nil
 	env, _, errOut = makeEnv("")
 	if code := Run(context.Background(), []string{"mail", "sweep"}, env); code != ExitOK {
@@ -410,7 +542,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("prompts after sweep = %v, want %v", prompts, wantSweep)
 	}
 	for _, rd := range reads {
-		if rd == "p-claude" || rd == "p-codex-blocked" {
+		if rd == "p-claude" || rd == "p-codex-blocked" || rd == "p-user" {
 			t.Fatalf("sweep pane read must not be called for %s (reads=%v)", rd, reads)
 		}
 	}

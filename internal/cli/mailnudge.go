@@ -33,7 +33,7 @@ func nudgeWaiting(
 	}
 	var eligible []herdr.Agent
 	for _, a := range agents {
-		if a.Name == "" || counts[a.Name] != 1 || a.PaneID == "" {
+		if a.Name == "" || counts[a.Name] != 1 || a.PaneID == "" || store.ValidRole(a.Name) != nil {
 			continue
 		}
 		if targets != nil && !targets[a.Name] {

@@ -34,7 +34,7 @@ func codexEmptyInput(lines []string) bool {
 		if !strings.HasPrefix(plain, "›") {
 			continue
 		}
-		if i > 0 && !isBlankLine(lines[i-1]) {
+		if i == 0 || !isBlankLine(lines[i-1]) {
 			return false
 		}
 		if i+1 >= len(lines) || !isBlankLine(lines[i+1]) {
@@ -49,13 +49,13 @@ func codexEmptyInput(lines []string) bool {
 // below by horizontal rule lines ('─' repeated), with a '>' prompt whose
 // remaining text is only spaces or SGR-dim placeholder text.
 func agyEmptyInput(lines []string) bool {
-	for i := len(lines) - 2; i >= 1; i-- {
+	for i := len(lines) - 1; i >= 0; i-- {
 		plain := strings.TrimLeftFunc(stripANSI(lines[i]), unicode.IsSpace)
 		if !strings.HasPrefix(plain, ">") {
 			continue
 		}
-		if !isRuleLine(lines[i-1]) || !isRuleLine(lines[i+1]) {
-			continue
+		if i == 0 || i+1 >= len(lines) || !isRuleLine(lines[i-1]) || !isRuleLine(lines[i+1]) {
+			return false
 		}
 		return emptyAfterPrompt(lines[i], '>')
 	}
@@ -182,7 +182,9 @@ func parseCSI(s string, i int) (params string, next int, isSGR bool) {
 	if j >= len(s) || s[j] < 0x40 || s[j] > 0x7e {
 		return "", i, false
 	}
-	return s[i+2 : paramEnd], j + 1, s[j] == 'm'
+	params = s[i+2 : paramEnd]
+	private := len(params) > 0 && params[0] >= 0x3c && params[0] <= 0x3f
+	return params, j + 1, s[j] == 'm' && paramEnd == j && !private
 }
 
 // skipEscape skips a CSI, OSC, or two-byte ESC sequence starting at s[i].
