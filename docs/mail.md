@@ -51,6 +51,7 @@ An ask always has a due time. A reply has one, 15 minutes after it is sent, unle
 
 ```sh
 herdarchy mail send --to worker-a --ask --due +30m "Build the parser."
+herdarchy mail send --to worker-a --ask --due +30m --task task-42 "Build the parser."
 herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
 herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
@@ -58,7 +59,10 @@ herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main bran
 
 - `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time, and must be in the future.
 - `--to ROLE --note` sends a note, which takes no `--due`.
-- `--re ID` sends on a message to the caller, to that message's sender. It takes no `--to`, `--ask`, `--note` or `--due`.
+- `--task ID` optionally links the message (and every reply, forward or note in its thread) to an external task ID (1–128 characters, no whitespace or control characters). Shown in hook headers as `, task ID` and in `--json` as `task_id`.
+- `--re ID` sends on a message to the caller, to that message's sender. It takes no `--to`, `--ask`, `--note`, `--due` or `--task`.
+
+When `[mail] task_command` is set in `herdarchy.toml` or `private.toml`, Herdarchy notifies it best-effort after commits on messages with a `task_id` (`<cmd> <status> --task ID --message ID --from ROLE --to ROLE -- <summary>`): `working` when an ask is sent or a `BLOCKED`/`QUESTION` is answered, `blocked` when a turn files `BLOCKED` or `QUESTION`, and `done` when a task ask is answered.
 
 With `--re` on an open ask, the body is the reply, and the ask is answered as a `DONE` would answer it. With `--re` on an open reply, the body is a note that wakes nobody, and the reply is closed. Any other ID is refused with `mail_invalid_re`.
 
