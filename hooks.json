@@ -1,0 +1,25 @@
+{
+  "herdarchy-mail": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "herdarchy mail hook start --host agy",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "herdarchy mail hook prompt --host agy",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "herdarchy mail hook stop --host agy",
+        "timeout": 20
+      }
+    ]
+  }
+}
