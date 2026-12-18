@@ -75,21 +75,43 @@ Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
-	var asJSON bool
+	var asJSON, printFeed bool
 	var every time.Duration
+	var source, displayName string
 	cmd := &cobra.Command{
 		Use:   "sweep",
 		Short: "Run one sweep pass and rewrite the Inbox feed",
 		Long:  mailSweepLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runMailSweep(cmd.Context(), env, asJSON, every))
+			opts := mailSweepOpts{
+				asJSON:      asJSON,
+				printFeed:   printFeed,
+				every:       every,
+				source:      source,
+				displayName: displayName,
+			}
+			return done(runMailSweep(cmd.Context(), env, opts))
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	cmd.Flags().BoolVar(&printFeed, "print-feed", false, "write the generated Inbox feed JSON to stdout")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
+	cmd.Flags().StringVar(&source, "source", "",
+		"override the Inbox feed source identifier (default herdarchy-mail)")
+	cmd.Flags().StringVar(&displayName, "display-name", "",
+		"override the Inbox feed display name (default \"Herdarchy mail\")")
+	cmd.MarkFlagsMutuallyExclusive("json", "print-feed")
 	return writesResult(cmd)
+}
+
+type mailSweepOpts struct {
+	asJSON      bool
+	printFeed   bool
+	every       time.Duration
+	source      string
+	displayName string
 }
 
 // silentAfter is how long a role that holds no ask may wait for input
@@ -111,15 +133,26 @@ type sweepLineJSON struct {
 	Detail string `json:"detail"`
 }
 
-func runMailSweep(ctx context.Context, env Env, asJSON bool, every time.Duration) int {
+func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
+	asJSON := opts.asJSON
 	r := reply{command: "mail sweep", outcome: OutcomeError}
-	if every < 0 {
+	if opts.every < 0 {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-			message: fmt.Sprintf("--every %s must not be negative", every),
+			message: fmt.Sprintf("--every %s must not be negative", opts.every),
 			next:    "Pass a positive duration such as --every 2m, or omit --every."}
 		return report(env, asJSON, r)
 	}
-	feedOpts := inboxfeed.Options{StaleAfter: 2 * every}
+	feedOpts := inboxfeed.Options{
+		Source:      opts.source,
+		DisplayName: opts.displayName,
+		StaleAfter:  2 * opts.every,
+	}
+	if err := inboxfeed.ValidateOptions(feedOpts); err != nil {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: err.Error(),
+			next:    "Pass a valid --source and --display-name, or omit them for the defaults."}
+		return report(env, asJSON, r)
+	}
 	dir, dirErr := inboxfeed.Dir(env.Getenv)
 	// The feed as this pass finds it, before it waits for the store: a pass
 	// that fails leaves a feed that another pass wrote since.
@@ -150,7 +183,7 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool, every time.Duration
 		if herdrErr == nil {
 			lines, err = sweepPass(tx, herdr.RolesOf(agents), now)
 		} else {
-			lines, err = pastDuePass(tx, dir, now)
+			lines, err = pastDuePass(tx, dir, feedOpts.EffectiveSource(), now)
 		}
 		if err != nil {
 			return err
@@ -200,6 +233,13 @@ func runMailSweep(ctx context.Context, env Env, asJSON bool, every time.Duration
 				"the gone, unread and silent lines are as the last pass that read herdr left them."}
 	}
 	r.human = func(w io.Writer) error {
+		if opts.printFeed {
+			if _, err := w.Write(seen); err != nil {
+				return err
+			}
+			_, err := w.Write([]byte{'\n'})
+			return err
+		}
 		if _, err := fmt.Fprintf(w, "%d line(s) in %s\n", len(out.Lines), out.Feed); err != nil {
 			return err
 		}
@@ -266,12 +306,12 @@ func sweepPass(tx *store.Tx, roles herdr.Roles, now time.Time) ([]sweepLineJSON,
 // the list left them. The causes keep their order: a kept gone line takes
 // its message before past_due does, and past_due takes its message before a
 // kept unread or silent line. A feed that cannot be read keeps no line.
-func pastDuePass(tx *store.Tx, dir string, now time.Time) ([]sweepLineJSON, error) {
+func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJSON, error) {
 	counts, err := tx.Watching(store.Causes)
 	if err != nil {
 		return nil, err
 	}
-	rows, _ := inboxfeed.Read(dir)
+	rows, _ := inboxfeed.ReadSource(dir, source)
 	kept := map[store.Cause][]sweepLineJSON{}
 	taken := map[string]bool{}
 	for _, row := range rows {
