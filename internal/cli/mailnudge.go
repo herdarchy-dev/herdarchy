@@ -11,8 +11,9 @@ import (
 
 // nudgeText is the short, fixed prompt sent to idle Codex or Antigravity
 // panes when waking mail is waiting and their input box is empty.
-// It begins with "Herdarchy:" so isUserPrompt does not mistake it for human input.
-const nudgeText = "Herdarchy: new mail"
+// It begins with "Herdarchy:" so isUserPrompt does not mistake it for human input,
+// and instructs the agent to end the turn without running tools so Stop delivers the mail.
+const nudgeText = "Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."
 
 // nudgeWaiting wakes idle Codex and Antigravity agents that have unread waking
 // mail and an empty input box. Claude Code uses asyncRewake and is never nudged.
