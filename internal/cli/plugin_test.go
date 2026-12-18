@@ -76,6 +76,10 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 		t.Errorf("hook entries %q, want %q", got, want)
 	}
 	for _, step := range steps {
+		if step == "model-request" {
+			// model-request is a Codex-only PostModelRequest step, not a Claude Code hook.
+			continue
+		}
 		if !used[step] {
 			t.Errorf("no hook runs 'herdarchy mail hook %s'", step)
 		}

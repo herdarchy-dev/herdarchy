@@ -18,10 +18,18 @@ var ErrUnavailable = errors.New("herdr state unavailable")
 // Name is empty for agents that were started without a name.
 type Agent struct {
 	Name   string            `json:"name"`
+	Agent  string            `json:"agent"`
 	PaneID string            `json:"pane_id"`
 	TabID  string            `json:"tab_id"`
 	Status string            `json:"agent_status"`
 	Tokens map[string]string `json:"tokens"`
+}
+
+// SupportsNudge reports whether agentCLI is a host without asyncRewake that
+// Herdarchy wakes with an empty-input-guarded nudge when idle.
+// Claude Code uses asyncRewake and is never nudged.
+func SupportsNudge(agentCLI string) bool {
+	return agentCLI == "codex" || agentCLI == "agy"
 }
 
 // State is the lifecycle state of a role in one agent list.
@@ -102,4 +110,23 @@ func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
 		return nil, fmt.Errorf("%w: agent list: no result.agents in the output", ErrUnavailable)
 	}
 	return *resp.Result.Agents, nil
+}
+
+// PaneRead returns the raw visible text (including ANSI sequences) of paneID.
+// Every failure wraps ErrUnavailable.
+func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "read", "--source", "visible", "--raw", paneID)
+	if err != nil {
+		return "", fmt.Errorf("%w: pane read %s: %v", ErrUnavailable, paneID, err)
+	}
+	return string(out), nil
+}
+
+// AgentPrompt submits text to target via `herdr agent prompt`.
+// Every failure wraps ErrUnavailable.
+func (c Client) AgentPrompt(ctx context.Context, target, text string) error {
+	if _, err := c.Runner.Run(ctx, "herdr", "agent", "prompt", target, text); err != nil {
+		return fmt.Errorf("%w: agent prompt %s: %v", ErrUnavailable, target, err)
+	}
+	return nil
 }

@@ -756,6 +756,15 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	return rt, err
 }
 
+// HasEventActor reports whether message_events already contains an entry
+// recorded by actor.
+func (s *Snapshot) HasEventActor(actor string) (bool, error) {
+	var exists bool
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT EXISTS(SELECT 1 FROM message_events WHERE actor = ?)`, actor).Scan(&exists)
+	return exists, err
+}
+
 // ParentOf returns the role that role reports to: the sender of its oldest
 // open ask, delivered or not, or Meta when it has none. An ask
 // that FileTurnEnd filed on BLOCKED or QUESTION does not count: it comes

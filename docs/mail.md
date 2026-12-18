@@ -1,8 +1,8 @@
 # Mail
 
-Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as [store.md](store.md) describes. The mail works with Claude Code agents that run in herdr panes.
+Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as [store.md](store.md) describes. The mail works with Claude Code, Codex, and Antigravity (`agy`) agents that run in herdr panes.
 
-An agent sends an ask or a note with `herdarchy mail send`. It does not read its mail itself: Claude Code hooks show the mail to the agent, and file the last message of a turn that was shown an ask as the answer to that ask. `herdarchy mail sweep` finds the mail that no agent acts on.
+An agent sends an ask or a note with `herdarchy mail send`. It does not read its mail itself: agent hooks (`--host claude|codex|agy`) show the mail to the agent, and file the last message of a turn that was shown an ask as the answer to that ask. `herdarchy mail sweep` finds the mail that no agent acts on.
 
 ## Roles
 
@@ -126,6 +126,14 @@ Remove any `herdarchy mail hook` entries from your Claude Code settings. A hook 
 A hook does nothing and exits 0 when the pane does not use Herdarchy: there is no `HERDR_PANE_ID`, no `private.toml`, a `private.toml` with no `[deployment]` table, or no named agent in the pane. A config file that is not protected or not valid is a fault, also with no `[deployment]` table.
 
 Once `[deployment]` names a local target, the machine is set up for mail. Then a missing store, and an agent name that is not a role name, such as `user` or `patrol`, are faults: the hook exits 1 and prints the next action, as [Faults](#faults) describes.
+
+### Codex and Antigravity (`--host codex` / `--host agy`)
+
+Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude hosts:
+
+- **Codex (`--host codex`)**: uses `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`). `turn_id` maps to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
+- **Antigravity (`--host agy`)**: uses `SessionStart` (`start`), `PreInvocation` (`prompt`), and `Stop` (`stop`). Inputs use camelCase (`conversationId`, `transcriptPath`, `lastUserInput`, `invocationNum`, `initialNumSteps`, `terminationReason`, `continuationActive`). `PreInvocation` is a fast no-op when `invocationNum > 0`. `start` and `prompt` emit strict protojson `injectSteps` (or `{}`), and `stop` emits `{"decision":"continue","reason":"..."}` (or `{"decision":"allow"}`), reading the last `PLANNER_RESPONSE` from `transcriptPath` and routing `ERROR` / `USER_CANCELED` through `stopfailure` / `interrupt`.
+- **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail"`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). Message bodies still travel strictly through hooks, and Claude Code panes are never nudged.
 
 ### How the mail is shown
 
