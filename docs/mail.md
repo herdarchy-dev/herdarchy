@@ -145,6 +145,14 @@ Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude host
 
     Remove any manual `herdarchy mail hook` entries from `~/.codex/hooks.json` when using the Codex plugin so hooks do not run twice for one event.
 - **Antigravity (`--host agy`)**: uses `SessionStart` (`start`), `PreInvocation` (`prompt`), and `Stop` (`stop`). Inputs use camelCase (`conversationId`, `transcriptPath`, `lastUserInput`, `invocationNum`, `initialNumSteps`, `terminationReason`, `continuationActive`). `PreInvocation` is a fast no-op when `invocationNum > 0`. `start` and `prompt` emit strict protojson `injectSteps` (or `{}`), and `stop` emits `{"decision":"continue","reason":"..."}` (or `{"decision":"allow"}`), reading the last `PLANNER_RESPONSE` from `transcriptPath` and routing `ERROR` / `USER_CANCELED` through `stopfailure` / `interrupt`.
+  - This repository also ships a native Antigravity plugin (`.antigravity-plugin/plugin.json` and root [`hooks.json`](../hooks.json)) bundling the 3 hooks and the `herdarchy` skill:
+
+    ```sh
+    git clone https://github.com/herdarchy-dev/herdarchy
+    agy plugin install ./herdarchy
+    ```
+
+    Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` when using the Antigravity plugin so hooks do not run twice for one event.
 - **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). Message bodies still travel strictly through hooks, and Claude Code panes are never nudged.
 
 ### How the mail is shown

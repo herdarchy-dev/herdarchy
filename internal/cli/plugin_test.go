@@ -221,3 +221,109 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 		t.Errorf("codex hook entries %q, want %q", got, want)
 	}
 }
+
+// The Antigravity native plugin manifest (.antigravity-plugin/plugin.json) and
+// root hooks.json must stay valid and wire all three --host agy mail hook steps.
+func TestAntigravityPluginManifestAndHooks(t *testing.T) {
+	rootDir := filepath.Join("..", "..")
+
+	manifestRaw, err := os.ReadFile(filepath.Join(rootDir, ".antigravity-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Name        string `json:"name"`
+		Version     string `json:"version"`
+		Description string `json:"description"`
+		Author      any    `json:"author"`
+		Homepage    string `json:"homepage"`
+		Repository  any    `json:"repository"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(manifestRaw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&manifest); err != nil {
+		t.Fatalf(".antigravity-plugin/plugin.json: %v", err)
+	}
+	if manifest.Name != "herdarchy" || manifest.Version == "" {
+		t.Errorf("manifest name=%q version=%q, want name=\"herdarchy\" and non-empty version", manifest.Name, manifest.Version)
+	}
+
+	hooksRaw, err := os.ReadFile(filepath.Join(rootDir, "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooksFile map[string]struct {
+		SessionStart []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"SessionStart"`
+		PreInvocation []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"PreInvocation"`
+		Stop []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"Stop"`
+	}
+	hooksDec := json.NewDecoder(strings.NewReader(string(hooksRaw)))
+	hooksDec.DisallowUnknownFields()
+	if err := hooksDec.Decode(&hooksFile); err != nil {
+		t.Fatalf("hooks.json: %v", err)
+	}
+	spec, ok := hooksFile["herdarchy-mail"]
+	if !ok || len(hooksFile) != 1 {
+		t.Fatalf("hooks.json keys = %v, want only herdarchy-mail", hooksFile)
+	}
+
+	root := newRoot(Env{})
+	hook, _, err := root.Find([]string{"mail", "hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	for _, c := range hook.Commands() {
+		steps = append(steps, c.Name())
+	}
+
+	type agyHandler struct {
+		event, typ, cmd string
+		timeout         int
+	}
+	var handlers []agyHandler
+	for _, h := range spec.SessionStart {
+		handlers = append(handlers, agyHandler{"SessionStart", h.Type, h.Command, h.Timeout})
+	}
+	for _, h := range spec.PreInvocation {
+		handlers = append(handlers, agyHandler{"PreInvocation", h.Type, h.Command, h.Timeout})
+	}
+	for _, h := range spec.Stop {
+		handlers = append(handlers, agyHandler{"Stop", h.Type, h.Command, h.Timeout})
+	}
+
+	var got []string
+	for _, h := range handlers {
+		rest, ok := strings.CutPrefix(h.cmd, "herdarchy mail hook ")
+		step, hasHost := strings.CutSuffix(rest, " --host agy")
+		if h.typ != "command" || !ok || !hasHost || !slices.Contains(steps, step) {
+			t.Errorf("%s: %s hook %q must run 'herdarchy mail hook <step> --host agy' (%q)", h.event, h.typ, h.cmd, steps)
+			continue
+		}
+		if h.timeout <= 0 {
+			t.Errorf("%s: %q must set a positive timeout", h.event, h.cmd)
+		}
+		got = append(got, h.event+" "+step)
+	}
+	slices.Sort(got)
+	want := []string{
+		"PreInvocation prompt",
+		"SessionStart start",
+		"Stop stop",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("agy hook entries %q, want %q", got, want)
+	}
+}

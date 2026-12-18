@@ -37,7 +37,7 @@ Mail between roles is kept in a local SQLite store and delivered by hooks rather
 
 - `herdarchy store init` / `herdarchy status` — initializes and inspects the local SQLite store.
 - `herdarchy worker spawn` / `list` / `collect` and `herdarchy cleanup` — enforces the Meta -> Lead -> Worker hierarchy, isolates implementation workers in Git worktrees, and cleans up orphaned roles safely.
-- `herdarchy mail send` / `forward` / `reply` / `close` / `hook` / `sync-remotes` — carries asks, replies, and notes across Claude Code, Codex, and Antigravity (`agy`) agents (locally and over SSH), with bundled [Claude Code](docs/mail.md#enable-the-plugin) and [Codex](docs/mail.md#codex-and-antigravity---host-codex----host-agy) plugins.
+- `herdarchy mail send` / `forward` / `reply` / `close` / `hook` / `sync-remotes` — carries asks, replies, and notes across Claude Code, Codex, and Antigravity (`agy`) agents (locally and over SSH), with bundled [Claude Code](docs/mail.md#enable-the-plugin), [Codex, and Antigravity](docs/mail.md#codex-and-antigravity---host-codex----host-agy) plugins.
 - `herdarchy mail sweep` and `herdarchy patrol` — writes unhandled mail, Lead/blocked-agent checks, and cross-host infra/quota stops (`--remotes`) to Inbox feed files.
 - `herdarchy handoff prepare` / `stage` / `commit` / `abort` / `status` — transactional Meta rotation and Lead engine switching.
 - `herdarchy service install` / `uninstall` / `status` — manages the macOS LaunchAgent for periodic mail sweeps and patrol.
