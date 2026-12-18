@@ -13,6 +13,8 @@ type Cause string
 
 // The causes the sweep reports.
 const (
+	// CauseUserAsk: an open ask or forward addressed to the user.
+	CauseUserAsk Cause = "user_ask"
 	// CauseGone: the recipient of an open ask is not in the herdr agent
 	// list.
 	CauseGone Cause = "gone"
@@ -40,7 +42,7 @@ type Watched struct {
 
 // Causes is every cause, in the order in which they take a message: a
 // message has a finding of the first cause that holds for it.
-var Causes = []Cause{CauseGone, CausePastDue, CauseUnread, CauseSilent}
+var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseUnread, CauseSilent}
 
 // Watch records one sweep pass that decided the causes in decided. Each
 // finding in holding gains a pass, and one that did not hold in the last
@@ -118,7 +120,7 @@ func (s *Snapshot) Watching(causes []Cause) (map[Finding]int, error) {
 // every open message with a due time, which includes every open ask, and all unread mail that wakes.
 func (s *Snapshot) SweepMessages() ([]Message, error) {
 	return s.messages(`WHERE state IN ('sent', 'delivered')
-		AND (due IS NOT NULL OR state = 'sent' AND wakes = 1) ORDER BY seq`)
+		AND (due IS NOT NULL OR recipient = 'user' OR state = 'sent' AND wakes = 1) ORDER BY seq`)
 }
 
 // Shown returns when the ask id was last shown, and whether a
@@ -132,7 +134,7 @@ func (s *Snapshot) Shown(id string) (at time.Time, filed bool, err error) {
 	}
 	err = s.tx.QueryRowContext(s.ctx, `
 		SELECT EXISTS (SELECT 1 FROM messages m JOIN message_events e ON e.message_id = m.message_id
-		               WHERE m.re = ? AND m.kind IN ('reply', 'ask') AND m.state <> 'closed'
+		               WHERE m.re = ? AND m.kind IN ('reply', 'ask', 'forward') AND m.state <> 'closed'
 		                 AND e.state = 'sent' AND e.event_id > ?)`,
 		id, event).Scan(&filed)
 	return at, filed, err
@@ -184,9 +186,9 @@ func (s *Snapshot) stateEvent(id, state string, last bool) (event int64, at time
 	return event, at, err
 }
 
-// LastAsk returns the last ask sent to role, or nil.
+// LastAsk returns the last ask or forward sent to role, or nil.
 func (s *Snapshot) LastAsk(role string) (*Message, error) {
-	return s.last(`WHERE recipient = ? AND kind = 'ask' ORDER BY seq DESC LIMIT 1`, role)
+	return s.last(`WHERE recipient = ? AND kind IN ('ask', 'forward') ORDER BY seq DESC LIMIT 1`, role)
 }
 
 // LastNote returns the last note that role sent, or nil.

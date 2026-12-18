@@ -17,8 +17,9 @@ A role is the herdr agent name of a pane. The caller's role is the name of the a
 
 | Kind | Means | Wakes the recipient |
 | --- | --- | --- |
-| ask | needs an answer by its due time | yes |
-| reply | answers an ask | yes |
+| ask | needs an answer by its due time (no due time when to `user`) | yes |
+| forward | forwards an open ask or forward up the chain; answering it relays down | yes |
+| reply | answers an ask or forward | yes |
 | note | needs no answer | only the three notes below |
 
 Where each kind comes from:
@@ -69,6 +70,18 @@ sent ask b392533f-ac72-4851-a696-f452b8599969 from lead-a to worker-a, due 2026-
 ```
 
 With `--json` the result data is the stored message: `id`, `from`, `to`, `kind`, `re`, `wakes`, `due`, `state` and `sent_at`.
+
+## Forward and reply
+
+```sh
+herdarchy mail forward 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 --to meta
+herdarchy mail forward 9a4f1b20-7d2a-4c11-9e1e-2241f3c6a801 --to user
+herdarchy mail reply 3f1b9c2e-8a04-4d12-8b34-7a6c5e4d3f21 "Use option B."
+```
+
+- `mail forward ID --to ROLE [BODY...|-]` forwards an open ask or forward addressed to the caller up the chain. When `BODY` is omitted, the original body is kept verbatim. Only `meta` may send or forward asks to `user` (which have no due time and show immediately in `mail sweep`'s Inbox feed as `user_ask`).
+- `mail reply ID BODY...|-` answers an open ask or forward (or, for `meta`, an open ask or forward to `user`). When `ID` is a `forward`, the same transaction relays the answer back down every open link in the forward chain and wakes each waiting agent (returning any worker ask that was set aside on `BLOCKED`/`QUESTION` back to unread). `mail send --re ID` performs the same relay when `ID` is an ask or forward.
+- For `meta`, `start` and `prompt` list open asks to `user`, and `stop` blocks once if the user spoke in the turn while open asks to `user` remain unfiled.
 
 ## Close mail
 

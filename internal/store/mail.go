@@ -16,6 +16,10 @@ import (
 // Meta is the top role. It is the parent of a role that holds no open ask.
 const Meta = "meta"
 
+// User is the person. Only Meta may send or forward asks to User, and Meta
+// files User's answers with Reply.
+const User = "user"
+
 // ReservedRoles name no agent: user is the person and patrol the sweep.
 var ReservedRoles = []string{"user", "patrol"}
 
@@ -40,11 +44,16 @@ func ValidRole(name string) error {
 const (
 	// KindAsk needs an answer by its due time.
 	KindAsk = "ask"
-	// KindReply answers an ask.
+	// KindForward forwards an open ask up the chain; answering it relays the
+	// answer back down to every open ancestor in the chain.
+	KindForward = "forward"
+	// KindReply answers an ask or forward.
 	KindReply = "reply"
 	// KindNote needs no answer.
 	KindNote = "note"
 )
+
+func isAskKind(kind string) bool { return kind == KindAsk || kind == KindForward }
 
 // Message states.
 const (
@@ -77,10 +86,16 @@ type Message struct {
 // ask needs a due time after now, a reply may have one, and a note has
 // none. Asks and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
-	if err := ValidRole(m.From); err != nil {
-		return Message{}, err
+	if !(m.From == User && m.To == Meta && m.Kind == KindReply) {
+		if err := ValidRole(m.From); err != nil {
+			return Message{}, err
+		}
 	}
-	if err := ValidRole(m.To); err != nil {
+	if m.To == User {
+		if m.From != Meta || (!isAskKind(m.Kind) && !(m.Kind == KindNote && m.Re != nil)) {
+			return Message{}, newError(CodeMailRole, "only %s can send asks or forwards to %s", Meta, User)
+		}
+	} else if err := ValidRole(m.To); err != nil {
 		return Message{}, err
 	}
 	if m.From == m.To {
@@ -90,8 +105,10 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		return Message{}, newError(CodeMailBody, "the message has no body")
 	}
 	switch {
-	case m.Kind == KindAsk && m.Due == nil:
-		return Message{}, newError(CodeMailDue, "an %s needs a due time", m.Kind)
+	case isAskKind(m.Kind) && m.To == User && m.Due != nil:
+		return Message{}, newError(CodeMailDue, "mail to %s has no due time", User)
+	case isAskKind(m.Kind) && m.To != User && m.Due == nil:
+		return Message{}, newError(CodeMailDue, "a %s needs a due time", m.Kind)
 	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
 	case m.Due != nil && !m.Due.After(t.now):
@@ -200,35 +217,173 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 	return &sent, nil
 }
 
-// answer sends text from role as the reply to ask, which it marks answered.
-// The reply is due FiledDue after now unless ask was filed on
-// VerdictBlocked or VerdictQuestion. Then the ask that it was filed on
-// becomes unread again, unless a running turn holds it, so that the next
-// Stop of the role that asked shows it, after the answer.
+// answer sends text from role as the reply to ask, marks ask answered, and
+// when ask is a KindForward relays the same answer back down to every still-
+// open forwarded ancestor in the chain. It returns the direct reply.
 func (t *Tx) answer(role string, ask *Message, text, actor string) (*Message, error) {
-	m := Message{From: role, To: ask.From, Kind: KindReply, Re: &ask.ID, Body: text}
-	if !filedOnVerdict(ask) {
-		due := t.now.Add(FiledDue)
-		m.Due = &due
-	}
-	if ask.State == StateSent {
-		if err := t.setState(ask, StateDelivered, actor); err != nil {
-			return nil, err
-		}
-	}
-	if err := t.setState(ask, StateAnswered, actor); err != nil {
-		return nil, err
-	}
-	if filedOnVerdict(ask) {
-		if err := t.returnFiledOn(ask, actor); err != nil {
-			return nil, err
-		}
-	}
-	sent, err := t.Send(m, actor)
+	replies, err := t.answerChain(role, ask, text, actor)
 	if err != nil {
 		return nil, err
 	}
-	return &sent, nil
+	return &replies[0], nil
+}
+
+func (t *Tx) answerOne(role string, ask *Message, text, actor string) (Message, error) {
+	if ask.State == StateSent {
+		if err := t.setState(ask, StateDelivered, actor); err != nil {
+			return Message{}, err
+		}
+	}
+	if err := t.setState(ask, StateAnswered, actor); err != nil {
+		return Message{}, err
+	}
+	if ask.To == User {
+		m := Message{From: User, To: Meta, Kind: KindReply, Re: &ask.ID, Body: text}
+		sent, err := t.Send(m, actor)
+		if err != nil {
+			return Message{}, err
+		}
+		if err := t.setState(&sent, StateDelivered, actor); err != nil {
+			return Message{}, err
+		}
+		if err := t.setState(&sent, StateClosed, actor); err != nil {
+			return Message{}, err
+		}
+		return sent, nil
+	}
+	m := Message{From: role, To: ask.From, Kind: KindReply, Re: &ask.ID, Body: text}
+	if ask.Kind == KindAsk && !filedOnVerdict(ask) {
+		due := t.now.Add(FiledDue)
+		m.Due = &due
+	}
+	if filedOnVerdict(ask) {
+		if err := t.returnFiledOn(ask, actor); err != nil {
+			return Message{}, err
+		}
+	}
+	return t.Send(m, actor)
+}
+
+func (t *Tx) answerChain(role string, ask *Message, text, actor string) ([]Message, error) {
+	first, err := t.answerOne(role, ask, text, actor)
+	if err != nil {
+		return nil, err
+	}
+	replies := []Message{first}
+	cur := ask
+	for cur.Kind == KindForward && cur.Re != nil {
+		parent, err := t.Message(*cur.Re)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil || !isAskKind(parent.Kind) ||
+			(parent.State != StateSent && parent.State != StateDelivered) {
+			break
+		}
+		relayed, err := t.answerOne(parent.To, parent, text, actor)
+		if err != nil {
+			return nil, err
+		}
+		replies = append(replies, relayed)
+		cur = parent
+	}
+	return replies, nil
+}
+
+// Forward forwards the open ask or forward id from its recipient to another
+// role (or to User when from is Meta). When body is empty, the original
+// message body is kept verbatim. Non-user forwards keep at least FiledDue
+// until due; forwards to User have no due time.
+func (t *Tx) Forward(from, id, to, body, actor string) (Message, error) {
+	orig, err := t.Message(id)
+	switch {
+	case err != nil:
+		return Message{}, err
+	case orig == nil:
+		return Message{}, newError(CodeMailRe, "there is no message %s", id)
+	case !isAskKind(orig.Kind):
+		return Message{}, newError(CodeMailRe, "%s is a %s: only an ask or forward can be forwarded", id, orig.Kind)
+	case orig.To != from:
+		return Message{}, newError(CodeMailRe, "message %s is to %s, not to %s", id, orig.To, from)
+	case orig.State != StateSent && orig.State != StateDelivered:
+		return Message{}, newError(CodeMailRe, "%s %s is %s already", orig.Kind, id, orig.State)
+	}
+	if to == User {
+		if from != Meta {
+			return Message{}, newError(CodeMailRole, "only %s can send asks or forwards to %s", Meta, User)
+		}
+	} else if err := ValidRole(to); err != nil {
+		return Message{}, err
+	}
+	if to == from {
+		return Message{}, newError(CodeMailToSelf, "%s cannot send mail to itself", from)
+	}
+	// Reject forwarding to any sender already in the chain (prevents role cycles).
+	for cur := orig; cur != nil; {
+		if cur.From == to {
+			return Message{}, newError(CodeMailRe, "cannot forward %s back to %s in its chain", id, to)
+		}
+		if cur.Kind != KindForward || cur.Re == nil {
+			break
+		}
+		var err error
+		cur, err = t.Message(*cur.Re)
+		if err != nil {
+			return Message{}, err
+		}
+	}
+	var openForwards int
+	if err := t.tx.QueryRowContext(t.ctx,
+		`SELECT count(*) FROM messages WHERE re = ? AND kind = 'forward' AND state IN ('sent', 'delivered')`,
+		orig.ID).Scan(&openForwards); err != nil {
+		return Message{}, err
+	}
+	if openForwards > 0 {
+		return Message{}, newError(CodeMailRe, "%s %s already has an open forward", orig.Kind, id)
+	}
+	if body == "" {
+		body = orig.Body
+	}
+	var due *time.Time
+	if to != User {
+		minDue := t.now.Add(FiledDue)
+		if orig.Due != nil && orig.Due.After(minDue) {
+			d := *orig.Due
+			due = &d
+		} else {
+			due = &minDue
+		}
+	}
+	if orig.State == StateSent {
+		if err := t.setState(orig, StateDelivered, actor); err != nil {
+			return Message{}, err
+		}
+	}
+	return t.Send(Message{
+		From: from, To: to, Kind: KindForward, Re: &orig.ID, Body: body, Wakes: true, Due: due,
+	}, actor)
+}
+
+// Reply answers the open ask or forward id for caller, relaying the answer
+// down any forward chain in the same transaction. Meta may also reply to
+// an open ask or forward addressed to User to file the person's answer.
+func (t *Tx) Reply(caller, id, body, actor string) ([]Message, error) {
+	on, err := t.Message(id)
+	switch {
+	case err != nil:
+		return nil, err
+	case on == nil:
+		return nil, newError(CodeMailRe, "there is no message %s", id)
+	case !isAskKind(on.Kind):
+		return nil, newError(CodeMailRe, "%s is a %s: only an ask or forward can be replied to", id, on.Kind)
+	case on.State != StateSent && on.State != StateDelivered:
+		return nil, newError(CodeMailRe, "%s %s is %s already", on.Kind, id, on.State)
+	}
+	isUserAsk := on.To == User && on.From == Meta && caller == Meta
+	if on.To != caller && !isUserAsk {
+		return nil, newError(CodeMailRe, "message %s is to %s, not to %s", id, on.To, caller)
+	}
+	return t.answerChain(caller, on, body, actor)
 }
 
 // returnFiledOn makes the ask that ask was filed on unread again when it
@@ -265,31 +420,34 @@ func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
 		return Message{}, err
 	case on == nil:
 		return Message{}, newError(CodeMailRe, "there is no message %s", id)
-	case on.To != role:
-		return Message{}, newError(CodeMailRe, "message %s is to %s, not to %s", id, on.To, role)
 	case on.State != StateSent && on.State != StateDelivered:
 		return Message{}, newError(CodeMailRe, "%s %s is %s already", on.Kind, id, on.State)
 	}
+	isUserAsk := isAskKind(on.Kind) && on.To == User && on.From == Meta && role == Meta
+	if on.To != role && !isUserAsk {
+		return Message{}, newError(CodeMailRe, "message %s is to %s, not to %s", id, on.To, role)
+	}
 	switch on.Kind {
-	case KindAsk:
-		sent, err := t.answer(role, on, body, actor)
+	case KindAsk, KindForward:
+		replies, err := t.answerChain(role, on, body, actor)
 		if err != nil {
 			return Message{}, err
 		}
-		return *sent, nil
+		return replies[0], nil
 	case KindReply:
 		if err := t.setState(on, StateClosed, actor); err != nil {
 			return Message{}, err
 		}
 		return t.Send(Message{From: role, To: on.From, Kind: KindNote, Re: &on.ID, Body: body}, actor)
 	}
-	return Message{}, newError(CodeMailRe, "%s is a %s: only an ask or a reply can be answered or closed", id, on.Kind)
+	return Message{}, newError(CodeMailRe,
+		"%s is a %s: only an ask, forward or reply can be answered or closed", id, on.Kind)
 }
 
 // Close closes the open message id for role, by actor, and sends reason to
 // the other role in a note on it, which it returns:
-//   - Only the sender closes an ask, which withdraws it. The
-//     note wakes the recipient, who answers an ask with SendOn instead.
+//   - Only the sender closes an ask or forward, which withdraws it. The
+//     note wakes the recipient (except for User, where it is closed at once).
 //   - Only the recipient closes a reply or a note. The note wakes nobody.
 //
 // Anything else is refused with mail_cannot_close.
@@ -308,9 +466,9 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 	}
 	note := Message{From: role, Kind: KindNote, Re: &m.ID, Body: reason}
 	switch {
-	case m.Kind == KindAsk && m.From == role:
-		note.To, note.Wakes = m.To, true
-	case m.Kind == KindAsk:
+	case isAskKind(m.Kind) && m.From == role:
+		note.To, note.Wakes = m.To, m.To != User
+	case isAskKind(m.Kind):
 		e := newError(CodeMailClose, "%s %s is from %s to %s: only its sender can close it", m.Kind, id, m.From, m.To)
 		if m.To == role {
 			e.Next = "Answer it with 'herdarchy mail send --re " + id + " BODY'."
@@ -325,7 +483,19 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 	if err := t.setState(m, StateClosed, actor); err != nil {
 		return Message{}, err
 	}
-	return t.Send(note, actor)
+	sent, err := t.Send(note, actor)
+	if err != nil {
+		return Message{}, err
+	}
+	if sent.To == User {
+		if err := t.setState(&sent, StateDelivered, actor); err != nil {
+			return Message{}, err
+		}
+		if err := t.setState(&sent, StateClosed, actor); err != nil {
+			return Message{}, err
+		}
+	}
+	return sent, nil
 }
 
 // filedOnVerdict reports whether FileTurnEnd filed the ask m on
@@ -397,25 +567,80 @@ func (s *Snapshot) LastEvent() (int64, error) {
 	return id, err
 }
 
-// ShownAsks returns the asks that role was shown and has not answered or
-// closed, oldest first.
-func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
-	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind = 'ask' ORDER BY seq`, role)
+// HasOpenForward reports whether the ask or forward id has an open forward
+// up the chain waiting for an answer.
+func (s *Snapshot) HasOpenForward(id string) (bool, error) {
+	var has bool
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages
+			WHERE re = ? AND kind = 'forward' AND state IN ('sent', 'delivered')
+		)`, id).Scan(&has)
+	return has, err
 }
 
-// NextAsk returns the ask to show role next, or nil: the oldest
+// ShownAsks returns the asks and forwards that role was shown and has not
+// answered or closed, oldest first.
+func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq`, role)
+}
+
+// NextAsk returns the ask or forward to show role next, or nil: the oldest
 // unread one, else the oldest one that role was shown and has not answered
-// or closed, other than one that waits on an open ask filed on it. Answering
-// that filed ask makes it unread again.
+// or closed, other than one that waits on an open ask or forward filed on it.
 func (s *Snapshot) NextAsk(role string) (*Message, error) {
-	msgs, err := s.messages(`WHERE recipient = ? AND kind = 'ask' AND (state = 'sent'
+	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
 		OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
-			WHERE f.re = messages.message_id AND f.kind = 'ask' AND f.state IN ('sent', 'delivered')))
+			WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
+				AND f.state IN ('sent', 'delivered')))
 		ORDER BY state = 'delivered', seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
 		return nil, err
 	}
 	return &msgs[0], nil
+}
+
+// OpenUserAsks returns open asks and forwards addressed to User, oldest first.
+func (s *Snapshot) OpenUserAsks() ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
+		AND state IN ('sent', 'delivered') ORDER BY seq`, User)
+}
+
+// OpenUserAsksBefore returns open asks and forwards addressed to User whose
+// initial sent event occurred at or before eventID, oldest first.
+func (s *Snapshot) OpenUserAsksBefore(eventID int64) ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
+		AND state IN ('sent', 'delivered')
+		AND (SELECT min(event_id) FROM message_events e
+		     WHERE e.message_id = messages.message_id AND e.state = 'sent') <= ?
+		ORDER BY seq`, User, eventID)
+}
+
+// UserAskActedSince reports whether any ask or forward addressed to User was
+// answered or closed after eventID.
+func (s *Snapshot) UserAskActedSince(eventID int64) (bool, error) {
+	var acted bool
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM message_events e
+			JOIN messages m ON m.message_id = e.message_id
+			WHERE m.recipient = ? AND m.kind IN ('ask', 'forward')
+			  AND e.state IN ('answered', 'closed') AND e.event_id > ?
+		)`, User, eventID).Scan(&acted)
+	return acted, err
+}
+
+// OriginOf walks a forward chain back to the original sender role.
+func (s *Snapshot) OriginOf(m *Message) (string, error) {
+	cur := m
+	for cur.Kind == KindForward && cur.Re != nil {
+		parent, err := s.Message(*cur.Re)
+		if err != nil || parent == nil {
+			return cur.From, err
+		}
+		cur = parent
+	}
+	return cur.From, nil
 }
 
 // RequestVerdict records that the Stop hook asks for a verdict on the ask
@@ -475,6 +700,13 @@ type RoleTurn struct {
 	// turn_id in Codex), or "" while no turn runs or before a woken turn's
 	// prompt hook runs.
 	TurnID string
+	// UserSpoke records that the user submitted a message in Meta's running
+	// turn, so Stop check 4 can remind Meta once if open asks to User were
+	// left unfiled.
+	UserSpoke bool
+	// UserAnswerBlocked records that Stop check 4 already blocked once in
+	// Meta's current turn.
+	UserAnswerBlocked bool
 }
 
 // SetTurn records rt for role.
@@ -482,17 +714,19 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO role_turns (
 			role, session, turn, ask, prompt_id, stops, filed,
-			wake_after_event, api_error, start_event, turn_id, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			wake_after_event, api_error, start_event, turn_id,
+			user_spoke, user_answer_blocked, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
 			prompt_id = excluded.prompt_id, stops = excluded.stops, filed = excluded.filed,
 			wake_after_event = excluded.wake_after_event, api_error = excluded.api_error,
 			start_event = excluded.start_event, turn_id = excluded.turn_id,
+			user_spoke = excluded.user_spoke, user_answer_blocked = excluded.user_answer_blocked,
 			changed_at = excluded.changed_at`,
 		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops,
 		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.StartEvent,
-		nullIfEmpty(rt.TurnID), Stamp(t.now))
+		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, Stamp(t.now))
 	return err
 }
 
@@ -509,10 +743,12 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var ask, prompt, filed, turnID sql.NullString
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT session, turn, ask, prompt_id, stops, filed,
-			wake_after_event, api_error, start_event, turn_id
+			wake_after_event, api_error, start_event, turn_id,
+			user_spoke, user_answer_blocked
 		FROM role_turns WHERE role = ?`, role).
 		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
-			&rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent, &turnID)
+			&rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent, &turnID,
+			&rt.UserSpoke, &rt.UserAnswerBlocked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}

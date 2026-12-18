@@ -211,6 +211,7 @@ func newHookWaitCmd(env Env) *cobra.Command {
 type hookInput struct {
 	SessionID            string  `json:"session_id"`
 	PromptID             string  `json:"prompt_id"`
+	Prompt               string  `json:"prompt"`
 	HookEventName        string  `json:"hook_event_name"`
 	LastAssistantMessage *string `json:"last_assistant_message"`
 	Error                string  `json:"error"`
@@ -218,6 +219,14 @@ type hookInput struct {
 	Source               string  `json:"source"`
 	Reason               string  `json:"reason"`
 	Via                  string  `json:"via"`
+}
+
+func isUserPrompt(prompt string) bool {
+	s := strings.TrimSpace(prompt)
+	if s == "" {
+		return false
+	}
+	return !strings.HasPrefix(s, "<task-notification>") && !strings.HasPrefix(s, "Herdarchy:")
 }
 
 // readHookInput reads the first JSON value on r. It does not wait for the
@@ -374,6 +383,13 @@ func enterSession(tx *store.Tx, h hook, session string, fresh bool, actor string
 		return rt, err
 	}
 	for i := range shown {
+		waiting, err := tx.HasOpenForward(shown[i].ID)
+		if err != nil {
+			return rt, err
+		}
+		if waiting {
+			continue
+		}
 		if err := requeue(tx, h.role, &shown[i], "the session it was shown to has gone", actor); err != nil {
 			return rt, err
 		}
@@ -425,7 +441,10 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				return err
 			}
 		}
-		return showNotes(tx, env, h, "hook:start")
+		if err := showNotes(tx, env, h, "hook:start"); err != nil {
+			return err
+		}
+		return showOpenUserAsks(tx.Snapshot, env, h.role)
 	})
 }
 
@@ -468,17 +487,51 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err != nil {
 			return err
 		}
+		changed := false
 		if rt.Turn == store.TurnIdle || (in.PromptID != "" && rt.TurnID != in.PromptID) {
 			rt.Turn, rt.TurnID = store.TurnBusy, in.PromptID
+			rt.UserSpoke, rt.UserAnswerBlocked = false, false
 			if rt.StartEvent, err = tx.LastEvent(); err != nil {
 				return err
 			}
+			changed = true
+		}
+		if h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
+			rt.UserSpoke = true
+			changed = true
+		}
+		if changed {
 			if err := tx.SetTurn(h.role, rt); err != nil {
 				return err
 			}
 		}
-		return showNotes(tx, env, h, "hook:prompt")
+		if err := showNotes(tx, env, h, "hook:prompt"); err != nil {
+			return err
+		}
+		return showOpenUserAsks(tx.Snapshot, env, h.role)
 	})
+}
+
+func showOpenUserAsks(s *store.Snapshot, env Env, role string) error {
+	if role != store.Meta {
+		return nil
+	}
+	asks, err := s.OpenUserAsks()
+	if err != nil || len(asks) == 0 {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("Open asks to user (file the user's answer with `herdarchy mail reply ID \"...\"`):\n")
+	for i := range asks {
+		a := &asks[i]
+		origin, err := s.OriginOf(a)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "  %s (from %s): %s\n", a.ID, origin, excerpt(a.Body, 120))
+	}
+	_, err = io.WriteString(env.Stdout, b.String())
+	return err
 }
 
 // releaseHeld returns the ask that the turn record rt holds, if it is still
@@ -489,6 +542,10 @@ func releaseHeld(tx *store.Tx, role string, rt store.RoleTurn, why, actor string
 	}
 	ask, err := tx.Message(rt.Ask)
 	if err != nil || ask.State != store.StateDelivered {
+		return err
+	}
+	waiting, err := tx.HasOpenForward(ask.ID)
+	if err != nil || waiting {
 		return err
 	}
 	return requeue(tx, role, ask, why, actor)
@@ -625,12 +682,46 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			Stops:   stops,
 			Filed:   filed,
 		}
-		if reason != "" {
-			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
-			if rt.Turn != store.TurnBusy || rt.TurnID != in.PromptID {
-				if next.StartEvent, err = tx.LastEvent(); err != nil {
+		if reason == "" && canBlock && h.role == store.Meta &&
+			rt.TurnID == in.PromptID && rt.UserSpoke && !rt.UserAnswerBlocked {
+			openAsks, err := tx.OpenUserAsksBefore(rt.StartEvent)
+			if err != nil {
+				return err
+			}
+			if len(openAsks) > 0 {
+				acted, err := tx.UserAskActedSince(rt.StartEvent)
+				if err != nil {
 					return err
 				}
+				if !acted {
+					var b strings.Builder
+					b.WriteString("The user spoke in this turn and open asks to user remain unfiled. " +
+						"If the user answered any of them, file the answer with " +
+						"`herdarchy mail reply ID \"<answer>\"` (which relays it down any forward chain); " +
+						"otherwise end the turn.\n")
+					for i := range openAsks {
+						a := &openAsks[i]
+						origin, err := tx.OriginOf(a)
+						if err != nil {
+							return err
+						}
+						fmt.Fprintf(&b, "  %s (from %s): %s\n", a.ID, origin, excerpt(a.Body, 120))
+					}
+					reason = strings.TrimSpace(b.String())
+					next.UserAnswerBlocked = true
+				}
+			}
+		}
+		if reason != "" {
+			next.Turn, next.TurnID, next.StartEvent = store.TurnBusy, in.PromptID, rt.StartEvent
+			sameTurn := rt.Turn == store.TurnBusy && rt.TurnID == in.PromptID
+			if sameTurn {
+				next.UserSpoke = rt.UserSpoke
+				if !next.UserAnswerBlocked {
+					next.UserAnswerBlocked = rt.UserAnswerBlocked
+				}
+			} else if next.StartEvent, err = tx.LastEvent(); err != nil {
+				return err
 			}
 		}
 		if held != nil {
@@ -678,6 +769,11 @@ func fileTurnEnd(tx *store.Tx, role string, ask *store.Message, last string, can
 			From: role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: body,
 		}
 		_, err := tx.Send(note, "hook:stop")
+		return false, err
+	}
+	// If the role forwarded this ask up the chain during the turn, leave it
+	// delivered waiting on that forward instead of filing or demanding a verdict.
+	if waiting, err := tx.HasOpenForward(ask.ID); err != nil || waiting {
 		return false, err
 	}
 	verdict := verdictOf(last)
