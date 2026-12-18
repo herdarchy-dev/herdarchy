@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,7 +26,12 @@ type cleanupItem struct {
 	Action       string `json:"action"`
 	Reason       string `json:"reason"`
 	Applied      bool   `json:"applied"`
+	Error        string `json:"error,omitempty"`
 	WorktreePath string `json:"worktree_path,omitempty"`
+}
+
+type cleanupJSON struct {
+	Items []cleanupItem `json:"items"`
 }
 
 func newCleanupCmd(env Env) *cobra.Command {
@@ -35,18 +41,29 @@ func newCleanupCmd(env Env) *cobra.Command {
 		Short: "Audit orphaned roles/worktrees and safely clean up eligible resources",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if dryRun && apply {
-				fmt.Fprintln(env.Stderr, "herdarchy cleanup: --dry-run and --apply are mutually exclusive")
-				return done(ExitError)
-			}
 			return done(runCleanup(cmd.Context(), env, apply, force, asJSON))
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show planned cleanup actions without changing anything (default)")
 	cmd.Flags().BoolVar(&apply, "apply", false, "execute low- and medium-risk cleanup actions (high-risk requires --force)")
-	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (dirty worktrees or open asks)")
+	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (dirty worktrees, open asks, or active children)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	cmd.MarkFlagsMutuallyExclusive("dry-run", "apply")
 	return writesResult(cmd)
+}
+
+func highRiskReasons(asks, kids int, dirty bool) []string {
+	var parts []string
+	if asks > 0 {
+		parts = append(parts, fmt.Sprintf("%d open ask(s)", asks))
+	}
+	if kids > 0 {
+		parts = append(parts, fmt.Sprintf("%d active child(ren)", kids))
+	}
+	if dirty {
+		parts = append(parts, "dirty worktree")
+	}
+	return parts
 }
 
 func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
@@ -96,9 +113,35 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 	}
 	live := herdr.RolesOf(agents)
 
-	var items []cleanupItem
+	items := make([]cleanupItem, 0)
+	failures := 0
+
+	applyAction := func(it *cleanupItem, rl store.RoleRecord, state herdr.State, useForce bool) {
+		var actionErr error
+		switch it.Action {
+		case "remove_worktree":
+			actionErr = client.WorktreeRemove(ctx, rl.WorkspaceID, useForce)
+		case "close_tab":
+			if state != herdr.Gone {
+				actionErr = client.TabClose(ctx, rl.TabID)
+			}
+		case "mark_closed":
+		}
+		if actionErr != nil {
+			it.Error = actionErr.Error()
+			failures++
+			return
+		}
+		if err := markRoleClosed(ctx, d, env.Now(), rl.Role, useForce); err != nil {
+			it.Error = err.Error()
+			failures++
+			return
+		}
+		it.Applied = true
+	}
+
 	for _, rl := range roles {
-		if rl.Role == store.Meta {
+		if rl.Role == store.Meta || rl.Tier == store.TierMeta {
 			continue
 		}
 		state := live.State(rl.Role)
@@ -106,76 +149,106 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 		if dirtyErr != nil {
 			dirty = true
 		}
+		hasWorktree := rl.WorktreePath != "" && rl.WorkspaceID != ""
+		reasons := highRiskReasons(openAsks[rl.Role], activeKids[rl.Role], dirty)
 
 		switch {
 		case rl.State == store.RoleActive && state == herdr.Gone:
-			if openAsks[rl.Role] > 0 || activeKids[rl.Role] > 0 || dirty {
-				reason := "pane gone with "
-				var parts []string
-				if openAsks[rl.Role] > 0 {
-					parts = append(parts, fmt.Sprintf("%d open ask(s)", openAsks[rl.Role]))
+			var item cleanupItem
+			if len(reasons) > 0 {
+				action := "mark_closed"
+				if hasWorktree {
+					action = "remove_worktree"
 				}
-				if activeKids[rl.Role] > 0 {
-					parts = append(parts, fmt.Sprintf("%d active child(ren)", activeKids[rl.Role]))
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskHigh, Action: action,
+					Reason:       "pane gone with " + strings.Join(reasons, ", "),
+					WorktreePath: rl.WorktreePath,
 				}
-				if dirty {
-					parts = append(parts, "dirty worktree")
-				}
-				for i, p := range parts {
-					if i > 0 {
-						reason += ", "
-					}
-					reason += p
-				}
-				item := cleanupItem{Role: rl.Role, Risk: RiskHigh, Action: "mark_closed", Reason: reason, WorktreePath: rl.WorktreePath}
 				if apply && force {
-					if err := markRoleClosed(ctx, d, env.Now(), rl.Role, true); err == nil {
-						item.Applied = true
-					}
+					applyAction(&item, rl, state, true)
 				}
-				items = append(items, item)
-			} else {
-				item := cleanupItem{Role: rl.Role, Risk: RiskLow, Action: "mark_closed", Reason: "pane is gone with no open asks or dirty worktree", WorktreePath: rl.WorktreePath}
+			} else if hasWorktree {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",
+					Reason:       "pane is gone with clean worktree",
+					WorktreePath: rl.WorktreePath,
+				}
 				if apply {
-					if err := markRoleClosed(ctx, d, env.Now(), rl.Role, false); err == nil {
-						item.Applied = true
-					}
+					applyAction(&item, rl, state, false)
 				}
-				items = append(items, item)
+			} else {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskLow, Action: "mark_closed",
+					Reason:       "pane is gone with no open asks or dirty worktree",
+					WorktreePath: rl.WorktreePath,
+				}
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
 			}
+			items = append(items, item)
 
 		case rl.State == store.RoleCollected:
-			if dirty {
-				item := cleanupItem{Role: rl.Role, Risk: RiskHigh, Action: "remove_worktree", Reason: "collected role has dirty worktree", WorktreePath: rl.WorktreePath}
-				if apply && force && rl.WorkspaceID != "" {
-					if client.WorktreeRemove(ctx, rl.WorkspaceID, true) == nil && markRoleClosed(ctx, d, env.Now(), rl.Role, true) == nil {
-						item.Applied = true
-					}
+			var item cleanupItem
+			if len(reasons) > 0 {
+				action := "mark_closed"
+				if hasWorktree {
+					action = "remove_worktree"
+				} else if rl.TabID != "" {
+					action = "close_tab"
 				}
-				items = append(items, item)
-			} else if rl.WorktreePath != "" && rl.WorkspaceID != "" {
-				item := cleanupItem{Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree", Reason: "collected role has clean worktree", WorktreePath: rl.WorktreePath}
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskHigh, Action: action,
+					Reason:       "collected role has " + strings.Join(reasons, ", "),
+					WorktreePath: rl.WorktreePath,
+				}
+				if apply && force {
+					applyAction(&item, rl, state, true)
+				}
+			} else if hasWorktree {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",
+					Reason:       "collected role has clean worktree",
+					WorktreePath: rl.WorktreePath,
+				}
 				if apply {
-					if client.WorktreeRemove(ctx, rl.WorkspaceID, false) == nil && markRoleClosed(ctx, d, env.Now(), rl.Role, true) == nil {
-						item.Applied = true
-					}
+					applyAction(&item, rl, state, false)
 				}
-				items = append(items, item)
 			} else if rl.TabID != "" {
-				item := cleanupItem{Role: rl.Role, Risk: RiskLow, Action: "close_tab", Reason: "collected role still has open tab"}
-				if apply {
-					if state == herdr.Gone || client.TabClose(ctx, rl.TabID) == nil {
-						if markRoleClosed(ctx, d, env.Now(), rl.Role, true) == nil {
-							item.Applied = true
-						}
-					}
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskLow, Action: "close_tab",
+					Reason: "collected role still has open tab",
 				}
-				items = append(items, item)
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
+			} else {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskLow, Action: "mark_closed",
+					Reason: "collected role has no open pane or worktree",
+				}
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
 			}
+			items = append(items, item)
 		}
 	}
 
-	r.outcome, r.data = OutcomeOK, items
+	r.data = cleanupJSON{Items: items}
+	if failures > 0 {
+		r.outcome = OutcomePartial
+		r.failure = &failure{
+			code:    "cleanup_partial",
+			scope:   "cleanup",
+			exit:    ExitTempFail,
+			message: fmt.Sprintf("%d cleanup item(s) failed", failures),
+			next:    "Inspect item errors and retry 'herdarchy cleanup --apply'.",
+		}
+	} else {
+		r.outcome = OutcomeOK
+	}
 	r.human = func(w io.Writer) error {
 		if len(items) == 0 {
 			_, err := fmt.Fprintln(w, "nothing to clean up")
@@ -185,8 +258,14 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 			verb := "planned"
 			if it.Applied {
 				verb = "applied"
+			} else if it.Error != "" {
+				verb = "failed"
 			}
-			if _, err := fmt.Fprintf(w, "[%s] %s %-18s %-15s %s\n", it.Risk, verb, it.Role, it.Action, it.Reason); err != nil {
+			line := fmt.Sprintf("[%s] %s %-18s %-15s %s", it.Risk, verb, it.Role, it.Action, it.Reason)
+			if it.Error != "" {
+				line += " (error: " + it.Error + ")"
+			}
+			if _, err := fmt.Fprintln(w, line); err != nil {
 				return err
 			}
 		}

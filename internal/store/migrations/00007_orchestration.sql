@@ -3,7 +3,7 @@
 -- and transactional handoff state machine (D-4 Option A).
 
 CREATE TABLE roles (
-    role          TEXT PRIMARY KEY CHECK (role <> '' AND role <> 'user'),
+    role          TEXT NOT NULL PRIMARY KEY CHECK (role <> '' AND role <> 'user' AND role <> 'patrol'),
     parent_role   TEXT REFERENCES roles (role),
     tier          TEXT NOT NULL CHECK (tier IN ('meta', 'lead', 'worker')),
     machine       TEXT NOT NULL DEFAULT 'local' CHECK (machine <> ''),
@@ -16,13 +16,15 @@ CREATE TABLE roles (
     state         TEXT NOT NULL CHECK (state IN ('active', 'collected', 'closed')),
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
+    CHECK (parent_role IS NULL OR parent_role <> role),
+    CHECK ((role = 'meta') = (tier = 'meta')),
     CHECK (tier <> 'meta' OR parent_role IS NULL)
 ) STRICT;
 
 CREATE INDEX roles_parent_active ON roles (parent_role) WHERE state = 'active';
 
 CREATE TABLE remote_relays (
-    relay_id          TEXT PRIMARY KEY CHECK (relay_id <> ''),
+    relay_id          TEXT NOT NULL PRIMARY KEY CHECK (relay_id <> ''),
     direction         TEXT NOT NULL CHECK (direction IN ('outbound', 'inbound')),
     remote_machine    TEXT NOT NULL CHECK (remote_machine <> ''),
     remote_role       TEXT NOT NULL CHECK (remote_role <> ''),
@@ -37,8 +39,8 @@ CREATE UNIQUE INDEX remote_relays_dedup
     WHERE remote_message_id <> '';
 
 CREATE TABLE handoffs (
-    handoff_id   TEXT PRIMARY KEY CHECK (handoff_id <> ''),
-    role         TEXT NOT NULL CHECK (role <> '' AND role <> 'user'),
+    handoff_id   TEXT NOT NULL PRIMARY KEY CHECK (handoff_id <> ''),
+    role         TEXT NOT NULL CHECK (role <> '' AND role <> 'user' AND role <> 'patrol'),
     from_pane_id TEXT NOT NULL DEFAULT '',
     to_pane_id   TEXT NOT NULL DEFAULT '',
     target_kind  TEXT NOT NULL CHECK (target_kind IN ('claude', 'codex', 'agy')),

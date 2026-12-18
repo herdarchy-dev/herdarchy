@@ -43,8 +43,8 @@ func validAgentKind(kind string) bool {
 }
 
 // CanSpawn enforces D-1 Option A: Meta and Leads may spawn Leads or Workers;
-// Workers may never spawn children. Returns an *Error with CodeHierarchyRefused
-// if parent is a worker or inactive.
+// Workers may never spawn children. Refuses spawning reserved roles,
+// duplicating active/collected roles, or introducing hierarchy cycles.
 func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if err := ValidRole(childRole); err != nil {
 		return err
@@ -54,6 +54,9 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	}
 	if childTier != TierLead && childTier != TierWorker {
 		return newError(CodeHierarchyRefused, "spawn tier must be lead or worker, got %q", childTier)
+	}
+	if parentRole == "" && childTier == TierWorker {
+		return newError(CodeHierarchyRefused, "worker role %q requires an active parent role", childRole)
 	}
 	if parentRole != "" {
 		if err := ValidRole(parentRole); err != nil {
@@ -74,11 +77,40 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 					"parent role %q is %s, not active", parentRole, parent.State)
 			}
 		}
+		// Prevent hierarchy cycles: childRole must not already be an ancestor of parentRole.
+		seen := map[string]bool{}
+		cur := parentRole
+		for cur != "" && !seen[cur] {
+			seen[cur] = true
+			if cur == childRole {
+				return newError(CodeHierarchyRefused,
+					"spawning %q under %q would create a hierarchy cycle", childRole, parentRole)
+			}
+			rec, ok, err := s.Role(cur)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				break
+			}
+			cur = rec.ParentRole
+		}
 	}
 	if existing, ok, err := s.Role(childRole); err != nil {
 		return err
-	} else if ok && existing.State == RoleActive {
-		return newError(CodeHierarchyRefused, "role %q is already active", childRole)
+	} else if ok {
+		if existing.State != RoleClosed {
+			return newError(CodeHierarchyRefused,
+				"role %q is still %s; close/clean it up before re-spawning", childRole, existing.State)
+		}
+		kids, err := s.ActiveChildren(childRole)
+		if err != nil {
+			return err
+		}
+		if len(kids) > 0 {
+			return newError(CodeHierarchyRefused,
+				"role %q still has active child role(s): %s", childRole, strings.Join(kids, ", "))
+		}
 	}
 	return nil
 }
@@ -136,6 +168,7 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 			repo_root = excluded.repo_root,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
+			created_at = excluded.created_at,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
@@ -241,14 +274,21 @@ func (s *Snapshot) OpenAsksCount(role string) (int, error) {
 }
 
 // CollectRole transitions name to collected (or closed when markClosed is true).
-// Unless force is true, it refuses if name has active children or open asks.
+// Meta can never be collected. Unless force is true, it refuses if name has
+// active children or open asks.
 func (tx *Tx) CollectRole(name string, markClosed, force bool) (RoleRecord, error) {
+	if name == Meta {
+		return RoleRecord{}, newError(CodeHierarchyRefused, "cannot collect reserved role %q", Meta)
+	}
 	rec, ok, err := tx.Role(name)
 	if err != nil {
 		return RoleRecord{}, err
 	}
 	if !ok {
 		return RoleRecord{}, newError(CodeRoleNotFound, "role %q is not tracked in the store", name)
+	}
+	if rec.Tier == TierMeta {
+		return RoleRecord{}, newError(CodeHierarchyRefused, "cannot collect meta role %q", name)
 	}
 	if !force {
 		children, err := tx.ActiveChildren(name)
@@ -286,13 +326,16 @@ func (tx *Tx) CollectRole(name string, markClosed, force bool) (RoleRecord, erro
 
 // RebindRolePane updates the active pane/tab/workspace/kind of a role (used by handoff commit).
 func (tx *Tx) RebindRolePane(name, paneID, tabID, workspaceID, agentKind string) error {
+	if err := ValidRole(name); err != nil {
+		return err
+	}
 	if !validAgentKind(agentKind) {
 		return newError(CodeHandoffInvalid, "unsupported agent kind %q", agentKind)
 	}
 	ts := tx.now.UTC().Format(time.RFC3339Nano)
 	res, err := tx.tx.ExecContext(tx.ctx,
-		`UPDATE roles SET pane_id = ?, tab_id = ?, workspace_id = ?, agent_kind = ?, updated_at = ? WHERE role = ?`,
-		paneID, tabID, workspaceID, agentKind, ts, name,
+		`UPDATE roles SET pane_id = ?, tab_id = ?, workspace_id = ?, agent_kind = ?, state = ?, updated_at = ? WHERE role = ?`,
+		paneID, tabID, workspaceID, agentKind, RoleActive, ts, name,
 	)
 	if err != nil {
 		return classify(err)

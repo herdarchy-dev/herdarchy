@@ -191,16 +191,37 @@ func parseCreateResp(op string, out []byte) (PaneRef, error) {
 	return ref, nil
 }
 
+func safeArg(name, val string) error {
+	if val == "" || val[0] == '-' {
+		return fmt.Errorf("unsafe %s %q", name, val)
+	}
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("unsafe %s %q", name, val)
+		}
+	}
+	return nil
+}
+
 // TabCreate opens a new background tab in workspaceID at cwd.
 func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string) (PaneRef, error) {
 	args := []string{"tab", "create", "--no-focus"}
 	if workspaceID != "" {
+		if err := safeArg("workspace", workspaceID); err != nil {
+			return PaneRef{}, err
+		}
 		args = append(args, "--workspace", workspaceID)
 	}
 	if cwd != "" {
+		if err := safeArg("cwd", cwd); err != nil {
+			return PaneRef{}, err
+		}
 		args = append(args, "--cwd", cwd)
 	}
 	if label != "" {
+		if err := safeArg("label", label); err != nil {
+			return PaneRef{}, err
+		}
 		args = append(args, "--label", label)
 	}
 	out, err := c.Runner.Run(ctx, "herdr", args...)
@@ -212,11 +233,23 @@ func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string) (
 
 // WorktreeCreate creates and opens a Git worktree-backed workspace.
 func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, label string) (PaneRef, error) {
+	if err := safeArg("repo", repoPath); err != nil {
+		return PaneRef{}, err
+	}
+	if err := safeArg("branch", branch); err != nil {
+		return PaneRef{}, err
+	}
 	args := []string{"worktree", "create", "--no-focus", "--cwd", repoPath, "--branch", branch}
 	if base != "" {
+		if err := safeArg("base", base); err != nil {
+			return PaneRef{}, err
+		}
 		args = append(args, "--base", base)
 	}
 	if label != "" {
+		if err := safeArg("label", label); err != nil {
+			return PaneRef{}, err
+		}
 		args = append(args, "--label", label)
 	}
 	out, err := c.Runner.Run(ctx, "herdr", args...)
@@ -228,6 +261,15 @@ func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, labe
 
 // AgentStart launches kind in paneID as name and waits for readiness.
 func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeoutMs int, extraArgs []string) error {
+	if err := safeArg("name", name); err != nil {
+		return err
+	}
+	if err := safeArg("kind", kind); err != nil {
+		return err
+	}
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
 	args := []string{"agent", "start", name, "--kind", kind, "--pane", paneID}
 	if timeoutMs > 0 {
 		args = append(args, "--timeout", fmt.Sprintf("%d", timeoutMs))
@@ -244,7 +286,10 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 
 // TabClose closes a herdr tab.
 func (c Client) TabClose(ctx context.Context, tabID string) error {
-	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", tabID); err != nil {
+	if err := safeArg("tab", tabID); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", "--", tabID); err != nil {
 		return fmt.Errorf("%w: tab close %s: %v", ErrUnavailable, tabID, err)
 	}
 	return nil
@@ -252,7 +297,10 @@ func (c Client) TabClose(ctx context.Context, tabID string) error {
 
 // WorkspaceClose closes a herdr workspace.
 func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
-	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", workspaceID); err != nil {
+	if err := safeArg("workspace", workspaceID); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", "--", workspaceID); err != nil {
 		return fmt.Errorf("%w: workspace close %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil
@@ -260,6 +308,9 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 
 // WorktreeRemove removes a herdr Git worktree workspace.
 func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bool) error {
+	if err := safeArg("workspace", workspaceID); err != nil {
+		return err
+	}
 	args := []string{"worktree", "remove", "--workspace", workspaceID}
 	if force {
 		args = append(args, "--force")

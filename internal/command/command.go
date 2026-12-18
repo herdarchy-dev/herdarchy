@@ -46,7 +46,7 @@ func (e *ExitError) Error() string {
 // The process is killed when the timeout or ctx expires. When the program
 // exits with a non-zero status, Run returns stdout alongside an *ExitError.
 func (e Exec) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if e.Timeout > 0 {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && e.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.Timeout)
 		defer cancel()
