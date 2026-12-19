@@ -8,7 +8,7 @@
       "name": "herdarchy",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugins/herdarchy"
       },
       "policy": {
         "installation": "AVAILABLE",

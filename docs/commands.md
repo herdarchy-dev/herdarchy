@@ -170,4 +170,4 @@ Commands that support `--json` emit a `schema_version: 1` envelope with `command
 - [Store](store.md) — local store setup and deployment config
 - [Mail](mail.md) — messaging semantics, hooks, and Inbox feeds
 - [Patrol](patrol.md) — host health, findings, and meta wake notifications
-- [Agent Skill](../skills/herdarchy/SKILL.md) — operational guide for agents running under Herdarchy
+- [Agent Skill](../plugins/herdarchy/skills/herdarchy/SKILL.md) — operational guide for agents running under Herdarchy

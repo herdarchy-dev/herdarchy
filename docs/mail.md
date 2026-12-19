@@ -125,14 +125,16 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 
 ### Enable the plugin
 
-This repository is a Claude Code plugin marketplace. Its plugin, `herdarchy`, holds the hooks in [`hooks/hooks.json`](../hooks/hooks.json). In Claude Code, with `herdarchy` on `PATH`:
+This repository is a Claude Code plugin marketplace. Its plugin, `herdarchy`, lives in [`plugins/herdarchy/`](../plugins/herdarchy/) and holds the hooks in [`hooks/hooks.json`](../plugins/herdarchy/hooks/hooks.json). In Claude Code, with `herdarchy` on `PATH`:
 
 ```text
 /plugin marketplace add herdarchy-dev/herdarchy
 /plugin install herdarchy@herdarchy
 ```
 
-A local clone works too: give its path to `/plugin marketplace add`. `/hooks` then lists the 8 hooks with the plugin as their source.
+A local clone works too: give its path to `/plugin marketplace add`, or start Claude Code with `--plugin-dir <clone>/plugins/herdarchy`. `/hooks` then lists the 8 hooks with the plugin as their source.
+
+The Codex and Antigravity plugins share that directory and its one copy of the `herdarchy` skill. The directory holds only plugin files, and the repository root keeps only the marketplace catalogs that list it.
 
 Remove any `herdarchy mail hook` entries from your Claude Code settings. A hook in both the settings and the plugin runs twice for one event, and two `stop` runs file the turn's last message twice.
 
@@ -145,7 +147,7 @@ Once `[deployment]` names a local target, the machine is set up for mail. Then a
 Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude hosts:
 
 - **Codex (`--host codex`)**: uses `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`). `turn_id` maps to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
-  - This repository also ships a Codex plugin (`.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and [`hooks/codex-hooks.json`](../hooks/codex-hooks.json)) bundling the 5 hooks and the `herdarchy` skill:
+  - This repository also ships a Codex plugin in [`plugins/herdarchy/`](../plugins/herdarchy/), listed by `.agents/plugins/marketplace.json`. It bundles the 5 hooks in [`hooks/codex-hooks.json`](../plugins/herdarchy/hooks/codex-hooks.json) and the `herdarchy` skill:
 
     ```sh
     codex plugin marketplace add herdarchy-dev/herdarchy --ref main
@@ -153,12 +155,14 @@ Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude host
     ```
 
     Remove any manual `herdarchy mail hook` entries from `~/.codex/hooks.json` when using the Codex plugin so hooks do not run twice for one event.
+
+    Codex installs only `plugins/herdarchy/` and asks you to approve the plugin's hooks again when the installed files change. A change elsewhere in the repository leaves them as they are.
 - **Antigravity (`--host agy`)**: uses `SessionStart` (`start`), `PreInvocation` (`prompt`), and `Stop` (`stop`). Inputs use camelCase (`conversationId`, `transcriptPath`, `lastUserInput`, `invocationNum`, `initialNumSteps`, `terminationReason`, `continuationActive`). `PreInvocation` is a fast no-op when `invocationNum > 0`. `start` and `prompt` emit strict protojson `injectSteps` (or `{}`), and `stop` emits `{"decision":"continue","reason":"..."}` (or `{"decision":"allow"}`), reading the last `PLANNER_RESPONSE` from `transcriptPath` and routing `ERROR` / `USER_CANCELED` through `stopfailure` / `interrupt`.
-  - This repository also ships a native Antigravity plugin (`.antigravity-plugin/plugin.json` and root [`hooks.json`](../hooks.json)) bundling the 3 hooks and the `herdarchy` skill:
+  - This repository also ships a native Antigravity plugin in [`plugins/herdarchy/`](../plugins/herdarchy/) (`.antigravity-plugin/plugin.json` and [`hooks.json`](../plugins/herdarchy/hooks.json)) bundling the 3 hooks and the `herdarchy` skill:
 
     ```sh
     git clone https://github.com/herdarchy-dev/herdarchy
-    agy plugin install ./herdarchy
+    agy plugin install ./herdarchy/plugins/herdarchy
     ```
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` when using the Antigravity plugin so hooks do not run twice for one event.
