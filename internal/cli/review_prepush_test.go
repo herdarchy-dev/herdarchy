@@ -75,6 +75,9 @@ settings_file = "` + settingsPath + `"
 
 	realExec := command.Exec{}
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" {
+			return []byte(`{"result":{"agents":[]}}`), nil
+		}
 		return realExec.Run(context.Background(), name, args...)
 	}
 
