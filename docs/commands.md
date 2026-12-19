@@ -74,6 +74,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` and `--task` to file the initial ask immediately after startup.
+  - Before `herdr agent start`, it waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone, as `herdr pane process-info` reports it. `herdr agent start` refuses any other pane with `agent_pane_busy`. A start that herdr still refuses that way is retried within the same wait. If the shell is not available in time, the new tab or worktree workspace is removed.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker collect NAME [--close] [--remove-worktree] [--force]` — collects a finished role; refuses when open asks, active children, or a dirty linked worktree remain unless `--force` is given.
 - `herdarchy cleanup [--dry-run | --apply] [--force]` — audits orphaned roles and worktrees across risk tiers (`--dry-run` is the default; high-risk items require `--apply --force`).

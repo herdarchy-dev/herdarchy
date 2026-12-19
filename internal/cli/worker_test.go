@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/command"
 )
 
 type workerFlowRunner struct {
@@ -20,7 +22,12 @@ type workerFlowRunner struct {
 	dirtyByPath     map[string]bool
 	failStart       bool
 	failWorktreeRem bool
-	calls           [][]string
+	// busyShell is how many pane process-info answers report a startup
+	// command in the foreground before the shell owns it; -1 means always.
+	busyShell int
+	// busyStarts is how many agent start answers are agent_pane_busy.
+	busyStarts int
+	calls      [][]string
 }
 
 func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -44,7 +51,20 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		)), nil
 	case "tab create":
 		return []byte(`{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}`), nil
+	case "pane process-info":
+		fg := 100
+		if r.busyShell != 0 {
+			r.busyShell--
+			fg = 200
+		}
+		return []byte(fmt.Sprintf(`{"result":{"process_info":{"pane_id":%q,"shell_pid":100,"foreground_process_group_id":%d,"foreground_processes":[{"pid":%d,"name":"zsh"}]},"type":"pane_process_info"}}`,
+			args[len(args)-1], fg, fg)), nil
 	case "agent start":
+		if r.busyStarts > 0 {
+			r.busyStarts--
+			return nil, &command.ExitError{Name: "herdr", Code: 1,
+				Stderr: `{"error":{"code":"agent_pane_busy","message":"agent target pane is not an available shell"},"id":"cli:agent:start"}`}
+		}
 		if r.failStart {
 			return nil, errors.New("start failed")
 		}
@@ -60,6 +80,80 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		return []byte(`{"result":{"type":"ok"}}`), nil
 	}
 	return nil, errors.New("unexpected herdr command: " + strings.Join(args, " "))
+}
+
+// runWorkerCLI runs herdarchy as the agent in paneID against runner.
+func runWorkerCLI(ctx context.Context, rep *replay, runner command.Runner, paneID string, args ...string) (int, string, string) {
+	var out, errOut bytes.Buffer
+	env := Env{
+		Stdout: &out,
+		Stderr: &errOut,
+		Getenv: func(k string) string {
+			switch k {
+			case "HOME":
+				return rep.home()
+			case "XDG_CONFIG_HOME":
+				return rep.configHome
+			case "XDG_STATE_HOME":
+				return rep.stateHome
+			case "HERDR_PANE_ID":
+				return paneID
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC) },
+	}
+	return Run(ctx, args, env), out.String(), errOut.String()
+}
+
+func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+		// The shell runs two startup commands, and a third takes the
+		// foreground between herdr's check and agent start.
+		busyShell:  2,
+		busyStarts: 1,
+	}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-impl",
+		"--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/x")
+	if code != ExitOK {
+		t.Fatalf("spawn exit=%d, stderr=%s", code, errOut)
+	}
+	var steps []string
+	for _, c := range runner.calls {
+		if len(c) >= 3 && c[0] == "herdr" && (c[1] == "pane" || c[1] == "agent" && c[2] == "start") {
+			steps = append(steps, c[1]+" "+c[2])
+		}
+	}
+	want := []string{"pane process-info", "pane process-info", "pane process-info", "agent start", "pane process-info", "agent start"}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("herdr steps = %v, want %v", steps, want)
+	}
+
+	// A shell that never becomes available is not started in, and the new
+	// tab is closed once the wait ends.
+	runner.busyShell, runner.calls = -1, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	code, _, errOut = runWorkerCLI(ctx, rep, runner, "w1:p1", "worker", "spawn", "w-tab", "--kind", "claude")
+	if code != ExitTempFail || !strings.Contains(errOut, "the shell in pane w1:p9 was not available") {
+		t.Fatalf("busy shell spawn exit=%d, stderr=%s", code, errOut)
+	}
+	closed := false
+	for _, c := range runner.calls {
+		if len(c) >= 3 && c[1] == "agent" && c[2] == "start" {
+			t.Fatalf("agent start ran in a busy shell: %v", runner.calls)
+		}
+		closed = closed || slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"})
+	}
+	if !closed {
+		t.Fatalf("expected the new tab closed, calls=%v", runner.calls)
+	}
 }
 
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
@@ -78,27 +172,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	}
 
 	runCLI := func(paneID string, args ...string) (int, string, string) {
-		var out, errOut bytes.Buffer
-		env := Env{
-			Stdout: &out,
-			Stderr: &errOut,
-			Getenv: func(k string) string {
-				switch k {
-				case "HOME":
-					return rep.home()
-				case "XDG_CONFIG_HOME":
-					return rep.configHome
-				case "XDG_STATE_HOME":
-					return rep.stateHome
-				case "HERDR_PANE_ID":
-					return paneID
-				}
-				return ""
-			},
-			Runner: runner,
-			Now:    func() time.Time { return time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC) },
-		}
-		return Run(context.Background(), args, env), out.String(), errOut.String()
+		return runWorkerCLI(context.Background(), rep, runner, paneID, args...)
 	}
 
 	// 1. Input validation checks.

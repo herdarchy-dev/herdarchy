@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -70,7 +71,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
 	cmd.Flags().StringVar(&o.due, "due", "+30m", "due time for the initial ask (+DURATION or RFC 3339)")
 	cmd.Flags().StringVar(&o.taskID, "task", "", "optional external task ID linked to the initial ask")
-	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup readiness timeout for herdr agent start")
+	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup timeout, applied to the wait for the new pane's shell and then to herdr agent start")
 	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("ask", "prompt-file")
 	return writesResult(cmd)
@@ -309,14 +310,16 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	startCtx, cancelStart := context.WithTimeout(ctx, o.timeout+10*time.Second)
-	err = client.AgentStart(startCtx, o.name, o.kind, ref.PaneID, int(o.timeout.Milliseconds()), o.extraArgs)
-	cancelStart()
-	if err != nil {
+	if shellReady, err := startAgent(ctx, client, o, ref.PaneID); err != nil {
 		cleanupOnFail()
-		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+		f := &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
 			next:    "Inspect the agent CLI availability and startup logs, then retry."}
+		if !shellReady {
+			f.message = fmt.Sprintf("the shell in pane %s was not available within %s: %v", ref.PaneID, o.timeout, err)
+			f.next = "Check that the shell's startup files finish without waiting for input, or pass a longer --timeout, then retry."
+		}
+		r.failure = f
 		return report(env, o.asJSON, r)
 	}
 
@@ -385,6 +388,37 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return err
 	}
 	return report(env, o.asJSON, r)
+}
+
+// shellPollInterval is how often worker spawn asks herdr whether the new
+// pane's shell is available.
+var shellPollInterval = 200 * time.Millisecond
+
+// startAgent starts the role's agent in paneID once the pane's shell is
+// available, the state herdr agent start requires. It waits up to --timeout
+// for the shell, then gives herdr agent start its own --timeout. herdr
+// refuses a busy pane before it writes input, so a start that loses a race
+// with a startup command is retried while the shell wait lasts. shellReady
+// is false when the shell never became available.
+func startAgent(ctx context.Context, client herdr.Client, o workerSpawnOpts, paneID string) (shellReady bool, err error) {
+	shellCtx, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
+	for {
+		if err := client.WaitShellAvailable(shellCtx, paneID, shellPollInterval); err != nil {
+			return false, err
+		}
+		startCtx, cancelStart := context.WithTimeout(ctx, o.timeout+10*time.Second)
+		err := client.AgentStart(startCtx, o.name, o.kind, paneID, int(o.timeout.Milliseconds()), o.extraArgs)
+		cancelStart()
+		if !errors.Is(err, herdr.ErrPaneBusy) {
+			return true, err
+		}
+		select {
+		case <-shellCtx.Done():
+			return true, err
+		case <-time.After(shellPollInterval):
+		}
+	}
 }
 
 type workerListRow struct {

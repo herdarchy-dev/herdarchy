@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 )
@@ -279,9 +280,99 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 		args = append(args, extraArgs...)
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		if errorCode(err) == "agent_pane_busy" {
+			return fmt.Errorf("%w: %w: agent start %s: %v", ErrUnavailable, ErrPaneBusy, name, err)
+		}
 		return fmt.Errorf("%w: agent start %s: %v", ErrUnavailable, name, err)
 	}
 	return nil
+}
+
+// ErrPaneBusy means herdr refused `agent start` because the pane is not an
+// available shell (agent_pane_busy). herdr refuses before it writes any
+// input to the pane.
+var ErrPaneBusy = errors.New("pane is not an available shell")
+
+// errorCode returns the code of the JSON error herdr wrote to standard error
+// when it exited with err, or "" when there is none.
+func errorCode(err error) string {
+	var exitErr *command.ExitError
+	if !errors.As(err, &exitErr) {
+		return ""
+	}
+	var resp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(exitErr.Stderr), &resp) != nil {
+		return ""
+	}
+	return resp.Error.Code
+}
+
+// WaitShellAvailable returns once the shell of paneID is available: it owns
+// the terminal foreground alone, with no command, editor or agent running in
+// it. herdr makes this check before `agent start` accepts a pane. A new pane
+// passes it only after its shell has started and run the foreground commands
+// of its startup files. herdr offers no wait for this state, so it asks
+// `herdr pane process-info` every interval. When ctx ends first it returns
+// the context's error and the last failed check, if any.
+func (c Client) WaitShellAvailable(ctx context.Context, paneID string, interval time.Duration) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	for {
+		ok, err := c.shellAvailable(ctx, paneID)
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if err != nil {
+				return fmt.Errorf("%w (last check: %v)", ctx.Err(), err)
+			}
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+// shellAvailable makes herdr's available-shell check on one
+// `herdr pane process-info` answer: the foreground process group is the
+// shell's and holds no other process.
+func (c Client) shellAvailable(ctx context.Context, paneID string) (bool, error) {
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "process-info", "--pane", paneID)
+	if err != nil {
+		return false, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	var resp struct {
+		Result *struct {
+			Info *struct {
+				ShellPID   *uint32 `json:"shell_pid"`
+				Foreground *uint32 `json:"foreground_process_group_id"`
+				Processes  []struct {
+					PID uint32 `json:"pid"`
+				} `json:"foreground_processes"`
+			} `json:"process_info"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return false, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	if resp.Result == nil || resp.Result.Info == nil {
+		return false, fmt.Errorf("%w: pane process-info %s: no result.process_info in the output", ErrUnavailable, paneID)
+	}
+	info := resp.Result.Info
+	if info.ShellPID == nil || info.Foreground == nil || *info.Foreground != *info.ShellPID || len(info.Processes) == 0 {
+		return false, nil
+	}
+	for _, p := range info.Processes {
+		if p.PID != *info.ShellPID {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // TabClose closes a herdr tab.
