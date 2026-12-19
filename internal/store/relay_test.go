@@ -342,3 +342,53 @@ func TestMailBackOnPulledMailIsQueuedForRelay(t *testing.T) {
 		t.Fatalf("pending relays to gpu-box = %q, want %q", got, want)
 	}
 }
+
+// A relayed ask is held to the receiver's due cap. One over it is refused and
+// stays with the sender, which retries it on the next sync; by then the
+// receiver's clock has moved on and the same due time is within the cap.
+func TestRelayedAskOverTheDueCapIsRefused(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, seed := filepath.Join(base, "state"), Seed{Target: "linux", MachineID: "worker-host"}
+	t0 := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+	due := t0.Add(MaxDue + time.Second)
+	in := InboundRelayInput{RemoteMachine: "mac", RemoteMessageID: "m-1", From: Meta, To: "lead-remote",
+		Kind: KindAsk, Body: "Run the benchmark", Due: &due}
+	receive := func(now time.Time) (Message, error) {
+		var m Message
+		err := Write(ctx, root, seed, now, func(tx *Tx) error {
+			var err error
+			m, _, err = tx.ReceiveInboundRelay(in, "mail receive-relay")
+			return err
+		})
+		return m, err
+	}
+	stored := func() (n int) {
+		if err := Read(ctx, root, func(s *Snapshot) error {
+			return s.tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM remote_relays)`).Scan(&n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	_, err = receive(t0)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeMailDue || se.Error() != "the due time 2026-12-19T05:00:01Z is more than 4 hours from now" {
+		t.Fatalf("relayed ask over the cap: %v, want %s", err, CodeMailDue)
+	}
+	if n := stored(); n != 0 {
+		t.Fatalf("a refused relay stored %d rows", n)
+	}
+
+	m, err := receive(t0.Add(time.Minute))
+	if err != nil || m.Due == nil || !m.Due.Equal(due) {
+		t.Fatalf("retry within the cap = %+v, %v; want the ask due %s", m, err, Stamp(due))
+	}
+}

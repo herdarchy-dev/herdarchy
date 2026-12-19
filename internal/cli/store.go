@@ -102,7 +102,7 @@ var storeNext = map[string]string{
 		"other than user and patrol; the caller's role is the herdr agent name of its pane.",
 	store.CodeMailToSelf: "Send the mail to another role.",
 	store.CodeMailBody:   "Pass the body as arguments, or '-' and the body on standard input.",
-	store.CodeMailDue: "Give an ask a --due time in the future, " +
+	store.CodeMailDue: "Give an ask a --due time in the future and at most 4 hours away, " +
 		"as +DURATION such as +30m or an RFC 3339 time.",
 	store.CodeMailRe: "Give --re the ID of an ask or a reply to your role " +
 		"that is not answered or closed yet.",

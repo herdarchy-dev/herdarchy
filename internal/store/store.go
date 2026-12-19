@@ -53,7 +53,8 @@ const (
 	CodeMailToSelf = "mail_to_self"
 	// CodeMailBody: the body is empty.
 	CodeMailBody = "mail_empty_body"
-	// CodeMailDue: an ask has no due time in the future, or a note has one.
+	// CodeMailDue: an ask has no due time, a due time is not in the future or
+	// is more than MaxDue away, or a note has one.
 	CodeMailDue = "mail_invalid_due"
 	// CodeMailRe: the message that mail is sent on is not an open ask or
 	// reply to the sender.

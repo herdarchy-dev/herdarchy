@@ -45,19 +45,19 @@ A message is in one of these states:
 
 An ask can go from `delivered` back to `sent`, so that it is shown again. A message is never deleted. The store records each change of state, with its time and the step that made it, in `message_events`, and also each time a set-aside ask is shown again.
 
-An ask always has a due time. A reply has one, 15 minutes after it is sent, unless the ask it answers was itself filed on `BLOCKED` or `QUESTION`. A note never has one. No command moves a due time.
+An ask always has a due time, at most 4 hours after it is sent. A reply has one, 15 minutes after it is sent, unless the ask it answers was itself filed on `BLOCKED` or `QUESTION`. A note never has one. No command moves a due time.
 
 ## Send mail
 
 ```sh
 herdarchy mail send --to worker-a --ask --due +30m "Build the parser."
 herdarchy mail send --to worker-a --ask --due +30m --task task-42 "Build the parser."
-herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
+herdarchy mail send --to worker-a --ask --due +2h - < brief.md
 herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
 ```
 
-- `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time, and must be in the future.
+- `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time. It must be in the future and at most 4 hours away.
 - `--to ROLE --note` sends a note, which takes no `--due`.
 - `--task ID` optionally links the message (and every reply, forward or note in its thread) to an external task ID (1–128 characters, no whitespace or control characters). Shown in hook headers as `, task ID` and in `--json` as `task_id`.
 - `--re ID` sends on a message to the caller, to that message's sender. It takes no `--to`, `--ask`, `--note`, `--due` or `--task`.
@@ -109,6 +109,7 @@ Anything else is refused with `mail_cannot_close`. The reason is the remaining a
 - Mail to `meta` on a remote machine waits there until `mail sync-remotes` or `mail sweep --remotes` pulls it. The LaunchAgent that `herdarchy service install` sets up runs `mail sweep --remotes`. The remote machine closes its copy once the mail is pulled.
 - Mail that goes back to the sender of pulled mail, on that mail, is queued for the sender's machine and role in the same transaction. This covers the reply to a pulled ask, from `mail reply`, `mail send --re` or a `DONE` turn. It also covers the ask a `BLOCKED` or `QUESTION` turn files on it, and the note that closes a pulled reply. A forward of a pulled ask stays on this machine, and the answer to the forward goes back the same way.
 - `mail sync-remotes` first delivers what is queued for each machine. A message whose delivery fails stays queued for the next sync. A reply is closed here once it is delivered, because its recipient acts on it on the other machine. The ask it answers was closed there when `meta` pulled it, so the answer arrives as a note on that ask, and the note wakes the asker.
+- The machine that stores relayed mail holds its due time to the same 4 hours, by its own clock. Mail over that is refused and stays queued, and a later sync stores it once it is within 4 hours.
 
 ## The hooks
 
@@ -399,7 +400,7 @@ The store and config errors are those of the store commands, listed in [store.md
 | `mail_invalid_role` | a role name that is malformed or reserved |
 | `mail_to_self` | the recipient is the sender |
 | `mail_empty_body` | the body or the reason is empty |
-| `mail_invalid_due` | the due time is not in the future |
+| `mail_invalid_due` | the due time is not in the future, or is more than 4 hours away |
 | `mail_invalid_re` | `--re` names no open ask or reply to the caller |
 | `mail_cannot_close` | `mail close` names no open message, or one that the caller may not close |
 | `mail_invalid_task` | `--task` is empty, longer than 128 characters, or holds whitespace or control characters |

@@ -73,7 +73,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy worker spawn NAME --kind claude|codex|agy [--as worker|lead]`
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
-  - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` and `--task` to file the initial ask immediately after startup.
+  - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (default `+30m`, at most 4 hours away) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, it waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone, as `herdr pane process-info` reports it. `herdr agent start` refuses any other pane with `agent_pane_busy`. A start that herdr still refuses that way is retried within the same wait. If the shell is not available in time, the new tab or worktree workspace is removed.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker collect NAME [--close] [--remove-worktree] [--force]` — collects a finished role; refuses when open asks, active children, or a dirty linked worktree remain unless `--force` is given.
@@ -83,7 +83,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 
 See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUESTION`), hooks, and Inbox feeds.
 
-- `herdarchy mail send` — send `--to ROLE --ask --due T` (optional `--task ID`, `--machine LABEL` for SSH relay), `--to ROLE --note`, or `--re ID` to answer an open ask / close an open reply.
+- `herdarchy mail send` — send `--to ROLE --ask --due T` (T at most 4 hours away; optional `--task ID`, `--machine LABEL` for SSH relay), `--to ROLE --note`, or `--re ID` to answer an open ask / close an open reply.
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — forward an open ask or forward up the chain.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.

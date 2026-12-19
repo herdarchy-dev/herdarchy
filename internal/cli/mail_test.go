@@ -107,11 +107,14 @@ func TestMailSendDue(t *testing.T) {
 		want string
 	}{
 		{"+90m", ExitOK, "2030-01-01T10:30:00Z"},
-		{"2030-01-02T18:00:00+09:00", ExitOK, "2030-01-02T09:00:00Z"},
+		{"2030-01-01T21:00:00+09:00", ExitOK, "2030-01-01T12:00:00Z"},
 		{"2030-01-01T09:00:01Z", ExitOK, "2030-01-01T09:00:01Z"},
+		{"+4h", ExitOK, "2030-01-01T13:00:00Z"},
 		{"2030-01-01T10:00:00+09:00", ExitRefused, "mail_invalid_due"},
 		{"+0s", ExitRefused, "mail_invalid_due"},
 		{"+-5m", ExitRefused, "mail_invalid_due"},
+		{"+4h0m1s", ExitRefused, "mail_invalid_due"},
+		{"2030-01-02T18:00:00+09:00", ExitRefused, "mail_invalid_due"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.due, func(t *testing.T) {

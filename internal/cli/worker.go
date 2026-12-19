@@ -235,10 +235,15 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	now := env.Now()
 	var dueAt *time.Time
 	if initialBody != "" {
+		// Checked here as well as in Send, so that no pane is created and no
+		// agent is started for an ask that Send would refuse.
 		t, err := parseDue(o.due, now)
-		if err != nil || !t.After(now) {
+		if err == nil {
+			err = store.CheckDue(t, now)
+		}
+		if err != nil {
 			r.failure = &failure{code: store.CodeMailDue, scope: "mail", exit: ExitRefused,
-				message: fmt.Sprintf("invalid --due %q for initial ask", o.due),
+				message: fmt.Sprintf("invalid --due %q for initial ask: %v", o.due, err),
 				next:    storeNext[store.CodeMailDue]}
 			return report(env, o.asJSON, r)
 		}

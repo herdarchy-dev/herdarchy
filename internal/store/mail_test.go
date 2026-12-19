@@ -162,6 +162,8 @@ func TestWriteWaitsForASecondWriter(t *testing.T) {
 
 func TestSendValidation(t *testing.T) {
 	past := mailClock.Add(-time.Minute)
+	atCap := mailClock.Add(store.MaxDue)
+	overCap := atCap.Add(time.Second)
 	cases := map[string]struct {
 		m    store.Message
 		code string
@@ -183,6 +185,8 @@ func TestSendValidation(t *testing.T) {
 		"ask without due":           {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x"}, store.CodeMailDue},
 		"ask due now":               {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &mailClock}, store.CodeMailDue},
 		"ask due in the past":       {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &past}, store.CodeMailDue},
+		"ask due at the cap":        {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &atCap}, ""},
+		"ask due over the cap":      {store.Message{From: "meta", To: "w1", Kind: store.KindAsk, Body: "x", Due: &overCap}, store.CodeMailDue},
 		"note with a due time":      {store.Message{From: "meta", To: "w1", Kind: store.KindNote, Body: "x", Due: &past}, store.CodeMailDue},
 	}
 	for name, tc := range cases {

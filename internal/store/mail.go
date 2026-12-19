@@ -103,10 +103,25 @@ type Message struct {
 	SentAt time.Time
 }
 
+// MaxDue is the furthest after now that a due time may be.
+const MaxDue = 4 * time.Hour
+
+// CheckDue returns a mail_invalid_due error unless due is after now and at
+// most MaxDue after it.
+func CheckDue(due, now time.Time) error {
+	if !due.After(now) {
+		return newError(CodeMailDue, "the due time %s is not in the future", Stamp(due))
+	}
+	if due.Sub(now) > MaxDue {
+		return newError(CodeMailDue, "the due time %s is more than %d hours from now", Stamp(due), int(MaxDue.Hours()))
+	}
+	return nil
+}
+
 // Send stores m as a new message from m.From to m.To, sent now by actor,
 // and returns it as stored: with a new ID, state sent and SentAt now. An
-// ask needs a due time after now, a reply may have one, and a note has
-// none. Asks and replies always wake.
+// ask needs a due time, a reply may have one, and a note has none; a due
+// time must pass CheckDue. Asks and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if !(m.From == User && m.To == Meta && m.Kind == KindReply) &&
 		!(m.From == Patrol && m.To == Meta && m.Kind == KindNote && actor == Patrol) {
@@ -148,8 +163,11 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		return Message{}, newError(CodeMailDue, "a %s needs a due time", m.Kind)
 	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
-	case m.Due != nil && !m.Due.After(t.now):
-		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", Stamp(*m.Due))
+	}
+	if m.Due != nil {
+		if err := CheckDue(*m.Due, t.now); err != nil {
+			return Message{}, err
+		}
 	}
 	m.ID = uuid.NewString()
 	m.State = StateSent

@@ -156,6 +156,26 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 	}
 }
 
+// The initial ask's due time is checked before herdr opens a pane or starts
+// an agent: Send would refuse it after both.
+func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningAPane(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+	}
+	code, out, _ := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-late",
+		"--kind", "codex", "--ask", "Implement feature X", "--due", "+4h1s", "--json")
+	if code != ExitRefused || !strings.Contains(out, `"code":"mail_invalid_due"`) || !strings.Contains(out, "more than 4 hours from now") {
+		t.Fatalf("spawn exit=%d, stdout=%s; want mail_invalid_due", code, out)
+	}
+	for _, c := range runner.calls {
+		if len(c) < 3 || !slices.Equal(c[:3], []string{"herdr", "agent", "list"}) {
+			t.Fatalf("spawn ran %v before refusing the due time", c)
+		}
+	}
+}
+
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-impl")
