@@ -93,8 +93,36 @@ func (t *Tx) RecordOutboundRelay(remoteMachine, remoteRole, localMessageID strin
 	return rec, nil
 }
 
+// relayBack records m for outbound relay when it goes back to the sender of
+// mail that meta pulled from a remote machine, on that mail: the reply that
+// answers it, the note that closes it, or the ask filed on it. Mail sync
+// then delivers it as it delivers an ask sent with mail send --machine.
+func (t *Tx) relayBack(m Message) error {
+	if m.Re == nil {
+		return nil
+	}
+	var machine, role string
+	err := t.tx.QueryRowContext(t.ctx, `
+		SELECT rr.remote_machine, rr.remote_role FROM remote_relays rr
+		JOIN messages pulled ON pulled.message_id = rr.local_message_id
+		WHERE rr.direction = ? AND rr.local_message_id = ? AND pulled.recipient = ?`,
+		RelayInbound, *m.Re, Meta,
+	).Scan(&machine, &role)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return classify(err)
+	case role != m.To:
+		return nil
+	}
+	_, err = t.RecordOutboundRelay(machine, role, m.ID)
+	return err
+}
+
 // MarkOutboundRelayDelivered records the remote message ID returned by SSH
 // delivery and advances the local outbound message from sent to delivered.
+// A reply is closed: its recipient acts on it on the remote machine.
 func (t *Tx) MarkOutboundRelayDelivered(relayID, remoteMessageID, actor string) error {
 	if strings.TrimSpace(relayID) == "" || strings.TrimSpace(remoteMessageID) == "" {
 		return newError(CodeMailRe, "relay_id and remote_message_id are required")
@@ -140,6 +168,9 @@ func (t *Tx) MarkOutboundRelayDelivered(relayID, remoteMessageID, actor string) 
 		if err := t.setState(msg, StateDelivered, actor); err != nil {
 			return err
 		}
+	}
+	if msg != nil && msg.Kind == KindReply && msg.State == StateDelivered {
+		return t.setState(msg, StateClosed, actor)
 	}
 	return nil
 }
@@ -191,11 +222,14 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 	case KindReply:
 		var localAsk *Message
 		if in.ReRemoteID != "" {
+			// ReRemoteID is the sender's ID of an ask relayed to it from
+			// here, or our ID of an ask that the sender pulled and acked.
 			var localAskID string
 			qerr := t.tx.QueryRowContext(t.ctx, `
 				SELECT local_message_id FROM remote_relays
-				WHERE direction = ? AND remote_machine = ? AND remote_message_id = ?`,
-				RelayOutbound, in.RemoteMachine, in.ReRemoteID,
+				WHERE direction = ? AND remote_machine = ?
+				  AND (remote_message_id = ? OR state = ? AND local_message_id = ?)`,
+				RelayOutbound, in.RemoteMachine, in.ReRemoteID, RelayAcked, in.ReRemoteID,
 			).Scan(&localAskID)
 			if qerr == nil {
 				localAsk, err = t.Message(localAskID)
@@ -324,10 +358,13 @@ func (s *Snapshot) OutboundRelayMessageIDs() (map[string]string, error) {
 	return out, nil
 }
 
-// PendingOutboundRelay joins a pending outbound relay record with its local message.
+// PendingOutboundRelay joins a pending outbound relay record with its local
+// message. ReRemoteID is the remote machine's ID of the mail that Message
+// goes back on, when it goes back on mail pulled from there.
 type PendingOutboundRelay struct {
-	Relay   RelayRecord
-	Message Message
+	Relay      RelayRecord
+	Message    Message
+	ReRemoteID string
 }
 
 // PendingOutboundRelays returns still-open outbound messages for remoteMachine
@@ -370,7 +407,18 @@ func (s *Snapshot) PendingOutboundRelays(remoteMachine string) ([]PendingOutboun
 		if m == nil {
 			continue
 		}
-		out = append(out, PendingOutboundRelay{Relay: r, Message: *m})
+		p := PendingOutboundRelay{Relay: r, Message: *m}
+		if m.Re != nil {
+			err := s.tx.QueryRowContext(s.ctx, `
+				SELECT remote_message_id FROM remote_relays
+				WHERE direction = ? AND remote_machine = ? AND local_message_id = ?`,
+				RelayInbound, remoteMachine, *m.Re,
+			).Scan(&p.ReRemoteID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, classify(err)
+			}
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }

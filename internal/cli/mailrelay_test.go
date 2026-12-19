@@ -321,3 +321,90 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 		t.Fatalf("receive-relay --payload-stdin exit=%d out=%s err=%s", code, out, errOut)
 	}
 }
+
+// Mail that goes back on mail meta pulled from a remote machine is relayed
+// to its sender there, and retried like an ask sent with --machine.
+func TestAnswersToPulledMailGoBackToTheRemoteSender(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
+	pair := &relayEnvPair{
+		mac:          newReplay(t, clock, clock),
+		remote:       newReplay(t, clock, clock),
+		now:          t0,
+		macAgents:    `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"}]}}`,
+		remoteAgents: `{"result":{"agents":[{"name":"lead-remote","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}]}}`,
+	}
+	run := func(rep *replay, pane, agents string, args ...string) string {
+		t.Helper()
+		code, out, errOut := pair.runLocal(rep, pane, agents, args...)
+		if code != ExitOK {
+			t.Fatalf("%v: exit=%d stderr=%s out=%s", args, code, errOut, out)
+		}
+		return out
+	}
+	sync := func() syncMachineResult {
+		t.Helper()
+		_, out, _ := pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+		var resp struct {
+			Data syncRemotesJSON `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil || len(resp.Data.Machines) != 1 {
+			t.Fatalf("decode sync-remotes: %v (%s)", err, out)
+		}
+		return resp.Data.Machines[0]
+	}
+	toLead := `SELECT kind, re, wakes, body FROM messages WHERE sender = 'meta' AND recipient = 'lead-remote' ORDER BY seq`
+
+	// lead-remote asks meta, and the sync pulls the ask.
+	run(pair.remote, "w2:p1", pair.remoteAgents, "mail", "send", "--to", "meta", "--ask", "--due", "+15m", "Which dataset?")
+	if r := sync(); r.Imported != 1 || r.Error != "" {
+		t.Fatalf("pull sync = %+v", r)
+	}
+	remoteAsk := pair.remote.rows(`SELECT message_id FROM messages WHERE sender = 'lead-remote' AND kind = 'ask'`)[0]
+	pulled := pair.mac.rows(`SELECT message_id FROM messages WHERE sender = 'lead-remote' AND kind = 'ask'`)[0]
+
+	// meta answers while SSH is down: the reply waits as a pending relay.
+	pair.now = t0.Add(time.Minute)
+	run(pair.mac, "w1:p1", pair.macAgents, "mail", "reply", pulled, "Use dataset B.")
+	pair.failSSH = true
+	if r := sync(); r.FlushedOutbound != 0 || r.Error == "" {
+		t.Fatalf("offline sync = %+v, want the reply left pending", r)
+	}
+	pair.failSSH = false
+	if r := sync(); r.FlushedOutbound != 1 || r.Error != "" {
+		t.Fatalf("retry sync = %+v, want the reply flushed", r)
+	}
+	// The ask was closed on the remote machine when meta pulled it, so the
+	// answer arrives there as a note on it that wakes lead-remote.
+	if got := pair.remote.rows(toLead); len(got) != 1 || got[0] != "note|"+remoteAsk+"|1|Use dataset B." {
+		t.Fatalf("remote mail to lead-remote = %v", got)
+	}
+	if got := pair.mac.rows(`SELECT state FROM messages WHERE re = ?`, pulled); len(got) != 1 || got[0] != "closed" {
+		t.Fatalf("mac copy of the reply = %v, want closed once delivered", got)
+	}
+	pair.now = t0.Add(time.Hour)
+	if out := run(pair.mac, "w1:p1", pair.macAgents, "mail", "sweep", "--json"); strings.Contains(out, "past_due") {
+		t.Fatalf("mac sweep reports the relayed reply: %s", out)
+	}
+
+	// Closing a reply pulled from the remote machine sends the note back too.
+	out := run(pair.mac, "w1:p1", pair.macAgents, "mail", "send", "--machine", "worker-box", "--to", "lead-remote",
+		"--ask", "--due", "+30m", "--json", "Run the eval")
+	var sent struct {
+		Data remoteSendJSON `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &sent); err != nil {
+		t.Fatal(err)
+	}
+	run(pair.remote, "w2:p1", pair.remoteAgents, "mail", "reply", sent.Data.RemoteMessageID, "Eval passed.")
+	if r := sync(); r.Imported != 1 || r.Error != "" {
+		t.Fatalf("reply pull sync = %+v", r)
+	}
+	pulledReply := pair.mac.rows(`SELECT message_id FROM messages WHERE sender = 'lead-remote' AND kind = 'reply'`)[0]
+	run(pair.mac, "w1:p1", pair.macAgents, "mail", "close", pulledReply, "Thanks, merged.")
+	if r := sync(); r.FlushedOutbound != 1 || r.Error != "" {
+		t.Fatalf("close sync = %+v", r)
+	}
+	if got := pair.remote.rows(toLead); len(got) != 3 || got[2] != "note|NULL|0|Thanks, merged." {
+		t.Fatalf("remote mail to lead-remote = %v", got)
+	}
+}

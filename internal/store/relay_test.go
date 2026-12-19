@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -270,5 +271,74 @@ func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Mail meta sends back on mail it pulled from a remote machine is queued for
+// relay to the sender, however it is filed; mail that stays here is not.
+func TestMailBackOnPulledMailIsQueuedForRelay(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, seed := filepath.Join(base, "state"), Seed{Target: "mac", MachineID: "mac"}
+	t0 := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+	due := t0.Add(time.Hour)
+	pull := func(tx *Tx, remoteID string) *Message {
+		m, _, err := tx.ReceiveInboundRelay(InboundRelayInput{RemoteMachine: "gpu-box", RemoteMessageID: remoteID,
+			From: "orch", To: Meta, Kind: KindAsk, Body: "Which dataset?", Due: &due}, "mail sync-remotes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &m
+	}
+	if err := Write(ctx, root, seed, t0, func(tx *Tx) error {
+		// A turn of meta that ends on QUESTION asks orch back.
+		if _, err := tx.FileTurnEnd(Meta, pull(tx, "r-1"), VerdictQuestion, "A or B?", "hook:stop"); err != nil {
+			return err
+		}
+		// An answer the user gives on a forward goes down the chain to orch.
+		fwd, err := tx.Forward(Meta, pull(tx, "r-2").ID, User, "", "mail forward")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Reply(Meta, fwd.ID, "Use B.", "mail reply"); err != nil {
+			return err
+		}
+		// Mail that meta pushed here, answered here, stays here.
+		pushed, _, err := tx.ReceiveInboundRelay(InboundRelayInput{RemoteMachine: "coordinator", RemoteMessageID: "c-1",
+			From: Meta, To: "orch", Kind: KindAsk, Body: "Run it", Due: &due}, "mail receive-relay")
+		if err != nil {
+			return err
+		}
+		_, err = tx.Reply("orch", pushed.ID, "Done.", "mail reply")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var pending, back []PendingOutboundRelay
+	if err := Read(ctx, root, func(s *Snapshot) error {
+		if back, err = s.PendingOutboundRelays("coordinator"); err != nil {
+			return err
+		}
+		pending, err = s.PendingOutboundRelays("gpu-box")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(back) != 0 {
+		t.Fatalf("pending relays to coordinator = %+v, want none", back)
+	}
+	var got []string
+	for _, p := range pending {
+		got = append(got, p.Message.Kind+" "+p.Message.From+">"+p.Relay.RemoteRole+" re "+p.ReRemoteID+": "+p.Message.Body)
+	}
+	want := []string{"ask meta>orch re r-1: A or B?", "reply meta>orch re r-2: Use B."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pending relays to gpu-box = %q, want %q", got, want)
 	}
 }
