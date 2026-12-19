@@ -690,6 +690,14 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	}
 	var taskStatus string
 	var taskMsg *store.Message
+	isImpl, headSHA := false, ""
+	if verdictOf(last) == store.VerdictDone {
+		var headErr error
+		isImpl, headSHA, headErr = resolveRoleWorktreeHead(ctx, env, h.d.root, h.role)
+		if headErr != nil {
+			return headErr
+		}
+	}
 	err := h.write(ctx, env, func(tx *store.Tx) error {
 		taskStatus, taskMsg = "", nil
 		rt, err := enterSession(tx, h, in.SessionID, false, "hook:stop")
@@ -724,6 +732,45 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			ask, err := tx.Message(rt.Ask)
 			if err != nil {
 				return err
+			}
+			var evErr error
+			if ask.State == store.StateDelivered && verdictOf(last) == store.VerdictDone {
+				waiting, werr := tx.HasOpenForward(ask.ID)
+				if werr != nil {
+					return werr
+				}
+				if !waiting {
+					evErr = checkDoneEvidenceInTx(tx, h.role, ask.TaskID, isImpl, headSHA)
+				}
+			}
+			if evErr != nil {
+				if !isStoreCode(evErr, store.CodeEvidenceMissing) {
+					return evErr
+				}
+				_, _ = tx.RecordEnforcerEvent(store.EnforcerEvent{
+					Enforcer: "done_evidence_gate",
+					Role:     h.role,
+					Decision: "block",
+					Detail:   evErr.Error(),
+				})
+				if canBlock {
+					held = ask
+					reason = fmt.Sprintf(
+						"%s. Run 'herdarchy evidence run|pr|render ...' (or 'herdarchy evidence waiver --reason ...') for the current HEAD before reporting DONE.",
+						evErr.Error())
+				} else {
+					noteBody := fmt.Sprintf("%s attempted DONE on ask %s without fresh evidence (%s); ask returned to unread.",
+						h.role, ask.ID, evErr.Error())
+					if _, err := tx.Send(store.Message{
+						From: h.role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: noteBody,
+					}, "hook:stop"); err != nil {
+						return err
+					}
+					if err := tx.ReturnAsk(ask, "hook:stop"); err != nil {
+						return err
+					}
+				}
+				break
 			}
 			again, filedMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
 			if err != nil {

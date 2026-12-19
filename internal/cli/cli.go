@@ -133,6 +133,8 @@ func newRoot(env Env) *cobra.Command {
 		newWorkerCmd(env),
 		newCleanupCmd(env),
 		newHandoffCmd(env),
+		newEvidenceCmd(env),
+		newDecisionCmd(env),
 	)
 	return root
 }
