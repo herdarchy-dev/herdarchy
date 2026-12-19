@@ -215,6 +215,27 @@ func TestDecisionDuplicateSupersedeMergeEvidenceAndStrictHeadApproval(t *testing
 		}); err != nil {
 			return err
 		}
+		// Still refused before an ACCEPT review exists for HEAD.
+		_, err := tx.AskDecision(store.DecisionRecord{
+			DecisionKey: "repo:pr-24:merge",
+			Kind:        store.DecisionApproval,
+			RepoRef:     "herdarchy-dev/herdarchy#24",
+			Operation:   "merge",
+			HeadSHA:     "deadbeef1111",
+			Prompt:      "Approve merge of PR #24?",
+		})
+		if !errors.As(err, &se) || se.Code != store.CodeReviewRequired {
+			t.Fatalf("expected CodeReviewRequired without ACCEPT review, got %v", err)
+		}
+		if _, err := tx.RecordReview(store.ReviewRecord{
+			GitCommonDir: "/repo/.git",
+			Branch:       "feat/pr-24",
+			HeadSHA:      "deadbeef1111",
+			Backend:      "agy",
+			Verdict:      store.VerdictAccept,
+		}); err != nil {
+			return err
+		}
 		if _, err := tx.AskDecision(store.DecisionRecord{
 			DecisionKey: "repo:pr-24:merge",
 			Kind:        store.DecisionApproval,
@@ -225,7 +246,7 @@ func TestDecisionDuplicateSupersedeMergeEvidenceAndStrictHeadApproval(t *testing
 		}); err != nil {
 			return err
 		}
-		_, err := tx.RecordDecision(store.DecisionRecord{
+		_, err = tx.RecordDecision(store.DecisionRecord{
 			DecisionKey: "repo:pr-24:merge",
 			HeadSHA:     "deadbeef1111",
 			Answer:      "approved",

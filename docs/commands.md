@@ -9,7 +9,8 @@ Commands marked `[internal]` are invoked by agent hooks or cross-host SSH orches
 ```text
 herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
-│   └── init                  Initialize the local store for deployment.local_target
+│   ├── init                  Initialize the local store for deployment.local_target
+│   └── migrate               Back up and upgrade an existing store to the current schema version
 ├── status                    Show store ID, machine ID, local availability, and --enforcers (docs/store.md)
 │
 ├── worker                    Manage the Meta -> Lead -> Worker hierarchy
@@ -30,8 +31,12 @@ herdarchy
 │   ├── record                Record the user's answer or approval bound to the exact HEAD SHA
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
 │   └── list                  List stored decisions and approvals
-├── gate                      Deterministic pre-action command and outbound text enforcers
-│   ├── bash                  Enforce orchestration, approval, diff-budget, and outbound lint rules on a shell command
+├── review                    Run isolated read-only independent reviews (agy|codex) and check verdicts
+│   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
+│   └── list                  List recorded independent reviews
+├── gate                      Deterministic pre-action command, pre-push, and outbound text enforcers
+│   ├── bash                  Enforce orchestration, hook-bypass, approval, review, and outbound lint rules
+│   ├── pre-push              Unified git pre-push gate (default branch, gitleaks, diff budget, public review)
 │   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
 ├── capture                   Extract and dispose unrecorded commitments and deferred questions from transcripts
 │   ├── sweep                 Scan a transcript for unrecorded commitments or deferred questions
@@ -84,7 +89,8 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v9) for the target named in `deployment.local_target`.
+- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v10) for the target named in `deployment.local_target`.
+- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v10.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)
@@ -104,8 +110,9 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 ### Evidence, decisions, gates, and capture (`evidence`, `decision`, `gate`, `capture`)
 
 - `herdarchy evidence run|pr|deploy|render|waiver|list` — records verifiable proof bound to the exact repository HEAD SHA (or an explicit waiver). Implementation roles cannot file `DONE` via the Stop hook, `mail reply`, or `mail send --re` without fresh passing evidence for the current HEAD (fail-closed on unresolved or stale HEAD).
-- `herdarchy decision ask|record|check|list` — registers user questions and approval asks (`ask` refuses re-asking an already-answered decision unless `--supersede` is supplied, updates an existing open decision in place, and refuses merge asks without passing `evidence pr` for current HEAD), records answers/approvals bound to HEAD (`record`), and verifies HEAD-exact approval before merge/publish actions (`check`).
-- `herdarchy gate bash|text` — deterministic pre-action enforcers checking shell commands against orchestration rules, approval gates, `[worker].diff_budget` / `[lint].max_diff_lines`, and outbound text quality/denylist (`[lint].denylist_file`).
+- `herdarchy decision ask|record|check|list` — registers user questions and approval asks (`ask` refuses re-asking an already-answered decision unless `--supersede` is supplied, updates an existing open decision in place, and refuses merge asks without passing `evidence pr` and an `ACCEPT` review for current HEAD), records answers/approvals bound to HEAD (`record`), and verifies HEAD-exact approval before merge/publish actions (`check`).
+- `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews.
+- `herdarchy gate bash|pre-push|text` — deterministic enforcers: `gate pre-push` enforces default-branch push blocking, gitleaks, diff-line budgets (`[worker].diff_budget`), and public/unknown-visibility repo review checks on agent pushes (passing through human manual pushes); `gate bash` blocks `--no-verify`/`core.hooksPath` bypasses, enforces `--match-head-commit` + approval + `ACCEPT` review on `gh pr merge`, checks reviewed PR-body draft hashes on public `gh pr create`, and lints `gh pr/issue/release` writes and `git commit`; `gate text` lints outbound text and denylists.
 - `herdarchy capture sweep|list|link|dismiss` — extracts unrecorded commitments and deferred questions from session transcripts into `capture_candidates` (`sweep`), lists them (`list`), and requires each candidate to be linked (`link`) or explicitly dismissed (`dismiss`) before `handoff commit` succeeds.
 
 ### Mail (`mail`)

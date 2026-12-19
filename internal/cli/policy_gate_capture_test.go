@@ -161,37 +161,61 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	code, doc = h.result("gate", "bash", "--command", "git worktree add ../wt feat/x")
 	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 
-	// 2. `gh pr merge` refused without approval -> allowed after HEAD-bound approval -> refused when HEAD moves!
+	// 2. `gh pr merge` requires --match-head-commit, ACCEPT review, and HEAD-bound approval.
 	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash")
+	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+	assertError(t, code, doc, ExitRefused, store.CodeReviewRequired)
+
+	if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RecordReview(store.ReviewRecord{
+			GitCommonDir: "/repo/.git",
+			HeadSHA:      currentHead,
+			Backend:      "agy",
+			Verdict:      store.VerdictAccept,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 
 	code, _ = h.result("decision", "record", "--key", "pr-25:merge", "--operation", "merge", "--head", currentHead, "approved")
 	if code != ExitOK {
 		t.Fatalf("decision record failed: %d", code)
 	}
-	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash")
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	if code != ExitOK || doc["outcome"] != "ok" {
-		t.Fatalf("expected gh pr merge allowed with matching HEAD approval, got exit=%d doc=%v", code, doc)
+		t.Fatalf("expected gh pr merge allowed with matching HEAD approval & ACCEPT review, got exit=%d doc=%v", code, doc)
 	}
 
 	// 1 commit lands -> stale HEAD refused!
+	oldHead := currentHead
 	currentHead = "bbbb444455556666"
-	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash")
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+oldHead)
 	assertError(t, code, doc, ExitRefused, store.CodeApprovalStaleHead)
 
-	// 3. `git push` exceeding diff_budget (50) is refused unless approved with operation=large_diff.
-	diffNumstat = "45\t20\tbig.go\n"
-	code, doc = h.result("gate", "bash", "--command", "git push -u origin feat/x")
+	// 3. Git hook bypasses are refused by gate bash.
+	for _, bypass := range []string{
+		"git commit --no-verify -m clean",
+		"git commit -anm clean",
+		"git push --no-verify origin feat/x",
+		"git -c core.hooksPath=/dev/null push origin feat/x",
+		`git -c "core.hooksPath=/dev/null" push origin feat/x`,
+		"git config core.hooksPath /dev/null",
+		"GIT_CONFIG_GLOBAL=/dev/null git push origin feat/x",
+		"env -u HERDR_PANE_ID git push origin feat/x",
+		"HUSKY=0 git push origin feat/x",
+	} {
+		code, doc = h.result("gate", "bash", "--command", bypass)
+		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+	}
+	// Chained gh pr merge without --match-head-commit on second command is refused.
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead+" && gh pr merge 26 --squash")
 	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
-
-	code, _ = h.result("decision", "record", "--key", "push:large", "--operation", "large_diff", "--head", currentHead, "approved")
-	if code != ExitOK {
-		t.Fatalf("large_diff approval failed: %d", code)
-	}
-	code, doc = h.result("gate", "bash", "--command", "git push -u origin feat/x")
-	if code != ExitOK {
-		t.Fatalf("expected git push allowed with large_diff approval, got exit=%d doc=%v", code, doc)
-	}
 
 	// 4. Outbound PR body containing denylisted term is refused via PreToolUse stdin JSON.
 	h.stdin = `{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"Test\" --body \"mentions secret-internal-host\""}}`
@@ -242,27 +266,32 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	code, doc = h.result("gate", "bash", "--command", `git commit -am "mentions secret-internal-host" -m "clean"`)
 	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 
-	// 8. --approval-key for operation=apply cannot authorize `gh pr merge`.
-	code, doc = h.result("gate", "bash", "--approval-key", "dotfiles:apply", "--command", "gh pr merge 25 --squash")
+	// 8. --approval-key for operation=apply cannot authorize `gh pr merge` (seed ACCEPT for currentHead first).
+	if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RecordReview(store.ReviewRecord{
+			GitCommonDir: "/repo/.git",
+			HeadSHA:      currentHead,
+			Backend:      "agy",
+			Verdict:      store.VerdictAccept,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, doc = h.result("gate", "bash", "--approval-key", "dotfiles:apply", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 
-	// 9. `git -C /other/repo push` forwards `-C /other/repo` to git diff & rev-parse.
-	seenGitArgs = nil
-	diffNumstat = "10\t5\tmain.go\n"
-	code, doc = h.result("gate", "bash", "--command", "git -C /other/repo push origin main")
-	if code != ExitOK {
-		t.Fatalf("git -C push failed: exit=%d doc=%v", code, doc)
+	// 9. Expanded outbound lint covers gh pr comment, gh issue create, and gh release create (--title + --notes).
+	for _, leakCmd := range []string{
+		`gh pr comment 25 --body "mentions secret-internal-host"`,
+		`gh issue create --title "Bug" --body "mentions secret-internal-host"`,
+		`gh release create v1.0.0 --title "Clean Release" --notes "mentions secret-internal-host"`,
+	} {
+		code, doc = h.result("gate", "bash", "--command", leakCmd)
+		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 	}
-	foundDashC := false
-	for _, a := range seenGitArgs {
-		if len(a) >= 2 && a[0] == "-C" && a[1] == "/other/repo" {
-			foundDashC = true
-			break
-		}
-	}
-	if !foundDashC {
-		t.Fatalf("expected git -C /other/repo to be forwarded, got %v", seenGitArgs)
-	}
+	_ = seenGitArgs
+	_ = diffNumstat
 
 	// 10. Malformed public config fails closed (config_invalid) in gate bash and gate text.
 	badCfgPath := filepath.Join(h.configHome, "herdarchy", "herdarchy.toml")

@@ -88,12 +88,29 @@ func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 	code, doc = h.result("decision", "ask", "--key", "pr-24:merge", "--kind", "approval", "--operation", "merge", "--head", currentHead, "Merge PR #24?")
 	assertError(t, code, doc, ExitRefused, store.CodeEvidenceMissing)
 
-	// Now PR turns green -> evidence pr passes -> decision ask succeeds -> decision record -> decision check.
+	// Now PR turns green -> evidence pr passes -> still refused until ACCEPT review exists ->
+	// record ACCEPT review -> decision ask succeeds -> decision record -> decision check.
 	prGreen = true
 	code, doc = h.result("evidence", "pr", "24", "--task", "T-10")
 	if code != ExitOK {
 		t.Fatalf("evidence pr green failed: exit=%d doc=%v", code, doc)
 	}
+	code, doc = h.result("decision", "ask", "--key", "pr-24:merge", "--kind", "approval", "--operation", "merge", "--head", currentHead, "Merge PR #24?")
+	assertError(t, code, doc, ExitRefused, store.CodeReviewRequired)
+
+	if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RecordReview(store.ReviewRecord{
+			GitCommonDir: "/repo/.git",
+			Branch:       "feat/pr-24",
+			HeadSHA:      currentHead,
+			Backend:      "agy",
+			Verdict:      store.VerdictAccept,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed review: %v", err)
+	}
+
 	code, doc = h.result("decision", "ask", "--key", "pr-24:merge", "--kind", "approval", "--operation", "merge", "--head", currentHead, "Merge PR #24?")
 	if code != ExitOK {
 		t.Fatalf("decision ask merge failed: exit=%d doc=%v", code, doc)

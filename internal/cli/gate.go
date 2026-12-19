@@ -8,13 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
+	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
@@ -23,6 +23,7 @@ func newGateCmd(env Env) *cobra.Command {
 	return newParent("gate", "Deterministic pre-action command and outbound text enforcers",
 		newGateBashCmd(env),
 		newGateTextCmd(env),
+		newGatePrePushCmd(env),
 	)
 }
 
@@ -124,14 +125,19 @@ type preToolUsePayload struct {
 }
 
 var (
-	reHerdrAgentStart  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
-	reGitWorktreeAdd   = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
-	reGHPRMerge        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
-	reChezmoiApply     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
-	reGitPush          = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+push\b`)
-	reOutboundWrite    = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
-	reGitDashC         = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
-	reChezmoiSourceDir = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reHerdrAgentStart   = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
+	reGitWorktreeAdd    = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
+	reGHPRMerge         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
+	reGHPRCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
+	reChezmoiApply      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
+	reOutboundWrite     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
+	reGitDashC          = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
+	reChezmoiSourceDir  = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reHookBypassNoVer   = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
+	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
+	reHookBypassEnvU    = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
+	reMatchHeadCommit   = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
 
 func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride string, asJSON bool) int {
@@ -196,7 +202,19 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 	}
 
-	// 2. Approval gate on `gh pr merge` and `chezmoi apply` (strictly bound to current HEAD).
+	// 1b. Refuse git hook bypasses (--no-verify, -n/-anm, core.hooksPath override, GIT_CONFIG_GLOBAL, HUSKY=0, env -u/unset of agent vars).
+	if reHookBypassNoVer.MatchString(cmdText) || reHookBypassCfgPath.MatchString(cmdText) || reHookBypassEnvU.MatchString(cmdText) {
+		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / GIT_CONFIG_GLOBAL / HUSKY=0 / agent-env unset) is refused"
+		recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+		r.failure = &failure{
+			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+			message: msg,
+			next:    "Run git commit/push normally so pre-commit and pre-push gates execute.",
+		}
+		return report(env, asJSON, r)
+	}
+
+	// 2. Approval & review gate on `gh pr merge` and `chezmoi apply` (strictly bound to current HEAD).
 	type gatedOp struct {
 		op  string
 		dir string
@@ -225,6 +243,68 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				recordGateEventBestEffort(ctx, env, "gate_bash", false, err.Error())
 				r.failure = storeFailure(err)
 				return report(env, asJSON, r)
+			}
+			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
+			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
+			if gop.op == "merge" {
+				for _, seg := range reCmdSplit.Split(cmdText, -1) {
+					if !reGHPRMerge.MatchString(seg) {
+						continue
+					}
+					matchedSHA := extractMatchHeadCommit(seg)
+					if matchedSHA == "" {
+						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s is required to prevent remote HEAD drift", headSHA)
+						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						r.failure = &failure{
+							code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+							message: msg,
+							next:    fmt.Sprintf("Pass --match-head-commit %s to 'gh pr merge'.", headSHA),
+						}
+						return report(env, asJSON, r)
+					}
+					if matchedSHA != headSHA {
+						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s does not match current HEAD %s", shortSHA(matchedSHA), shortSHA(headSHA))
+						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						r.failure = &failure{
+							code: store.CodeApprovalStaleHead, scope: "gate", exit: ExitRefused,
+							message: msg,
+							next:    fmt.Sprintf("Verify the exact approved HEAD and pass --match-head-commit %s.", headSHA),
+						}
+						return report(env, asJSON, r)
+					}
+				}
+				// Verify latest ACCEPT independent review (or range-diff carry-over) for HEAD.
+				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
+				if commonDir != "" {
+					if _, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, gop.dir, "", "", headSHA); revFail != nil {
+						recordGateEventBestEffort(ctx, env, "gate_bash", false, revFail.message)
+						r.failure = revFail
+						return report(env, asJSON, r)
+					}
+				} else {
+					var revOK bool
+					if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+						if _, err := s.Enrollment(d.seed()); err != nil {
+							return err
+						}
+						var rerr error
+						revOK, _, rerr = s.HasAcceptedReview("", headSHA)
+						return rerr
+					}); err != nil {
+						r.failure = storeFailure(err)
+						return report(env, asJSON, r)
+					}
+					if !revOK {
+						msg := fmt.Sprintf("gh pr merge refused: no ACCEPT independent review recorded for HEAD %s", shortSHA(headSHA))
+						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						r.failure = &failure{
+							code: store.CodeReviewRequired, scope: "gate", exit: ExitRefused,
+							message: msg,
+							next:    "Run 'herdarchy review' for the current HEAD before merging.",
+						}
+						return report(env, asJSON, r)
+					}
+				}
 			}
 			var checkErr error
 			if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -260,44 +340,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 	}
 
-	// 3. Diff budget gate on `git push`.
-	if reGitPush.MatchString(cmdText) && env.Getenv("HERDARCHY_ALLOW_LARGE_DIFF") != "1" {
-		budget := cfg.Worker.DiffBudget
-		if cfg.Lint.MaxDiffLines > 0 {
-			budget = cfg.Lint.MaxDiffLines
-		}
-		if budget > 0 {
-			pushDir := extractGitDir(cmdText, "push", cwd)
-			changedLines, ok := measurePushDiffLines(ctx, env.Runner, pushDir)
-			if ok && changedLines > budget {
-				// Allow only if an explicit HEAD-bound approval with operation="large_diff" exists.
-				approved := false
-				if d, f := loadDeployment(env); f == nil {
-					headSHA := resolveGitHead(ctx, env.Runner, pushDir)
-					if headSHA != "" {
-						_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
-							if _, err := s.Enrollment(d.seed()); err != nil {
-								return err
-							}
-							if _, err := s.CheckApprovalByOperation("large_diff", headSHA); err == nil {
-								approved = true
-							}
-							return nil
-						})
-					}
-				}
-				if !approved {
-					msg := fmt.Sprintf("git push refused: diff size is %d lines (budget %d); split the PR or record a 'large_diff' approval for current HEAD", changedLines, budget)
-					recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
-					r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-						next: "Split into smaller PRs or obtain user approval via 'herdarchy decision record --key ... --operation large_diff --head <HEAD> approved'."}
-					return report(env, asJSON, r)
-				}
-			}
-		}
-	}
-
-	// 4. Outbound text lint on `gh pr create`, `gh pr edit`, and `git commit`.
+	// 3. Outbound text lint on `gh pr/issue/release` writes and `git commit`,
+	//    followed by PR-body draft hash verification on public `gh pr create`.
 	if reOutboundWrite.MatchString(cmdText) {
 		denylist := strings.TrimSpace(denylistOverride)
 		if denylist == "" {
@@ -325,6 +369,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					next: "Fix the outbound text or remove denylisted terms before creating/editing the PR or commit."}
 				return report(env, asJSON, r)
 			}
+		}
+	}
+	if reGHPRCreate.MatchString(cmdText) {
+		if pf := verifyPublicPRBodyDraft(ctx, env, cfg, cmdText, cwd); pf != nil {
+			recordGateEventBestEffort(ctx, env, "gate_bash", false, pf.message)
+			r.failure = pf
+			return report(env, asJSON, r)
 		}
 	}
 
@@ -435,47 +486,110 @@ func formatLintSummary(findings []lint.Finding) string {
 	return strings.Join(parts, "; ")
 }
 
-func measurePushDiffLines(ctx context.Context, runner interface {
-	Run(ctx context.Context, name string, args ...string) ([]byte, error)
-}, cwd string) (int, bool) {
-	if runner == nil {
-		return 0, false
+func extractMatchHeadCommit(cmd string) string {
+	m := reMatchHeadCommit.FindStringSubmatch(cmd)
+	if len(m) < 4 {
+		return ""
 	}
-	gitArgs := func(rest ...string) []string {
-		if cwd != "" {
-			return append([]string{"-C", cwd}, rest...)
-		}
-		return rest
-	}
-	out, err := runner.Run(ctx, "git", gitArgs("diff", "--numstat", "@{u}..HEAD")...)
-	if err != nil {
-		out, err = runner.Run(ctx, "git", gitArgs("diff", "--numstat", "origin/HEAD...HEAD")...)
-		if err != nil {
-			out, err = runner.Run(ctx, "git", gitArgs("diff", "--numstat", "HEAD~1..HEAD")...)
-			if err != nil {
-				return 0, false
-			}
+	for _, g := range m[1:4] {
+		if strings.TrimSpace(g) != "" {
+			return strings.TrimSpace(g)
 		}
 	}
-	total := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		add, err1 := strconv.Atoi(fields[0])
-		del, err2 := strconv.Atoi(fields[1])
-		if err1 == nil && err2 == nil {
-			total += add + del
+	return ""
+}
+
+func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cmdText, cwd string) *failure {
+	if env.Runner == nil {
+		return nil
+	}
+	remoteURL := ""
+	if out, err := env.Runner.Run(ctx, "git", prePushGitArgs(cwd, "remote", "get-url", "origin")...); err == nil {
+		remoteURL = strings.TrimSpace(string(out))
+	}
+	if !review.IsPublicRepo(remoteURL, cfg.Review.PublicRepoRules, cfg.Review.PrivateRepoRules) {
+		return nil
+	}
+	d, f := loadDeployment(env)
+	if f != nil {
+		return f
+	}
+	headSHA := resolveGitHead(ctx, env.Runner, cwd)
+	commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd)
+	if err != nil || headSHA == "" || commonDir == "" {
+		return &failure{
+			code: store.CodeReviewRequired, scope: "gate", exit: ExitRefused,
+			message: "gh pr create on public repo refused: cannot resolve git repository HEAD/common-dir to verify reviewed PR body draft",
+			next:    "Run 'herdarchy review --pr-body <draft-file>' inside the repository before creating the PR.",
 		}
 	}
-	return total, true
+	rev, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, cwd, "", "", headSHA)
+	if revFail != nil {
+		return revFail
+	}
+	if rev.PRBodyHash == "" {
+		return &failure{
+			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+			message: "gh pr create on public repo refused: latest ACCEPT review did not inspect a PR body draft (--pr-body)",
+			next:    "Run 'herdarchy review --pr-body <draft-file>' and pass that exact file via 'gh pr create --body-file <draft-file>'.",
+		}
+	}
+	bodyText, found, readErr := extractPRBodyOnly(cmdText, cwd)
+	if readErr != nil {
+		return &failure{
+			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+			message: fmt.Sprintf("cannot verify reviewed PR body draft: %v", readErr),
+			next:    "Pass the reviewed --body-file or re-run 'herdarchy review --pr-body <file>'.",
+		}
+	}
+	if !found || review.HashText(bodyText) != rev.PRBodyHash {
+		return &failure{
+			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+			message: "gh pr create refused: PR body does not match the pr_body_hash reviewed in the latest ACCEPT",
+			next:    "Pass the exact reviewed draft via --body-file, or re-run 'herdarchy review --pr-body <file>'.",
+		}
+	}
+	return nil
 }
 
 var (
-	reFlagDoubleQuoted = regexp.MustCompile(`(?:--body|-b|--title|-t|-[A-Za-z]*m|--message)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
-	reFlagSingleQuoted = regexp.MustCompile(`(?:--body|-b|--title|-t|-[A-Za-z]*m|--message)(?:\s+|=)'([^']*)'`)
-	reBodyFile         = regexp.MustCompile(`(?:--body-file|--file|-F)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reBodyOnlyDouble = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
+	reBodyOnlySingle = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)'([^']*)'`)
+)
+
+func extractPRBodyOnly(cmd, cwd string) (string, bool, error) {
+	if m := reBodyFile.FindStringSubmatch(cmd); len(m) >= 4 {
+		p := m[1]
+		if p == "" {
+			p = m[2]
+		}
+		if p == "" {
+			p = m[3]
+		}
+		if p != "" && p != "-" {
+			if cwd != "" && !filepath.IsAbs(p) {
+				p = filepath.Join(cwd, p)
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				return "", false, err
+			}
+			return string(raw), true, nil
+		}
+	}
+	if m := reBodyOnlyDouble.FindStringSubmatch(cmd); len(m) >= 2 {
+		return strings.ReplaceAll(m[1], `\"`, `"`), true, nil
+	}
+	if m := reBodyOnlySingle.FindStringSubmatch(cmd); len(m) >= 2 {
+		return m[1], true, nil
+	}
+	return "", false, nil
+}
+
+var (
+	reFlagDoubleQuoted = regexp.MustCompile(`(?:--body|-b|--title|-t|--notes|-[A-Za-z]*m|--message)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
+	reFlagSingleQuoted = regexp.MustCompile(`(?:--body|-b|--title|-t|--notes|-[A-Za-z]*m|--message)(?:\s+|=)'([^']*)'`)
+	reBodyFile         = regexp.MustCompile(`(?:--body-file|--notes-file|--file|-F)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
 )
 
 func extractOutboundTexts(cmd, cwd string) ([]string, error) {

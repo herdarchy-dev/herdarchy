@@ -31,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -83,6 +83,10 @@ const (
 	CodePolicyRefused = "policy_refused"
 	// CodeCaptureUnresolved: unresolved capture candidates block handoff commit.
 	CodeCaptureUnresolved = "capture_unresolved"
+	// CodeReviewRequired: no valid ACCEPT review exists for the target HEAD.
+	CodeReviewRequired = "review_required"
+	// CodeReviewRejected: the independent reviewer returned REJECT.
+	CodeReviewRejected = "review_rejected"
 )
 
 // Error is a refusal with a stable code.
@@ -208,7 +212,7 @@ func checkVersion(ctx context.Context, tx *sql.Tx) error {
 	}
 	if v < SchemaVersion {
 		return newError(CodeSchemaUnsupported,
-			"the database has schema version %d; this build supports %d and does not migrate older stores",
+			"the database has schema version %d; this build supports %d and does not migrate older stores automatically",
 			v, SchemaVersion)
 	}
 	if v != SchemaVersion {
