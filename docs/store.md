@@ -272,4 +272,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `capture_candidates` | `capture sweep`, `link`, and `dismiss` (checked by `handoff commit`) |
 
-The schema has a version, 8 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
+The schema has a version, 9 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.

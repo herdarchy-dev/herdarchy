@@ -519,7 +519,7 @@ func TestATurnEndOfAnotherPromptReleasesTheHeldAsk(t *testing.T) {
 		events []shapeEvent
 		note   string
 	}{
-		"6a Esc":      {recordedShape(t, "6a"), "meta|0|w1: the turn was interrupted (source user, reason stop, via terminal)." + fmt.Sprintf(silencedNote, "w1", markAtEnd)},
+		"6a Esc":      {recordedShape(t, "6a"), "meta|0|w1: the turn was interrupted (source user, reason stop, via terminal)." + fmt.Sprintf(escSilencedNote, "w1", markAtEnd)},
 		"7 API error": {recordedShape(t, "7")[1:], "meta|1|w1 stopped on an API error: model_not_found\nLast message: API Error: example."},
 	}
 	for name, tc := range cases {

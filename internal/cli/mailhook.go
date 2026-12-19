@@ -108,7 +108,10 @@ for the mail left.
                turn. At its limit it wakes an idle session once, also
                after a StopFailure or an Interrupt, so that the Stop of
                that turn starts a new waiter; that Stop shows the mail
-               left. It exits 0 when the store names another session of
+               left. After an Interrupt that turn is shown no mail and
+               its Stop keeps the mark, so the Esc holds until a turn
+               that the user starts ends with a Stop or a new session
+               starts. It exits 0 when the store names another session of
                the role; one that SessionStart starts first waits up to
                30 seconds for the start hook to record its session.
 
@@ -116,7 +119,8 @@ A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
 when no unread ask is left sends the oldest set-aside ask that waits on no
 answer back to unread mail, so that wait wakes a turn whose first Stop
 shows it. The first Stop of a later turn of the session, such as a typed
-one, also shows that ask when no unread ask is left. An ask waits on an
+one, also shows that ask when no unread ask is left, but not that of the
+turn that wait starts at its limit after an Interrupt. An ask waits on an
 answer while an ask filed on it for its BLOCKED or QUESTION is open; that
 answer makes it unread again. Each DONE brings back at most one, and one
 shown again that ends without a verdict is set aside again, so set-aside
@@ -515,6 +519,7 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				Turn:           store.TurnIdle,
 				WakeAfterEvent: rt.WakeAfterEvent,
 				APIError:       rt.APIError,
+				Interrupted:    rt.Interrupted,
 			}
 			if err := tx.SetTurn(h.role, idle); err != nil {
 				return err
@@ -570,6 +575,11 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			return err
 		}
 		changed := false
+		limit := limitTurn(rt, in.PromptID)
+		if rt.Rearm && !limit {
+			rt.Rearm = false
+			changed = true
+		}
 		isAgyContinuation := h.host == hostAgy &&
 			rt.Turn == store.TurnBusy && rt.Prompt != "" && rt.TurnID == rt.Prompt
 		promptID := in.PromptID
@@ -593,6 +603,9 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				return err
 			}
 		}
+		if limit {
+			return h.writeContext(env.Stdout, "")
+		}
 		var out strings.Builder
 		if err := collectNotes(tx, &out, h, "hook:prompt"); err != nil {
 			return err
@@ -602,6 +615,22 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		return h.writeContext(env.Stdout, out.String())
 	})
+}
+
+// limitTurn reports whether the turn with ID id is the one that the waiter
+// woke at its limit after an Interrupt: the turn of the last Stop once one
+// has run, else the woken turn whose prompt hook recorded id, or, before
+// any hook recorded it, the next turn. Its hooks show it no mail and keep
+// the session's mark, so that the mail the user's Esc left unread stays
+// unread and does not wake the role.
+func limitTurn(rt store.RoleTurn, id string) bool {
+	if !rt.Rearm {
+		return false
+	}
+	if rt.Prompt != "" {
+		return rt.Prompt == id
+	}
+	return rt.TurnID == "" || rt.TurnID == id
 }
 
 func collectOpenUserAsks(s *store.Snapshot, b *strings.Builder, role string) error {
@@ -720,6 +749,21 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		stops := 1
 		if rt.Prompt == promptID {
 			stops = rt.Stops + 1
+		}
+		if limitTurn(rt, promptID) {
+			if err := tx.SetTurn(h.role, store.RoleTurn{
+				Session:        in.SessionID,
+				Turn:           store.TurnIdle,
+				Prompt:         promptID,
+				Stops:          stops,
+				WakeAfterEvent: rt.WakeAfterEvent,
+				APIError:       rt.APIError,
+				Interrupted:    true,
+				Rearm:          true,
+			}); err != nil {
+				return err
+			}
+			return h.writeStopDecision(env.Stdout, "")
 		}
 		canBlock := stops <= stopLimit(env)
 		// held is the ask the next Stop of this turn files on, and filed
@@ -1026,11 +1070,19 @@ func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
 }
 
 // silencedNote tells the asker that the mail that the role had not read at
-// the mark of an API error or an Interrupt does not wake it. The second verb
-// says when the mark was taken: markAtStart or markAtEnd.
+// the mark of an API error does not wake it. The second verb says when the
+// mark was taken: markAtStart or markAtEnd.
 const silencedNote = "\n%s is not woken again for the mail it had not read %s, " +
 	"until one of its turns ends with a Stop or a new session of it starts, " +
 	"but for one wake at its waiter's limit (23 hours by default); mail sent to it since then wakes it."
+
+// escSilencedNote is silencedNote once a turn of the session has ended on an
+// Interrupt: the turn that the waiter starts at its limit is shown none of
+// that mail and keeps the mark.
+const escSilencedNote = "\n%s is not woken again for the mail it had not read %s, " +
+	"until a new session of it starts or one of its turns ends with a Stop, " +
+	"other than the turn that its waiter starts at its limit (23 hours by default), " +
+	"which is shown none of that mail; mail sent to it since then wakes it."
 
 const (
 	markAtStart = "when this turn started"
@@ -1097,9 +1149,10 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			rt.Ask = ""
 		}
 		next := store.RoleTurn{
-			Session:  in.SessionID,
-			Turn:     store.TurnIdle,
-			APIError: rt.APIError || apiError,
+			Session:     in.SessionID,
+			Turn:        store.TurnIdle,
+			APIError:    rt.APIError || apiError,
+			Interrupted: rt.Interrupted || !apiError,
 		}
 		markedAt := markAtEnd
 		if apiError && rt.Turn == store.TurnBusy && rt.TurnID == promptID {
@@ -1139,7 +1192,11 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			return err
 		}
 		if silenced {
-			m.Body += fmt.Sprintf(silencedNote, h.role, markedAt)
+			note := silencedNote
+			if next.Interrupted {
+				note = escSilencedNote
+			}
+			m.Body += fmt.Sprintf(note, h.role, markedAt)
 		}
 		_, err = tx.Send(m, actor)
 		return err
@@ -1381,6 +1438,11 @@ func (w *waiter) once(ctx context.Context, env Env, limit bool) (bool, error) {
 		rt.Turn, rt.TurnID = store.TurnBusy, ""
 		if rt.StartEvent, err = tx.LastEvent(); err != nil {
 			return err
+		}
+		// A wake at the limit after an Interrupt starts a turn that is shown
+		// no mail; its prompt hook or first Stop records its ID.
+		if rt.Rearm = !waking && rt.Interrupted; rt.Rearm {
+			rt.Prompt, rt.Stops, rt.Filed = "", 0, ""
 		}
 		if err := tx.SetTurn(w.h.role, rt); err != nil {
 			return err

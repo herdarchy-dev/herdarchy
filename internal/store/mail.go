@@ -735,8 +735,8 @@ type RoleTurn struct {
 	// or "". The end of the turn is filed on it.
 	Ask string
 	// Prompt is the Claude Code prompt ID of the turn of the last Stop, or
-	// "" after an Interrupt, a StopFailure or a new session. The turn that
-	// holds Ask is the one with this prompt ID.
+	// "" after an Interrupt, a StopFailure, a new session or a wake that
+	// sets Rearm. The turn that holds Ask is the one with this prompt ID.
 	Prompt string
 	// Stops counts the Stops of the turn with prompt ID Prompt.
 	Stops int
@@ -753,6 +753,14 @@ type RoleTurn struct {
 	// APIError says that a turn of the session ended on an API error since
 	// one last ended with a Stop.
 	APIError bool
+	// Interrupted says that a turn of the session ended on an Interrupt
+	// since one last ended with a Stop, other than a turn that Rearm names.
+	Interrupted bool
+	// Rearm says that the waiter woke the session at its limit while
+	// Interrupted was set. The turn that this wake started is shown no mail
+	// and keeps the mark: the turn with prompt ID Prompt, or, while Prompt
+	// is "", the turn with ID TurnID, or the next one while that is "".
+	Rearm bool
 	// StartEvent is the last message event when the running turn started,
 	// or 0 while no turn runs. A turn that ends on an API error sets
 	// WakeAfterEvent to it, so that mail sent while it ran still wakes the
@@ -777,18 +785,19 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 	_, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO role_turns (
 			role, session, turn, ask, prompt_id, stops, filed,
-			wake_after_event, api_error, start_event, turn_id,
+			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
 			user_spoke, user_answer_blocked, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
 			prompt_id = excluded.prompt_id, stops = excluded.stops, filed = excluded.filed,
 			wake_after_event = excluded.wake_after_event, api_error = excluded.api_error,
+			interrupted = excluded.interrupted, rearm = excluded.rearm,
 			start_event = excluded.start_event, turn_id = excluded.turn_id,
 			user_spoke = excluded.user_spoke, user_answer_blocked = excluded.user_answer_blocked,
 			changed_at = excluded.changed_at`,
 		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops,
-		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.StartEvent,
+		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.Interrupted, rt.Rearm, rt.StartEvent,
 		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, Stamp(t.now))
 	return err
 }
@@ -806,11 +815,11 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var ask, prompt, filed, turnID sql.NullString
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT session, turn, ask, prompt_id, stops, filed,
-			wake_after_event, api_error, start_event, turn_id,
+			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
 			user_spoke, user_answer_blocked
 		FROM role_turns WHERE role = ?`, role).
 		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
-			&rt.WakeAfterEvent, &rt.APIError, &rt.StartEvent, &turnID,
+			&rt.WakeAfterEvent, &rt.APIError, &rt.Interrupted, &rt.Rearm, &rt.StartEvent, &turnID,
 			&rt.UserSpoke, &rt.UserAnswerBlocked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil

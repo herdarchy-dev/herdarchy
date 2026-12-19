@@ -84,7 +84,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v8) for the target named in `deployment.local_target`.
+- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v9) for the target named in `deployment.local_target`.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)

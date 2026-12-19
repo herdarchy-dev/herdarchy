@@ -615,6 +615,9 @@ func TestTurn(t *testing.T) {
 		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 7, APIError: true},
 		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 7, APIError: true, StartEvent: 9},
 		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 7, APIError: true, StartEvent: 9, TurnID: "p3"},
+		{Session: "s2", Turn: store.TurnIdle, WakeAfterEvent: 8, Interrupted: true},
+		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 8, Interrupted: true, Rearm: true, StartEvent: 8},
+		{Session: "s2", Turn: store.TurnIdle, Prompt: "p4", Stops: 2, WakeAfterEvent: 8, Interrupted: true, Rearm: true},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
