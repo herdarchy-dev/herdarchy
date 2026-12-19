@@ -3,11 +3,15 @@ package herdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
 )
 
@@ -291,5 +295,82 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 	}
 	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "--", "w2"}) {
 		t.Fatalf("WorkspaceClose args = %v", calls[1].Args)
+	}
+}
+
+// processInfo is a `herdr pane process-info` answer for a shell with pid 100.
+func processInfo(foreground string, pids ...int) []byte {
+	procs := make([]string, len(pids))
+	for i, pid := range pids {
+		procs[i] = fmt.Sprintf(`{"pid":%d,"name":"p"}`, pid)
+	}
+	return []byte(fmt.Sprintf(`{"result":{"process_info":{"pane_id":"w1:p1","shell_pid":100,"foreground_process_group_id":%s,"foreground_processes":[%s]},"type":"pane_process_info"}}`,
+		foreground, strings.Join(procs, ",")))
+}
+
+func TestShellAvailableMirrorsHerdrsCheck(t *testing.T) {
+	cases := map[string]struct {
+		out  []byte
+		want bool
+	}{
+		"shell alone in the foreground":        {processInfo("100", 100), true},
+		"startup command in the foreground":    {processInfo("200", 200), false},
+		"another process in the shell's group": {processInfo("100", 100, 101), false},
+		"no foreground group":                  {processInfo("null"), false},
+		"no foreground process":                {processInfo("100"), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := Client{Runner: runnerReturning(tc.out, nil)}.shellAvailable(context.Background(), "w1:p1")
+			if err != nil || got != tc.want {
+				t.Fatalf("shellAvailable = (%v, %v), want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := (Client{Runner: runnerReturning([]byte(`{"result":{}}`), nil)}).shellAvailable(context.Background(), "w1:p1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("no process_info error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestWaitShellAvailablePollsUntilTheShellOwnsTheForeground(t *testing.T) {
+	answers := [][]byte{processInfo("200", 200), nil, processInfo("100", 100)}
+	fake := &commandtest.Fake{Handle: func(string, []string) ([]byte, error) {
+		out := answers[0]
+		answers = answers[1:]
+		if out == nil {
+			return nil, errors.New("herdr: exit status 1")
+		}
+		return out, nil
+	}}
+	if err := (Client{Runner: fake}).WaitShellAvailable(context.Background(), "w1:p1", time.Millisecond); err != nil {
+		t.Fatalf("WaitShellAvailable: %v", err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 3 || !slices.Equal(calls[2].Args, []string{"pane", "process-info", "--pane", "w1:p1"}) {
+		t.Fatalf("calls = %+v, want three `herdr pane process-info --pane w1:p1`", calls)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	busy := runnerReturning(processInfo("200", 200), nil)
+	if err := (Client{Runner: busy}).WaitShellAvailable(ctx, "w1:p1", time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("busy shell error = %v, want the deadline", err)
+	}
+	if err := (Client{Runner: busy}).WaitShellAvailable(context.Background(), "-w1", time.Millisecond); err == nil {
+		t.Fatal("expected WaitShellAvailable to reject leading '-' pane")
+	}
+}
+
+func TestAgentStartReportsABusyPane(t *testing.T) {
+	busy := &command.ExitError{Name: "herdr", Code: 1,
+		Stderr: `{"error":{"code":"agent_pane_busy","message":"agent target pane w1:p1 is not an available shell"},"id":"cli:agent:start"}`}
+	err := Client{Runner: runnerReturning(nil, busy)}.AgentStart(context.Background(), "w1", "codex", "w1:p1", 30000, nil)
+	if !errors.Is(err, ErrPaneBusy) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("busy pane error = %v, want ErrPaneBusy and ErrUnavailable", err)
+	}
+	other := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"agent_not_ready"}}`}
+	err = Client{Runner: runnerReturning(nil, other)}.AgentStart(context.Background(), "w1", "codex", "w1:p1", 30000, nil)
+	if errors.Is(err, ErrPaneBusy) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("not-ready error = %v, want ErrUnavailable only", err)
 	}
 }
