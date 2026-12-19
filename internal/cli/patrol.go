@@ -46,6 +46,7 @@ type output struct {
 
 func newPatrolCmd(env Env) *cobra.Command {
 	var dryRun, asJSON, remotes, localSnapshot bool
+	notifyMeta := true
 	var every time.Duration
 	cmd := &cobra.Command{
 		Use:   "patrol",
@@ -57,7 +58,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 				return done(runPatrolLocalSnapshot(cmd.Context(), env))
 			}
 			if remotes {
-				return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON))
+				return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON, notifyMeta))
 			}
 			return done(runPatrol(cmd.Context(), env, dryRun, asJSON))
 		},
@@ -67,6 +68,8 @@ func newPatrolCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
 	cmd.Flags().BoolVar(&remotes, "remotes", false,
 		"inspect local and enabled remote herdr hosts over SSH and write the herdarchy-patrol Inbox feed")
+	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", true,
+		"file one waking note to meta per active patrol episode when running --remotes")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between --remotes passes; declares feed liveness (2x interval)")
 	cmd.Flags().BoolVar(&localSnapshot, "local-snapshot", false,

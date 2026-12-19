@@ -22,8 +22,11 @@ const Meta = "meta"
 // files User's answers with Reply.
 const User = "user"
 
+// Patrol is the automated patrol/sweep sender for Meta notifications.
+const Patrol = "patrol"
+
 // ReservedRoles name no agent: user is the person and patrol the sweep.
-var ReservedRoles = []string{"user", "patrol"}
+var ReservedRoles = []string{User, Patrol}
 
 var roleName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -105,7 +108,8 @@ type Message struct {
 // ask needs a due time after now, a reply may have one, and a note has
 // none. Asks and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
-	if !(m.From == User && m.To == Meta && m.Kind == KindReply) {
+	if !(m.From == User && m.To == Meta && m.Kind == KindReply) &&
+		!(m.From == Patrol && m.To == Meta && m.Kind == KindNote && actor == Patrol) {
 		if err := ValidRole(m.From); err != nil {
 			return Message{}, err
 		}

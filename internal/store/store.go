@@ -31,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 7
+const SchemaVersion = 8
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -71,6 +71,18 @@ const (
 	CodeRoleNotCollectable = "role_not_collectable"
 	// CodeHandoffInvalid: a handoff transition is not allowed in the current state.
 	CodeHandoffInvalid = "handoff_invalid"
+	// CodeEvidenceMissing: a required real-target evidence record is missing or stale.
+	CodeEvidenceMissing = "evidence_missing"
+	// CodeDecisionDuplicate: a decision or question with this key was already answered.
+	CodeDecisionDuplicate = "decision_duplicate"
+	// CodeApprovalRequired: no valid approval decision exists for this operation.
+	CodeApprovalRequired = "approval_required"
+	// CodeApprovalStaleHead: an approval exists, but HEAD changed since it was granted.
+	CodeApprovalStaleHead = "approval_stale_head"
+	// CodePolicyRefused: a configured worker or gate policy refused the invocation.
+	CodePolicyRefused = "policy_refused"
+	// CodeCaptureUnresolved: unresolved capture candidates block handoff commit.
+	CodeCaptureUnresolved = "capture_unresolved"
 )
 
 // Error is a refusal with a stable code.

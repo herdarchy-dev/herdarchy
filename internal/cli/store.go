@@ -110,6 +110,12 @@ var storeNext = map[string]string{
 	store.CodeRoleNotFound:       "Check 'herdarchy worker list' for tracked roles.",
 	store.CodeRoleNotCollectable: "Finish or close open asks and collect active child roles first, or pass --force.",
 	store.CodeHandoffInvalid:     "Check 'herdarchy handoff status' for the current handoff state.",
+	store.CodeEvidenceMissing:    "Run 'herdarchy evidence run|pr|deploy|render' (or 'herdarchy evidence waiver --reason ...') for the current HEAD first.",
+	store.CodeDecisionDuplicate:  "Reuse the existing answered decision, or pass --supersede REASON to explicitly reopen it.",
+	store.CodeApprovalRequired:   "Obtain and record user approval via 'herdarchy decision record' before running this operation.",
+	store.CodeApprovalStaleHead:  "HEAD changed since approval was granted; request and record fresh approval for the current HEAD.",
+	store.CodePolicyRefused:      "Adjust the command or flags to satisfy the configured worker/gate policy.",
+	store.CodeCaptureUnresolved:  "Dispose every open capture candidate via 'herdarchy capture link' or 'herdarchy capture dismiss' before committing handoff.",
 }
 
 // storeFailure reports a store error: mail_* codes are refusals of the
@@ -129,7 +135,10 @@ func storeFailure(err error) *failure {
 	case strings.HasPrefix(e.Code, "mail_"):
 		f.scope, f.exit = "mail", ExitRefused
 	case e.Code == store.CodeHierarchyRefused || e.Code == store.CodeRoleNotFound ||
-		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid:
+		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid ||
+		e.Code == store.CodeEvidenceMissing || e.Code == store.CodeDecisionDuplicate ||
+		e.Code == store.CodeApprovalRequired || e.Code == store.CodeApprovalStaleHead ||
+		e.Code == store.CodePolicyRefused || e.Code == store.CodeCaptureUnresolved:
 		f.scope, f.exit = "orchestration", ExitRefused
 	}
 	return f
