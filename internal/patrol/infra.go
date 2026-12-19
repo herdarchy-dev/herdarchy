@@ -14,7 +14,9 @@ const (
 	InfraSSHError        = "ssh_error"
 	InfraAPIRateLimit    = "api_rate_limit"
 	InfraAPIQuotaLimit   = "api_quota_limit"
+	InfraAPIAuthExpired  = "api_auth_expired"
 	InfraAPIReconnecting = "api_reconnecting"
+	InfraAPIError        = "api_error"
 )
 
 var (
@@ -86,6 +88,14 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 		}
 		lower := strings.ToLower(line)
 		switch {
+		case strings.Contains(lower, "login reached its time limit") ||
+			strings.Contains(lower, "run /login") ||
+			strings.Contains(lower, "sign-in expired") ||
+			strings.Contains(lower, "sign in expired") ||
+			strings.Contains(lower, "session expired") ||
+			strings.Contains(lower, "authentication expired") ||
+			strings.Contains(lower, "oauth token expired"):
+			return InfraAPIAuthExpired, trimSnippet(line, 120), true
 		case strings.Contains(lower, "spend_limit_exceeded") ||
 			strings.Contains(lower, "usage limit") ||
 			strings.Contains(lower, "quota exceeded") ||
@@ -103,6 +113,9 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 		case strings.Contains(lower, "reconnecting...") ||
 			strings.Contains(lower, "stream disconnected"):
 			return InfraAPIReconnecting, trimSnippet(line, 120), true
+		case (strings.Contains(lower, "api error:") || strings.Contains(lower, "connection lost mid-response")) &&
+			!strings.Contains(lower, "retrying in"):
+			return InfraAPIError, trimSnippet(line, 120), true
 		}
 	}
 	return "", "", false

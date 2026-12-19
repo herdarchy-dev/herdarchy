@@ -292,6 +292,9 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 		if due == nil || !due.After(t.now) {
 			clamped := t.now.Add(FiledDue)
 			due = &clamped
+		} else if due.Sub(t.now) > MaxAskDue {
+			clamped := t.now.Add(MaxAskDue)
+			due = &clamped
 		}
 		stored, err = t.Send(Message{
 			From:   in.From,

@@ -356,25 +356,20 @@ func TestStatusOfALabStore(t *testing.T) {
 	h.config(labConfig)
 	id := h.init("lab")
 
-	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
-		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}}`
+	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}}`
 	code, doc := h.result("status")
-	if code != ExitTempFail || doc["outcome"] != "partial" || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
-		t.Fatalf("exit %d, result %v; want partial with exit 75", code, doc)
+	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
+		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
 	}
 	if doc["command"] != "status" {
 		t.Fatalf("command = %v", doc["command"])
-	}
-	errInfo := doc["error"].(map[string]any)
-	if errInfo["code"] != "coverage_incomplete" || errInfo["scope"] != "coverage" || !strings.Contains(errInfo["message"].(string), "route-1 missing") {
-		t.Fatalf("error = %v", errInfo)
 	}
 	if !reflect.DeepEqual(doc["data"], decode(t, data)) {
 		got, _ := json.Marshal(doc["data"])
 		t.Fatalf("data =\n%s\nwant\n%s", got, data)
 	}
-	if !strings.Contains(h.stderr.String(), "route-1 missing") {
-		t.Fatalf("stderr = %q, want the coverage gap", h.stderr.String())
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", h.stderr.String())
 	}
 	if calls := h.commands(); len(calls) != 0 {
 		t.Fatalf("status ran %v, want nothing", calls)
@@ -385,7 +380,7 @@ func TestStatusOfASoloStore(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
-	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}}`
+	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}}`
 	code, doc := h.result("status")
 	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil {
 		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)

@@ -265,3 +265,143 @@ func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
 		}
 	}
 }
+
+func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t *testing.T) {
+	h := newHarness(t)
+	home := filepath.Dir(h.configHome)
+	h.env = map[string]string{"HOME": home}
+	h.config(soloConfig)
+	h.init("solo")
+
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	// Register w-done as an active role created 15m ago with 0 open asks and an enforcer event.
+	created := h.now().Add(-15 * time.Minute)
+	if err := store.Write(context.Background(), h.storeRoot(), seed, created, func(tx *store.Tx) error {
+		if _, err := tx.RegisterRole(store.RoleRecord{
+			Role:        "w-done",
+			ParentRole:  store.Meta,
+			Tier:        store.TierWorker,
+			Machine:     "local",
+			PaneID:      "w1:p2",
+			TabID:       "w1:t2",
+			WorkspaceID: "w1",
+			AgentKind:   "codex",
+			State:       store.RoleActive,
+		}); err != nil {
+			return err
+		}
+		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer: "mail_hook_start",
+			Host:     "codex",
+			Role:     "w-done",
+			Decision: "ok",
+		})
+		if err != nil {
+			return err
+		}
+		// Register w-recent-idle spawned 30m ago, but with a turn change only 2m ago:
+		// must NOT be flagged as leftover_tab or closed by cleanup --apply!
+		if _, err := tx.RegisterRole(store.RoleRecord{
+			Role:        "w-recent-idle",
+			ParentRole:  store.Meta,
+			Tier:        store.TierWorker,
+			Machine:     "local",
+			PaneID:      "w1:p5",
+			TabID:       "w1:t5",
+			WorkspaceID: "w1",
+			AgentKind:   "codex",
+			State:       store.RoleActive,
+		}); err != nil {
+			return err
+		}
+		_, err = tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer: "mail_hook_start",
+			Host:     "codex",
+			Role:     "w-recent-idle",
+			Decision: "ok",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now().Add(-2*time.Minute), func(tx *store.Tx) error {
+		return tx.SetTurn("w-recent-idle", store.RoleTurn{Session: "s-idle", Turn: store.TurnIdle})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var closedTabs []string
+	wDoneOpen := true
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 {
+			switch args[0] + " " + args[1] {
+			case "agent list":
+				var list []string
+				list = append(list, `{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"}`)
+				if wDoneOpen {
+					list = append(list, `{"name":"w-done","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"}`)
+				}
+				list = append(list,
+					`{"name":"orch-expired","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"idle"}`,
+					`{"name":"stray-1","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}`,
+					`{"name":"w-recent-idle","agent":"codex","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"idle"}`,
+				)
+				return []byte(`{"result":{"agents":[` + strings.Join(list, ",") + `]}}`), nil
+			case "pane read":
+				if args[len(args)-1] == "w1:p3" {
+					return []byte("Login reached its time limit · Please run /login\n"), nil
+				}
+				return []byte("ok\n"), nil
+			case "tab close":
+				tid := args[len(args)-1]
+				if tid == "w1:t2" {
+					wDoneOpen = false
+				}
+				closedTabs = append(closedTabs, tid)
+				return []byte(`{"result":{"ok":true}}`), nil
+			}
+		}
+		return nil, errors.New("unexpected command: " + name)
+	}
+
+	// 1. patrol --local-only --dry-run --json detects api_auth_expired, leftover_tab, and untracked_tabs.
+	code := h.run("patrol", "--local-only", "--dry-run", "--json")
+	if code != ExitOK {
+		t.Fatalf("patrol --local-only exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var rep remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("decode patrol report: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, iss := range rep.Issues {
+		if iss.Kind == "leftover_tab" && iss.Subject == "w-recent-idle" {
+			t.Fatalf("recently active idle role w-recent-idle must not be flagged as leftover_tab: %+v", iss)
+		}
+		kinds[iss.Kind] = true
+	}
+	for _, want := range []string{"api_auth_expired", "leftover_tab", "untracked_tabs"} {
+		if !kinds[want] {
+			t.Fatalf("expected patrol issue kind %q in %+v", want, rep.Issues)
+		}
+	}
+
+	// 2. cleanup --apply closes tracked finished role w-done (w1:t2), leaving untracked tabs untouched!
+	code, doc := h.result("cleanup", "--apply")
+	if code != ExitOK {
+		t.Fatalf("cleanup --apply exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+	}
+	if len(closedTabs) != 1 || closedTabs[0] != "w1:t2" {
+		t.Fatalf("cleanup --apply should close only tracked finished w1:t2, closed=%v", closedTabs)
+	}
+
+	// 3. cleanup --apply --include-untracked also closes untracked done/idle tabs (w1:t3, w1:t4).
+	closedTabs = nil
+	code, doc = h.result("cleanup", "--apply", "--include-untracked")
+	if code != ExitOK {
+		t.Fatalf("cleanup --apply --include-untracked exit=%d doc=%v", code, doc)
+	}
+	if len(closedTabs) != 2 {
+		t.Fatalf("expected 2 untracked tabs closed, got %v", closedTabs)
+	}
+}
