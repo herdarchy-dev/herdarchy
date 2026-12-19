@@ -122,7 +122,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 ### D-6: Where state lives (decided: A)
 
-Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store (Schema v8) holds logical state, mail, evidence, decisions, captures, enforcer events, and patrol notice episodes, while active findings are published to Inbox feeds. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
+Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store (Schema v9) holds logical state, mail, evidence, decisions, captures, enforcer events, and patrol notice episodes, while active findings are published to Inbox feeds. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
 
 ### D-7: How it runs (decided: A)
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,7 +308,8 @@ func TestAnInterruptKeepsTheAPIErrorEpisode(t *testing.T) {
 // A resumed session is the same session: what an API error or an Esc left
 // unread does not wake it, also when it was killed in a later turn. At its
 // limit the waiter still wakes the idle session once, so that a new waiter
-// starts, with the notice that says so and not the one of new mail.
+// starts, with the notice that says so and not the one of new mail, and
+// after the Esc that turn is shown no mail.
 func TestAResumedSessionKeepsTheMarkOfAnEsc(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -323,6 +325,177 @@ func TestAResumedSessionKeepsTheMarkOfAnEsc(t *testing.T) {
 	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms")
 	if want := (hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}); r != want {
 		t.Fatalf("the waiter of the resumed session: %+v, want only the wake at its limit %+v", r, want)
+	}
+	h.prompt(workerPane)
+	if r := h.stopAgain(workerPane, "Ending as told."); r != (hookResult{}) {
+		t.Fatalf("a Stop of the turn the limit started in the resumed session: %+v, want no mail", r)
+	}
+}
+
+// runLimitTurn runs the waiter of the role in pane to its limit and the
+// turn that its wake starts, which another Stop hook keeps going once. That
+// turn starts with a prompt hook when withPrompt is set, and without one
+// otherwise. It shows no mail.
+func (h *harness) runLimitTurn(pane, role string, withPrompt bool) {
+	h.t.Helper()
+	rearm := hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, role)}
+	if r := h.hook(pane, "wait", fixture(h.t, "stop", nil), "--for", "300ms"); r != rearm {
+		h.t.Fatalf("the waiter after the Esc: %+v, want only the wake at its limit %+v", r, rearm)
+	}
+	if withPrompt {
+		if r := h.prompt(pane); r != (hookResult{}) {
+			h.t.Fatalf("the prompt of the turn the limit started showed %+v, want no mail", r)
+		}
+	} else {
+		h.turns++
+		h.prompts[pane] = fmt.Sprintf("00000000-0000-4000-a000-%012d", h.turns)
+	}
+	for _, last := range []string{"Ending as told.", "Still ending."} {
+		if r := h.stopAgain(pane, last); r != (hookResult{}) {
+			h.t.Fatalf("a Stop of the turn the limit started: %+v, want no mail", r)
+		}
+	}
+}
+
+// An Esc holds past the waiter's limit. At its limit the waiter still wakes
+// the idle session, so that a new waiter starts, but the turn that this
+// wake starts shows none of the mail that was unread at the Esc, with or
+// without a prompt hook, also when another Stop hook keeps it going. That
+// mail stays unread, and the next waiter again only wakes the session at
+// its limit.
+func TestAnEscHoldsPastTheWaitersLimit(t *testing.T) {
+	for _, withPrompt := range []bool{true, false} {
+		t.Run(fmt.Sprintf("prompt hook %v", withPrompt), func(t *testing.T) {
+			fastWait(t)
+			h := newMailHarness(t)
+			h.start(workerPane)
+			a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+			if !h.waitWakes() {
+				t.Fatal("the waiter did not wake the session for A")
+			}
+			h.prompt(workerPane)
+			n := h.send(leadPane, "--to", "w1", "--note", "N: the spec moved")
+			h.endTurn(workerPane, "interrupt", nil)
+			h.runLimitTurn(workerPane, "w1", withPrompt)
+			h.runLimitTurn(workerPane, "w1", withPrompt)
+			if h.stateOf(a) != "sent" || h.stateOf(n) != "sent" {
+				t.Fatalf("A is %s and N %s, want both unread", h.stateOf(a), h.stateOf(n))
+			}
+		})
+	}
+}
+
+// Mail sent after an Esc that held past the waiter's limit still wakes the
+// role, so no deadline passes unseen. A worker is woken for a new ask, and
+// the Stop of that turn shows the oldest unread ask, the one the Esc left.
+// Meta is woken for a reply.
+func TestNewMailWakesARoleWhoseEscHeldPastTheLimit(t *testing.T) {
+	t.Run("worker, new ask", func(t *testing.T) {
+		fastWait(t)
+		h := newMailHarness(t)
+		h.start(workerPane)
+		a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+		h.prompt(workerPane)
+		h.endTurn(workerPane, "interrupt", nil)
+		h.runLimitTurn(workerPane, "w1", true)
+		h.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "B: then the tests")
+		if !h.waitWakes() {
+			t.Fatal("the waiter did not wake the session for B")
+		}
+		h.prompt(workerPane)
+		assertBlock(t, h.stopAgain(workerPane, "Woken.").stdout, filedOnAsk(a, "lead"))
+	})
+	t.Run("meta, reply", func(t *testing.T) {
+		fastWait(t)
+		h := newMailHarness(t)
+		h.start(metaPane)
+		x := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "X: build it")
+		h.prompt(metaPane)
+		h.endTurn(metaPane, "interrupt", nil)
+		h.runLimitTurn(metaPane, "meta", true)
+		h.send(workerPane, "--re", x["id"].(string), "DONE: built.")
+		if r, want := h.hook(metaPane, "wait", fixture(t, "stop", nil)), (hookResult{ExitRefused, "", fmt.Sprintf(wakeNotice, "meta")}); r != want {
+			t.Fatalf("meta's waiter after the reply: %+v, want %+v", r, want)
+		}
+	})
+}
+
+// The due time of an ask that an Esc left unread still shows in the sweep
+// after the waiter's limit, though no turn is shown the ask.
+func TestMailSweepShowsTheDueOfAnAskAnEscHeldPastTheLimit(t *testing.T) {
+	fastWait(t)
+	r := newReplay(t, hm(t, "20:50:00"), hm(t, "20:52:30"))
+	r.start(workerPane)
+	r.ask("Build the CLI parser")
+	r.at = hm(t, "20:50:10")
+	if !r.waitWakes() {
+		t.Fatal("the waiter did not wake the session")
+	}
+	r.prompt(workerPane)
+	r.endTurn(workerPane, "interrupt", nil)
+	r.runLimitTurn(workerPane, "w1", true)
+	want := "past_due w1 has not answered meta's ask, due 21:50: Build the CLI parser"
+	if got := r.passLines(hm(t, "21:51:00")); !slices.Contains(got, want) {
+		t.Fatalf("lines past the due %q, want %q", got, want)
+	}
+}
+
+// A turn that the user starts, after the turn that the waiter started at
+// its limit or during it, is shown the mail that the Esc left: the user is
+// back. Its prompt shows the note and its Stop the ask.
+func TestATypedTurnShowsWhatAnEscHeldPastTheLimit(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during the limit turn %v", during), func(t *testing.T) {
+			fastWait(t)
+			h := newMailHarness(t)
+			h.start(workerPane)
+			a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+			h.prompt(workerPane)
+			h.send(leadPane, "--to", "w1", "--note", "N: the spec moved")
+			h.endTurn(workerPane, "interrupt", nil)
+			if during {
+				rearm := hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}
+				if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms"); r != rearm {
+					t.Fatalf("the waiter after the Esc: %+v, want %+v", r, rearm)
+				}
+				if r := h.prompt(workerPane); r != (hookResult{}) {
+					t.Fatalf("the prompt of the turn the limit started showed %+v, want no mail", r)
+				}
+			} else {
+				h.runLimitTurn(workerPane, "w1", true)
+			}
+			if r := h.prompt(workerPane); !strings.Contains(r.stdout, "N: the spec moved") {
+				t.Fatalf("the typed prompt showed %+v, want the note N", r)
+			}
+			assertBlock(t, h.stopAgain(workerPane, "Looking.").stdout, filedOnAsk(a, "lead"))
+		})
+	}
+}
+
+// The turn that the waiter starts at its limit after an API error alone is
+// shown the mail, as before; once an Esc followed the API error, it is not.
+func TestOnlyAnEscHoldsPastTheLimit(t *testing.T) {
+	for _, esc := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Esc %v", esc), func(t *testing.T) {
+			fastWait(t)
+			h := newMailHarness(t)
+			h.start(workerPane)
+			a := h.send(leadPane, "--to", "w1", "--ask", "--due", "+1h", "A: build the parser")
+			h.prompt(workerPane)
+			h.endTurn(workerPane, "stopfailure", nil)
+			if esc {
+				h.prompt(workerPane)
+				h.endTurn(workerPane, "interrupt", nil)
+				h.runLimitTurn(workerPane, "w1", true)
+				return
+			}
+			rearm := hookResult{ExitRefused, "", fmt.Sprintf(rearmNotice, "w1")}
+			if r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "300ms"); r != rearm {
+				t.Fatalf("the waiter after the API error: %+v, want %+v", r, rearm)
+			}
+			h.prompt(workerPane)
+			assertBlock(t, h.stopAgain(workerPane, "Ending as told.").stdout, filedOnAsk(a, "lead"))
+		})
 	}
 }
 
