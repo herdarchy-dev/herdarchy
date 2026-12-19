@@ -92,8 +92,9 @@ func (f *failure) info() *ErrorInfo {
 type reply struct {
 	command string
 	outcome Outcome
-	// data is the JSON data; unused for OutcomeError.
-	data any
+	// data is the JSON data; cleared for OutcomeError unless keepData is true.
+	data     any
+	keepData bool
 	// failure is set for OutcomeError and OutcomePartial.
 	failure *failure
 	// human writes the result as text; unused for OutcomeError.
@@ -109,7 +110,10 @@ func report(env Env, asJSON bool, r reply) int {
 		fmt.Fprintf(env.Stderr, "herdarchy %s: %s\n%s\n", r.command, f.message, f.next)
 	}
 	if r.outcome == OutcomeError {
-		r.data, r.human = nil, nil
+		if !r.keepData {
+			r.data = nil
+		}
+		r.human = nil
 	}
 	if asJSON {
 		res := Result{

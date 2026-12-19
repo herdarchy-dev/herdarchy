@@ -35,11 +35,46 @@ type Config struct {
 	Worker  Worker  `toml:"worker"`
 	Lint    Lint    `toml:"lint"`
 	Capture Capture `toml:"capture"`
+	Review  Review  `toml:"review"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Review configures `herdarchy review` and `herdarchy gate pre-push`.
+// Environment-specific values (models, gateway URLs, settings paths, repo
+// visibility rules) live strictly in private.toml.
+type Review struct {
+	DefaultBackend   string            `toml:"default_backend"`
+	TimeoutSeconds   int               `toml:"timeout_seconds"`
+	MaxPacketBytes   int               `toml:"max_packet_bytes"`
+	Gitleaks         *bool             `toml:"gitleaks"`
+	PublicRepoRules  []string          `toml:"public_repo_rules"`
+	PrivateRepoRules []string          `toml:"private_repo_rules"`
+	Agy              ReviewAgyConfig   `toml:"agy"`
+	Codex            ReviewCodexConfig `toml:"codex"`
+}
+
+// ReviewAgyConfig configures the `agy` read-only review driver.
+type ReviewAgyConfig struct {
+	Command      string            `toml:"command"`
+	Model        string            `toml:"model"`
+	SettingsFile string            `toml:"settings_file"`
+	Env          map[string]string `toml:"env"`
+	ExtraArgs    []string          `toml:"extra_args"`
+	PreCommand   []string          `toml:"pre_command"`
+}
+
+// ReviewCodexConfig configures the `codex` read-only review driver.
+type ReviewCodexConfig struct {
+	Command   string            `toml:"command"`
+	Model     string            `toml:"model"`
+	Effort    string            `toml:"effort"`
+	Profile   string            `toml:"profile"`
+	Env       map[string]string `toml:"env"`
+	ExtraArgs []string          `toml:"extra_args"`
 }
 
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
@@ -105,6 +140,17 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
+		Review: Review{
+			DefaultBackend: "agy",
+			TimeoutSeconds: 300,
+			MaxPacketBytes: 160 * 1024,
+			Agy: ReviewAgyConfig{
+				Command: "agy",
+			},
+			Codex: ReviewCodexConfig{
+				Command: "codex",
+			},
+		},
 	}
 }
 
@@ -145,6 +191,9 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 		if md.IsDefined(key) {
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
+	}
+	if md.IsDefined("review") {
+		return Config{}, false, fmt.Errorf("%s: review is accepted only in %s", public, PrivateFile)
 	}
 	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
 	if err != nil {
@@ -243,6 +292,17 @@ func (c Config) validate() error {
 	}
 	if c.Lint.MaxDiffLines < 0 {
 		return fmt.Errorf("lint.max_diff_lines must be >= 0, got %d", c.Lint.MaxDiffLines)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Review.DefaultBackend)) {
+	case "", "agy", "codex":
+	default:
+		return fmt.Errorf("review.default_backend must be agy or codex, got %q", c.Review.DefaultBackend)
+	}
+	if c.Review.TimeoutSeconds < 0 {
+		return fmt.Errorf("review.timeout_seconds must be >= 0, got %d", c.Review.TimeoutSeconds)
+	}
+	if c.Review.MaxPacketBytes < 0 {
+		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
 	}
 	return c.validateDeployment()
 }

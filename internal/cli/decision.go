@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -67,6 +68,17 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, cwd s
 	}
 	if strings.TrimSpace(in.HeadSHA) == "" && (cwd != "" || strings.EqualFold(strings.TrimSpace(in.Operation), "merge")) {
 		in.HeadSHA = resolveGitHead(ctx, env.Runner, cwd)
+	}
+	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") && in.HeadSHA != "" {
+		if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
+			in.GitCommonDir = commonDir
+			if _, carriedOver, cf := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, cwd, "", "", in.HeadSHA); cf != nil {
+				r.failure = cf
+				return report(env, asJSON, r)
+			} else if carriedOver {
+				in.ReviewVerifiedByRangeDiff = true
+			}
+		}
 	}
 	var rec store.DecisionRecord
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {

@@ -271,5 +271,6 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `evidence` | `evidence run`, `pr`, `deploy`, `render`, and `waiver` |
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `capture_candidates` | `capture sweep`, `link`, and `dismiss` (checked by `handoff commit`) |
+| `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
-The schema has a version, 9 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
+The schema has a version, 10 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.

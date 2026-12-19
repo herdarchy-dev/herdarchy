@@ -118,6 +118,8 @@ var storeNext = map[string]string{
 	store.CodeApprovalStaleHead:  "HEAD changed since approval was granted; request and record fresh approval for the current HEAD.",
 	store.CodePolicyRefused:      "Adjust the command or flags to satisfy the configured worker/gate policy.",
 	store.CodeCaptureUnresolved:  "Dispose every open capture candidate via 'herdarchy capture link' or 'herdarchy capture dismiss' before committing handoff.",
+	store.CodeReviewRequired:     "Run 'herdarchy review' for the current HEAD to obtain an ACCEPT verdict.",
+	store.CodeReviewRejected:     "Address every blocker finding from the latest review and re-run 'herdarchy review'.",
 }
 
 // storeFailure reports a store error: mail_* codes are refusals of the
@@ -140,14 +142,18 @@ func storeFailure(err error) *failure {
 		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid ||
 		e.Code == store.CodeEvidenceMissing || e.Code == store.CodeDecisionDuplicate ||
 		e.Code == store.CodeApprovalRequired || e.Code == store.CodeApprovalStaleHead ||
-		e.Code == store.CodePolicyRefused || e.Code == store.CodeCaptureUnresolved:
+		e.Code == store.CodePolicyRefused || e.Code == store.CodeCaptureUnresolved ||
+		e.Code == store.CodeReviewRequired || e.Code == store.CodeReviewRejected:
 		f.scope, f.exit = "orchestration", ExitRefused
 	}
 	return f
 }
 
 func newStoreCmd(env Env) *cobra.Command {
-	return newParent("store", "Create the local store", newStoreInitCmd(env))
+	return newParent("store", "Create and manage the local store",
+		newStoreInitCmd(env),
+		newStoreMigrateCmd(env),
+	)
 }
 
 const storeInitLong = `Create the store of the local target that private.toml names in
@@ -214,6 +220,45 @@ func runStoreInit(ctx context.Context, env Env, target string, asJSON bool) int 
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "store_id   %s\nmachine_id %s\n", data.StoreID, data.MachineID)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func newStoreMigrateCmd(env Env) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Back up and upgrade the local store to the current schema version",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runStoreMigrate(cmd.Context(), env, asJSON))
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func runStoreMigrate(ctx context.Context, env Env, asJSON bool) int {
+	r := reply{command: "store migrate", outcome: OutcomeError}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	res, err := store.Migrate(ctx, d.root, d.seed(), env.Now())
+	if err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	r.outcome, r.data = OutcomeOK, res
+	r.human = func(w io.Writer) error {
+		if res.AlreadyUp {
+			_, err := fmt.Fprintf(w, "store already at schema version %d\n", res.ToVersion)
+			return err
+		}
+		_, err := fmt.Fprintf(w, "migrated store from schema version %d to %d (backup: %s)\n",
+			res.FromVersion, res.ToVersion, res.BackupPath)
 		return err
 	}
 	return report(env, asJSON, r)

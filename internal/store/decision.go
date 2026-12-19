@@ -23,18 +23,20 @@ const (
 
 // DecisionRecord is one persisted user question, approval, or ruling.
 type DecisionRecord struct {
-	DecisionKey     string    `json:"decision_key"`
-	Kind            string    `json:"kind"`
-	RepoRef         string    `json:"repo_ref,omitempty"`
-	Operation       string    `json:"operation,omitempty"`
-	HeadSHA         string    `json:"head_sha,omitempty"`
-	Prompt          string    `json:"prompt,omitempty"`
-	Answer          string    `json:"answer,omitempty"`
-	Status          string    `json:"status"`
-	SupersedeReason string    `json:"supersede_reason,omitempty"`
-	MessageID       string    `json:"message_id,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	DecisionKey               string    `json:"decision_key"`
+	Kind                      string    `json:"kind"`
+	RepoRef                   string    `json:"repo_ref,omitempty"`
+	Operation                 string    `json:"operation,omitempty"`
+	HeadSHA                   string    `json:"head_sha,omitempty"`
+	Prompt                    string    `json:"prompt,omitempty"`
+	Answer                    string    `json:"answer,omitempty"`
+	Status                    string    `json:"status"`
+	SupersedeReason           string    `json:"supersede_reason,omitempty"`
+	MessageID                 string    `json:"message_id,omitempty"`
+	GitCommonDir              string    `json:"-"` // transient repo scope for merge review verification
+	ReviewVerifiedByRangeDiff bool      `json:"-"` // transient: CLI verified range-diff carry-over from prior ACCEPT
+	CreatedAt                 time.Time `json:"created_at"`
+	UpdatedAt                 time.Time `json:"updated_at"`
 }
 
 func validDecisionKind(k string) bool {
@@ -126,7 +128,7 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") {
 		if strings.TrimSpace(in.HeadSHA) == "" {
 			return DecisionRecord{}, newError(CodeEvidenceMissing,
-				"merge approval %q requires --head SHA and fresh green PR evidence", in.DecisionKey)
+				"merge approval %q requires --head SHA, fresh green PR evidence, and an ACCEPT review", in.DecisionKey)
 		}
 		ok, _, err := t.HasFreshPREvidence("", in.HeadSHA)
 		if err != nil {
@@ -135,6 +137,22 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 		if !ok {
 			return DecisionRecord{}, newError(CodeEvidenceMissing,
 				"merge approval %q refused: no fresh green PR evidence recorded for HEAD %s", in.DecisionKey, shortSHA(in.HeadSHA))
+		}
+		if !in.ReviewVerifiedByRangeDiff {
+			revOK, revRec, err := t.HasAcceptedReview(in.GitCommonDir, in.HeadSHA)
+			if err != nil {
+				return DecisionRecord{}, err
+			}
+			if !revOK {
+				if revRec.ReviewID != "" && revRec.Verdict == VerdictReject {
+					return DecisionRecord{}, newError(CodeReviewRejected,
+						"merge approval %q refused: latest independent review for HEAD %s is REJECT (%s)",
+						in.DecisionKey, shortSHA(in.HeadSHA), revRec.ReviewID)
+				}
+				return DecisionRecord{}, newError(CodeReviewRequired,
+					"merge approval %q refused: no ACCEPT independent review recorded for HEAD %s",
+					in.DecisionKey, shortSHA(in.HeadSHA))
+			}
 		}
 	}
 

@@ -1,0 +1,402 @@
+package review
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/config"
+)
+
+// DriverResult is the outcome of running an independent reviewer backend.
+type DriverResult struct {
+	Response        Response
+	Backend         string
+	Model           string
+	RawLogPath      string
+	Transient       bool
+	TransientReason string
+}
+
+// RunOptions configures one backend invocation.
+type RunOptions struct {
+	Backend  string
+	Config   config.Review
+	RepoRoot string
+	SelfExe  string
+	Prompt   string
+	BaseEnv  []string
+}
+
+// Run executes the selected reviewer backend (`agy` or `codex`) in a fresh,
+// isolated, non-interactive session and validates its structured JSON response.
+func Run(ctx context.Context, opts RunOptions) (DriverResult, error) {
+	backend := strings.ToLower(strings.TrimSpace(opts.Backend))
+	if backend == "" {
+		backend = strings.ToLower(strings.TrimSpace(opts.Config.DefaultBackend))
+	}
+	if backend == "" {
+		backend = "agy"
+	}
+	timeoutSec := opts.Config.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = 300
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	switch backend {
+	case "agy":
+		return runAgy(runCtx, opts, timeoutSec)
+	case "codex":
+		return runCodex(runCtx, opts)
+	default:
+		return DriverResult{Backend: backend}, fmt.Errorf("unsupported review backend %q (want agy or codex)", backend)
+	}
+}
+
+func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult, error) {
+	cfg := opts.Config.Agy
+	bin := strings.TrimSpace(cfg.Command)
+	if bin == "" {
+		bin = "agy"
+	}
+	res := DriverResult{Backend: "agy", Model: strings.TrimSpace(cfg.Model)}
+
+	// Optional pre-command (e.g. gateway relay readiness check configured in private.toml).
+	if len(cfg.PreCommand) > 0 {
+		preEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env)
+		preOut, preErr, err := execWithGroupTimeout(ctx, opts.RepoRoot, preEnv, nil, cfg.PreCommand[0], cfg.PreCommand[1:]...)
+		if err != nil {
+			res.RawLogPath = saveFailureLog("agy-precmd-", preOut, preErr)
+			res.Transient = true
+			res.TransientReason = fmt.Sprintf("review pre_command failed: %v", err)
+			return res, errors.New(res.TransientReason)
+		}
+	}
+
+	settingsPath := expandHome(strings.TrimSpace(cfg.SettingsFile), opts.BaseEnv)
+	if settingsPath != "" {
+		fi, err := os.Stat(settingsPath)
+		if err != nil || fi.IsDir() {
+			return res, fmt.Errorf("agy settings_file is missing or unreadable: %s", settingsPath)
+		}
+	}
+
+	selfExe := strings.TrimSpace(opts.SelfExe)
+	if selfExe == "" {
+		if exe, err := os.Executable(); err == nil {
+			selfExe = exe
+		}
+	}
+	if selfExe == "" {
+		return res, errors.New("cannot resolve herdarchy executable path for agy PreToolUse guard")
+	}
+
+	tmpDir, err := os.MkdirTemp("", "herdarchy-review-agy-")
+	if err != nil {
+		return res, fmt.Errorf("create temp review dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		return res, err
+	}
+
+	agentRoot := filepath.Join(tmpDir, "agent")
+	fakeHome := filepath.Join(tmpDir, "home")
+	if err := os.MkdirAll(filepath.Join(agentRoot, ".agents", "agents"), 0o700); err != nil {
+		return res, err
+	}
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".config"), 0o700); err != nil {
+		return res, err
+	}
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".local", "state"), 0o700); err != nil {
+		return res, err
+	}
+
+	// Write isolated read-only reviewer agent definition and PreToolUse repo-boundary guard.
+	agentDoc := "---\n" +
+		"name: herdarchy-reviewer\n" +
+		"description: Independent read-only code reviewer.\n" +
+		"mainAgent: true\n" +
+		"subagent: false\n" +
+		"tools: [read_file]\n" +
+		"commandExecutionPolicy: off\n" +
+		"inheritMcp: false\n" +
+		"inheritCustomizations: true\n" +
+		"excludeDefaultComponents: true\n" +
+		"---\n" +
+		"You are an independent, read-only code reviewer. Follow the user prompt strictly and return only valid JSON matching the schema.\n"
+	if err := os.WriteFile(filepath.Join(agentRoot, ".agents", "agents", "herdarchy-reviewer.md"), []byte(agentDoc), 0o600); err != nil {
+		return res, err
+	}
+
+	guardCmd := fmt.Sprintf("%s review hook-guard --repo %s", shellQuote(selfExe), shellQuote(opts.RepoRoot))
+	hooksDoc := map[string]any{
+		"herdarchy-review-boundary": map[string]any{
+			"PreToolUse": []map[string]any{
+				{
+					"matcher": "*",
+					"hooks": []map[string]any{
+						{
+							"type":    "command",
+							"command": guardCmd,
+							"timeout": 5,
+						},
+					},
+				},
+			},
+		},
+	}
+	hooksJSON, err := json.Marshal(hooksDoc)
+	if err != nil {
+		return res, err
+	}
+	if err := os.WriteFile(filepath.Join(agentRoot, ".agents", "hooks.json"), hooksJSON, 0o600); err != nil {
+		return res, err
+	}
+
+	args := []string{
+		"--no-server",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--sandbox",
+		"--disable-slash-commands",
+		"--json-schema", ResponseJSONSchema,
+		"--print-timeout", fmt.Sprintf("%ds", timeoutSec),
+		"--agent", "herdarchy-reviewer",
+		"--add-dir", opts.RepoRoot,
+	}
+	if settingsPath != "" {
+		args = append(args, "--settings", settingsPath)
+	}
+	if res.Model != "" {
+		args = append(args, "--model", res.Model)
+	}
+	args = append(args, cfg.ExtraArgs...)
+
+	// Pass the prompt over stdin as stream-json NDJSON to avoid Linux MAX_ARG_STRLEN (128 KiB)
+	// E2BIG errors and keep diff/criteria out of process argv (`ps`).
+	streamInput, err := json.Marshal(map[string]any{
+		"event": "user",
+		"message": map[string]string{
+			"role":    "user",
+			"content": opts.Prompt,
+		},
+	})
+	if err != nil {
+		return res, fmt.Errorf("marshal agy stream-json input: %w", err)
+	}
+
+	// Isolate HOME / XDG_* so zero user global rules, skills, or private instructions leak in.
+	overrides := make(map[string]string, len(cfg.Env)+3)
+	for k, v := range cfg.Env {
+		overrides[k] = v
+	}
+	overrides["HOME"] = fakeHome
+	overrides["XDG_CONFIG_HOME"] = filepath.Join(fakeHome, ".config")
+	overrides["XDG_STATE_HOME"] = filepath.Join(fakeHome, ".local", "state")
+	runEnv := cleanReviewEnv(opts.BaseEnv, overrides)
+
+	stdout, stderr, runErr := execWithGroupTimeout(ctx, agentRoot, runEnv, strings.NewReader(string(streamInput)+"\n"), bin, args...)
+	if runErr != nil {
+		res.RawLogPath = saveFailureLog("agy-review-failure-", stdout, stderr)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			res.Transient = true
+			res.TransientReason = "agy reviewer timed out"
+			return res, errors.New(res.TransientReason)
+		}
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("agy review transient failure (%s): %w", reason, runErr)
+		}
+		return res, fmt.Errorf("agy review failed: %w", runErr)
+	}
+
+	resp, err := ParseAgyEnvelope(stdout)
+	if err != nil {
+		res.RawLogPath = saveFailureLog("agy-review-failure-", stdout, stderr)
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("agy review transient failure (%s): %w", reason, err)
+		}
+		return res, err
+	}
+	res.Response = resp
+	return res, nil
+}
+
+func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
+	cfg := opts.Config.Codex
+	bin := strings.TrimSpace(cfg.Command)
+	if bin == "" {
+		bin = "codex"
+	}
+	res := DriverResult{Backend: "codex", Model: strings.TrimSpace(cfg.Model)}
+
+	tmpDir, err := os.MkdirTemp("", "herdarchy-review-codex-")
+	if err != nil {
+		return res, fmt.Errorf("create temp codex schema dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	schemaPath := filepath.Join(tmpDir, "review-schema.json")
+	if err := os.WriteFile(schemaPath, []byte(ResponseJSONSchema), 0o600); err != nil {
+		return res, err
+	}
+
+	var args []string
+	if prof := strings.TrimSpace(cfg.Profile); prof != "" {
+		args = append(args, "--profile", prof)
+	}
+	args = append(args,
+		"exec",
+		"--ephemeral",
+		"--sandbox", "read-only",
+		"-C", opts.RepoRoot,
+		"--disable", "multi_agent",
+		"--output-schema", schemaPath,
+	)
+	if res.Model != "" {
+		args = append(args, "-m", res.Model)
+	}
+	if eff := strings.TrimSpace(cfg.Effort); eff != "" {
+		args = append(args, "-c", "model_reasoning_effort="+eff)
+	}
+	args = append(args, cfg.ExtraArgs...)
+	args = append(args, "-")
+
+	runEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env)
+	stdout, stderr, runErr := execWithGroupTimeout(ctx, opts.RepoRoot, runEnv, strings.NewReader(opts.Prompt), bin, args...)
+	if runErr != nil {
+		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			res.Transient = true
+			res.TransientReason = "codex reviewer timed out"
+			return res, errors.New(res.TransientReason)
+		}
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("codex review transient failure (%s): %w", reason, runErr)
+		}
+		return res, fmt.Errorf("codex review failed: %w", runErr)
+	}
+	if ContainsTruncationMarker(stdout, stderr) {
+		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
+		return res, errors.New("codex reviewer output contained a <truncated> marker")
+	}
+	resp, err := ParseAndValidateResponse(stdout)
+	if err != nil {
+		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("codex review transient failure (%s): %w", reason, err)
+		}
+		return res, err
+	}
+	res.Response = resp
+	return res, nil
+}
+
+func execWithGroupTimeout(ctx context.Context, dir string, env []string, stdin *strings.Reader, name string, args ...string) (string, string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	if stdin != nil {
+		cmd.Stdin = stdin
+	} else {
+		cmd.Stdin = nil
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func cleanReviewEnv(base []string, overrides map[string]string) []string {
+	if base == nil {
+		base = os.Environ()
+	}
+	m := make(map[string]string, len(base)+len(overrides))
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(k, "HERDR_") {
+			continue
+		}
+		m[k] = v
+	}
+	for k, v := range overrides {
+		m[k] = v
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func expandHome(p string, baseEnv []string) string {
+	if p == "" || (p != "~" && !strings.HasPrefix(p, "~/")) {
+		return p
+	}
+	home := ""
+	for _, kv := range baseEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "HOME" {
+			home = v
+			break
+		}
+	}
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
+}
+
+func saveFailureLog(prefix, stdout, stderr string) string {
+	f, err := os.CreateTemp("", prefix+"*.json")
+	if err != nil {
+		return ""
+	}
+	name := f.Name()
+	_ = f.Chmod(0o600)
+	payload, _ := json.Marshal(map[string]string{
+		"stdout": stdout,
+		"stderr": stderr,
+	})
+	_, _ = f.Write(payload)
+	_ = f.Close()
+	return name
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
