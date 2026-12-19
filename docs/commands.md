@@ -10,16 +10,37 @@ Commands marked `[internal]` are invoked by agent hooks or cross-host SSH orches
 herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   └── init                  Initialize the local store for deployment.local_target
-├── status                    Show store ID, machine ID, and coverage (docs/store.md)
+├── status                    Show store ID, machine ID, local availability, and --enforcers (docs/store.md)
 │
 ├── worker                    Manage the Meta -> Lead -> Worker hierarchy
 │   ├── spawn                 Spawn a Worker or sub-Lead (tab or --implementation worktree)
 │   ├── list                  List tracked roles and live herdr state (--tree, --all)
 │   └── collect               Collect a finished role after safety checks (--close, --remove-worktree)
-├── cleanup                   Audit and clean up orphaned roles and worktrees (--dry-run, --apply, --force)
+├── cleanup                   Audit orphaned roles/worktrees and leftover tabs (--dry-run, --apply, --force, --include-untracked)
+│
+├── evidence                  Record and inspect verifiable execution/PR/deploy/render/waiver evidence
+│   ├── run                   Run a verification command and bind its result to current HEAD
+│   ├── pr                    Verify a PR's live GitHub checks and bind evidence to its HEAD SHA
+│   ├── deploy                Run a deployment verification command across targets
+│   ├── render                Verify a rendered artifact exists, is non-empty, and is fresh vs HEAD
+│   ├── waiver                Record an explicit waiver when no runnable target exists
+│   └── list                  List recorded evidence rows
+├── decision                  Register, record, and verify user decisions and HEAD-bound approvals
+│   ├── ask                   Register a question or approval ask (refuses duplicates and unverified merge asks)
+│   ├── record                Record the user's answer or approval bound to the exact HEAD SHA
+│   ├── check                 Verify an approval exists and strictly matches current HEAD
+│   └── list                  List stored decisions and approvals
+├── gate                      Deterministic pre-action command and outbound text enforcers
+│   ├── bash                  Enforce orchestration, approval, diff-budget, and outbound lint rules on a shell command
+│   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
+├── capture                   Extract and dispose unrecorded commitments and deferred questions from transcripts
+│   ├── sweep                 Scan a transcript for unrecorded commitments or deferred questions
+│   ├── list                  List open (or all) capture candidates
+│   ├── link                  Link a capture candidate to a recorded mail, task, or decision ID
+│   └── dismiss               Dismiss a capture candidate as non-actionable with an explicit reason
 │
 ├── mail                      Store-backed messaging between roles (docs/mail.md)
-│   ├── send                  Send an ask, note, or --re reply/close (local or --machine SSH)
+│   ├── send                  Send an ask (--due <= 4h), note, or --re reply/close (local or --machine SSH)
 │   ├── forward               Forward an open ask or forward up the chain
 │   ├── reply                 Reply to an open ask or forward (relays down forwarded chains)
 │   ├── close                 Close an open message with a reason
@@ -28,7 +49,7 @@ herdarchy
 │   ├── hook                  Agent lifecycle hooks (--host claude|codex|agy)  [internal]
 │   │   ├── start             SessionStart: record session, show replies and notes
 │   │   ├── prompt            UserPromptSubmit / PreInvocation: start turn, show replies and notes
-│   │   ├── stop              Stop: file turn verdict or show mail and one ask
+│   │   ├── stop              Stop: file turn verdict (enforces DONE evidence) or show mail and one ask
 │   │   ├── stopfailure       StopFailure: end turn, wake asker with API error
 │   │   ├── interrupt         Interrupt: end turn, send quiet note to asker
 │   │   ├── model-request     PostModelRequest (Codex): note a failed request
@@ -37,13 +58,13 @@ herdarchy
 │   ├── export-relay          Export unread meta-bound mail for SSH pull sync  [internal]
 │   └── ack-relay             Acknowledge exported mail after coordinator sync [internal]
 │
-├── patrol                    Check Leads, blocked agents, and infra stops (docs/patrol.md)
-│                             (--remotes, --dry-run, --every; --local-snapshot [internal])
+├── patrol                    Check local and remote herdr hosts and refresh the herdarchy-patrol Inbox feed (docs/patrol.md)
+│                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
 │
 ├── handoff                   Transactional role handoffs (Meta rotation & Lead engine switching)
 │   ├── prepare               Snapshot role state and open asks (state=preparing)
 │   ├── stage                 Verify replacement pane is live with target kind (state=staged)
-│   ├── commit                Atomically rebind role to replacement pane (state=committed)
+│   ├── commit                Atomically rebind role to replacement pane (refuses unresolved captures; state=committed)
 │   ├── abort                 Cancel a preparing or staged handoff
 │   └── status                Show open (or --all) handoff records
 │
@@ -63,8 +84,8 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy store init --target TARGET` — creates the local SQLite store for the target named in `deployment.local_target`.
-- `herdarchy status` — reads the local store without calling `herdr` or the network.
+- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v8) for the target named in `deployment.local_target`.
+- `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)
 
@@ -73,17 +94,25 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy worker spawn NAME --kind claude|codex|agy [--as worker|lead]`
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
-  - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` and `--task` to file the initial ask immediately after startup.
-  - Before `herdr agent start`, it waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone, as `herdr pane process-info` reports it. `herdr agent start` refuses any other pane with `agent_pane_busy`. A start that herdr still refuses that way is retried within the same wait. If the shell is not available in time, the new tab or worktree workspace is removed.
+  - Enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
+  - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now) and `--task` to file the initial ask immediately after startup.
+  - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker collect NAME [--close] [--remove-worktree] [--force]` — collects a finished role; refuses when open asks, active children, or a dirty linked worktree remain unless `--force` is given.
-- `herdarchy cleanup [--dry-run | --apply] [--force]` — audits orphaned roles and worktrees across risk tiers (`--dry-run` is the default; high-risk items require `--apply --force`).
+- `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (dirty worktrees, open asks, active children) require `--apply --force`.
+
+### Evidence, decisions, gates, and capture (`evidence`, `decision`, `gate`, `capture`)
+
+- `herdarchy evidence run|pr|deploy|render|waiver|list` — records verifiable proof bound to the exact repository HEAD SHA (or an explicit waiver). Implementation roles cannot file `DONE` via the Stop hook, `mail reply`, or `mail send --re` without fresh passing evidence for the current HEAD (fail-closed on unresolved or stale HEAD).
+- `herdarchy decision ask|record|check|list` — registers user questions and approval asks (`ask` refuses re-asking an already-answered decision unless `--supersede` is supplied, updates an existing open decision in place, and refuses merge asks without passing `evidence pr` for current HEAD), records answers/approvals bound to HEAD (`record`), and verifies HEAD-exact approval before merge/publish actions (`check`).
+- `herdarchy gate bash|text` — deterministic pre-action enforcers checking shell commands against orchestration rules, approval gates, `[worker].diff_budget` / `[lint].max_diff_lines`, and outbound text quality/denylist (`[lint].denylist_file`).
+- `herdarchy capture sweep|list|link|dismiss` — extracts unrecorded commitments and deferred questions from session transcripts into `capture_candidates` (`sweep`), lists them (`list`), and requires each candidate to be linked (`link`) or explicitly dismissed (`dismiss`) before `handoff commit` succeeds.
 
 ### Mail (`mail`)
 
 See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUESTION`), hooks, and Inbox feeds.
 
-- `herdarchy mail send` — send `--to ROLE --ask --due T` (optional `--task ID`, `--machine LABEL` for SSH relay), `--to ROLE --note`, or `--re ID` to answer an open ask / close an open reply.
+- `herdarchy mail send` — send `--to ROLE --ask --due T` (at most 4 hours ahead; optional `--task ID`, `--machine LABEL` for SSH relay), `--to ROLE --note`, or `--re ID` to answer an open ask / close an open reply.
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — forward an open ask or forward up the chain.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.
@@ -93,10 +122,9 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 
 ### Patrol (`patrol`)
 
-See [patrol.md](patrol.md) for Lead due tokens, episodes, and notification config.
+See [patrol.md](patrol.md) for findings, Inbox feed output, and `meta` wake notes.
 
-- `herdarchy patrol [--dry-run] [--json]` — single local pass checking configured Leads and any blocked agent.
-- `herdarchy patrol --remotes [--every DURATION] [--json]` — checks local and enabled remote `herdr` hosts over SSH, classifies transport/SSH and API-quota stops, and writes the `herdarchy-patrol` Inbox feed.
+- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead, blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
 - `herdarchy patrol --local-snapshot` — internal helper invoked over SSH by `patrol --remotes`.
 
 ### Handoff (`handoff`)
@@ -111,7 +139,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — snapshots role state and open asks to a bundle file.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
-- `herdarchy handoff commit --id ID` — atomically rebinds the role to the staged pane.
+- `herdarchy handoff commit --id ID` — atomically rebinds the role to the staged pane (refuses if unresolved `capture_candidates` remain).
 - `herdarchy handoff abort --id ID` — cancels a `preparing` or `staged` handoff without changing the role.
 - `herdarchy handoff status [--role ROLE] [--all]` — shows open (or all) handoffs.
 
@@ -131,8 +159,8 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 | --- | --- |
 | `0` | Success (`outcome: "ok"`). |
 | `1` | Invocation, configuration, store, or output error (`outcome: "error"`). |
-| `2` | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
-| `75` | Temporary dependency failure — e.g. `herdr` unavailable or partial coverage (`outcome: "error"` or `"partial"`). Retry later. |
+| `2` | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
+| `75` | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later. |
 
 Commands that support `--json` emit a `schema_version: 1` envelope with `command`, `outcome`, `data`, `operation_id`, and `error` (`code`, `message`, `scope`, `next_action`).
 
@@ -141,5 +169,5 @@ Commands that support `--json` emit a `schema_version: 1` envelope with `command
 - [Design](design.md) — architecture, roles, and design decisions
 - [Store](store.md) — local store setup and deployment config
 - [Mail](mail.md) — messaging semantics, hooks, and Inbox feeds
-- [Patrol](patrol.md) — Lead checks, episodes, and scheduling
+- [Patrol](patrol.md) — host health, findings, and meta wake notifications
 - [Agent Skill](../skills/herdarchy/SKILL.md) — operational guide for agents running under Herdarchy
