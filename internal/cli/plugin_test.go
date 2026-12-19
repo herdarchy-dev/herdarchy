@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,10 +11,17 @@ import (
 	"testing"
 )
 
+// pluginDir holds the plugin that Claude Code, Codex, and Antigravity install.
+// The repository root keeps only the marketplace catalogs that list it.
+var (
+	repoRoot  = filepath.Join("..", "..")
+	pluginDir = filepath.Join(repoRoot, "plugins", "herdarchy")
+)
+
 // The plugin's hooks/hooks.json holds the 8 hook entries, each running a
 // step of 'herdarchy mail hook' that the CLI has, and runs every step.
 func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "hooks", "hooks.json"))
+	data, err := os.ReadFile(filepath.Join(pluginDir, "hooks", "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +98,8 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 // The Codex plugin manifest, marketplace catalog, and hooks/codex-hooks.json
 // must stay valid and wire all five --host codex mail hook steps.
 func TestCodexPluginManifestAndHooks(t *testing.T) {
-	rootDir := filepath.Join("..", "..")
-
 	// 1. Validate .codex-plugin/plugin.json and its referenced paths.
-	manifestRaw, err := os.ReadFile(filepath.Join(rootDir, ".codex-plugin", "plugin.json"))
+	manifestRaw, err := os.ReadFile(filepath.Join(pluginDir, ".codex-plugin", "plugin.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +127,14 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	if manifest.Skills == "" || manifest.Hooks == "" {
 		t.Fatalf("manifest skills (%q) and hooks (%q) must be non-empty", manifest.Skills, manifest.Hooks)
 	}
-	skillsPath := filepath.Join(rootDir, filepath.FromSlash(manifest.Skills))
+	skillsPath := filepath.Join(pluginDir, filepath.FromSlash(manifest.Skills))
 	if info, err := os.Stat(skillsPath); err != nil || !info.IsDir() {
 		t.Fatalf("manifest skills path %q is not a directory: err=%v", skillsPath, err)
 	}
-	hooksPath := filepath.Join(rootDir, filepath.FromSlash(manifest.Hooks))
+	hooksPath := filepath.Join(pluginDir, filepath.FromSlash(manifest.Hooks))
 
 	// 2. Validate .agents/plugins/marketplace.json points at this plugin.
-	mktRaw, err := os.ReadFile(filepath.Join(rootDir, ".agents", "plugins", "marketplace.json"))
+	mktRaw, err := os.ReadFile(filepath.Join(repoRoot, ".agents", "plugins", "marketplace.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +163,7 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 		t.Fatalf("unexpected marketplace header: name=%q plugins=%d", marketplace.Name, len(marketplace.Plugins))
 	}
 	p := marketplace.Plugins[0]
-	if p.Name != "herdarchy" || p.Source.Source != "local" || p.Source.Path != "./" {
+	if p.Name != "herdarchy" || p.Source.Source != "local" || p.Source.Path != "./plugins/herdarchy" {
 		t.Errorf("unexpected marketplace plugin entry: %+v", p)
 	}
 
@@ -223,11 +230,9 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 }
 
 // The Antigravity native plugin manifest (.antigravity-plugin/plugin.json) and
-// root hooks.json must stay valid and wire all three --host agy mail hook steps.
+// the plugin's top-level hooks.json must stay valid and wire all three --host agy mail hook steps.
 func TestAntigravityPluginManifestAndHooks(t *testing.T) {
-	rootDir := filepath.Join("..", "..")
-
-	manifestRaw, err := os.ReadFile(filepath.Join(rootDir, ".antigravity-plugin", "plugin.json"))
+	manifestRaw, err := os.ReadFile(filepath.Join(pluginDir, ".antigravity-plugin", "plugin.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +253,7 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 		t.Errorf("manifest name=%q version=%q, want name=\"herdarchy\" and non-empty version", manifest.Name, manifest.Version)
 	}
 
-	hooksRaw, err := os.ReadFile(filepath.Join(rootDir, "hooks.json"))
+	hooksRaw, err := os.ReadFile(filepath.Join(pluginDir, "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,5 +330,80 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("agy hook entries %q, want %q", got, want)
+	}
+}
+
+// The plugin directory holds only what the three plugins ship, as regular
+// files. Codex copies the directory into its plugin cache and asks to approve
+// the hooks again when that copy changes, so a change to the rest of the
+// repository must not reach it.
+func TestPluginDirHoldsOnlyThePlugin(t *testing.T) {
+	want := map[string]bool{
+		".claude-plugin/plugin.json":      false,
+		".codex-plugin/plugin.json":       false,
+		".antigravity-plugin/plugin.json": false,
+		"hooks/hooks.json":                false, // Claude Code
+		"hooks/codex-hooks.json":          false, // Codex
+		"hooks.json":                      false, // Antigravity
+		"skills/herdarchy/SKILL.md":       false,
+	}
+	err := filepath.WalkDir(pluginDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(pluginDir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if !d.Type().IsRegular() {
+			t.Errorf("%s is not a regular file", rel)
+		}
+		if _, ok := want[rel]; ok {
+			want[rel] = true
+		} else if !strings.HasPrefix(rel, "skills/") {
+			t.Errorf("%s does not belong in the plugin", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, found := range want {
+		if !found {
+			t.Errorf("the plugin has no %s", rel)
+		}
+	}
+}
+
+// The Claude Code marketplace lists the plugin directory, and the repository
+// root holds no plugin files of its own, so each file has one copy.
+func TestClaudeMarketplaceListsThePluginDir(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".claude-plugin", "marketplace.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marketplace struct {
+		Name    string `json:"name"`
+		Owner   any    `json:"owner"`
+		Plugins []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Source      string `json:"source"`
+		} `json:"plugins"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&marketplace); err != nil {
+		t.Fatalf(".claude-plugin/marketplace.json: %v", err)
+	}
+	if marketplace.Name != "herdarchy" || len(marketplace.Plugins) != 1 ||
+		marketplace.Plugins[0].Name != "herdarchy" || marketplace.Plugins[0].Source != "./plugins/herdarchy" {
+		t.Errorf("unexpected marketplace: %+v", marketplace)
+	}
+	for _, rel := range []string{".claude-plugin/plugin.json", ".codex-plugin", ".antigravity-plugin", "hooks", "hooks.json", "skills"} {
+		if _, err := os.Lstat(filepath.Join(repoRoot, filepath.FromSlash(rel))); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is outside plugins/herdarchy: %v", rel, err)
+		}
 	}
 }
