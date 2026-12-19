@@ -56,6 +56,7 @@ queue_command = "/usr/local/bin/example-queue"
 			ConfirmPasses: 3,
 		},
 		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
+		Worker: Worker{DiffBudget: 400},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
