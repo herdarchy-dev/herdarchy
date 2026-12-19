@@ -57,7 +57,7 @@ herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
 ```
 
-- `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time, and must be in the future and at most 4 hours from now (`MaxAskDue = 4h`; longer due times are refused with `mail_invalid_due`, and inbound relays with clock skew are clamped to 4 hours).
+- `--to ROLE --ask --due T` sends an ask. T is `+DURATION`, such as `+30m` or `+2h`, or an RFC 3339 time, and must be in the future and at most 4 hours from now (`MaxAskDue = 4h`; longer due times are refused with `mail_invalid_due`). An ask or a forward relayed from another machine is refused in the same way. The sending machine keeps it pending and relays it again at its next `mail sync-remotes`, so a due time that is over the cap only by clock skew is stored once it is within 4 hours.
 - `--to ROLE --note` sends a note, which takes no `--due`.
 - `--task ID` optionally links the message (and every reply, forward or note in its thread) to an external task ID (1–128 characters, no whitespace or control characters). Shown in hook headers as `, task ID` and in `--json` as `task_id`.
 - `--re ID` sends on a message to the caller, to that message's sender. It takes no `--to`, `--ask`, `--note`, `--due` or `--task`.

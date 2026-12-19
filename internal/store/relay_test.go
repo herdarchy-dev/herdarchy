@@ -342,3 +342,46 @@ func TestMailBackOnPulledMailIsQueuedForRelay(t *testing.T) {
 		t.Fatalf("pending relays to gpu-box = %q, want %q", got, want)
 	}
 }
+
+// A relayed ask or forward whose due time is more than MaxAskDue ahead is
+// refused as a local send is, and nothing is stored. The sender keeps it
+// and relays it again: once its due time is within MaxAskDue, it is stored
+// with that due time.
+func TestRelayedAskOverTheDueCapIsRefused(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "remote-state")
+	seed := Seed{Target: "linux", MachineID: "worker-host"}
+	t0 := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+	over := t0.Add(MaxAskDue + time.Minute)
+	for _, kind := range []string{KindAsk, KindForward} {
+		in := InboundRelayInput{
+			RemoteMachine: "mac", RemoteMessageID: "remote-" + kind,
+			From: Meta, To: "lead-remote", Kind: kind, Body: "Run the benchmark suite", Due: &over,
+		}
+		receive := func(at time.Time) (Message, error) {
+			var m Message
+			err := Write(ctx, root, seed, at, func(tx *Tx) error {
+				var err error
+				m, _, err = tx.ReceiveInboundRelay(in, "mail receive-relay")
+				return err
+			})
+			return m, err
+		}
+		_, err := receive(t0)
+		var se *Error
+		if !errors.As(err, &se) || se.Code != CodeMailDue {
+			t.Fatalf("%s due %s ahead: err = %v, want %s", kind, MaxAskDue+time.Minute, err, CodeMailDue)
+		}
+		m, err := receive(t0.Add(time.Minute))
+		if err != nil || m.Due == nil || !m.Due.Equal(over) {
+			t.Fatalf("%s relayed again at the cap: %+v, %v; want due %s", kind, m, err, over)
+		}
+	}
+}

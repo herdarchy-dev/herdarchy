@@ -106,6 +106,19 @@ type Message struct {
 // MaxAskDue is the maximum duration ahead of now permitted on an ask or forward.
 const MaxAskDue = 4 * time.Hour
 
+// CheckAskDue returns the error that Send gives an ask or a forward due at
+// due and sent at now: a due time that is not after now, or that is more
+// than MaxAskDue ahead of it.
+func CheckAskDue(due, now time.Time) error {
+	if !due.After(now) {
+		return newError(CodeMailDue, "the due time %s is not in the future", Stamp(due))
+	}
+	if due.Sub(now) > MaxAskDue {
+		return newError(CodeMailDue, "the due time %s exceeds the maximum %s ahead of now", Stamp(due), MaxAskDue)
+	}
+	return nil
+}
+
 // Send stores m as a new message from m.From to m.To, sent now by actor,
 // and returns it as stored: with a new ID, state sent and SentAt now. An
 // ask needs a due time after now, a reply may have one, and a note has
@@ -153,8 +166,8 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
 	case m.Due != nil && !m.Due.After(t.now):
 		return Message{}, newError(CodeMailDue, "the due time %s is not in the future", Stamp(*m.Due))
-	case isAskKind(m.Kind) && m.Due != nil && m.Due.Sub(t.now) > MaxAskDue:
-		return Message{}, newError(CodeMailDue, "the due time %s exceeds the maximum %s ahead of now", Stamp(*m.Due), MaxAskDue)
+	case isAskKind(m.Kind) && m.Due != nil && CheckAskDue(*m.Due, t.now) != nil:
+		return Message{}, CheckAskDue(*m.Due, t.now)
 	}
 	m.ID = uuid.NewString()
 	m.State = StateSent
