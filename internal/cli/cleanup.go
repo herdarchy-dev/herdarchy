@@ -35,18 +35,19 @@ type cleanupJSON struct {
 }
 
 func newCleanupCmd(env Env) *cobra.Command {
-	var dryRun, apply, force, asJSON bool
+	var dryRun, apply, force, includeUntracked, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "Audit orphaned roles/worktrees and safely clean up eligible resources",
+		Short: "Audit orphaned roles/worktrees and leftover tabs, and safely clean up eligible resources",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runCleanup(cmd.Context(), env, apply, force, asJSON))
+			return done(runCleanup(cmd.Context(), env, apply, force, includeUntracked, asJSON))
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show planned cleanup actions without changing anything (default)")
 	cmd.Flags().BoolVar(&apply, "apply", false, "execute low- and medium-risk cleanup actions (high-risk requires --force)")
 	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (dirty worktrees, open asks, or active children)")
+	cmd.Flags().BoolVar(&includeUntracked, "include-untracked", false, "when combined with --apply, also close untracked done/idle herdr tabs not in the herdarchy store")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("dry-run", "apply")
 	return writesResult(cmd)
@@ -66,7 +67,7 @@ func highRiskReasons(asks, kids int, dirty bool) []string {
 	return parts
 }
 
-func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
+func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, asJSON bool) int {
 	r := reply{command: "cleanup", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -76,6 +77,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 	var roles []store.RoleRecord
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
+	lastActivity := map[string]time.Time{}
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -96,6 +98,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 				return err
 			}
 			activeKids[rl.Role] = len(kids)
+			lastActivity[rl.Role] = roleLastActivity(s, rl)
 		}
 		return nil
 	}); err != nil {
@@ -140,7 +143,11 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 		it.Applied = true
 	}
 
+	trackedNames := map[string]bool{}
 	for _, rl := range roles {
+		if rl.State == store.RoleActive || rl.State == store.RoleCollected {
+			trackedNames[rl.Role] = true
+		}
 		if rl.Role == store.Meta || rl.Tier == store.TierMeta {
 			continue
 		}
@@ -152,7 +159,55 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 		hasWorktree := rl.WorktreePath != "" && rl.WorkspaceID != ""
 		reasons := highRiskReasons(openAsks[rl.Role], activeKids[rl.Role], dirty)
 
+		isFinishedLeftover := rl.State == store.RoleActive &&
+			isLeftoverTrackedRole(state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+
 		switch {
+		case isFinishedLeftover:
+			var item cleanupItem
+			if dirty {
+				action := "mark_closed"
+				if hasWorktree {
+					action = "remove_worktree"
+				} else if rl.TabID != "" {
+					action = "close_tab"
+				}
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskHigh, Action: action,
+					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, dirty worktree", state),
+					WorktreePath: rl.WorktreePath,
+				}
+				if apply && force {
+					applyAction(&item, rl, state, true)
+				}
+			} else if hasWorktree {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",
+					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, 0 active children, and clean worktree", state),
+					WorktreePath: rl.WorktreePath,
+				}
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
+			} else if rl.TabID != "" {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskLow, Action: "close_tab",
+					Reason: fmt.Sprintf("finished (%s) with 0 open asks and 0 active children", state),
+				}
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
+			} else {
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskLow, Action: "mark_closed",
+					Reason: fmt.Sprintf("finished (%s) with 0 open asks and no tracked tab", state),
+				}
+				if apply {
+					applyAction(&item, rl, state, false)
+				}
+			}
+			items = append(items, item)
+
 		case rl.State == store.RoleActive && state == herdr.Gone:
 			var item cleanupItem
 			if len(reasons) > 0 {
@@ -236,6 +291,40 @@ func runCleanup(ctx context.Context, env Env, apply, force, asJSON bool) int {
 		}
 	}
 
+	// Audit untracked live done/idle agents not in the herdarchy roles table.
+	// Always surfaced in --dry-run; only closed when --apply --include-untracked is set.
+	for _, a := range agents {
+		if a.Name == store.Meta || trackedNames[a.Name] {
+			continue
+		}
+		st := normalizeAgentState(a.Status)
+		if st != herdr.Done && st != herdr.Idle {
+			continue
+		}
+		label := a.Name
+		if label == "" {
+			label = "pane:" + a.PaneID
+		}
+		it := cleanupItem{
+			Role:   label,
+			Risk:   RiskHigh,
+			Action: "close_tab",
+			Reason: fmt.Sprintf("untracked %s tab (%s) not in herdarchy store; pass --apply --include-untracked to close", st, a.PaneID),
+		}
+		if apply && includeUntracked {
+			if a.TabID == "" {
+				it.Error = "missing tab_id for untracked agent"
+				failures++
+			} else if err := client.TabClose(ctx, a.TabID); err != nil {
+				it.Error = err.Error()
+				failures++
+			} else {
+				it.Applied = true
+			}
+		}
+		items = append(items, it)
+	}
+
 	r.data = cleanupJSON{Items: items}
 	if failures > 0 {
 		r.outcome = OutcomePartial
@@ -279,4 +368,34 @@ func markRoleClosed(ctx context.Context, d deployment, now time.Time, role strin
 		_, err := tx.CollectRole(role, true, force)
 		return err
 	})
+}
+
+// roleLastActivity returns the last turn-change timestamp for rl, falling back
+// to rl.CreatedAt when no role_turns record exists yet.
+func roleLastActivity(s *store.Snapshot, rl store.RoleRecord) time.Time {
+	if at, _, err := s.TurnChange(rl.Role); err == nil && at != nil && !at.IsZero() {
+		return *at
+	}
+	if createdAt, err := time.Parse(time.RFC3339Nano, rl.CreatedAt); err == nil {
+		return createdAt
+	}
+	return time.Time{}
+}
+
+// isLeftoverTrackedRole reports whether a tracked active non-meta role with no
+// open asks and no active children is eligible for leftover-tab reporting and
+// cleanup. Done roles are eligible immediately; idle roles wait silentAfter
+// (15m) from their last turn change so recently active idle roles are kept.
+func isLeftoverTrackedRole(state herdr.State, openAsks, activeKids int, lastActive, now time.Time) bool {
+	if openAsks > 0 || activeKids > 0 {
+		return false
+	}
+	switch state {
+	case herdr.Done:
+		return true
+	case herdr.Idle:
+		return !lastActive.IsZero() && now.Sub(lastActive) >= silentAfter
+	default:
+		return false
+	}
 }

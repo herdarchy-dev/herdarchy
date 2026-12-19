@@ -22,7 +22,7 @@ import (
 const (
 	patrolFeedSource      = "herdarchy-patrol"
 	patrolFeedDisplayName = "Herdarchy patrol"
-	maxPaneReadsPerHost   = 12
+	maxPaneReadsPerHost   = 64
 	maxRemoteIssues       = 100
 	remotePatrolTimeout   = 15 * time.Second
 )
@@ -171,24 +171,40 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			Detail:  li.Detail,
 		})
 	}
+	trackedKnown := map[string]bool{}
 	if d, f := loadDeployment(env); f == nil {
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
+		openAsks := map[string]int{}
+		activeKids := map[string]int{}
+		lastActivity := map[string]time.Time{}
+		var activeRoles []store.RoleRecord
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			roles, err := s.Roles()
 			if err != nil {
 				return err
 			}
 			for _, r := range roles {
+				if r.State == store.RoleActive || r.State == store.RoleCollected {
+					trackedKnown[r.Role] = true
+				}
 				if r.State != store.RoleActive {
 					continue
 				}
+				activeRoles = append(activeRoles, r)
 				createdAt, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
 				tracked = append(tracked, patrol.TrackedRoleLiveness{
 					Role:      r.Role,
 					PaneID:    r.PaneID,
 					CreatedAt: createdAt,
 				})
+				if n, aerr := s.OpenAsksCount(r.Role); aerr == nil {
+					openAsks[r.Role] = n
+				}
+				if kids, kerr := s.ActiveChildren(r.Role); kerr == nil {
+					activeKids[r.Role] = len(kids)
+				}
+				lastActivity[r.Role] = roleLastActivity(s, r)
 			}
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
@@ -203,7 +219,67 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					Detail:  li.Detail,
 				})
 			}
+			// P06 leftover tab reconciliation: uses the exact same eligibility
+			// helper as `cleanup` so patrol and cleanup never disagree.
+			liveByName := map[string]herdr.Agent{}
+			for _, a := range agents {
+				if a.Name != "" {
+					liveByName[a.Name] = a
+				}
+			}
+			for _, r := range activeRoles {
+				if r.Role == store.Meta || r.Tier == store.TierMeta {
+					continue
+				}
+				ag, live := liveByName[r.Role]
+				if !live {
+					continue
+				}
+				st := normalizeAgentState(ag.Status)
+				if !isLeftoverTrackedRole(st, openAsks[r.Role], activeKids[r.Role], lastActivity[r.Role], now) {
+					continue
+				}
+				paneID := ag.PaneID
+				if paneID == "" {
+					paneID = r.PaneID
+				}
+				snap.Issues = append(snap.Issues, patrolIssue{
+					Machine: machineLabel,
+					Kind:    "leftover_tab",
+					Subject: patrol.Printable(r.Role),
+					PaneID:  patrol.Printable(paneID),
+					Title:   fmt.Sprintf("[%s] leftover_tab: %s", machineLabel, patrol.Printable(r.Role)),
+					Detail:  fmt.Sprintf("status=%s with 0 open asks and 0 active children; collect with 'herdarchy worker collect %s --close' or 'herdarchy cleanup --apply'", st, patrol.Printable(r.Role)),
+				})
+			}
 		}
+	}
+
+	// Aggregate untracked done agents (not in herdarchy active/collected roles) into one summary row.
+	var untrackedDone []string
+	for _, a := range agents {
+		if a.Name == "" || a.Name == store.Meta || trackedKnown[a.Name] {
+			continue
+		}
+		if normalizeAgentState(a.Status) == herdr.Done {
+			untrackedDone = append(untrackedDone, patrol.Printable(a.Name))
+		}
+	}
+	if len(untrackedDone) > 0 {
+		slices.Sort(untrackedDone)
+		sample := untrackedDone
+		suffix := ""
+		if len(sample) > 10 {
+			suffix = fmt.Sprintf(" (+%d more)", len(sample)-10)
+			sample = sample[:10]
+		}
+		snap.Issues = append(snap.Issues, patrolIssue{
+			Machine: machineLabel,
+			Kind:    "untracked_tabs",
+			Subject: "tabs",
+			Title:   fmt.Sprintf("[%s] %d untracked done tab(s)", machineLabel, len(untrackedDone)),
+			Detail:  fmt.Sprintf("Not tracked in herdarchy store: %s%s. Audit with 'herdarchy cleanup --dry-run'.", strings.Join(sample, ", "), suffix),
+		})
 	}
 	return snap
 }
@@ -223,7 +299,7 @@ func runPatrolLocalSnapshot(ctx context.Context, env Env) int {
 	return ExitOK
 }
 
-func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON, notifyMeta bool) int {
+func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON, notifyMeta, includeRemotes bool) int {
 	if every < 0 {
 		return fail(env, ExitError, fmt.Errorf("--every %s must not be negative", every))
 	}
@@ -251,22 +327,26 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 
 	// 2. Discover and inspect enabled remote hosts concurrently over hardened SSH.
 	// Surface discovery failure as a patrol issue so remote alerts are never silently cleared.
-	machines, listErr := listRemoteMachinesStrict(ctx, env)
-	if listErr != nil {
-		fmt.Fprintf(env.Stderr, "herdarchy patrol --remotes: %v\n", listErr)
-		localHost.OK = false
-		if localHost.ErrorCode == "" {
-			localHost.ErrorCode = "machine_list_failed"
-			localHost.Error = patrol.Printable(listErr.Error())
+	var machines []remoteMachine
+	if includeRemotes {
+		var listErr error
+		machines, listErr = listRemoteMachinesStrict(ctx, env)
+		if listErr != nil {
+			fmt.Fprintf(env.Stderr, "herdarchy patrol --remotes: %v\n", listErr)
+			localHost.OK = false
+			if localHost.ErrorCode == "" {
+				localHost.ErrorCode = "machine_list_failed"
+				localHost.Error = patrol.Printable(listErr.Error())
+			}
+			localHost.IssueCount++
+			rep.Issues = append(rep.Issues, patrolIssue{
+				Machine: "local",
+				Kind:    "machine_list_failed",
+				Subject: "remotes",
+				Title:   "[local] failed to list remote machines",
+				Detail:  patrol.Printable(listErr.Error()),
+			})
 		}
-		localHost.IssueCount++
-		rep.Issues = append(rep.Issues, patrolIssue{
-			Machine: "local",
-			Kind:    "machine_list_failed",
-			Subject: "remotes",
-			Title:   "[local] failed to list remote machines",
-			Detail:  patrol.Printable(listErr.Error()),
-		})
 	}
 	rep.Hosts = append(rep.Hosts, localHost)
 
@@ -454,7 +534,7 @@ func sanitizeFeedToken(s string) string {
 func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration, notifyMeta bool) {
 	qEnv := env
 	qEnv.Stdout = io.Discard
-	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta)
+	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta, true)
 }
 
 func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues []patrolIssue) int {
