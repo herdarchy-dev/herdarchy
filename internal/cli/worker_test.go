@@ -156,6 +156,36 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 	}
 }
 
+// worker spawn checks the due time of its initial ask against the cap
+// before it opens a tab, so it starts no agent that then has no ask. A due
+// time at the cap spawns the worker with its ask.
+func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+	}
+	// runWorkerCLI runs at 2026-12-19T00:00:00Z.
+	for _, due := range []string{"+4h0m1s", "2026-12-19T13:30:00+09:00"} {
+		runner.calls = nil
+		code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-late",
+			"--kind", "codex", "--ask", "Implement feature X", "--due", due)
+		for _, c := range runner.calls {
+			if len(c) >= 2 && c[0] == "herdr" && (c[1] == "tab" || c[1] == "worktree" || c[1] == "agent" && len(c) >= 3 && c[2] == "start") {
+				t.Fatalf("--due %s: spawn ran %v before it refused the due time", due, c)
+			}
+		}
+		if code != ExitRefused || !strings.Contains(errOut, "invalid --due") {
+			t.Fatalf("--due %s: exit=%d, stderr=%s; want %d and the invalid --due failure", due, code, errOut, ExitRefused)
+		}
+	}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-cap",
+		"--kind", "codex", "--ask", "Implement feature X", "--due", "+4h")
+	if code != ExitOK {
+		t.Fatalf("--due +4h: exit=%d, stderr=%s", code, errOut)
+	}
+}
+
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-impl")

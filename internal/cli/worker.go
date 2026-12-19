@@ -236,7 +236,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	var dueAt *time.Time
 	if initialBody != "" {
 		t, err := parseDue(o.due, now)
-		if err != nil || !t.After(now) {
+		if err == nil {
+			err = store.CheckAskDue(t, now)
+		}
+		if err != nil {
 			r.failure = &failure{code: store.CodeMailDue, scope: "mail", exit: ExitRefused,
 				message: fmt.Sprintf("invalid --due %q for initial ask", o.due),
 				next:    storeNext[store.CodeMailDue]}
