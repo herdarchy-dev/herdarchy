@@ -15,6 +15,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
@@ -55,11 +56,12 @@ type remotePatrolHostSummary struct {
 }
 
 type remotePatrolReport struct {
-	CheckedAt string                    `json:"checked_at"`
-	DryRun    bool                      `json:"dry_run"`
-	Feed      string                    `json:"feed,omitempty"`
-	Hosts     []remotePatrolHostSummary `json:"hosts"`
-	Issues    []patrolIssue             `json:"issues"`
+	CheckedAt    string                    `json:"checked_at"`
+	DryRun       bool                      `json:"dry_run"`
+	Feed         string                    `json:"feed,omitempty"`
+	MetaNotified int                       `json:"meta_notified,omitempty"`
+	Hosts        []remotePatrolHostSummary `json:"hosts"`
+	Issues       []patrolIssue             `json:"issues"`
 }
 
 func normalizeAgentState(raw string) herdr.State {
@@ -157,6 +159,52 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			})
 		}
 	}
+
+	// R3 liveness checks: Codex plugin hook trust and silent/unrecorded active roles.
+	for _, li := range patrol.CheckCodexPluginHookTrust(env.Getenv("HOME"), env.Getenv("CODEX_HOME")) {
+		snap.Issues = append(snap.Issues, patrolIssue{
+			Machine: machineLabel,
+			Kind:    li.Kind,
+			Subject: li.Subject,
+			PaneID:  li.PaneID,
+			Title:   fmt.Sprintf("[%s] %s", machineLabel, li.Title),
+			Detail:  li.Detail,
+		})
+	}
+	if d, f := loadDeployment(env); f == nil {
+		var tracked []patrol.TrackedRoleLiveness
+		var seen map[string]time.Time
+		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			roles, err := s.Roles()
+			if err != nil {
+				return err
+			}
+			for _, r := range roles {
+				if r.State != store.RoleActive {
+					continue
+				}
+				createdAt, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
+				tracked = append(tracked, patrol.TrackedRoleLiveness{
+					Role:      r.Role,
+					PaneID:    r.PaneID,
+					CreatedAt: createdAt,
+				})
+			}
+			seen, err = s.EnforcerSeenRoles(time.Time{})
+			return err
+		}); err == nil {
+			for _, li := range patrol.CheckLiveRoleEnforcers(agents, tracked, seen, now) {
+				snap.Issues = append(snap.Issues, patrolIssue{
+					Machine: machineLabel,
+					Kind:    li.Kind,
+					Subject: li.Subject,
+					PaneID:  li.PaneID,
+					Title:   fmt.Sprintf("[%s] %s", machineLabel, li.Title),
+					Detail:  li.Detail,
+				})
+			}
+		}
+	}
 	return snap
 }
 
@@ -175,7 +223,7 @@ func runPatrolLocalSnapshot(ctx context.Context, env Env) int {
 	return ExitOK
 }
 
-func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON bool) int {
+func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON, notifyMeta bool) int {
 	if every < 0 {
 		return fail(env, ExitError, fmt.Errorf("--every %s must not be negative", every))
 	}
@@ -301,6 +349,10 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 			return fail(env, ExitError, err)
 		}
 		rep.Feed = filepath.Join(feedsDir, patrolFeedSource+".json")
+
+		if notifyMeta {
+			rep.MetaNotified = notifyMetaPatrolIssues(ctx, env, now, rep.Issues)
+		}
 	}
 
 	if asJSON {
@@ -399,8 +451,57 @@ func sanitizeFeedToken(s string) string {
 	return s
 }
 
-func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration) {
+func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration, notifyMeta bool) {
 	qEnv := env
 	qEnv.Stdout = io.Discard
-	_ = runPatrolRemotes(ctx, qEnv, every, false, false)
+	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta)
+}
+
+func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues []patrolIssue) int {
+	d, f := loadDeployment(env)
+	if f != nil {
+		return 0
+	}
+	notices := make([]store.PatrolNoticeInput, 0, len(issues))
+	for _, iss := range issues {
+		if iss.Subject == store.Meta {
+			continue
+		}
+		keyParts := []string{
+			sanitizeFeedToken(iss.Machine),
+			sanitizeFeedToken(iss.Subject),
+		}
+		if iss.PaneID != "" {
+			keyParts = append(keyParts, sanitizeFeedToken(iss.PaneID))
+		}
+		epKey := "patrol:" + strings.Join(keyParts, ":") + "/" + sanitizeFeedToken(iss.Kind)
+		body := iss.Title
+		if iss.Detail != "" {
+			body += "\n" + iss.Detail
+		}
+		notices = append(notices, store.PatrolNoticeInput{
+			EpisodeKey: epKey,
+			Machine:    iss.Machine,
+			Kind:       iss.Kind,
+			Subject:    iss.Subject,
+			Body:       body,
+		})
+	}
+	var sent []store.Message
+	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		var serr error
+		sent, serr = tx.SyncPatrolNotices("patrol:", notices)
+		return serr
+	})
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "herdarchy patrol: notify meta warning: %v\n", err)
+		return 0
+	}
+	if len(sent) > 0 {
+		client := herdr.Client{Runner: env.Runner}
+		if agents, aerr := client.AgentList(ctx); aerr == nil {
+			nudgeWaiting(ctx, env, d.root, agents, map[string]bool{store.Meta: true})
+		}
+	}
+	return len(sent)
 }

@@ -75,7 +75,7 @@ Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
-	var asJSON, printFeed, remotes, withPatrol bool
+	var asJSON, printFeed, remotes, withPatrol, notifyMeta bool
 	var every time.Duration
 	var source, displayName string
 	cmd := &cobra.Command{
@@ -84,11 +84,13 @@ func newMailSweepCmd(env Env) *cobra.Command {
 		Long:  mailSweepLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			notifySet := cmd.Flags().Changed("notify-meta")
 			opts := mailSweepOpts{
 				asJSON:      asJSON,
 				printFeed:   printFeed,
 				remotes:     remotes,
 				withPatrol:  withPatrol,
+				notifyMeta:  notifyMeta || (!notifySet && withPatrol),
 				every:       every,
 				source:      source,
 				displayName: displayName,
@@ -102,6 +104,8 @@ func newMailSweepCmd(env Env) *cobra.Command {
 		"also sweep enabled remote herdr machines over SSH and mirror their Inbox feeds")
 	cmd.Flags().BoolVar(&withPatrol, "with-patrol", false,
 		"also run cross-host patrol and refresh the herdarchy-patrol Inbox feed")
+	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", false,
+		"file one waking note to meta per unhandled gone/past_due/silent sweep episode (enabled automatically with --with-patrol)")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().StringVar(&source, "source", "",
@@ -111,6 +115,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("json", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("with-patrol", "print-feed")
+	cmd.MarkFlagsMutuallyExclusive("notify-meta", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "source")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "display-name")
 	return writesResult(cmd)
@@ -121,6 +126,7 @@ type mailSweepOpts struct {
 	printFeed   bool
 	remotes     bool
 	withPatrol  bool
+	notifyMeta  bool
 	every       time.Duration
 	source      string
 	displayName string
@@ -170,7 +176,7 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 		sweepRemotes(ctx, env, opts.every)
 	}
 	if opts.withPatrol {
-		patrolRemotesQuiet(ctx, env, opts.every)
+		patrolRemotesQuiet(ctx, env, opts.every, opts.notifyMeta)
 	}
 	return code
 }
@@ -226,6 +232,37 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		}
 		for _, l := range lines {
 			rows = append(rows, inboxfeed.Row{MessageID: l.MessageID, Cause: l.Cause, Title: l.Title, Detail: l.Detail})
+		}
+		if opts.notifyMeta && !opts.printFeed {
+			var sweepNotices []store.PatrolNoticeInput
+			for _, l := range lines {
+				switch l.Cause {
+				case "gone", "past_due", "silent":
+				default:
+					continue
+				}
+				body := fmt.Sprintf("[sweep/%s] %s", l.Cause, l.Title)
+				if l.Detail != "" {
+					body += "\n" + l.Detail
+				}
+				subject := l.MessageID
+				if msg, merr := tx.Message(l.MessageID); merr == nil && msg != nil && msg.To != "" {
+					subject = msg.To
+				}
+				if subject == store.Meta {
+					continue
+				}
+				sweepNotices = append(sweepNotices, store.PatrolNoticeInput{
+					EpisodeKey: "sweep:" + l.MessageID + "/" + l.Cause,
+					Machine:    "local",
+					Kind:       l.Cause,
+					Subject:    subject,
+					Body:       body,
+				})
+			}
+			if _, serr := tx.SyncPatrolNotices("sweep:", sweepNotices); serr != nil {
+				return serr
+			}
 		}
 		// The feed is written last, so that a failed write leaves the
 		// counts as they were. A commit that fails after it leaves the

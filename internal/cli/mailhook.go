@@ -380,9 +380,41 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			err = errNoSession
 		default:
 			err = step.run(ctx, env, h, in)
+			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
 		}
 	}
 	return hookExit(env, step.name, err)
+}
+
+func recordHookLiveness(ctx context.Context, env Env, h hook, stepName, sessionID string, runErr error) {
+	if runErr != nil {
+		var se *store.Error
+		if errors.As(runErr, &se) && (se.Code == store.CodeBusy || se.Code == store.CodeMissing || se.Code == store.CodeSchemaUnsupported) {
+			return
+		}
+	}
+	decision := "ok"
+	detail := ""
+	if runErr != nil {
+		decision = "error"
+		detail = runErr.Error()
+		if r := []rune(detail); len(r) > 200 {
+			detail = string(r[:200])
+		}
+	}
+	wctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_ = store.Write(wctx, h.d.root, h.d.seed(), env.Now(), func(tx *store.Tx) error {
+		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer:  "mail_hook_" + stepName,
+			Host:      h.host,
+			Role:      h.role,
+			SessionID: sessionID,
+			Decision:  decision,
+			Detail:    detail,
+		})
+		return err
+	})
 }
 
 // hookExit reports err on standard error, followed by the next action that
