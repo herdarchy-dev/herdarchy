@@ -20,6 +20,7 @@ type deployment struct {
 	local       config.Local
 	root        string
 	taskCommand string
+	cfg         config.Config
 }
 
 // loadDeployment reads the protected private.toml and resolves the state
@@ -38,6 +39,7 @@ func loadDeployment(env Env) (deployment, *failure) {
 		if err == nil {
 			d, f := resolveRoot(env, local)
 			d.taskCommand = strings.TrimSpace(cfg.Mail.TaskCommand)
+			d.cfg = cfg
 			return d, f
 		}
 	}

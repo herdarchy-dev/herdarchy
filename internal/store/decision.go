@@ -307,6 +307,75 @@ func (s *Snapshot) CheckApproval(key, currentHeadSHA string) (DecisionRecord, er
 	return rec, nil
 }
 
+// CheckApprovalByOperation verifies that an answered, non-denied approval
+// decision (kind='approval') exists for operation strictly bound to
+// currentHeadSHA. A newer denial for the same (operation, head) invalidates
+// any older approval. An empty currentHeadSHA fails closed.
+func (s *Snapshot) CheckApprovalByOperation(operation, currentHeadSHA string) (DecisionRecord, error) {
+	op := strings.TrimSpace(operation)
+	head := strings.TrimSpace(currentHeadSHA)
+	if op == "" {
+		return DecisionRecord{}, newError(CodeApprovalRequired, "operation must not be empty")
+	}
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at
+		FROM decisions
+		WHERE lower(operation) = lower(?) AND kind = ? AND status = ?
+		ORDER BY updated_at DESC, rowid DESC`, op, DecisionApproval, DecisionAnswered)
+	if err != nil {
+		return DecisionRecord{}, fmt.Errorf("query approval by operation %s: %w", op, err)
+	}
+	defer rows.Close()
+	var staleCandidate *DecisionRecord
+	for rows.Next() {
+		rec, err := scanDecision(rows)
+		if err != nil {
+			return DecisionRecord{}, err
+		}
+		denied := strings.TrimSpace(rec.Answer) == "" || isDeniedAnswer(rec.Answer)
+		if head != "" && rec.HeadSHA == head {
+			if denied {
+				return DecisionRecord{}, newError(CodeApprovalRequired,
+					"latest approval decision %q for operation %q at HEAD %s was denied",
+					rec.DecisionKey, op, shortSHA(head))
+			}
+			return rec, nil
+		}
+		if !denied && staleCandidate == nil {
+			cp := rec
+			staleCandidate = &cp
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return DecisionRecord{}, fmt.Errorf("iterate approval by operation %s: %w", op, err)
+	}
+	if staleCandidate != nil {
+		if head == "" {
+			if staleCandidate.HeadSHA == "" {
+				return DecisionRecord{}, newError(CodeApprovalStaleHead,
+					"approval %q for operation %q has no bound HEAD SHA and current HEAD could not be resolved",
+					staleCandidate.DecisionKey, op)
+			}
+			return DecisionRecord{}, newError(CodeApprovalStaleHead,
+				"approval %q for operation %q is bound to HEAD %s, but current HEAD could not be resolved",
+				staleCandidate.DecisionKey, op, shortSHA(staleCandidate.HeadSHA))
+		}
+		if staleCandidate.HeadSHA == "" {
+			return DecisionRecord{}, newError(CodeApprovalStaleHead,
+				"approval %q for operation %q has no bound HEAD SHA; re-approval for HEAD %s is required",
+				staleCandidate.DecisionKey, op, shortSHA(head))
+		}
+		return DecisionRecord{}, newError(CodeApprovalStaleHead,
+			"approval %q for operation %q was granted for HEAD %s, but current HEAD is %s; re-approval is required",
+			staleCandidate.DecisionKey, op, shortSHA(staleCandidate.HeadSHA), shortSHA(head))
+	}
+	if head == "" {
+		return DecisionRecord{}, newError(CodeApprovalStaleHead,
+			"approval for operation %q requires a resolvable git HEAD SHA", op)
+	}
+	return DecisionRecord{}, newError(CodeApprovalRequired, "no recorded approval for operation %q at HEAD %s", op, shortSHA(head))
+}
+
 func isDeniedAnswer(ans string) bool {
 	switch strings.ToLower(strings.TrimSpace(ans)) {
 	case "no", "deny", "denied", "reject", "rejected", "cancel", "cancelled", "canceled":

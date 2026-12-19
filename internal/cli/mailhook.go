@@ -230,10 +230,11 @@ type hookInput struct {
 	Via                  string  `json:"via"`
 	Status               string  `json:"status"`
 	StopHookActive       bool    `json:"stop_hook_active"`
+	TranscriptPath       string  `json:"transcript_path"`
 
 	// Antigravity (camelCase) hook fields.
 	ConversationID     string `json:"conversationId"`
-	TranscriptPath     string `json:"transcriptPath"`
+	AgyTranscriptPath  string `json:"transcriptPath"`
 	LastUserInput      string `json:"lastUserInput"`
 	AgyHookEventName   string `json:"hookEventName"`
 	InvocationNum      int    `json:"invocationNum"`
@@ -262,6 +263,9 @@ func readHookInput(r io.Reader) (hookInput, error) {
 	}
 	if err != nil {
 		return in, fmt.Errorf("the hook input is not JSON: %w", err)
+	}
+	if in.TranscriptPath == "" && in.AgyTranscriptPath != "" {
+		in.TranscriptPath = in.AgyTranscriptPath
 	}
 	return in, nil
 }
@@ -489,6 +493,11 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // Interrupt left: only a Stop clears it.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
+		if strings.TrimSpace(in.TranscriptPath) != "" {
+			cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, _, _ = sweepTranscriptToStore(cctx, env, h.d, h.role, in.TranscriptPath)
+			cancel()
+		}
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
 	}
 	return h.write(ctx, env, func(tx *store.Tx) error {

@@ -135,6 +135,8 @@ func newRoot(env Env) *cobra.Command {
 		newHandoffCmd(env),
 		newEvidenceCmd(env),
 		newDecisionCmd(env),
+		newGateCmd(env),
+		newCaptureCmd(env),
 	)
 	return root
 }

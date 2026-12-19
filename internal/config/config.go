@@ -29,14 +29,39 @@ const (
 
 // Config holds every setting.
 type Config struct {
-	Patrol Patrol `toml:"patrol"`
-	Notify Notify `toml:"notify"`
-	Mail   Mail   `toml:"mail"`
+	Patrol  Patrol  `toml:"patrol"`
+	Notify  Notify  `toml:"notify"`
+	Mail    Mail    `toml:"mail"`
+	Worker  Worker  `toml:"worker"`
+	Lint    Lint    `toml:"lint"`
+	Capture Capture `toml:"capture"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Worker configures optional defaults enforced on `herdarchy worker spawn`
+// and diff budgets checked by `herdarchy gate bash`.
+type Worker struct {
+	DefaultModel          string `toml:"default_model"`
+	DefaultEffort         string `toml:"default_effort"`
+	DefaultPermissionMode string `toml:"default_permission_mode"`
+	DiffBudget            int    `toml:"diff_budget"`
+}
+
+// Lint configures outbound text and diff checks run by `herdarchy gate`.
+type Lint struct {
+	DenylistFile string `toml:"denylist_file"`
+	MaxDiffLines int    `toml:"max_diff_lines"`
+}
+
+// Capture configures optional transcript capture extraction (R2).
+type Capture struct {
+	// Command, when set, is invoked with JSON {"role":..., "turns":[...]} on
+	// stdin and must output JSON {"candidates":[{"source_span":..., "summary":...}]}.
+	Command string `toml:"command"`
 }
 
 // Mail configures optional mail integrations.
@@ -76,6 +101,9 @@ func Default() Config {
 		},
 		Notify: Notify{
 			Title: "herdarchy",
+		},
+		Worker: Worker{
+			DiffBudget: 400,
 		},
 	}
 }
@@ -209,6 +237,12 @@ func (c Config) validate() error {
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
+	}
+	if c.Worker.DiffBudget < 0 {
+		return fmt.Errorf("worker.diff_budget must be >= 0, got %d", c.Worker.DiffBudget)
+	}
+	if c.Lint.MaxDiffLines < 0 {
+		return fmt.Errorf("lint.max_diff_lines must be >= 0, got %d", c.Lint.MaxDiffLines)
 	}
 	return c.validateDeployment()
 }
