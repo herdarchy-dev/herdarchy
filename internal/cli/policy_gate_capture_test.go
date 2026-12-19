@@ -397,7 +397,7 @@ func TestCaptureExtractorEmptySummaryAndTimeoutFallback(t *testing.T) {
 		h := newHarness(t)
 		home := filepath.Dir(h.configHome)
 		h.env = map[string]string{"HOME": home}
-		h.config(soloConfig + "\n[capture]\ncommand = \"sleep 5\"\n")
+		h.config(soloConfig + "\n[capture]\ncommand = \"sleep 5; true\"\n")
 		h.init("solo")
 
 		transcript := filepath.Join(home, "slow.jsonl")
