@@ -245,6 +245,11 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
+	isImpl, headSHA, headErr := resolveRoleWorktreeHead(ctx, env, d.root, caller)
+	if headErr != nil {
+		r.failure = storeFailure(headErr)
+		return report(env, asJSON, r)
+	}
 	var replies []store.Message
 	var taskStatus string
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
@@ -253,6 +258,11 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		orig, err := tx.Message(id)
 		if err != nil {
 			return err
+		}
+		if isOpenAskToRole(orig, caller) {
+			if evErr := checkDoneEvidenceInTx(tx, caller, orig.TaskID, isImpl, headSHA); evErr != nil {
+				return evErr
+			}
 		}
 		replies, err = tx.Reply(caller, id, body, "mail reply")
 		if err != nil {
@@ -264,6 +274,9 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		return err
 	})
 	if err != nil {
+		if isStoreCode(err, store.CodeEvidenceMissing) {
+			recordDoneGateBlock(ctx, env, d, caller, err.Error())
+		}
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
@@ -437,6 +450,16 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		at, _ := parseDue(a.due, now)
 		m.Due = &at
 	}
+	var isImpl bool
+	var headSHA string
+	if a.re != "" {
+		var headErr error
+		isImpl, headSHA, headErr = resolveRoleWorktreeHead(ctx, env, d.root, from)
+		if headErr != nil {
+			r.failure = storeFailure(headErr)
+			return report(env, asJSON, r)
+		}
+	}
 	var sent store.Message
 	var taskStatus string
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
@@ -446,6 +469,11 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			orig, err := tx.Message(a.re)
 			if err != nil {
 				return err
+			}
+			if isOpenAskToRole(orig, from) {
+				if evErr := checkDoneEvidenceInTx(tx, from, orig.TaskID, isImpl, headSHA); evErr != nil {
+					return evErr
+				}
 			}
 			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
 			if err != nil {
@@ -463,6 +491,9 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return err
 	})
 	if err != nil {
+		if isStoreCode(err, store.CodeEvidenceMissing) {
+			recordDoneGateBlock(ctx, env, d, from, err.Error())
+		}
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}

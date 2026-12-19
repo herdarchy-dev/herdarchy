@@ -1,0 +1,359 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Decision kinds.
+const (
+	DecisionQuestion = "question"
+	DecisionApproval = "approval"
+	DecisionRuling   = "ruling"
+)
+
+// Decision statuses.
+const (
+	DecisionOpen       = "open"
+	DecisionAnswered   = "answered"
+	DecisionSuperseded = "superseded"
+)
+
+// DecisionRecord is one persisted user question, approval, or ruling.
+type DecisionRecord struct {
+	DecisionKey     string    `json:"decision_key"`
+	Kind            string    `json:"kind"`
+	RepoRef         string    `json:"repo_ref,omitempty"`
+	Operation       string    `json:"operation,omitempty"`
+	HeadSHA         string    `json:"head_sha,omitempty"`
+	Prompt          string    `json:"prompt,omitempty"`
+	Answer          string    `json:"answer,omitempty"`
+	Status          string    `json:"status"`
+	SupersedeReason string    `json:"supersede_reason,omitempty"`
+	MessageID       string    `json:"message_id,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func validDecisionKind(k string) bool {
+	switch k {
+	case DecisionQuestion, DecisionApproval, DecisionRuling:
+		return true
+	default:
+		return false
+	}
+}
+
+// GetDecision returns the decision row for key, if present.
+func (s *Snapshot) GetDecision(key string) (DecisionRecord, bool, error) {
+	row := s.tx.QueryRowContext(s.ctx, `
+		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at
+		FROM decisions WHERE decision_key = ?`, key)
+	rec, err := scanDecisionRow(row)
+	if err == sql.ErrNoRows {
+		return DecisionRecord{}, false, nil
+	}
+	if err != nil {
+		return DecisionRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// ListDecisions returns stored decisions, newest updated first.
+func (s *Snapshot) ListDecisions(status string, limit int) ([]DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var args []any
+	q := `SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at FROM decisions`
+	if status != "" {
+		q += ` WHERE status = ?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.tx.QueryContext(s.ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query decisions: %w", err)
+	}
+	defer rows.Close()
+	var list []DecisionRecord
+	for rows.Next() {
+		rec, err := scanDecision(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate decisions: %w", err)
+	}
+	return list, nil
+}
+
+// AskDecision registers a question or approval request.
+//
+// Rules enforced deterministically:
+//  1. If operation == "merge", fresh green PR evidence bound to in.HeadSHA must
+//     already exist in the store; otherwise CodeEvidenceMissing is returned.
+//  2. If decision_key is already answered and in.SupersedeReason is empty,
+//     CodeDecisionDuplicate is returned with the prior answer so the same
+//     question is never asked twice.
+//  3. When in.SupersedeReason is non-empty, the answered decision is reopened
+//     explicitly with the recorded supersede reason.
+func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
+	in.DecisionKey = strings.TrimSpace(in.DecisionKey)
+	in.RepoRef = strings.TrimSpace(in.RepoRef)
+	in.Operation = strings.TrimSpace(in.Operation)
+	in.HeadSHA = strings.TrimSpace(in.HeadSHA)
+	in.SupersedeReason = strings.TrimSpace(in.SupersedeReason)
+	if in.DecisionKey == "" {
+		return DecisionRecord{}, newError(CodePolicyRefused, "decision key must not be empty")
+	}
+	if in.Kind == "" {
+		in.Kind = DecisionQuestion
+	}
+	if !validDecisionKind(in.Kind) {
+		return DecisionRecord{}, newError(CodePolicyRefused, "invalid decision kind %q", in.Kind)
+	}
+	in.Prompt = strings.TrimSpace(in.Prompt)
+	if in.Prompt == "" {
+		return DecisionRecord{}, newError(CodePolicyRefused, "decision prompt must not be empty")
+	}
+
+	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") {
+		if strings.TrimSpace(in.HeadSHA) == "" {
+			return DecisionRecord{}, newError(CodeEvidenceMissing,
+				"merge approval %q requires --head SHA and fresh green PR evidence", in.DecisionKey)
+		}
+		ok, _, err := t.HasFreshPREvidence("", in.HeadSHA)
+		if err != nil {
+			return DecisionRecord{}, err
+		}
+		if !ok {
+			return DecisionRecord{}, newError(CodeEvidenceMissing,
+				"merge approval %q refused: no fresh green PR evidence recorded for HEAD %s", in.DecisionKey, shortSHA(in.HeadSHA))
+		}
+	}
+
+	existing, found, err := t.GetDecision(in.DecisionKey)
+	if err != nil {
+		return DecisionRecord{}, err
+	}
+	nowStamp := Stamp(t.now)
+	if found && existing.Status == DecisionAnswered {
+		if strings.TrimSpace(in.SupersedeReason) == "" {
+			return DecisionRecord{}, newError(CodeDecisionDuplicate,
+				"decision %q was already answered at %s: %q",
+				existing.DecisionKey, existing.UpdatedAt.UTC().Format(time.RFC3339), existing.Answer)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `
+			UPDATE decisions
+			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?, answer = '',
+			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?
+			WHERE decision_key = ?`,
+			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
+			DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			return DecisionRecord{}, fmt.Errorf("reopen decision %s: %w", in.DecisionKey, err)
+		}
+		in.Status = DecisionOpen
+		in.Answer = ""
+		in.CreatedAt = existing.CreatedAt
+		in.UpdatedAt = t.now.UTC()
+		return in, nil
+	}
+
+	if found {
+		if in.SupersedeReason == "" {
+			in.SupersedeReason = existing.SupersedeReason
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `
+			UPDATE decisions
+			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?,
+			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?
+			WHERE decision_key = ?`,
+			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
+			DecisionOpen, in.SupersedeReason, in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			return DecisionRecord{}, fmt.Errorf("update open decision %s: %w", in.DecisionKey, err)
+		}
+		in.Status = DecisionOpen
+		in.CreatedAt = existing.CreatedAt
+		in.UpdatedAt = t.now.UTC()
+		return in, nil
+	}
+
+	if _, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+		in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
+		DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, nowStamp); err != nil {
+		return DecisionRecord{}, fmt.Errorf("insert decision %s: %w", in.DecisionKey, err)
+	}
+	in.Status = DecisionOpen
+	in.CreatedAt = t.now.UTC()
+	in.UpdatedAt = t.now.UTC()
+	return in, nil
+}
+
+// RecordDecision stores a user's answer or approval bound to in.HeadSHA.
+func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
+	in.DecisionKey = strings.TrimSpace(in.DecisionKey)
+	in.RepoRef = strings.TrimSpace(in.RepoRef)
+	in.Operation = strings.TrimSpace(in.Operation)
+	in.HeadSHA = strings.TrimSpace(in.HeadSHA)
+	if in.DecisionKey == "" {
+		return DecisionRecord{}, newError(CodePolicyRefused, "decision key must not be empty")
+	}
+	in.Answer = strings.TrimSpace(in.Answer)
+	if in.Answer == "" {
+		return DecisionRecord{}, newError(CodePolicyRefused, "decision answer must not be empty")
+	}
+	existing, found, err := t.GetDecision(in.DecisionKey)
+	if err != nil {
+		return DecisionRecord{}, err
+	}
+	if in.Kind == "" {
+		if found && existing.Kind != "" {
+			in.Kind = existing.Kind
+		} else {
+			in.Kind = DecisionApproval
+		}
+	}
+	if !validDecisionKind(in.Kind) {
+		return DecisionRecord{}, newError(CodePolicyRefused, "invalid decision kind %q", in.Kind)
+	}
+	if found {
+		if in.RepoRef == "" {
+			in.RepoRef = existing.RepoRef
+		}
+		if in.Operation == "" {
+			in.Operation = existing.Operation
+		}
+		if in.HeadSHA == "" {
+			in.HeadSHA = existing.HeadSHA
+		}
+		if in.Prompt == "" {
+			in.Prompt = existing.Prompt
+		}
+		if in.MessageID == "" {
+			in.MessageID = existing.MessageID
+		}
+		if in.SupersedeReason == "" {
+			in.SupersedeReason = existing.SupersedeReason
+		}
+	}
+	nowStamp := Stamp(t.now)
+	if found {
+		if _, err := t.tx.ExecContext(t.ctx, `
+			UPDATE decisions
+			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?, answer = ?,
+			    status = ?, message_id = ?, updated_at = ?
+			WHERE decision_key = ?`,
+			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
+			DecisionAnswered, in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			return DecisionRecord{}, fmt.Errorf("record decision %s: %w", in.DecisionKey, err)
+		}
+		in.Status = DecisionAnswered
+		in.CreatedAt = existing.CreatedAt
+		in.UpdatedAt = t.now.UTC()
+		return in, nil
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+		in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
+		DecisionAnswered, in.MessageID, nowStamp, nowStamp); err != nil {
+		return DecisionRecord{}, fmt.Errorf("insert answered decision %s: %w", in.DecisionKey, err)
+	}
+	in.Status = DecisionAnswered
+	in.CreatedAt = t.now.UTC()
+	in.UpdatedAt = t.now.UTC()
+	return in, nil
+}
+
+// CheckApproval verifies that decision key is answered (not denied) and
+// strictly bound to currentHeadSHA. Any commit after approval — or an
+// unresolved currentHeadSHA when the approval is HEAD-bound — returns
+// CodeApprovalStaleHead.
+func (s *Snapshot) CheckApproval(key, currentHeadSHA string) (DecisionRecord, error) {
+	key = strings.TrimSpace(key)
+	currentHeadSHA = strings.TrimSpace(currentHeadSHA)
+	rec, found, err := s.GetDecision(key)
+	if err != nil {
+		return DecisionRecord{}, err
+	}
+	ans := strings.TrimSpace(rec.Answer)
+	if !found || rec.Status != DecisionAnswered || ans == "" || isDeniedAnswer(ans) {
+		return DecisionRecord{}, newError(CodeApprovalRequired, "no recorded approval for %q", key)
+	}
+	if currentHeadSHA != "" {
+		if rec.HeadSHA == "" {
+			return DecisionRecord{}, newError(CodeApprovalStaleHead,
+				"approval %q has no bound HEAD SHA; re-approval for HEAD %s is required",
+				key, shortSHA(currentHeadSHA))
+		}
+		if rec.HeadSHA != currentHeadSHA {
+			return DecisionRecord{}, newError(CodeApprovalStaleHead,
+				"approval %q was granted for HEAD %s, but current HEAD is %s; re-approval is required",
+				key, shortSHA(rec.HeadSHA), shortSHA(currentHeadSHA))
+		}
+	} else if rec.HeadSHA != "" {
+		return DecisionRecord{}, newError(CodeApprovalStaleHead,
+			"approval %q is bound to HEAD %s, but no current HEAD SHA was provided or resolved",
+			key, shortSHA(rec.HeadSHA))
+	}
+	return rec, nil
+}
+
+func isDeniedAnswer(ans string) bool {
+	switch strings.ToLower(strings.TrimSpace(ans)) {
+	case "no", "deny", "denied", "reject", "rejected", "cancel", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+func scanDecision(rows *sql.Rows) (DecisionRecord, error) {
+	var rec DecisionRecord
+	var cAt, uAt string
+	if err := rows.Scan(&rec.DecisionKey, &rec.Kind, &rec.RepoRef, &rec.Operation, &rec.HeadSHA,
+		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt); err != nil {
+		return DecisionRecord{}, fmt.Errorf("scan decision: %w", err)
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, cAt); err == nil {
+		rec.CreatedAt = parsed
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, uAt); err == nil {
+		rec.UpdatedAt = parsed
+	}
+	return rec, nil
+}
+
+func scanDecisionRow(row *sql.Row) (DecisionRecord, error) {
+	var rec DecisionRecord
+	var cAt, uAt string
+	if err := row.Scan(&rec.DecisionKey, &rec.Kind, &rec.RepoRef, &rec.Operation, &rec.HeadSHA,
+		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt); err != nil {
+		if err == sql.ErrNoRows {
+			return DecisionRecord{}, err
+		}
+		return DecisionRecord{}, fmt.Errorf("scan decision row: %w", err)
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, cAt); err == nil {
+		rec.CreatedAt = parsed
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, uAt); err == nil {
+		rec.UpdatedAt = parsed
+	}
+	return rec, nil
+}
