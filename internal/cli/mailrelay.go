@@ -25,6 +25,9 @@ const (
 	remotePathSetup    = `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy`
 )
 
+// relayPayload is one message carried over SSH. ReRemoteID is the
+// receiver's ID of the mail, pulled from the receiver, that the message goes
+// back on.
 type relayPayload struct {
 	RemoteMachine   string  `json:"remote_machine"`
 	RemoteMessageID string  `json:"remote_message_id"`
@@ -707,6 +710,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 			From:            p.Message.From,
 			To:              p.Message.To,
 			Kind:            p.Message.Kind,
+			ReRemoteID:      p.ReRemoteID,
 			TaskID:          p.Message.TaskID,
 			Body:            p.Message.Body,
 		}

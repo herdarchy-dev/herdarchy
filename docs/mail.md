@@ -99,6 +99,15 @@ herdarchy mail close 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Not needed any more."
 - The recipient of an ask cannot close it, not even to set it aside. It answers it with `mail send --re ID`. So an ask stays open until it is answered or withdrawn.
 - Only the recipient closes a reply or a note. The note wakes nobody. On a reply, `mail send --re` does the same with a body of its own.
 
+## Mail between machines
+
+`meta` reaches roles on other machines over SSH. A remote machine is an enabled herdr machine (`herdr machine list`), and it runs no daemon.
+
+- `mail send --machine LABEL --to ROLE` sends an ask or a note to a role on that machine. It delivers the message over SSH at once, and queues it when SSH fails.
+- Mail to `meta` on a remote machine waits there until `mail sync-remotes` or `mail sweep --remotes` pulls it. The LaunchAgent that `herdarchy service install` sets up runs `mail sweep --remotes`. The remote machine closes its copy once the mail is pulled.
+- Mail that goes back to the sender of pulled mail, on that mail, is queued for the sender's machine and role in the same transaction. This covers the reply to a pulled ask, from `mail reply`, `mail send --re` or a `DONE` turn. It also covers the ask a `BLOCKED` or `QUESTION` turn files on it, and the note that closes a pulled reply. A forward of a pulled ask stays on this machine, and the answer to the forward goes back the same way.
+- `mail sync-remotes` first delivers what is queued for each machine. A message whose delivery fails stays queued for the next sync. A reply is closed here once it is delivered, because its recipient acts on it on the other machine. The ask it answers was closed there when `meta` pulled it, so the answer arrives as a note on that ask, and the note wakes the asker.
+
 Anything else is refused with `mail_cannot_close`. The reason is the remaining arguments, or standard input for a single `-`. With `--json` the result data is the note.
 
 ## The hooks

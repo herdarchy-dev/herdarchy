@@ -278,7 +278,7 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `messages`, `message_events`, `role_turns`, `verdict_requests` | the `mail` commands and hooks |
 | `mail_watch` | `mail sweep` |
 | `roles` | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit` |
-| `remote_relays` | `mail send --machine`, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
+| `remote_relays` | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs` | `handoff prepare`, `stage`, `commit`, and `abort` |
 
 The schema has a version, 7 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.

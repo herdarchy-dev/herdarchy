@@ -174,7 +174,10 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	return m, t.event(m.ID, m.State, actor)
+	if err := t.event(m.ID, m.State, actor); err != nil {
+		return m, err
+	}
+	return m, t.relayBack(m)
 }
 
 // Deliver returns the unread mail of role, oldest first, and marks it
