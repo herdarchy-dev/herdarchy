@@ -61,17 +61,24 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | --- | --- |
 | Workspaces, tabs, panes, agent state | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
-| Task tree, open blockers, parent-child links with machine ID, handoff transactions, approved SHAs | Herdarchy's SQLite store (WAL mode) |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, capture candidates, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode, Schema v8) |
 | Mail between roles, and each role's agent session and turn | Herdarchy's SQLite store |
-| Patrol episodes and cursors | The patrol state file, `patrol.json`, a single JSON document |
+| Active patrol findings for human visibility | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`) |
 
 The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints) and older stores are refused as `schema_unsupported` rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule. Locally it checks configured Leads (`due_passed`, `stalled`, `invalid_due`) and any `blocked` agent, tracking open episodes in `patrol.json` under `patrol.lock`. With `--remotes` (and when enabled via `mail sweep --remotes --with-patrol`), it also probes enabled remote `herdr` hosts over SSH, classifies transport/SSH and API-quota stops, and writes the `herdarchy-patrol` Inbox feed. See [patrol.md](patrol.md) for findings, episode lifecycle, notifications, and exit codes.
+`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule (via `herdarchy service install --every 2m --remotes` or `herdarchy mail sweep --remotes --with-patrol`). It checks the local host and (by default, `--remotes=true`) enabled remote `herdr` hosts over SSH for transport/SSH errors, sign-in/auth expiration (`api_auth_expired`), API rate/quota/non-retrying errors (`api_error`), enforcer liveness (`enforcer_down`), configured Leads (`due_passed`, `stalled`, `invalid_due`), `blocked` agents, and leftover tabs (`leftover_tab`, `untracked_tabs`). Active findings are written to `herdarchy-patrol.json` and wake `meta` once per episode via `patrol_notices`. See [patrol.md](patrol.md).
 
-Later versions may add connectivity probes, uncollected finished Workers, handoff reminders, and remote `herdr` version checks.
+## Enforcers and verification gates
+
+Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are enforced instead of left to prompts:
+
+- **Evidence gate (`evidence`)**: Implementation roles cannot file `DONE` (in the Stop hook, `mail reply`, or `mail send --re`) without passing execution/PR/deploy/render evidence bound to the exact current HEAD SHA (or an explicit waiver).
+- **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`).
+- **Pre-action & lint gates (`gate bash`, `gate text`)**: Check shell commands against orchestration rules, approval gates, diff budgets, and outbound text quality/denylists.
+- **Worker policy & capture guards (`worker spawn`, `capture`)**: Enforce `[worker]` model/effort/permission defaults and block `handoff commit` while unrecorded commitments or deferred questions (`capture_candidates`) remain unresolved.
 
 ## CLI shape (proposed)
 
@@ -111,11 +118,11 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 ### D-5: Collect and cleanup (decided: A)
 
-- **A (decided)**: `worker collect` handles normal completion with open-ask, active-child, and dirty-worktree guards; `cleanup --dry-run` (default) audits orphans by risk tier (`low`, `medium`, `high`), and `cleanup --apply` executes safe cleanups while high-risk items (dirty worktrees or open asks) require `--force`.
+- **A (decided)**: `worker collect` handles normal completion with open-ask, active-child, and dirty-worktree guards; `cleanup --dry-run` (default) audits orphans and leftover tabs by risk tier (`low`, `medium`, `high`), `cleanup --apply` closes safe tracked leftover tabs and low/medium orphans, `--include-untracked` opts into closing untracked `done`/`idle` tabs, and high-risk tracked items (dirty worktrees, open asks, active children) require `--force`.
 
 ### D-6: Where state lives (decided: A)
 
-Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store holds the logical state and the patrol state file holds patrol's episodes. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
+Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store (Schema v8) holds logical state, mail, evidence, decisions, captures, enforcer events, and patrol notice episodes, while active findings are published to Inbox feeds. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
 
 ### D-7: How it runs (decided: A)
 

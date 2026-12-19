@@ -1,6 +1,6 @@
 ---
 name: herdarchy
-description: Orchestrate hierarchical multi-agent sessions across local and remote Herdr hosts using the herdarchy CLI. Use when acting as Meta or a Lead to spawn, mail, collect, clean up, patrol, or hand off Claude Code, Codex, and Antigravity agents in Herdr.
+description: Orchestrate hierarchical multi-agent sessions across local and remote Herdr hosts using the herdarchy CLI. Use when acting as Meta or a Lead to spawn, mail, verify evidence, record decisions, collect, clean up, patrol, or hand off Claude Code, Codex, and Antigravity agents in Herdr.
 ---
 
 # Herdarchy Orchestration
@@ -10,17 +10,21 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
 ## Core Invariants
 
 1. **Hierarchy (enforced by the store):** Only `meta` and active `lead` roles may spawn children (`--as lead` or `--as worker`). `worker` roles can never spawn children (`hierarchy_refused`, exit 2).
-2. **Worktree isolation:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Non-implementation roles (research, review, sub-lead) run in a background tab.
+2. **Worktree isolation & worker policy:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Non-implementation roles (research, review, sub-lead) run in a background tab. `worker spawn` enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
 3. **Mail over hooks (no polling loops, no manual nudging):** Agents communicate through `herdarchy mail`, not ad-hoc prompt injection.
    - Claude Code uses the `herdarchy` plugin (`asyncRewake`); never manually nudge a Claude pane.
    - Codex and Antigravity use their native hooks plus Herdarchy's empty-input-guarded wake nudge.
+   - Ask due times (`--due`) must be in the future and at most `4h` ahead.
    - End a turn with a leading `DONE`, `BLOCKED`, or `QUESTION` line so the Stop hook files the verdict automatically.
-4. **Evidence over reports:** Verify deliverables, diffs, and test results before accepting work or closing roles. Never run `herdr server stop` or close workspaces/tabs not created by your role.
+4. **Evidence and HEAD-bound approvals over reports:**
+   - Implementation roles cannot file `DONE` without passing `herdarchy evidence` bound to the current HEAD SHA (or an explicit `evidence waiver`).
+   - Register user questions and approvals via `herdarchy decision ask|record|check` (refuses re-asking already-answered decisions unless `--supersede`, refuses merge asks without passing `evidence pr`, and binds approvals to the exact HEAD SHA).
+   - Never run `herdr server stop` or close workspaces/tabs not created by your role.
 
 ## Spawn, Inspect, Collect, and Clean Up
 
 ```bash
-# Spawn an implementation worker in its own Git worktree with an initial ask
+# Spawn an implementation worker in its own Git worktree with an initial ask (due <= 4h)
 herdarchy worker spawn w-feat \
   --kind codex --implementation --repo /path/to/repo --branch feat/example \
   --ask "Implement feature X and run tests" --due +30m
@@ -29,16 +33,44 @@ herdarchy worker spawn w-feat \
 herdarchy worker spawn lead-sub --kind claude --as lead
 herdarchy worker spawn rev-1 --kind claude --cwd /path/to/repo --ask "Review PR #42" --due +20m
 
-# Inspect the role tree and live herdr states
+# Inspect the role tree, live herdr states, and enforcer/hook health
 herdarchy worker list --tree
+herdarchy status --enforcers
 
 # Collect a finished role (refuses open asks, active children, or dirty worktrees unless --force)
 herdarchy worker collect rev-1 --close
 herdarchy worker collect w-feat --remove-worktree
 
-# Audit and clean up orphaned panes/worktrees (low/medium apply cleanly; high risk requires --force)
+# Audit orphaned roles, worktrees, and leftover tabs (--dry-run is the default)
 herdarchy cleanup --dry-run
+# Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans
 herdarchy cleanup --apply
+# Opt in to closing untracked done/idle herdr tabs only after confirming with the user
+herdarchy cleanup --apply --include-untracked
+```
+
+## Evidence, Decisions, Gates, and Capture
+
+```bash
+# Record verifiable proof bound to current HEAD (required before implementation roles file DONE)
+herdarchy evidence run --role w-feat --cwd /path/to/repo -- make test
+herdarchy evidence pr 42 --repo owner/repo --role w-feat
+herdarchy evidence list --role w-feat
+
+# Register, record, and verify user decisions and HEAD-bound approvals
+herdarchy decision ask --key owner/repo:pr-42:merge --kind approval --operation merge --cwd /path/to/repo "Approve merge of PR #42?"
+herdarchy decision record --key owner/repo:pr-42:merge --cwd /path/to/repo "approved"
+herdarchy decision check --key owner/repo:pr-42:merge --cwd /path/to/repo
+
+# Pre-action command and outbound text gates
+herdarchy gate bash --cwd /path/to/repo --approval-key owner/repo:pr-42:merge --command "gh pr merge 42 --squash"
+herdarchy gate text --file /tmp/pr-body.md
+
+# Capture unrecorded commitments/questions before compaction or handoff commit
+herdarchy capture sweep --role meta --transcript /path/to/transcript.jsonl
+herdarchy capture list --role meta
+herdarchy capture link <id> --to task-123
+herdarchy capture dismiss <id> --reason "already resolved"
 ```
 
 ## Mail and Cross-Host SSH Relay
@@ -46,7 +78,7 @@ herdarchy cleanup --apply
 Caller identity comes strictly from `HERDR_PANE_ID` matched against `herdr agent list`.
 
 ```bash
-# Local ask or note
+# Local ask (due <= 4h) or note
 herdarchy mail send --to w-feat --ask --due +30m --task T-1 "Investigate flaky test"
 herdarchy mail send --to w-feat --note "Heads up: main was updated"
 
@@ -72,15 +104,18 @@ Remote hosts require zero background daemons. `herdarchy mail send --machine` de
 ## Patrol and Background Service
 
 ```bash
-# Inspect local + all enabled remote herdr hosts for blocked agents, API/quota stops, and SSH errors
+# Inspect local + all enabled remote herdr hosts, update herdarchy-patrol.json, and wake meta once per episode
 herdarchy patrol --remotes --every 2m --json
+
+# Inspect local host only without SSH or side effects
+herdarchy patrol --local-only --dry-run
 
 # Install/check the single macOS LaunchAgent (runs local sweep, SSH relay sync, remote feed mirroring, and cross-host patrol)
 herdarchy service install --every 2m --remotes
 herdarchy service status
 ```
 
-`patrol --remotes` writes the Inbox feed `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `ssh_unreachable`, `herdr_unavailable`, `blocked`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `due_passed`, `stalled`). When an infrastructure error occurs (expired SSH cert, network/VPN outage, or API quota limit), report it once to the user and pause affected retries until connectivity or quota recovers.
+`patrol` writes `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `ssh_unreachable`, `herdr_unavailable`, `api_auth_expired`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `api_error`, `enforcer_down`, `due_passed`, `invalid_due`, `stalled`, `blocked`, `leftover_tab`, `untracked_tabs`) and wakes `meta` once per episode via `patrol_notices`. When an infrastructure error occurs (expired SSH cert, network/VPN outage, sign-in expiration, or API quota limit), report it once to the user and pause affected retries until connectivity, auth, or quota recovers.
 
 ## Transactional Handoffs (Meta Rotation & Lead Engine Switching)
 
@@ -93,7 +128,7 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 # 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
-# 3. Verify the outgoing session is idle, then atomically rebind the role and clear stale turn state
+# 3. Verify the outgoing session is idle and no unresolved capture_candidates remain, then rebind atomically
 herdarchy handoff commit --id <handoff-id>
 
 # Cancel an uncommitted handoff without touching the active role

@@ -3,7 +3,7 @@
 Each machine keeps one SQLite database, the local store, in a directory called the state root. It holds the machine's identity and the [mail](mail.md) between agents.
 
 - `herdarchy store init` creates it, and no other command does.
-- `herdarchy status` reads it and nothing else: it makes no herdr call, no network access and no change to the store.
+- `herdarchy status` reads the local store and nothing else: it makes no herdr call, no network access and no change to the store. With `--enforcers`, it also inspects local enforcer liveness (`enforcer_events`) and Codex plugin hook trust state.
 - The `herdarchy mail` commands and hooks write mail into it.
 
 ## Set up a standalone machine
@@ -57,12 +57,7 @@ local_target = "lab"                  # the entry of [targets] this machine runs
 [targets.lab]
 machine_id = "local"                  # this machine's name, or "local" on a standalone machine
 # state_root = "/var/lib/herdarchy/lab"   # optional absolute path
-expected_peer_routes = ["route-1"]    # routes this target expects evidence from; default []
-
-[peer_routes.route-1]
-machine_id = "host-b"
-store_id = "00000000-0000-4000-8000-000000000002"   # the peer store's ID
-coverage = ["reports"]                # any of "inventory", "reports", "observations"
+expected_peer_routes = []             # optional legacy field accepted for config compatibility; default []
 ```
 
 | Key | Value |
@@ -70,14 +65,12 @@ coverage = ["reports"]                # any of "inventory", "reports", "observat
 | `deployment.local_target` | required; names an entry of `[targets]` |
 | `targets.NAME.machine_id` | required |
 | `targets.NAME.state_root` | an absolute path; default `$XDG_STATE_HOME/herdarchy` |
-| `targets.NAME.expected_peer_routes` | entries of `[peer_routes]`; default `[]` |
-| `peer_routes.ID.machine_id` | required |
+| `targets.NAME.expected_peer_routes` | optional legacy field; default `[]` |
+| `peer_routes.ID.machine_id` | optional legacy table entry |
 | `peer_routes.ID.store_id` | a UUID in canonical form |
 | `peer_routes.ID.coverage` | one or more evidence kinds |
 
-A target lists each route once, and a route it lists must be on another machine. A route's `coverage` lists each kind once.
-
-Nothing imports evidence from peer machines yet. So every expected peer route is reported as `missing`, and `status` on a target that lists one ends `partial` with exit status 75.
+Cross-machine coordination uses SSH relays (`mail send --machine`, `mail sync-remotes`, `patrol --remotes`) rather than peer-route imports. `herdarchy status` always reports local store availability (`outcome: "ok"`, exit 0).
 
 ## Protection
 
@@ -108,8 +101,6 @@ A command that only reads the store, such as `status`, creates the `-wal` and `-
 
 A command that writes, such as `mail send`, puts its changes in the `-wal`. When it closes the store and no other command has the store open, SQLite copies those changes into `state.sqlite3` and removes both files. Otherwise the changes stay in the `-wal`, which SQLite reads with `state.sqlite3`, and both files stay.
 
-The [patrol state file](patrol.md#state) stays in `$XDG_STATE_HOME/herdarchy`, which is the state root only when `state_root` is not set.
-
 ## `herdarchy store init --target TARGET`
 
 ```sh
@@ -126,27 +117,23 @@ herdarchy store init --target lab --json
 
 ## `herdarchy status`
 
-`status` shows what the store records about itself: its store ID, its machine ID and the coverage of each source of evidence. It reads one consistent snapshot of the store.
-
-The local store is always `available`. Each expected peer route is listed after it, as `missing` for now:
+`status` shows what the store records about itself: its store ID, its machine ID, and local availability. It reads one consistent snapshot of the store:
 
 ```console
 $ herdarchy status
-herdarchy status: no usable evidence from expected peer routes: route-1 missing
-The result covers the routes with usable evidence; run again once the missing evidence is imported.
 store     cfba3989-17a3-450c-a2f5-669504c76b5c
 machine   local
-coverage  local available, route-1 missing
+coverage  local available
 ```
 
-The first two lines go to standard error, and the command exits 75.
+Pass `--enforcers` to also display recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ## JSON output
 
-`store init`, `status`, `mail send`, `mail close` and `mail sweep` take `--json`. They then write one JSON document on standard output:
+`store init`, `status`, `mail send`, `mail close`, `mail sweep`, and other resource commands take `--json`. They write one JSON document on standard output:
 
 ```json
-{"schema_version":1,"command":"status","outcome":"partial","data":{"store_id":"cfba3989-17a3-450c-a2f5-669504c76b5c","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{"route-1":{"store_id":"00000000-0000-4000-8000-000000000002","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}},"operation_id":null,"error":{"code":"coverage_incomplete","message":"no usable evidence from expected peer routes: route-1 missing","scope":"coverage","next_action":"The result covers the routes with usable evidence; run again once the missing evidence is imported."}}
+{"schema_version":1,"command":"status","outcome":"ok","data":{"store_id":"cfba3989-17a3-450c-a2f5-669504c76b5c","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}},"operation_id":null,"error":null}
 ```
 
 - `schema_version` is 1.
@@ -166,7 +153,7 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 | --- | --- |
 | 0 | `ok` |
 | 1 | an error other than `store_busy` |
-| 75 | `store_busy`, or a `partial` result; run again later |
+| 75 | `store_busy`; run again later |
 
 The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
 
@@ -185,7 +172,6 @@ The `mail` commands give the store and config errors below with the same exit st
 | `store_busy` | the store stayed locked longer than the command waits, or it was interrupted |
 | `store_unsafe_path` | an unsafe path, files of a removed store, or a store out of WAL mode |
 | `store_access_denied` | a mode other than `0700` or `0600`, or the system refused access |
-| `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
 ### `invalid_invocation`
 
@@ -280,5 +266,10 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `roles` | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit` |
 | `remote_relays` | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs` | `handoff prepare`, `stage`, `commit`, and `abort` |
+| `patrol_notices` | `patrol` and `mail sweep --notify-meta` / `--with-patrol` (once-per-episode `meta` wake tracking) |
+| `enforcer_events` | hooks, `gate`, `evidence`, `capture sweep`, and `worker spawn` policy checks (read by `status --enforcers`) |
+| `evidence` | `evidence run`, `pr`, `deploy`, `render`, and `waiver` |
+| `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
+| `capture_candidates` | `capture sweep`, `link`, and `dismiss` (checked by `handoff commit`) |
 
-The schema has a version, 7 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
+The schema has a version, 8 in this build. A build reads and writes only a store at its own version, and it does not migrate an older store.
