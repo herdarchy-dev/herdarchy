@@ -2,8 +2,8 @@
 //
 // Settings come from herdarchy.toml, then private.toml in the same directory.
 // A key set in private.toml replaces the same key from herdarchy.toml.
-// Either file may be missing. The deployment tables (deployment, targets and
-// peer_routes) are accepted only in private.toml.
+// Either file may be missing. The deployment tables (deployment and targets)
+// are accepted only in private.toml.
 package config
 
 import (
@@ -33,10 +33,9 @@ type Config struct {
 	Notify Notify `toml:"notify"`
 	Mail   Mail   `toml:"mail"`
 
-	// Deployment, Targets and PeerRoutes describe this host's enrollment.
-	Deployment *Deployment          `toml:"deployment"`
-	Targets    map[string]Target    `toml:"targets"`
-	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+	// Deployment and Targets describe this host's enrollment.
+	Deployment *Deployment       `toml:"deployment"`
+	Targets    map[string]Target `toml:"targets"`
 }
 
 // Mail configures optional mail integrations.

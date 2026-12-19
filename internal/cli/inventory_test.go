@@ -14,25 +14,16 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
-const peerStore = "00000000-0000-4000-8000-000000000002"
-
-// labConfig enrolls target "lab" on machine host-a, expecting reports from
-// route-1 on host-b.
+// labConfig enrolls target "lab" on machine host-a.
 const labConfig = `
 [deployment]
 local_target = "lab"
 
 [targets.lab]
 machine_id = "host-a"
-expected_peer_routes = ["route-1"]
-
-[peer_routes.route-1]
-machine_id = "host-b"
-store_id = "` + peerStore + `"
-coverage = ["reports"]
 `
 
-// soloConfig enrolls target "solo" with no expected peers.
+// soloConfig enrolls target "solo" on a standalone host.
 const soloConfig = "[deployment]\nlocal_target = \"solo\"\n[targets.solo]\nmachine_id = \"local\"\n"
 
 func (h *harness) storeRoot() string { return filepath.Join(h.stateHome, "herdarchy") }
@@ -130,7 +121,7 @@ func TestStoreInitRefusals(t *testing.T) {
 		"no config":       {"", nil, []string{"--target", "lab"}, "config_missing"},
 		"no deployment":   {"[patrol]\nleads = [\"lead-a\"]\n", nil, []string{"--target", "lab"}, "config_missing"},
 		"invalid config":  {labConfig + "[targets.extra]\n", nil, []string{"--target", "lab"}, "config_invalid"},
-		"empty route ID":  {strings.ReplaceAll(labConfig, "route-1", `""`), nil, []string{"--target", "lab"}, "config_invalid"},
+		"peer routes key": {labConfig + "expected_peer_routes = []\n", nil, []string{"--target", "lab"}, "config_invalid"},
 		"unprotected config": {labConfig, func(h *harness) {
 			if err := os.Chmod(filepath.Join(h.configHome, "herdarchy", "private.toml"), 0o644); err != nil {
 				h.t.Fatal(err)
@@ -356,25 +347,20 @@ func TestStatusOfALabStore(t *testing.T) {
 	h.config(labConfig)
 	id := h.init("lab")
 
-	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},` +
-		`"sources":{"route-1":{"store_id":"` + peerStore + `","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}}`
+	data := `{"store_id":"` + id + `","machine_id":"host-a"}`
 	code, doc := h.result("status")
-	if code != ExitTempFail || doc["outcome"] != "partial" || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
-		t.Fatalf("exit %d, result %v; want partial with exit 75", code, doc)
+	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
+		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
 	}
 	if doc["command"] != "status" {
 		t.Fatalf("command = %v", doc["command"])
-	}
-	errInfo := doc["error"].(map[string]any)
-	if errInfo["code"] != "coverage_incomplete" || errInfo["scope"] != "coverage" || !strings.Contains(errInfo["message"].(string), "route-1 missing") {
-		t.Fatalf("error = %v", errInfo)
 	}
 	if !reflect.DeepEqual(doc["data"], decode(t, data)) {
 		got, _ := json.Marshal(doc["data"])
 		t.Fatalf("data =\n%s\nwant\n%s", got, data)
 	}
-	if !strings.Contains(h.stderr.String(), "route-1 missing") {
-		t.Fatalf("stderr = %q, want the coverage gap", h.stderr.String())
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr = %q", h.stderr.String())
 	}
 	if calls := h.commands(); len(calls) != 0 {
 		t.Fatalf("status ran %v, want nothing", calls)
@@ -385,7 +371,7 @@ func TestStatusOfASoloStore(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
-	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{}}}`
+	data := `{"store_id":"` + id + `","machine_id":"local"}`
 	code, doc := h.result("status")
 	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil {
 		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
@@ -412,10 +398,10 @@ func TestStatusRefusals(t *testing.T) {
 			h.init("lab")
 			h.config(strings.Replace(labConfig, `machine_id = "host-a"`, `machine_id = "host-c"`, 1))
 		}, ExitError, "store_enrollment_mismatch"},
-		"other routes": {func(h *harness) {
+		"other target": {func(h *harness) {
 			h.config(labConfig)
 			h.init("lab")
-			h.config(strings.Replace(labConfig, `coverage = ["reports"]`, `coverage = ["reports", "inventory"]`, 1))
+			h.config(strings.ReplaceAll(labConfig, "lab", "lab-2"))
 		}, ExitError, "store_enrollment_mismatch"},
 		"unenrolled": {func(h *harness) {
 			h.config(labConfig)
@@ -469,10 +455,8 @@ func TestStatusText(t *testing.T) {
 	if code := h.run("status"); code != ExitOK {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	for _, w := range []string{"store     " + id, "machine   local", "coverage  local available"} {
-		if !strings.Contains(h.stdout.String(), w) {
-			t.Errorf("stdout lacks %q:\n%s", w, h.stdout.String())
-		}
+	if want := "store    " + id + "\nmachine  local\n"; h.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", h.stdout.String(), want)
 	}
 }
 

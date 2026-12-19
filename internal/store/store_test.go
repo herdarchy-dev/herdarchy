@@ -33,7 +33,6 @@ func seed() store.Seed {
 	return store.Seed{
 		Target:    "local-research",
 		MachineID: "mac",
-		Routes:    []store.Route{{ID: "peer-a", MachineID: "remote-a", StoreID: peerStore, Kinds: []string{"reports"}}},
 	}
 }
 
@@ -98,7 +97,6 @@ func TestInitCreatesAnOwnerOnlyStore(t *testing.T) {
 	}
 	want := store.Identity{
 		StoreID: id.StoreID, MachineID: "mac", Target: "local-research", TargetRevision: 1,
-		Routes: []store.Route{{ID: "peer-a", MachineID: "remote-a", StoreID: peerStore, Kinds: []string{"reports"}}},
 	}
 	if !reflect.DeepEqual(id, want) {
 		t.Fatalf("identity = %+v, want %+v", id, want)
@@ -141,11 +139,11 @@ func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 	}
 	defer db.Close()
 	var mode string
-	var target, route int
+	var target, routes int
 	err = db.QueryRow(`SELECT (SELECT journal_mode FROM pragma_journal_mode),
-		(SELECT target_revision FROM enrollment), (SELECT enabled_revision FROM peer_routes)`).Scan(&mode, &target, &route)
-	if err != nil || mode != "wal" || target != 1 || route != 1 {
-		t.Fatalf("journal %q, target revision %d, route revision %d, %v; want wal, 1, 1", mode, target, route, err)
+		(SELECT target_revision FROM enrollment), (SELECT count(*) FROM peer_routes)`).Scan(&mode, &target, &routes)
+	if err != nil || mode != "wal" || target != 1 || routes != 0 {
+		t.Fatalf("journal %q, target revision %d, %d peer routes, %v; want wal, 1, 0", mode, target, routes, err)
 	}
 }
 
@@ -159,9 +157,6 @@ func TestInitRetry(t *testing.T) {
 	other := []func(*store.Seed){
 		func(s *store.Seed) { s.MachineID = "other" },
 		func(s *store.Seed) { s.Target = "other" },
-		func(s *store.Seed) { s.Routes = nil },
-		func(s *store.Seed) { s.Routes[0].Kinds = []string{"inventory", "reports"} },
-		func(s *store.Seed) { s.Routes[0].StoreID = "00000000-0000-4000-8000-0000000000ff" },
 	}
 	for i, change := range other {
 		s := seed()
@@ -174,6 +169,19 @@ func TestInitRetry(t *testing.T) {
 	storetest.Exec(t, root, `DELETE FROM enrollment`)
 	if _, err := store.Init(context.Background(), root, seed(), time.Now()); code(err) != store.CodeUnenrolled {
 		t.Fatalf("unenrolled store: %v, want %s", err, store.CodeUnenrolled)
+	}
+}
+
+// A store that an earlier version enrolled with peer routes still matches its
+// machine and target: the routes it holds are no longer read.
+func TestEnrollmentIgnoresPeerRoutesAStoreStillHolds(t *testing.T) {
+	root := storetest.Root(t)
+	want := storetest.Init(t, root, seed())
+	storetest.Exec(t, root, `INSERT INTO peer_routes (route_id, source_store_id, source_machine_id, enabled_revision)
+		VALUES ('peer-a', '`+peerStore+`', 'remote-a', 1)`)
+	storetest.Exec(t, root, `INSERT INTO peer_route_kinds (route_id, kind) VALUES ('peer-a', 'reports')`)
+	if got, err := read(t, root); err != nil || got != want {
+		t.Fatalf("Enrollment = %+v, %v; want %+v", got, err, want)
 	}
 }
 
@@ -829,6 +837,8 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 func TestSchemaRejectsValuesOutsideTheSets(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
+	storetest.Exec(t, root, `INSERT INTO peer_routes (route_id, source_store_id, source_machine_id, enabled_revision)
+		VALUES ('peer-a', '`+peerStore+`', 'remote-a', 1)`)
 	bad := []string{
 		`INSERT INTO peer_route_kinds (route_id, kind) VALUES ('peer-a', 'events')`,
 	}

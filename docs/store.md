@@ -39,16 +39,15 @@ Each machine keeps one SQLite database, the local store, in a directory called t
    store_id   e3815630-2c73-48e4-b530-cce887568ed5
    machine_id local
    $ herdarchy status
-   store     e3815630-2c73-48e4-b530-cce887568ed5
-   machine   local
-   coverage  local available
+   store    e3815630-2c73-48e4-b530-cce887568ed5
+   machine  local
    ```
 
    The store ID is new for each store.
 
 ## Deployment config
 
-The store's settings live in `private.toml`, and only there: `herdarchy.toml` may not hold the `deployment`, `targets` or `peer_routes` tables. A full example:
+The store's settings live in `private.toml`, and only there: `herdarchy.toml` may not hold the `deployment` or `targets` tables. A full example:
 
 ```toml
 [deployment]
@@ -57,12 +56,6 @@ local_target = "lab"                  # the entry of [targets] this machine runs
 [targets.lab]
 machine_id = "local"                  # this machine's name, or "local" on a standalone machine
 # state_root = "/var/lib/herdarchy/lab"   # optional absolute path
-expected_peer_routes = ["route-1"]    # routes this target expects evidence from; default []
-
-[peer_routes.route-1]
-machine_id = "host-b"
-store_id = "00000000-0000-4000-8000-000000000002"   # the peer store's ID
-coverage = ["reports"]                # any of "inventory", "reports", "observations"
 ```
 
 | Key | Value |
@@ -70,14 +63,8 @@ coverage = ["reports"]                # any of "inventory", "reports", "observat
 | `deployment.local_target` | required; names an entry of `[targets]` |
 | `targets.NAME.machine_id` | required |
 | `targets.NAME.state_root` | an absolute path; default `$XDG_STATE_HOME/herdarchy` |
-| `targets.NAME.expected_peer_routes` | entries of `[peer_routes]`; default `[]` |
-| `peer_routes.ID.machine_id` | required |
-| `peer_routes.ID.store_id` | a UUID in canonical form |
-| `peer_routes.ID.coverage` | one or more evidence kinds |
 
-A target lists each route once, and a route it lists must be on another machine. A route's `coverage` lists each kind once.
-
-Nothing imports evidence from peer machines yet. So every expected peer route is reported as `missing`, and `status` on a target that lists one ends `partial` with exit status 75.
+Any other key fails with `config_invalid`.
 
 ## Protection
 
@@ -119,34 +106,27 @@ herdarchy store init --target lab --json
 
 - TARGET must be the target that `deployment.local_target` names. Another is refused with `config_target_mismatch`.
 - The command creates the state root, and any missing parent, with mode `0700`.
-- It builds the store with a new store ID, the target's machine ID and its expected peer routes. The store becomes visible only once it is complete.
+- It builds the store with a new store ID and the target's machine ID. The store becomes visible only once it is complete.
 - Running it again for the same config prints the same store ID.
-- A store enrolled for another machine, target or set of routes is refused with `store_enrollment_mismatch`. Stop and report it to the user: do not change `private.toml` or the state root.
+- A store enrolled for another machine or target is refused with `store_enrollment_mismatch`. Stop and report it to the user: do not change `private.toml` or the state root.
 - It refuses to create a store while `state.sqlite3-wal`, `state.sqlite3-shm` or `state.sqlite3-journal` of a removed store remains in the state root, because SQLite would apply that journal to the new database. The error is `store_unsafe_path`. Move those files out of the state root, or put back the store they belong to.
 
 ## `herdarchy status`
 
-`status` shows what the store records about itself: its store ID, its machine ID and the coverage of each source of evidence. It reads one consistent snapshot of the store.
-
-The local store is always `available`. Each expected peer route is listed after it, as `missing` for now:
+`status` shows what the store records about itself: its store ID and its machine ID. It reads one consistent snapshot of the store.
 
 ```console
 $ herdarchy status
-herdarchy status: no usable evidence from expected peer routes: route-1 missing
-The result covers the routes with usable evidence; run again once the missing evidence is imported.
-store     cfba3989-17a3-450c-a2f5-669504c76b5c
-machine   local
-coverage  local available, route-1 missing
+store    cfba3989-17a3-450c-a2f5-669504c76b5c
+machine  local
 ```
-
-The first two lines go to standard error, and the command exits 75.
 
 ## JSON output
 
 `store init`, `status`, `mail send`, `mail close` and `mail sweep` take `--json`. They then write one JSON document on standard output:
 
 ```json
-{"schema_version":1,"command":"status","outcome":"partial","data":{"store_id":"cfba3989-17a3-450c-a2f5-669504c76b5c","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]},"sources":{"route-1":{"store_id":"00000000-0000-4000-8000-000000000002","machine_id":"host-b","kinds":["reports"],"status":"missing"}}}},"operation_id":null,"error":{"code":"coverage_incomplete","message":"no usable evidence from expected peer routes: route-1 missing","scope":"coverage","next_action":"The result covers the routes with usable evidence; run again once the missing evidence is imported."}}
+{"schema_version":1,"command":"status","outcome":"ok","data":{"store_id":"cfba3989-17a3-450c-a2f5-669504c76b5c","machine_id":"local"},"operation_id":null,"error":null}
 ```
 
 - `schema_version` is 1.
@@ -166,7 +146,7 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 | --- | --- |
 | 0 | `ok` |
 | 1 | an error other than `store_busy` |
-| 75 | `store_busy`, or a `partial` result; run again later |
+| 75 | `store_busy`; run again later |
 
 The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
 
@@ -179,13 +159,12 @@ The `mail` commands give the store and config errors below with the same exit st
 | `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
 | `store_missing` | no state root, or no store in it |
 | `store_unenrolled` | the store has no local enrollment |
-| `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
+| `store_enrollment_mismatch` | the store is enrolled for another machine or target |
 | `schema_unsupported` | the store's schema version is not the one this build supports |
 | `store_corrupt` | the store cannot be read as a valid store |
 | `store_busy` | the store stayed locked longer than the command waits, or it was interrupted |
 | `store_unsafe_path` | an unsafe path, files of a removed store, or a store out of WAL mode |
 | `store_access_denied` | a mode other than `0700` or `0600`, or the system refused access |
-| `coverage_incomplete` | on a `partial` result: an expected peer route has no usable evidence |
 
 ### `invalid_invocation`
 
@@ -274,7 +253,8 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 
 | Tables | Written by |
 | --- | --- |
-| `store`, `targets`, `enrollment`, `peer_routes`, `peer_route_kinds` | `store init`: the store's identity |
+| `store`, `targets`, `enrollment` | `store init`: the store's identity |
+| `peer_routes`, `peer_route_kinds` | nothing; a store that an earlier build created may still hold rows, which are not read |
 | `messages`, `message_events`, `role_turns`, `verdict_requests` | the `mail` commands and hooks |
 | `mail_watch` | `mail sweep` |
 | `roles` | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit` |
