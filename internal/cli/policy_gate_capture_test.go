@@ -37,6 +37,8 @@ default_permission_mode = "acceptEdits"
 				return []byte(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}]}}`), nil
 			case "tab create":
 				return []byte(`{"result":{"tab":{"tab_id":"w1:t2"},"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1"}}}`), nil
+			case "pane process-info":
+				return []byte(`{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":100,"foreground_process_group_id":100,"foreground_processes":[{"pid":100,"name":"zsh"}]},"type":"pane_process_info"}}`), nil
 			case "agent start":
 				capturedStartArgs = append([]string(nil), args...)
 				return []byte(`{"result":{"ok":true}}`), nil
