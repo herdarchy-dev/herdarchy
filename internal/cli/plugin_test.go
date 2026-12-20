@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -286,6 +287,36 @@ func TestCodexSkillPluginManifest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(codexSkillPluginDir, "skills", "herdarchy", "SKILL.md")); err != nil {
 		t.Fatalf("Codex skill is missing: %v", err)
+	}
+}
+
+func TestCodexPluginAssetsMatchSharedPlugin(t *testing.T) {
+	assets := []struct {
+		name, codexPath, sharedPath string
+	}{
+		{
+			name:       "Codex hooks",
+			codexPath:  filepath.Join(codexHooksPluginDir, "hooks", "codex-hooks.json"),
+			sharedPath: filepath.Join(pluginDir, "hooks", "codex-hooks.json"),
+		},
+		{
+			name:       "Herdarchy skill",
+			codexPath:  filepath.Join(codexSkillPluginDir, "skills", "herdarchy", "SKILL.md"),
+			sharedPath: filepath.Join(pluginDir, "skills", "herdarchy", "SKILL.md"),
+		},
+	}
+	for _, asset := range assets {
+		codexContent, err := os.ReadFile(asset.codexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedContent, err := os.ReadFile(asset.sharedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(codexContent, sharedContent) {
+			t.Errorf("%s in the Codex plugin differs from the shared plugin", asset.name)
+		}
 	}
 }
 
