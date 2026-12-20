@@ -55,9 +55,10 @@ queue_command = "/usr/local/bin/example-queue"
 			DueToken:      "due",
 			ConfirmPasses: 3,
 		},
-		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
-		Worker: Worker{DiffBudget: 400},
-		Review: Default().Review,
+		Notify:    Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
+		Worker:    Worker{DiffBudget: 400},
+		Hierarchy: Hierarchy{Mode: "warn"},
+		Review:    Default().Review,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -76,6 +77,10 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty title":     {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":   {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":   {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
+		"bad mode":        {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
+		"empty mode":      {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
+		"bad glob":        {"[naming.engines]\n\"gpt-[\" = \"luna\"\n", "is not a valid model pattern"},
+		"bad engine":      {"[naming.engines]\nopus = \"Opus-5\"\n", "must match [a-z][a-z0-9]*"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -86,5 +91,19 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadNamingAndHierarchy(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PublicFile, "[hierarchy]\nmode = \"enforce\"\n")
+	writeFile(t, dir, PrivateFile, "[naming.engines]\n\"gpt-6.2-sol\" = \"sol\"\n\"gemini-4-neon-*\" = \"neon\"\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := map[string]string{"gpt-6.2-sol": "sol", "gemini-4-neon-*": "neon"}
+	if cfg.Hierarchy.Mode != "enforce" || !reflect.DeepEqual(cfg.Naming.Engines, want) {
+		t.Fatalf("hierarchy = %+v, naming = %+v", cfg.Hierarchy, cfg.Naming)
 	}
 }
