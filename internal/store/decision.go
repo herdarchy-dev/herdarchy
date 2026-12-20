@@ -270,7 +270,8 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 			in.SupersedeReason = existing.SupersedeReason
 		}
 	}
-	if askHasPreconditions(in.Operation) {
+	// A denying answer is always recorded so it can revoke an earlier approval.
+	if askHasPreconditions(in.Operation) && !isDeniedAnswer(in.Answer) {
 		if !found || existing.Status != DecisionOpen || !askHasPreconditions(existing.Operation) {
 			return DecisionRecord{}, newError(CodeApprovalRequired,
 				"decision %q cannot be recorded: no open ask exists for this %s approval; run 'herdarchy decision ask' first",

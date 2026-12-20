@@ -37,9 +37,13 @@ func TestRecordDecisionRequiresAskWhereAskHasPreconditions(t *testing.T) {
 	if _, err := store.Init(ctx, root, seed, base); err != nil {
 		t.Fatal(err)
 	}
-	record := func(at time.Duration, key, op, head string) error {
+	record := func(at time.Duration, key, op, head string, answer ...string) error {
+		ans := "approved"
+		if len(answer) > 0 {
+			ans = answer[0]
+		}
 		return store.Write(ctx, root, seed, base.Add(at), func(tx *store.Tx) error {
-			_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: key, Operation: op, HeadSHA: head, Answer: "approved"})
+			_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: key, Operation: op, HeadSHA: head, Answer: ans})
 			return err
 		})
 	}
@@ -93,6 +97,18 @@ func TestRecordDecisionRequiresAskWhereAskHasPreconditions(t *testing.T) {
 	}
 	// An answered key needs a fresh ask before it can be recorded again.
 	wantCode(record(7*time.Minute, "pr-1:merge", "merge", "aaaa1111"), store.CodeApprovalRequired)
+
+	// A denial needs no new ask and revokes the earlier approval.
+	if err := record(7*time.Minute+time.Second, "pr-1:merge", "merge", "aaaa1111", "denied"); err != nil {
+		t.Fatalf("denial after approval: %v", err)
+	}
+	err = store.Read(ctx, root, func(s *store.Snapshot) error {
+		_, err := s.CheckApproval("pr-1:merge", "aaaa1111")
+		return err
+	})
+	if err == nil {
+		t.Fatal("approval must be revoked after denial")
+	}
 
 	// Operations whose ask checks nothing keep the one-step record.
 	if err := record(8*time.Minute, "push:big", "large_diff", "cccc3333"); err != nil {
