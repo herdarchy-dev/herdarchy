@@ -28,7 +28,7 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
 | `blocked` | Any live agent | Agent is in `blocked` state waiting on interactive input |
 | `leftover_tab` | Local tracked role | Tracked `worker`/`lead` role with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change |
-| `no_waiter` | Local role | Mail that wakes the role has stayed unread for at least `patrol.no_waiter_minutes` (default 10) and no live `mail hook wait` holds the waiter lock of the role's recorded session; see [No waiter](#no-waiter) |
+| `no_waiter` | Local role | Mail that wakes the role has stayed unread for at least `patrol.no_waiter_after` (default `"10m"`) and no live `mail hook wait` holds the waiter lock of the role's recorded session; see [No waiter](#no-waiter) |
 | `untracked_tabs` | Local host | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`) |
 
 Pane screen reads for API/auth classification skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order.
@@ -37,11 +37,11 @@ Pane screen reads for API/auth classification skip `working` panes and inspect u
 
 A Claude Code session is woken for mail only while its `mail hook wait` runs (see [mail.md](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
 
-- The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_minutes`. An ask put back as unread counts from then.
+- The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_after`. An ask put back as unread counts from then.
 - No live waiter holds `waiters/<session>.lock` under the state root for the session that `role_turns` records for the role. A role with no recorded session has no waiter.
 - Patrol only tries the lock: it opens the file read-only without creating it, tries a shared lock without blocking, and drops it at once. A lock that a waiter holds means a live waiter. A missing file, or one that no process holds, means none. Any other fault counts as unknown and gives no finding. A waiter that starts while the probe holds the lock tries again before it takes the probe for another waiter.
 - The finding names the role, the oldest unread message ID and its age, and suggests restarting or resuming the session.
-- Codex and Antigravity (`agy`) roles are left out: they have no waiter, since `mail send` and `mail sweep` nudge their panes instead. A role with no record in the store is judged as a Claude Code role.
+- Only active Claude Code roles are judged: the store records the role as `active` with agent kind `claude`. Codex and Antigravity (`agy`) roles are left out: they have no waiter, since `mail send` and `mail sweep` nudge their panes instead. Roles that are collected or closed, and roles with no recorded kind, are left out too.
 - `meta` can appear in the feed, for patrol's own unread notes, but patrol never files a note about `meta` to `meta`.
 
 The episode resolves when the mail is read or a waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` like any other finding.
@@ -73,7 +73,7 @@ Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.confi
 leads = []                # optional agent names to check for due_passed / stalled / invalid_due
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
-no_waiter_minutes = 10    # unread waking mail with no live waiter reports no_waiter after this long
+no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
 ```
 
 ## Run a pass

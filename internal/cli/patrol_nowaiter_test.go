@@ -27,6 +27,15 @@ func noWaiterHarness(t *testing.T) *harness {
 	}
 	h.answer(`{"result":{"agents":[{"name":"w-1","agent":"claude","pane_id":"w1:p2","agent_status":"idle"}]}}`, nil)
 	h.storeWrite(func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{
+			Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", AgentKind: "claude",
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.RegisterRole(store.RoleRecord{Role: "w-1", ParentRole: store.Meta, Tier: store.TierWorker,
+			Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "claude", State: store.RoleActive}); err != nil {
+			return err
+		}
 		_, err := tx.Send(store.Message{From: store.Meta, To: "w-1", Kind: store.KindNote, Body: "DONE", Wakes: true}, store.Meta)
 		return err
 	})
@@ -42,9 +51,10 @@ func (h *harness) storeWrite(fn func(tx *store.Tx) error) {
 }
 
 // noWaiterPass runs one local patrol pass after d and returns its
-// no_waiter issues and how many notes it filed to meta.
+// no_waiter issues and how many no_waiter notes it filed to meta.
 func (h *harness) noWaiterPass(d time.Duration) ([]patrolIssue, int) {
 	h.t.Helper()
+	before := h.noWaiterNotes()
 	h.at = clock.Add(d)
 	if code := h.run("patrol", "--local-only", "--json"); code != ExitOK {
 		h.t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
@@ -60,7 +70,13 @@ func (h *harness) noWaiterPass(d time.Duration) ([]patrolIssue, int) {
 			out = append(out, iss)
 		}
 	}
-	return out, rep.MetaNotified
+	return out, h.noWaiterNotes() - before
+}
+
+func (h *harness) noWaiterNotes() int {
+	h.t.Helper()
+	return len(h.rows(`SELECT message_id FROM messages WHERE sender = ? AND recipient = ? AND body LIKE '%no_waiter:%'`,
+		store.Patrol, store.Meta))
 }
 
 func TestPatrolNoWaiterNotifiesOncePerEpisode(t *testing.T) {
@@ -114,9 +130,15 @@ func TestPatrolNoWaiterSkipsLiveWaiterAndYoungMail(t *testing.T) {
 	if issues, _ := h.noWaiterPass(30 * time.Minute); len(issues) != 0 {
 		t.Fatalf("held lock: issues=%+v, want none", issues)
 	}
-	// The probe left the live waiter's lock alone.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatalf("waiter lock lost: %v", err)
+	// The holder still holds the lock after the probe: another open file
+	// cannot take it.
+	other, err := os.Open(h.waiterFile("s-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != syscall.EWOULDBLOCK {
+		t.Fatalf("lock from another file = %v, want EWOULDBLOCK", err)
 	}
 	// A lock file that no waiter holds is no waiter.
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -128,17 +150,39 @@ func TestPatrolNoWaiterSkipsLiveWaiterAndYoungMail(t *testing.T) {
 func TestPatrolNoWaiterLeavesOutCodexRoles(t *testing.T) {
 	h := noWaiterHarness(t)
 	h.storeWrite(func(tx *store.Tx) error {
-		if _, err := tx.AdoptRole(store.RoleRecord{
-			Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", AgentKind: "claude",
-		}); err != nil {
+		_, err := tx.RegisterRole(store.RoleRecord{Role: "w-2", ParentRole: store.Meta, Tier: store.TierWorker,
+			Machine: "local", PaneID: "w1:p3", TabID: "w1:t3", AgentKind: "codex", State: store.RoleActive})
+		if err != nil {
 			return err
 		}
-		_, err := tx.RegisterRole(store.RoleRecord{Role: "w-1", ParentRole: store.Meta, Tier: store.TierWorker,
-			Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "codex"})
+		_, err = tx.Send(store.Message{From: store.Meta, To: "w-2", Kind: store.KindNote, Body: "hi", Wakes: true}, store.Meta)
 		return err
 	})
-	if issues, _ := h.noWaiterPass(30 * time.Minute); len(issues) != 0 {
-		t.Fatalf("codex role: issues=%+v, want none", issues)
+	issues, _ := h.noWaiterPass(30 * time.Minute)
+	if len(issues) != 1 || issues[0].Subject != "w-1" {
+		t.Fatalf("issues=%+v, want only w-1, not the codex role", issues)
+	}
+}
+
+func TestPatrolNoWaiterLeavesOutCollectedRoles(t *testing.T) {
+	h := noWaiterHarness(t)
+	h.storeWrite(func(tx *store.Tx) error { _, err := tx.CollectRole("w-1", true, false); return err })
+	for _, d := range []time.Duration{11 * time.Minute, 600 * time.Minute} {
+		if issues, notified := h.noWaiterPass(d); len(issues) != 0 || notified != 0 {
+			t.Fatalf("at +%s: issues=%+v notified=%d, want none for a closed role", d, issues, notified)
+		}
+	}
+}
+
+func TestPatrolNoWaiterLeavesOutRolesWithNoKind(t *testing.T) {
+	h := noWaiterHarness(t)
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: store.Meta, To: "w-unknown", Kind: store.KindNote, Body: "hi", Wakes: true}, store.Meta)
+		return err
+	})
+	issues, _ := h.noWaiterPass(30 * time.Minute)
+	if len(issues) != 1 || issues[0].Subject != "w-1" {
+		t.Fatalf("issues=%+v, want only w-1, not a role with no record", issues)
 	}
 }
 

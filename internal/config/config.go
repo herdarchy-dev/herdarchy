@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -120,9 +121,9 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
-	// NoWaiterMinutes is how long mail that wakes a role may stay unread
+	// NoWaiterAfter is how long mail that wakes a role may stay unread
 	// with no live waiter for the role's session before patrol reports it.
-	NoWaiterMinutes int `toml:"no_waiter_minutes"`
+	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -138,9 +139,9 @@ type Notify struct {
 func Default() Config {
 	return Config{
 		Patrol: Patrol{
-			DueToken:        "due",
-			ConfirmPasses:   2,
-			NoWaiterMinutes: 10,
+			DueToken:      "due",
+			ConfirmPasses: 2,
+			NoWaiterAfter: 10 * time.Minute,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -292,8 +293,8 @@ func (c Config) validate() error {
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
 	}
-	if p.NoWaiterMinutes < 1 {
-		return fmt.Errorf("patrol.no_waiter_minutes must be at least 1, got %d", p.NoWaiterMinutes)
+	if p.NoWaiterAfter <= 0 {
+		return fmt.Errorf("patrol.no_waiter_after must be positive, got %s", p.NoWaiterAfter)
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")

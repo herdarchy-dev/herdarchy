@@ -51,21 +51,22 @@ func probeWaiter(root, session string) waiterState {
 	return waiterNone
 }
 
-// noWaiterIssues reports each role that has unread mail that wakes it,
-// unread for at least after, and no live waiter for its session. A role
-// with no recorded session has none. Codex and agy roles have no waiter
-// and are left out. Any fault leaves the role out.
+// noWaiterIssues reports each active Claude Code role that has unread mail
+// that wakes it, unread for at least after, and no live waiter for its
+// session. A role with no recorded session has none. Only Claude Code
+// roles have a waiter: Codex and agy roles, roles of no recorded kind and
+// roles that are not active are left out. Any fault leaves the role out.
 func noWaiterIssues(ctx context.Context, root, machine string, now time.Time, after time.Duration) []patrolIssue {
 	var issues []patrolIssue
 	_ = store.Read(ctx, root, func(s *store.Snapshot) error {
 		issues = nil
-		kinds := map[string]string{}
+		judged := map[string]bool{}
 		roles, err := s.Roles()
 		if err != nil {
 			return err
 		}
 		for _, r := range roles {
-			kinds[r.Role] = r.AgentKind
+			judged[r.Role] = r.State == store.RoleActive && r.AgentKind == "claude"
 		}
 		outbound, err := s.OutboundRelayMessageIDs()
 		if err != nil {
@@ -82,10 +83,7 @@ func noWaiterIssues(ctx context.Context, root, machine string, now time.Time, af
 		var order []string
 		byRole := map[string]oldest{}
 		for _, m := range msgs {
-			if m.State != store.StateSent || !m.Wakes || m.To == store.User || outbound[m.ID] != "" {
-				continue
-			}
-			if k := kinds[m.To]; k == "codex" || k == "agy" {
+			if m.State != store.StateSent || !m.Wakes || !judged[m.To] || outbound[m.ID] != "" {
 				continue
 			}
 			since, err := s.UnreadSince(m.ID)

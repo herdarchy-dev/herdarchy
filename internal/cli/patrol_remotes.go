@@ -174,7 +174,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	trackedKnown := map[string]bool{}
 	if d, f := loadDeployment(env); f == nil {
 		snap.Issues = append(snap.Issues, noWaiterIssues(ctx, d.root, machineLabel, now,
-			time.Duration(patrolCfg.NoWaiterMinutes)*time.Minute)...)
+			patrolCfg.NoWaiterAfter)...)
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
