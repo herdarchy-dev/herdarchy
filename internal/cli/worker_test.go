@@ -164,7 +164,7 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 		if len(c) >= 3 && c[1] == "agent" && c[2] == "start" {
 			t.Fatalf("agent start ran in a busy shell: %v", runner.calls)
 		}
-		closed = closed || slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"})
+		closed = closed || slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"})
 	}
 	if !closed {
 		t.Fatalf("expected the new tab closed, calls=%v", runner.calls)
@@ -392,7 +392,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	}
 	rolledBackTab := false
 	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"}) {
+		if slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"}) {
 			rolledBackTab = true
 		}
 	}
@@ -573,7 +573,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	}
 	foundTabClose := false
 	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"}) {
+		if slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"}) {
 			foundTabClose = true
 		}
 	}
