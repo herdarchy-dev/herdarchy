@@ -361,6 +361,66 @@ func TestStartAndPromptShowRepliesAndNotes(t *testing.T) {
 	}
 }
 
+func TestSessionStartAddsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Herdarchy meta: orchestrate only. Route user requests to the responsible lead; yourself only report results, ask and record user decisions, and run approved merges. Leave investigation, implementation, tests, evidence and configuration changes to leads and workers. Read the herdarchy skill before acting."},
+		{"lead", leadPane, "Herdarchy lead: plan, dispatch to workers, review and report; do not implement, test, or edit repository files yourself. Read the herdarchy skill before acting."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("start: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
+	h := newMailHarness(t)
+	r := h.start(workerPane)
+	if r.code != ExitOK || r.stderr != "" || strings.Contains(r.stdout, "Herdarchy meta:") || strings.Contains(r.stdout, "Herdarchy lead:") {
+		t.Fatalf("worker start: %+v, want no role brief", r)
+	}
+}
+
+func TestCompactionRepeatsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Herdarchy meta: orchestrate only. Route user requests to the responsible lead; yourself only report results, ask and record user decisions, and run approved merges. Leave investigation, implementation, tests, evidence and configuration changes to leads and workers. Read the herdarchy skill before acting."},
+		{"lead", leadPane, "Herdarchy lead: plan, dispatch to workers, review and report; do not implement, test, or edit repository files yourself. Read the herdarchy skill before acting."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			h.start(tc.pane)
+			h.prompt(tc.pane)
+			compact := h.turnInput(tc.pane, "session-start", map[string]any{"source": "compact"})
+			r := h.hook(tc.pane, "start", compact)
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("compaction: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartBriefMatchesClaudeAndCodex(t *testing.T) {
+	var outputs []string
+	for _, host := range []string{"claude", "codex"} {
+		h := newMailHarness(t)
+		r := h.hook(metaPane, "start", fixture(t, "session-start", nil), "--host", host)
+		if r.code != ExitOK || r.stderr != "" || !strings.HasPrefix(r.stdout, "Herdarchy meta: orchestrate only.") {
+			t.Fatalf("%s start: %+v, want plain meta brief", host, r)
+		}
+		outputs = append(outputs, r.stdout)
+	}
+	if outputs[0] != outputs[1] {
+		t.Fatalf("Claude output %q differs from Codex output %q", outputs[0], outputs[1])
+	}
+}
+
 func TestStartRecordsTheSession(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)

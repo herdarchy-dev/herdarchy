@@ -589,7 +589,7 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
 			return err
 		}
-		return h.writeContext(env.Stdout, out.String())
+		return h.writeContext(env.Stdout, withRoleBrief(h.role, out.String()))
 	})
 	if err == nil {
 		arrangeMetaOnStart(ctx, env, h)
@@ -619,7 +619,28 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	if err != nil {
 		return err
 	}
-	return h.writeContext(env.Stdout, text)
+	return h.writeContext(env.Stdout, withRoleBrief(h.role, text))
+}
+
+const (
+	metaRoleBrief = "Herdarchy meta: orchestrate only. Route user requests to the responsible lead; yourself only report results, ask and record user decisions, and run approved merges. Leave investigation, implementation, tests, evidence and configuration changes to leads and workers. Read the herdarchy skill before acting."
+	leadRoleBrief = "Herdarchy lead: plan, dispatch to workers, review and report; do not implement, test, or edit repository files yourself. Read the herdarchy skill before acting."
+)
+
+func withRoleBrief(role, context string) string {
+	var brief string
+	switch role {
+	case store.Meta:
+		brief = metaRoleBrief
+	case "lead":
+		brief = leadRoleBrief
+	default:
+		return context
+	}
+	if context != "" && !strings.HasSuffix(context, "\n") {
+		context += "\n"
+	}
+	return context + brief + "\n"
 }
 
 const compactedNotice = "Herdarchy: the conversation was compacted during this turn. " +
