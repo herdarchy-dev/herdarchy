@@ -33,6 +33,7 @@ herdarchy
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
 │   └── list                  List stored decisions and approvals
 ├── review                    Run isolated read-only independent reviews (agy|codex) and check verdicts
+│   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
 │   └── list                  List recorded independent reviews
 ├── gate                      Deterministic pre-action command, pre-push, and outbound text enforcers
