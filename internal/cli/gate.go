@@ -379,13 +379,6 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				}
 				mergeCtx, cancel := context.WithTimeout(ctx, mergeBaseVerifyTimeout)
 				for _, inv := range merges {
-					if mergeCtx.Err() != nil {
-						msg := "gh pr merge refused: cannot verify PR base status; GitHub query timed out"
-						record(false, msg)
-						r.failure = mergeRefusal(msg, "Retry after GitHub responds.")
-						cancel()
-						return finish()
-					}
 					if fail := verifyPRMergeBase(mergeCtx, env, inv, gop.dir); fail != nil {
 						record(false, fail.message)
 						r.failure = fail

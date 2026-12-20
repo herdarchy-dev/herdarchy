@@ -160,12 +160,12 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 ## Exit codes and `--json`
 
-| Exit code | Meaning                                                                                                                                                                                                       |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | Success (`outcome: "ok"`).                                                                                                                                                                                    |
-| `1`       | Invocation, configuration, store, or output error (`outcome: "error"`).                                                                                                                                       |
-| `2`       | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
-| `75`      | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later.                 |
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success (`outcome: "ok"`). |
+| `1` | Invocation, configuration, store, or output error (`outcome: "error"`). |
+| `2` | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
+| `75` | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later. |
 
 Commands that support `--json` emit a `schema_version: 1` envelope with `command`, `outcome`, `data`, `operation_id`, and `error` (`code`, `message`, `scope`, `next_action`).
 
