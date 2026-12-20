@@ -30,6 +30,7 @@ func newHandoffCmd(env Env) *cobra.Command {
 		newHandoffCommitCmd(env),
 		newHandoffAbortCmd(env),
 		newHandoffStatusCmd(env),
+		newHandoffArrangeMetaCmd(env),
 	)
 }
 
@@ -586,6 +587,153 @@ type arrangeMetaResult struct {
 	EvictedPanes []string `json:"evicted_panes,omitempty"`
 	Label        string   `json:"label,omitempty"`
 	Renamed      bool     `json:"renamed"`
+}
+
+func newHandoffArrangeMetaCmd(env Env) *cobra.Command {
+	var paneID, label string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "arrange-meta [--pane PANE_ID] [--label LABEL]",
+		Short: "Place Meta alone in the first tab of its herdr workspace and apply its tab label",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return done(runHandoffArrangeMeta(cmd.Context(), env, paneID, label, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&paneID, "pane", "", "meta pane ID (defaults to live meta agent in herdr or roles table)")
+	cmd.Flags().StringVar(&label, "label", "", "tab label override (defaults to handoff.meta_tab_label in config)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func validateMetaTabLabel(label string) error {
+	trimmed := strings.TrimSpace(label)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("tab label must not start with '-'")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("tab label contains control character")
+		}
+	}
+	return nil
+}
+
+func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag string, asJSON bool) int {
+	r := reply{command: "handoff arrange-meta", outcome: OutcomeError}
+	if err := validateMetaTabLabel(labelFlag); err != nil {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("invalid --label: %v", err),
+			next:    "Pass a non-option tab label without control characters."}
+		return report(env, asJSON, r)
+	}
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	effectiveLabel := strings.TrimSpace(labelFlag)
+	if effectiveLabel == "" {
+		effectiveLabel = strings.TrimSpace(d.cfg.Handoff.MetaTabLabel)
+	}
+	if err := validateMetaTabLabel(effectiveLabel); err != nil {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("invalid meta tab label: %v", err),
+			next:    "Fix handoff.meta_tab_label in config or pass a valid --label."}
+		return report(env, asJSON, r)
+	}
+	var stored store.RoleRecord
+	var hasStored bool
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		var rerr error
+		stored, hasStored, rerr = s.Role(store.Meta)
+		return rerr
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
+	if err != nil {
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Retry when 'herdr agent list' answers."}
+		return report(env, asJSON, r)
+	}
+
+	wantPane := strings.TrimSpace(paneFlag)
+	var target *herdr.Agent
+	for i := range agents {
+		if wantPane != "" {
+			if agents[i].PaneID == wantPane {
+				target = &agents[i]
+				break
+			}
+		} else if agents[i].Name == store.Meta {
+			target = &agents[i]
+			break
+		}
+	}
+	if target == nil && wantPane == "" && hasStored && stored.PaneID != "" {
+		for i := range agents {
+			if agents[i].PaneID == stored.PaneID {
+				target = &agents[i]
+				break
+			}
+		}
+	}
+	if target == nil {
+		r.failure = &failure{code: store.CodeRoleNotFound, scope: "orchestration", exit: ExitRefused,
+			message: "meta pane is not live in herdr",
+			next:    "Pass --pane <pane_id> or start meta in herdr first."}
+		return report(env, asJSON, r)
+	}
+	if target.Name != "" && target.Name != store.Meta {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s is named %q, cannot arrange as %q", target.PaneID, target.Name, store.Meta),
+			next:    "Pass the meta pane ID or omit --pane to target the live meta agent."}
+		return report(env, asJSON, r)
+	}
+
+	agentKind := target.Agent
+	if agentKind == "" && hasStored {
+		agentKind = stored.AgentKind
+	}
+
+	res, err := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+	if err != nil {
+		if res.Moved && res.TabID != "" {
+			_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+				return tx.RebindRolePane(store.Meta, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
+			})
+		}
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Check herdr tab/pane state and retry."}
+		return report(env, asJSON, r)
+	}
+
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		return tx.RebindRolePane(store.Meta, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+
+	r.outcome, r.data = OutcomeOK, res
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "meta pane %s placed in tab %s (moved=%t evicted=%d label=%q)\n",
+			res.PaneID, res.TabID, res.Moved, len(res.EvictedPanes), res.Label)
+		return err
+	}
+	return report(env, asJSON, r)
 }
 
 func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
