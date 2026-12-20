@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -274,11 +275,13 @@ func readHookInput(r io.Reader) (hookInput, error) {
 	return in, nil
 }
 
-// hook is the role a hook runs for, its store, and its agent host adapter.
+// hook is the role a hook runs for, its store, its resolved live pane ID,
+// and its agent host adapter.
 type hook struct {
-	d    deployment
-	role string
-	host string
+	d      deployment
+	role   string
+	paneID string
+	host   string
 }
 
 // errNoHook means the hook has nothing to do.
@@ -314,11 +317,14 @@ const unfiledWhy = "the turn it was shown to ended without filing an answer"
 
 // resolveHook returns the role and store of the hook, or errNoHook when the
 // pane does not use Herdarchy: it is not a herdr pane, the machine has no
-// deployment config, or herdr names no agent in the pane. Once the
-// deployment config names a local target, a named agent is a role, so a
-// name that is not a role name is a fault.
-func resolveHook(ctx context.Context, env Env) (hook, error) {
-	if env.Getenv("HERDR_PANE_ID") == "" {
+// deployment config, or herdr names no agent in the pane. When HERDR_PANE_ID
+// is set but stale (e.g. after moving a pane across workspaces), it falls back
+// to uniquely matching sessionID against live herdr agent_session or recorded
+// role_turns.session_id. Once the deployment config names a local target, a
+// named agent is a role, so a name that is not a role name is a fault.
+func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
+	pane := env.Getenv("HERDR_PANE_ID")
+	if pane == "" {
 		return hook{}, errNoHook
 	}
 	d, f := loadDeployment(env)
@@ -328,14 +334,70 @@ func resolveHook(ctx context.Context, env Env) (hook, error) {
 		}
 		return hook{}, f
 	}
-	name, f := callerRole(ctx, env)
-	switch {
-	case f == nil:
-		return hook{d: d, role: name}, nil
-	case f.code == "mail_no_caller":
-		return hook{}, errNoHook
+	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	if err != nil {
+		return hook{}, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
+			next: "Retry when 'herdr agent list' answers."}
 	}
-	return hook{}, f
+	for _, a := range agents {
+		if a.PaneID != pane {
+			continue
+		}
+		if a.Name == "" {
+			return hook{}, errNoHook
+		}
+		if err := store.ValidRole(a.Name); err != nil {
+			return hook{}, storeFailure(err)
+		}
+		return hook{d: d, role: a.Name, paneID: a.PaneID}, nil
+	}
+	if sessionID != "" {
+		if matched, ok := matchAgentBySession(ctx, d, agents, sessionID); ok {
+			if err := store.ValidRole(matched.Name); err != nil {
+				return hook{}, storeFailure(err)
+			}
+			return hook{d: d, role: matched.Name, paneID: matched.PaneID}, nil
+		}
+	}
+	return hook{}, errNoHook
+}
+
+func matchAgentBySession(ctx context.Context, d deployment, agents []herdr.Agent, sessionID string) (herdr.Agent, bool) {
+	var byHerdr []herdr.Agent
+	for _, a := range agents {
+		if a.AgentSession != nil && a.AgentSession.Value == sessionID {
+			byHerdr = append(byHerdr, a)
+		}
+	}
+	if len(byHerdr) == 1 && byHerdr[0].Name != "" {
+		return byHerdr[0], true
+	}
+	if len(byHerdr) > 0 {
+		return herdr.Agent{}, false
+	}
+	byRole := map[string][]herdr.Agent{}
+	for _, a := range agents {
+		if a.Name != "" {
+			byRole[a.Name] = append(byRole[a.Name], a)
+		}
+	}
+	var matches []herdr.Agent
+	_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		for role, list := range byRole {
+			if len(list) != 1 {
+				continue
+			}
+			rt, err := s.Turn(role)
+			if err == nil && rt.Session == sessionID {
+				matches = append(matches, list[0])
+			}
+		}
+		return nil
+	})
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	return herdr.Agent{}, false
 }
 
 // write runs fn in a write transaction, trying again while the store is
@@ -377,7 +439,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			return ExitOK
 		}
 		var h hook
-		h, err = resolveHook(ctx, env)
+		h, err = resolveHook(ctx, env, in.SessionID)
 		h.host = host
 		switch {
 		case err != nil:
@@ -1322,7 +1384,7 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	defer deadline.Stop()
 	// herdr names the role. A waiter that ended while herdr did not answer
 	// would leave an idle session that no hook wakes, so it asks again.
-	h, err := resolveHook(ctx, env)
+	h, err := resolveHook(ctx, env, in.SessionID)
 	for isHerdrDown(err) {
 		select {
 		case <-ctx.Done():
@@ -1334,7 +1396,7 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 		if parentPID() != parent {
 			return ExitOK
 		}
-		h, err = resolveHook(ctx, env)
+		h, err = resolveHook(ctx, env, in.SessionID)
 	}
 	if err == nil && in.SessionID == "" {
 		err = errNoSession

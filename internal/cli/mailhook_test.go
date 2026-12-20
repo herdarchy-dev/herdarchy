@@ -1679,3 +1679,59 @@ func TestVerdictOf(t *testing.T) {
 		}
 	}
 }
+
+func TestStalePaneIDFallbackBySession(t *testing.T) {
+	h := newMailHarness(t)
+	h.send(metaPane, "--to", "w1", "--note", "note-after-move")
+
+	// 1. HERDR_PANE_ID is stale (wE:p999), while live agent w1 moved to w9:p2
+	//    with matching herdr agent_session.value.
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		return []byte(`{"result":{"agents":[
+			{"name":"meta","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
+			{"name":"w1","pane_id":"w9:p2","tab_id":"w9:t1","workspace_id":"w9","agent_status":"idle","agent_session":{"agent":"claude","kind":"id","source":"herdr:claude","value":"` + session + `"}}
+		]}}`), nil
+	}
+	r := h.hook("wE:p999", "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || !strings.Contains(r.stdout, "note-after-move") {
+		t.Fatalf("stale pane agent_session fallback: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+
+	// 2. Fallback via role_turns.session_id when herdr agent_session is absent/stale.
+	h.send(metaPane, "--to", "w1", "--note", "note-via-role-turn")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		return []byte(`{"result":{"agents":[
+			{"name":"meta","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
+			{"name":"w1","pane_id":"w9:p2","tab_id":"w9:t1","workspace_id":"w9","agent_status":"idle","agent_session":{"agent":"agy","kind":"id","source":"herdr:agy","value":"other-session"}}
+		]}}`), nil
+	}
+	r = h.hook("wE:p999", "prompt", fixture(t, "user-prompt-submit", nil))
+	if r.code != ExitOK || !strings.Contains(r.stdout, "note-via-role-turn") {
+		t.Fatalf("stale pane role_turns fallback: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+
+	// 3. Live unnamed pane must NEVER fall back to stealing another agent's role.
+	h.send(metaPane, "--to", "w1", "--note", "must-not-leak")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		return []byte(`{"result":{"agents":[
+			{"name":"","pane_id":"w1:p88","tab_id":"w1:t88","workspace_id":"w1","agent_status":"idle"},
+			{"name":"w1","pane_id":"w9:p2","tab_id":"w9:t1","workspace_id":"w9","agent_status":"idle","agent_session":{"value":"` + session + `"}}
+		]}}`), nil
+	}
+	r = h.hook("w1:p88", "prompt", fixture(t, "user-prompt-submit", nil))
+	if r.code != ExitOK || r.stdout != "" {
+		t.Fatalf("unnamed live pane must stay no-op: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+
+	// 4. Ambiguous agent_session across two agents stays safe no-op.
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		return []byte(`{"result":{"agents":[
+			{"name":"w1","pane_id":"w9:p2","tab_id":"w9:t1","workspace_id":"w9","agent_status":"idle","agent_session":{"value":"` + session + `"}},
+			{"name":"w2","pane_id":"w9:p3","tab_id":"w9:t2","workspace_id":"w9","agent_status":"idle","agent_session":{"value":"` + session + `"}}
+		]}}`), nil
+	}
+	r = h.hook("wE:p999", "prompt", fixture(t, "user-prompt-submit", nil))
+	if r.code != ExitOK || r.stdout != "" {
+		t.Fatalf("ambiguous session must stay no-op: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+}

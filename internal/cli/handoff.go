@@ -814,7 +814,10 @@ func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
 	if !h.d.cfg.Handoff.MetaFirstTab && strings.TrimSpace(h.d.cfg.Handoff.MetaTabLabel) == "" {
 		return
 	}
-	paneID := strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
+	paneID := strings.TrimSpace(h.paneID)
+	if paneID == "" {
+		paneID = strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
+	}
 	if paneID == "" || env.Runner == nil {
 		return
 	}
