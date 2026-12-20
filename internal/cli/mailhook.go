@@ -504,7 +504,7 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
 	}
-	return h.write(ctx, env, func(tx *store.Tx) error {
+	err := h.write(ctx, env, func(tx *store.Tx) error {
 		rt, err := enterSession(tx, h, in.SessionID, in.Source == "clear", "hook:start")
 		if err != nil {
 			return err
@@ -534,6 +534,10 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		}
 		return h.writeContext(env.Stdout, out.String())
 	})
+	if err == nil {
+		arrangeMetaOnStart(ctx, env, h)
+	}
+	return err
 }
 
 // showAskAgain adds the ask that the running turn of session, with prompt
