@@ -98,20 +98,21 @@ func runGateText(ctx context.Context, env Env, filePath, baseDir, denylistOverri
 }
 
 func newGateBashCmd(env Env) *cobra.Command {
-	var commandStr, cwd, approvalKey, denylist string
+	var commandStr, cwd, approvalKey, denylist, host string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "bash [--command CMD] [--cwd DIR] [--approval-key KEY]",
+		Use:   "bash [--command CMD] [--cwd DIR] [--approval-key KEY] [--host claude|codex|agy]",
 		Short: "Enforce orchestration, approval, diff-budget, and outbound lint rules on a shell command",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runGateBash(cmd.Context(), env, commandStr, cwd, approvalKey, denylist, asJSON))
+			return done(runGateBash(cmd.Context(), env, commandStr, cwd, approvalKey, denylist, host, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&commandStr, "command", "", "shell command to inspect (if omitted, reads PreToolUse JSON from stdin)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for git HEAD and diff budget checks")
 	cmd.Flags().StringVar(&approvalKey, "approval-key", "", "explicit decision key to verify on approval-gated commands")
 	cmd.Flags().StringVar(&denylist, "denylist", "", "override configured [lint].denylist_file path")
+	cmd.Flags().StringVar(&host, "host", "", "agent host PreToolUse format: claude, codex, or agy")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
@@ -119,9 +120,93 @@ func newGateBashCmd(env Env) *cobra.Command {
 type preToolUsePayload struct {
 	ToolName  string `json:"tool_name"`
 	ToolInput struct {
-		Command string `json:"command"`
+		Command     string `json:"command"`
+		CommandLine string `json:"CommandLine"`
 	} `json:"tool_input"`
-	Cwd string `json:"cwd"`
+	// Antigravity camelCase PreToolUse fields.
+	ToolCall struct {
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	} `json:"toolCall"`
+	ToolInputCamel struct {
+		Command     string `json:"command"`
+		CommandLine string `json:"CommandLine"`
+	} `json:"toolInput"`
+	Cwd           string `json:"cwd"`
+	WorkspacePath string `json:"workspacePath"`
+}
+
+func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
+	for _, c := range []string{
+		p.ToolInput.Command,
+		p.ToolInput.CommandLine,
+		p.ToolInputCamel.CommandLine,
+		p.ToolInputCamel.Command,
+	} {
+		if strings.TrimSpace(c) != "" {
+			cmd = c
+			break
+		}
+	}
+	if cmd == "" && p.ToolCall.Args != nil {
+		for _, key := range []string{"CommandLine", "command"} {
+			if v, ok := p.ToolCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
+				cmd = v
+				break
+			}
+		}
+	}
+	if p.ToolCall.Args != nil {
+		for _, key := range []string{"Cwd", "cwd"} {
+			if v, ok := p.ToolCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
+				cwd = v
+				break
+			}
+		}
+	}
+	if cwd == "" {
+		if strings.TrimSpace(p.Cwd) != "" {
+			cwd = p.Cwd
+		} else if strings.TrimSpace(p.WorkspacePath) != "" {
+			cwd = p.WorkspacePath
+		}
+	}
+	return cmd, cwd
+}
+
+func reportGateBash(env Env, host string, asJSON bool, r reply) int {
+	switch host {
+	case "":
+		return report(env, asJSON, r)
+	case hostAgy:
+		if r.outcome == OutcomeOK {
+			_, _ = io.WriteString(env.Stdout, "{\"decision\":\"allow\"}\n")
+			return ExitOK
+		}
+		reason := "command refused by herdarchy gate bash"
+		if r.failure != nil {
+			reason = r.failure.message
+			if r.failure.next != "" {
+				reason += " " + r.failure.next
+			}
+		}
+		_ = json.NewEncoder(env.Stdout).Encode(map[string]string{
+			"decision": "deny",
+			"reason":   reason,
+		})
+		return ExitOK
+	default: // claude, codex
+		if r.outcome == OutcomeOK {
+			return ExitOK
+		}
+		if r.failure != nil && env.Stderr != nil {
+			fmt.Fprintln(env.Stderr, r.failure.message)
+			if r.failure.next != "" {
+				fmt.Fprintln(env.Stderr, r.failure.next)
+			}
+		}
+		return ExitRefused
+	}
 }
 
 var (
@@ -140,33 +225,46 @@ var (
 	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
 
-func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride string, asJSON bool) int {
+func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride, host string, asJSON bool) int {
 	r := reply{command: "gate bash", outcome: OutcomeError}
+	if host != "" {
+		if err := validHost(host); err != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: err.Error(), next: "Pass --host claude, codex, or agy."}
+			return report(env, asJSON, r)
+		}
+	}
+	finish := func() int {
+		return reportGateBash(env, host, asJSON, r)
+	}
+	record := func(allowed bool, detail string) {
+		recordGateEventForHostBestEffort(ctx, env, host, "gate_bash", allowed, detail)
+	}
 	if strings.TrimSpace(commandStr) == "" {
 		if env.Stdin == nil {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--command is required when stdin is unavailable", next: "Pass --command CMD or pipe PreToolUse JSON on stdin."}
-			return report(env, asJSON, r)
+			return finish()
 		}
 		raw, err := io.ReadAll(env.Stdin)
 		if err != nil {
 			msg := fmt.Sprintf("read PreToolUse stdin failed: %v", err)
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg, next: "Provide valid PreToolUse JSON on stdin or pass --command CMD."}
-			return report(env, asJSON, r)
+			return finish()
 		}
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			var payload preToolUsePayload
 			if jerr := json.Unmarshal(raw, &payload); jerr != nil {
 				msg := fmt.Sprintf("malformed PreToolUse JSON on stdin: %v", jerr)
-				recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+				record(false, msg)
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg, next: "Provide valid PreToolUse JSON on stdin or pass --command CMD."}
-				return report(env, asJSON, r)
+				return finish()
 			}
-			if payload.ToolInput.Command != "" {
-				commandStr = payload.ToolInput.Command
+			extractedCmd, extractedCwd := extractPreToolUseCommandAndCwd(payload)
+			if extractedCmd != "" {
+				commandStr = extractedCmd
 			}
-			if cwd == "" && payload.Cwd != "" {
-				cwd = payload.Cwd
+			if cwd == "" && extractedCwd != "" {
+				cwd = extractedCwd
 			}
 		}
 	}
@@ -174,44 +272,44 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	if cmdText == "" {
 		r.outcome = OutcomeOK
 		r.data = map[string]any{"decision": "allow"}
-		return report(env, asJSON, r)
+		return finish()
 	}
 
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
 	if cf != nil {
 		r.failure = cf
-		return report(env, asJSON, r)
+		return finish()
 	}
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
 		if reHerdrAgentStart.MatchString(cmdText) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-				next: "Use 'herdarchy worker spawn NAME --tier worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
-			return report(env, asJSON, r)
+				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
+			return finish()
 		}
 		if reGitWorktreeAdd.MatchString(cmdText) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'."}
-			return report(env, asJSON, r)
+			return finish()
 		}
 	}
 
 	// 1b. Refuse git hook bypasses (--no-verify, -n/-anm, core.hooksPath override, GIT_CONFIG_GLOBAL, HUSKY=0, env -u/unset of agent vars).
 	if reHookBypassNoVer.MatchString(cmdText) || reHookBypassCfgPath.MatchString(cmdText) || reHookBypassEnvU.MatchString(cmdText) {
 		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / GIT_CONFIG_GLOBAL / HUSKY=0 / agent-env unset) is refused"
-		recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+		record(false, msg)
 		r.failure = &failure{
 			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
 			message: msg,
 			next:    "Run git commit/push normally so pre-commit and pre-push gates execute.",
 		}
-		return report(env, asJSON, r)
+		return finish()
 	}
 
 	// 2. Approval & review gate on `gh pr merge` and `chezmoi apply` (strictly bound to current HEAD).
@@ -229,9 +327,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	if len(gatedOps) > 0 {
 		d, f := loadDeployment(env)
 		if f != nil {
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, "cannot verify approval: "+f.message)
+			record(false, "cannot verify approval: "+f.message)
 			r.failure = f
-			return report(env, asJSON, r)
+			return finish()
 		}
 		for _, gop := range gatedOps {
 			headSHA := resolveGitHead(ctx, env.Runner, gop.dir)
@@ -240,9 +338,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					Code: store.CodeApprovalStaleHead,
 					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA", gop.op),
 				}
-				recordGateEventBestEffort(ctx, env, "gate_bash", false, err.Error())
+				record(false, err.Error())
 				r.failure = storeFailure(err)
-				return report(env, asJSON, r)
+				return finish()
 			}
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
@@ -254,32 +352,32 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					matchedSHA := extractMatchHeadCommit(seg)
 					if matchedSHA == "" {
 						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s is required to prevent remote HEAD drift", headSHA)
-						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						record(false, msg)
 						r.failure = &failure{
 							code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
 							message: msg,
 							next:    fmt.Sprintf("Pass --match-head-commit %s to 'gh pr merge'.", headSHA),
 						}
-						return report(env, asJSON, r)
+						return finish()
 					}
 					if matchedSHA != headSHA {
 						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s does not match current HEAD %s", shortSHA(matchedSHA), shortSHA(headSHA))
-						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						record(false, msg)
 						r.failure = &failure{
 							code: store.CodeApprovalStaleHead, scope: "gate", exit: ExitRefused,
 							message: msg,
 							next:    fmt.Sprintf("Verify the exact approved HEAD and pass --match-head-commit %s.", headSHA),
 						}
-						return report(env, asJSON, r)
+						return finish()
 					}
 				}
 				// Verify latest ACCEPT independent review (or range-diff carry-over) for HEAD.
 				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
 				if commonDir != "" {
 					if _, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, gop.dir, "", "", headSHA); revFail != nil {
-						recordGateEventBestEffort(ctx, env, "gate_bash", false, revFail.message)
+						record(false, revFail.message)
 						r.failure = revFail
-						return report(env, asJSON, r)
+						return finish()
 					}
 				} else {
 					var revOK bool
@@ -292,17 +390,17 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						return rerr
 					}); err != nil {
 						r.failure = storeFailure(err)
-						return report(env, asJSON, r)
+						return finish()
 					}
 					if !revOK {
 						msg := fmt.Sprintf("gh pr merge refused: no ACCEPT independent review recorded for HEAD %s", shortSHA(headSHA))
-						recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+						record(false, msg)
 						r.failure = &failure{
 							code: store.CodeReviewRequired, scope: "gate", exit: ExitRefused,
 							message: msg,
 							next:    "Run 'herdarchy review' for the current HEAD before merging.",
 						}
-						return report(env, asJSON, r)
+						return finish()
 					}
 				}
 			}
@@ -330,12 +428,12 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				return nil
 			}); err != nil {
 				r.failure = storeFailure(err)
-				return report(env, asJSON, r)
+				return finish()
 			}
 			if checkErr != nil {
-				recordGateEventBestEffort(ctx, env, "gate_bash", false, checkErr.Error())
+				record(false, checkErr.Error())
 				r.failure = storeFailure(checkErr)
-				return report(env, asJSON, r)
+				return finish()
 			}
 		}
 	}
@@ -351,10 +449,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		texts, readErr := extractOutboundTexts(cmdText, outboundDir)
 		if readErr != nil {
 			msg := fmt.Sprintf("cannot read outbound text for lint: %v", readErr)
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Ensure the --body-file path is readable before running the command."}
-			return report(env, asJSON, r)
+			return finish()
 		}
 		for _, txt := range texts {
 			findings := lint.CheckText(txt, lint.Options{
@@ -364,29 +462,29 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			})
 			if len(findings) > 0 {
 				msg := "outbound text lint refused command: " + formatLintSummary(findings)
-				recordGateEventBestEffort(ctx, env, "gate_bash", false, msg)
+				record(false, msg)
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 					next: "Fix the outbound text or remove denylisted terms before creating/editing the PR or commit."}
-				return report(env, asJSON, r)
+				return finish()
 			}
 		}
 	}
 	if reGHPRCreate.MatchString(cmdText) {
 		if pf := verifyPublicPRBodyDraft(ctx, env, cfg, cmdText, cwd); pf != nil {
-			recordGateEventBestEffort(ctx, env, "gate_bash", false, pf.message)
+			record(false, pf.message)
 			r.failure = pf
-			return report(env, asJSON, r)
+			return finish()
 		}
 	}
 
-	recordGateEventBestEffort(ctx, env, "gate_bash", true, "allowed")
+	record(true, "allowed")
 	r.outcome = OutcomeOK
 	r.data = map[string]any{"decision": "allow"}
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintln(w, "gate bash: ALLOW")
 		return err
 	}
-	return report(env, asJSON, r)
+	return finish()
 }
 
 func loadGateConfig(env Env) (config.Config, *failure) {
@@ -452,6 +550,10 @@ func extractChezmoiSourceDir(cmdText, cwd string) string {
 }
 
 func recordGateEventBestEffort(ctx context.Context, env Env, enforcer string, allowed bool, detail string) {
+	recordGateEventForHostBestEffort(ctx, env, "", enforcer, allowed, detail)
+}
+
+func recordGateEventForHostBestEffort(ctx context.Context, env Env, host, enforcer string, allowed bool, detail string) {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return
@@ -467,6 +569,7 @@ func recordGateEventBestEffort(ctx context.Context, env Env, enforcer string, al
 	_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
 			Enforcer: enforcer,
+			Host:     host,
 			Role:     role,
 			Decision: dec,
 			Detail:   detail,

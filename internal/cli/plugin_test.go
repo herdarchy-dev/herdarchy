@@ -54,6 +54,19 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 	used := map[string]bool{}
 	for event, groups := range file.Hooks {
 		for _, g := range groups {
+			if event == "PreToolUse" {
+				if g.Matcher != "Bash" {
+					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
+				}
+				for _, h := range g.Hooks {
+					if h.Type != "command" || h.Command != "herdarchy gate bash --host claude" || h.AsyncRewake {
+						t.Errorf("%s: unexpected hook %+v", event, h)
+						continue
+					}
+					got = append(got, "PreToolUse gate-bash")
+				}
+				continue
+			}
 			if g.Matcher != "" {
 				t.Errorf("%s: matcher %q, want none", event, g.Matcher)
 			}
@@ -76,6 +89,7 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"Interrupt interrupt",
+		"PreToolUse gate-bash",
 		"SessionStart start", "SessionStart wait",
 		"Stop stop", "Stop wait",
 		"StopFailure stopfailure",
