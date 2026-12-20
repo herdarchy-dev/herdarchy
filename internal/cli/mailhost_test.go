@@ -542,7 +542,9 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("prompts after sweep = %v, want %v", prompts, wantSweep)
 	}
 	for _, rd := range reads {
-		if rd == "p-claude" || rd == "p-codex-blocked" || rd == "p-user" {
+		// The sweep reads waiting Codex panes for the hook failure; the
+		// prompts above show that it still never nudges the blocked one.
+		if rd == "p-claude" || rd == "p-user" {
 			t.Fatalf("sweep pane read must not be called for %s (reads=%v)", rd, reads)
 		}
 	}

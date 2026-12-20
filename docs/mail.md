@@ -325,7 +325,7 @@ $ herdarchy mail sweep
 | `past_due` | an open message is past its due time | at once |
 | `blocked` | recipient filed a BLOCKED or QUESTION note after the ask was shown | at once, quoting the verdict line |
 | `unread` | a waiting agent has unread mail that wakes it | at the 2nd pass in a row |
-| `hook_failure` | idle or done Codex session shows the exact plugin hook approval failure | at once; restart the session |
+| `hook_failure` | waiting (idle, done or blocked) Codex session shows the exact plugin hook approval failure | at once; restart the session |
 | `silent` | a waiting agent has filed nothing that its asker can act on | as below |
 
 An agent is *waiting* when herdr shows it `idle`, `done` or `blocked`. Each task message has one status line; an exact hook failure can add a restart finding.

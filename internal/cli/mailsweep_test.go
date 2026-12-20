@@ -985,19 +985,25 @@ func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 	r.showAsks(leadPane)
 	r.set("lead", "working")
 	r.set("w1", "done")
-	list := r.runner.Handle
-	r.runner.Handle = func(name string, args []string) ([]byte, error) {
-		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
-			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
-		}
-		return list(name, args)
-	}
+	r.hookFailurePane()
 	r.passLines(clock.Add(pass))
 	addBlockedNote(t, r, "lead", leadAsk, "**BLOCKED**: need creds")
 	r.herdrDown()
 	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's session hooks are failing; restart the session"}
 	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, blocked) {
 		t.Fatalf("lines with herdr down = %q, want %q", got, blocked)
+	}
+}
+
+func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	r.set("w1", "blocked")
+	r.hookFailurePane()
+	r.passLines(clock.Add(pass))
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's session hooks are failing; restart the session"}) {
+		t.Fatalf("lines = %q", got)
 	}
 }
 
@@ -1017,6 +1023,16 @@ func TestMailSweepGoneAndPastDueBeforeBlocked(t *testing.T) {
 	}
 	if got, want := r.passLines(clock.Add(time.Hour+pass)), []string{"past_due w1 has not answered meta's ask, due 10:00: Write the docs"}; !slices.Equal(got, want) {
 		t.Fatalf("past due = %q, want %q", got, want)
+	}
+}
+
+func (r *replay) hookFailurePane() {
+	list := r.runner.Handle
+	r.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
+			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
+		}
+		return list(name, args)
 	}
 }
 

@@ -24,50 +24,49 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if role.WorktreePath == "" || role.RepoRoot == "" {
 		return false, "repository or worktree path is missing"
 	}
-	branchOut, err := g.env.Runner.Run(ctx, "git", "-C", role.WorktreePath, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil || strings.TrimSpace(string(branchOut)) == "" {
-		return false, "cannot determine the worktree branch"
+	run := func(name string, args ...string) (string, error) { return g.run(ctx, name, args...) }
+	branch, err := run("git", "-C", role.WorktreePath, "symbolic-ref", "--quiet", "--short", "HEAD")
+	head, err2 := run("git", "-C", role.WorktreePath, "rev-parse", "HEAD")
+	if err != nil || err2 != nil || branch == "" || head == "" {
+		return false, "cannot determine the worktree branch or commit"
 	}
-	branch := strings.TrimSpace(string(branchOut))
-	headOut, err := g.env.Runner.Run(ctx, "git", "-C", role.WorktreePath, "rev-parse", "HEAD")
-	if err != nil || strings.TrimSpace(string(headOut)) == "" {
-		return false, "cannot determine the worktree commit"
-	}
-	head := strings.TrimSpace(string(headOut))
 	repo, err := g.repo(ctx, role.RepoRoot)
 	if err != nil {
 		return false, "cannot verify GitHub repository or default branch"
 	}
-	open, err := g.env.Runner.Run(ctx, "gh", "pr", "list", "--repo", repo.slug, "--head", branch,
-		"--state", "open", "--limit", "100", "--json", "number", "--jq", "length")
+	prs := func(state, fields, jq string) (string, error) {
+		return run("gh", "pr", "list", "--repo", repo.slug, "--head", branch, "--state", state, "--limit", "100", "--json", fields, "--jq", jq)
+	}
+	open, err := prs("open", "number", "length")
 	if err != nil {
 		return false, "cannot verify open pull requests"
 	}
-	if strings.TrimSpace(string(open)) != "0" {
+	if open != "0" {
 		return false, "branch has an open pull request"
 	}
-	merged, err := g.env.Runner.Run(ctx, "gh", "pr", "list", "--repo", repo.slug, "--head", branch,
-		"--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt",
-		"--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
+	merged, err := prs("merged", "headRefOid,mergedAt", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
 	if err != nil {
 		return false, "cannot verify merged pull requests"
 	}
-	if strings.TrimSpace(string(merged)) == "true" {
+	if merged == "true" {
 		return true, "branch head was merged"
 	}
 	if !repo.fetched {
 		repo.fetched = true
 		ref := "+refs/heads/" + repo.defaultBranch + ":refs/remotes/origin/" + repo.defaultBranch
-		_, repo.fetchErr = g.env.Runner.Run(ctx, "git", "-C", role.RepoRoot, "fetch", "--quiet", "origin", ref)
+		_, repo.fetchErr = run("git", "-C", role.RepoRoot, "fetch", "--quiet", "origin", ref)
 	}
 	if repo.fetchErr != nil {
 		return false, "cannot refresh the default branch"
 	}
-	defaultRef := "refs/remotes/origin/" + repo.defaultBranch
-	if _, err := g.env.Runner.Run(ctx, "git", "-C", role.WorktreePath, "merge-base", "--is-ancestor", "HEAD", defaultRef); err != nil {
+	if _, err := run("git", "-C", role.WorktreePath, "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/"+repo.defaultBranch); err != nil {
 		return false, "branch head is not confirmed on the default branch"
 	}
 	return true, "branch head is on the default branch"
+}
+func (g *autoCleanupGuard) run(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := g.env.Runner.Run(ctx, name, args...)
+	return strings.TrimSpace(string(out)), err
 }
 func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupRepo, error) {
 	if got := g.repos[root]; got != nil {
@@ -75,15 +74,13 @@ func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupR
 	}
 	got := &autoCleanupRepo{}
 	g.repos[root] = got
-	remote, err := g.env.Runner.Run(ctx, "git", "-C", root, "config", "--get", "remote.origin.url")
-	slug := githubSlug(strings.TrimSpace(string(remote)))
+	remote, err := g.run(ctx, "git", "-C", root, "config", "--get", "remote.origin.url")
+	slug := githubSlug(remote)
 	if err != nil || slug == "" {
 		got.initErr = fmt.Errorf("cannot determine GitHub repository")
 		return nil, got.initErr
 	}
-	defaultBranch, err := g.env.Runner.Run(ctx, "gh", "repo", "view", slug,
-		"--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
-	branch := strings.TrimSpace(string(defaultBranch))
+	branch, err := g.run(ctx, "gh", "repo", "view", slug, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
 	if err != nil || branch == "" {
 		got.initErr = fmt.Errorf("default branch unavailable")
 		return nil, got.initErr

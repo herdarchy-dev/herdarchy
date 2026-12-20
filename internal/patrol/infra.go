@@ -31,10 +31,8 @@ func StripANSI(s string) string {
 	return s
 }
 
-// DetectCodexHookApprovalFailure matches only the documented failure requiring
-// a session restart: "• Hook failed" with the line below it
-// "└ plugin contents changed; hook approval required", each trimmed, since
-// visible rows can be padded to the pane width.
+// DetectCodexHookApprovalFailure matches "• Hook failed" followed by "└ plugin
+// contents changed; hook approval required", each trimmed (rows can be padded).
 func DetectCodexHookApprovalFailure(paneText string) bool {
 	lines := strings.Split(StripANSI(paneText), "\n")
 	for i := 1; i < len(lines); i++ {

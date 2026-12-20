@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -145,10 +146,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			continue
 		}
 		if a.Agent == "codex" && patrol.DetectCodexHookApprovalFailure(raw) {
-			subject := patrol.Printable(a.Name)
-			if subject == "" {
-				subject = "pane:" + patrol.Printable(a.PaneID)
-			}
+			subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
 			snap.Issues = append(snap.Issues, patrolIssue{
 				Machine: machineLabel,
 				Kind:    "enforcer_down",

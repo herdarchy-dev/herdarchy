@@ -49,8 +49,7 @@ no longer holds.
             an ask that its sender withdrew does not count. With no ask, 15
             minutes after its last turn changed, on the last ask it was
             sent.
-  hook_failure  An idle or done Codex role's pane shows the exact hook-approval
-            failure, in place of silent: restart the session.
+  hook_failure  A waiting Codex role's pane shows the exact hook-approval failure, in place of silent: restart it.
 
 Each task message has one status line; an exact hook failure may add a restart line. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -480,8 +479,7 @@ type sweepFinding struct {
 type sweeper struct {
 	s     *store.Snapshot
 	roles herdr.Roles
-	// hookFailed holds the roles whose panes, read before the pass, show the
-	// Codex hook-approval failure.
+	// hookFailed: roles whose panes, read before the pass, show the hook failure.
 	hookFailed map[string]bool
 	now        time.Time
 	outbound   map[string]string
@@ -754,14 +752,11 @@ func (p *sweeper) silentWithNoAsk(role string, state herdr.State) error {
 	return nil
 }
 
-// hookFailures reads the pane of each idle or done Codex role, before the
-// store is locked, and says which show the Codex hook-approval failure.
+// hookFailures says which waiting Codex roles show the hook-approval failure, read before the store is locked.
 func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map[string]bool {
-	roles := herdr.RolesOf(agents)
-	failed := map[string]bool{}
+	roles, failed := herdr.RolesOf(agents), map[string]bool{}
 	for _, a := range agents {
-		st := roles.State(a.Name)
-		if a.Agent != "codex" || a.PaneID == "" || a.Name == store.Meta || store.ValidRole(a.Name) != nil || (st != herdr.Idle && st != herdr.Done) {
+		if a.Agent != "codex" || a.PaneID == "" || a.Name == store.Meta || store.ValidRole(a.Name) != nil || !roles.State(a.Name).Waiting() {
 			continue
 		}
 		raw, err := c.PaneRead(ctx, a.PaneID)
@@ -771,13 +766,11 @@ func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map
 }
 
 func (p *sweeper) hookFailure(role string, ask *store.Message) bool {
-	if !p.hookFailed[role] {
-		return false
+	if p.hookFailed[role] {
+		p.add(ask, store.CauseHookFailure, 1, fmt.Sprintf("%s's session hooks are failing; restart the session", role),
+			"Codex showed `Hook failed` / `plugin contents changed; hook approval required`. Restart this session so its hooks can run.")
 	}
-	p.add(ask, store.CauseHookFailure, 1,
-		fmt.Sprintf("%s's session hooks are failing; restart the session", role),
-		"Codex showed `Hook failed` / `plugin contents changed; hook approval required`. Restart this session so its hooks can run.")
-	return true
+	return p.hookFailed[role]
 }
 
 func (p *sweeper) pastDue(msgs []store.Message) error {
