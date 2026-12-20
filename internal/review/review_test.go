@@ -312,3 +312,31 @@ printf '{"event":"result","result":{"status":"SUCCESS","structured_output":{"ver
 		}
 	}
 }
+
+func TestResolvePastMiseShim(t *testing.T) {
+	tmp := t.TempDir()
+	shimDir := filepath.Join(tmp, "mise", "shims")
+	realDir := filepath.Join(tmp, "real")
+	miseDir := filepath.Join(tmp, ".local", "bin")
+	for _, d := range []string{shimDir, realDir, miseDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shimBin := filepath.Join(shimDir, "agy")
+	realBin := filepath.Join(realDir, "agy")
+	miseBin := filepath.Join(miseDir, "mise")
+	os.WriteFile(shimBin, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	os.WriteFile(realBin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	os.WriteFile(miseBin, []byte("#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = agy ]; then echo '"+realBin+"'; fi\n"), 0o755)
+
+	env := []string{"HOME=" + tmp, "PATH=" + shimDir + ":/usr/bin:/bin"}
+	got := resolvePastMiseShim(context.Background(), "agy", env)
+	if got != realBin {
+		t.Fatalf("resolvePastMiseShim = %q, want %q", got, realBin)
+	}
+	// Non-shim absolute path is returned unchanged.
+	if got := resolvePastMiseShim(context.Background(), realBin, env); got != realBin {
+		t.Fatalf("non-shim resolvePastMiseShim = %q, want %q", got, realBin)
+	}
+}
