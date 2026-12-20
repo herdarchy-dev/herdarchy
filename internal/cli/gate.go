@@ -275,6 +275,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 
+	// Command-position rules match parsed commands, not raw text.
+	gm := newGateMatcher(cmdText)
+
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
 	if cf != nil {
@@ -284,14 +287,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
-		if reHerdrAgentStart.MatchString(cmdText) {
+		if gm.match(reHerdrAgentStart, isHerdrAgentStart) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
-		if reGitWorktreeAdd.MatchString(cmdText) {
+		if gm.match(reGitWorktreeAdd, isGitWorktreeAdd) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
@@ -318,7 +321,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		dir string
 	}
 	var gatedOps []gatedOp
-	if reGHPRMerge.MatchString(cmdText) {
+	if gm.match(reGHPRMerge, isGHPRMerge) {
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
@@ -345,10 +348,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
 			if gop.op == "merge" {
-				for _, seg := range reCmdSplit.Split(cmdText, -1) {
-					if !reGHPRMerge.MatchString(seg) {
-						continue
-					}
+				for _, seg := range gm.segments(reGHPRMerge, isGHPRMerge) {
 					matchedSHA := extractMatchHeadCommit(seg)
 					if matchedSHA == "" {
 						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s is required to prevent remote HEAD drift", headSHA)
