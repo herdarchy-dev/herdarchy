@@ -11,11 +11,13 @@ import (
 	"testing"
 )
 
-// pluginDir holds the plugin that Claude Code, Codex, and Antigravity install.
-// The repository root keeps only the marketplace catalogs that list it.
+// pluginDir holds the plugin Claude Code and Antigravity install. Codex uses
+// separate roots for hooks and its hook-less skill plugin.
 var (
-	repoRoot  = filepath.Join("..", "..")
-	pluginDir = filepath.Join(repoRoot, "plugins", "herdarchy")
+	repoRoot            = filepath.Join("..", "..")
+	pluginDir           = filepath.Join(repoRoot, "plugins", "herdarchy")
+	codexHooksPluginDir = filepath.Join(repoRoot, "plugins", "herdarchy-codex-hooks")
+	codexSkillPluginDir = filepath.Join(repoRoot, "plugins", "herdarchy-codex-skill")
 )
 
 // The plugin's hooks/hooks.json holds the 8 hook entries, each running a
@@ -109,11 +111,11 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 	}
 }
 
-// The Codex plugin manifest, marketplace catalog, and hooks/codex-hooks.json
-// must stay valid and wire all five --host codex mail hook steps.
+// The Codex hook plugin manifest, marketplace catalog, and
+// hooks/codex-hooks.json must stay valid and wire all five --host codex steps.
 func TestCodexPluginManifestAndHooks(t *testing.T) {
 	// 1. Validate .codex-plugin/plugin.json and its referenced paths.
-	manifestRaw, err := os.ReadFile(filepath.Join(pluginDir, ".codex-plugin", "plugin.json"))
+	manifestRaw, err := os.ReadFile(filepath.Join(codexHooksPluginDir, ".codex-plugin", "plugin.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +140,10 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	if manifest.Name != "herdarchy" {
 		t.Errorf("manifest name = %q, want %q", manifest.Name, "herdarchy")
 	}
-	if manifest.Skills == "" || manifest.Hooks == "" {
-		t.Fatalf("manifest skills (%q) and hooks (%q) must be non-empty", manifest.Skills, manifest.Hooks)
+	if manifest.Skills != "" || manifest.Hooks == "" {
+		t.Fatalf("manifest skills (%q) must be empty and hooks (%q) must be non-empty", manifest.Skills, manifest.Hooks)
 	}
-	skillsPath := filepath.Join(pluginDir, filepath.FromSlash(manifest.Skills))
-	if info, err := os.Stat(skillsPath); err != nil || !info.IsDir() {
-		t.Fatalf("manifest skills path %q is not a directory: err=%v", skillsPath, err)
-	}
-	hooksPath := filepath.Join(pluginDir, filepath.FromSlash(manifest.Hooks))
+	hooksPath := filepath.Join(codexHooksPluginDir, filepath.FromSlash(manifest.Hooks))
 
 	// 2. Validate .agents/plugins/marketplace.json points at this plugin.
 	mktRaw, err := os.ReadFile(filepath.Join(repoRoot, ".agents", "plugins", "marketplace.json"))
@@ -173,12 +171,23 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	if err := mktDec.Decode(&marketplace); err != nil {
 		t.Fatalf(".agents/plugins/marketplace.json: %v", err)
 	}
-	if marketplace.Name != "herdarchy" || len(marketplace.Plugins) != 1 {
+	if marketplace.Name != "herdarchy" || len(marketplace.Plugins) != 2 {
 		t.Fatalf("unexpected marketplace header: name=%q plugins=%d", marketplace.Name, len(marketplace.Plugins))
 	}
-	p := marketplace.Plugins[0]
-	if p.Name != "herdarchy" || p.Source.Source != "local" || p.Source.Path != "./plugins/herdarchy" {
-		t.Errorf("unexpected marketplace plugin entry: %+v", p)
+	wantPaths := map[string]string{
+		"herdarchy":       "./plugins/herdarchy-codex-hooks",
+		"herdarchy-skill": "./plugins/herdarchy-codex-skill",
+	}
+	for _, p := range marketplace.Plugins {
+		wantPath, ok := wantPaths[p.Name]
+		if !ok || p.Source.Source != "local" || p.Source.Path != wantPath {
+			t.Errorf("unexpected marketplace plugin entry: %+v", p)
+			continue
+		}
+		delete(wantPaths, p.Name)
+	}
+	if len(wantPaths) != 0 {
+		t.Errorf("marketplace is missing plugin entries: %v", wantPaths)
 	}
 
 	// 3. Validate hooks/codex-hooks.json wires all 5 Codex hook steps.
@@ -254,6 +263,65 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("codex hook entries %q, want %q", got, want)
+	}
+}
+
+// The Codex skill plugin has no hook declaration, keeping its contents outside
+// Codex's per-hook trust fingerprint.
+func TestCodexSkillPluginManifest(t *testing.T) {
+	manifestRaw, err := os.ReadFile(filepath.Join(codexSkillPluginDir, ".codex-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Name   string `json:"name"`
+		Skills string `json:"skills"`
+		Hooks  string `json:"hooks"`
+	}
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Name != "herdarchy-skill" || manifest.Skills != "./skills/" || manifest.Hooks != "" {
+		t.Fatalf("unexpected hook-less skill manifest: %+v", manifest)
+	}
+	if _, err := os.Stat(filepath.Join(codexSkillPluginDir, "skills", "herdarchy", "SKILL.md")); err != nil {
+		t.Fatalf("Codex skill is missing: %v", err)
+	}
+}
+
+// Codex hashes this entire plugin root for hook trust. Keep it to its manifest
+// and hook configuration so unrelated plugin files cannot invalidate trust.
+func TestCodexHooksPluginContainsOnlyAllowedFiles(t *testing.T) {
+	want := map[string]bool{
+		".codex-plugin/plugin.json": false,
+		"hooks/codex-hooks.json":    false,
+	}
+	err := filepath.WalkDir(codexHooksPluginDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(codexHooksPluginDir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if !entry.Type().IsRegular() {
+			t.Errorf("%s is not a regular file", rel)
+		}
+		if _, ok := want[rel]; !ok {
+			t.Errorf("unexpected file in Codex hooks plugin: %s", rel)
+		} else {
+			want[rel] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, found := range want {
+		if !found {
+			t.Errorf("Codex hooks plugin is missing %s", rel)
+		}
 	}
 }
 
@@ -377,11 +445,9 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 	}
 }
 
-// The plugin directory holds only what the three plugins ship, as regular
-// files. Codex copies the directory into its plugin cache and asks to approve
-// the hooks again when that copy changes, so a change to the rest of the
-// repository must not reach it.
-func TestPluginDirHoldsOnlyThePlugin(t *testing.T) {
+// The shared Claude Code and Antigravity plugin directory keeps its existing
+// files; Codex hooks are installed from a separate, smaller root.
+func TestSharedPluginDirContainsExpectedFiles(t *testing.T) {
 	want := map[string]bool{
 		".claude-plugin/plugin.json":      false,
 		".codex-plugin/plugin.json":       false,

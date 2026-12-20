@@ -1,0 +1,30 @@
+{
+  "name": "herdarchy-skill",
+  "version": "0.1.0",
+  "description": "The Herdarchy orchestration skill for Codex.",
+  "author": {
+    "name": "herdarchy-dev",
+    "url": "https://github.com/herdarchy-dev"
+  },
+  "homepage": "https://github.com/herdarchy-dev/herdarchy",
+  "repository": "https://github.com/herdarchy-dev/herdarchy",
+  "license": "Apache-2.0",
+  "keywords": [
+    "herdarchy",
+    "herdr",
+    "multi-agent",
+    "orchestration"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Herdarchy Skill",
+    "shortDescription": "Hierarchical multi-agent orchestration for herdr",
+    "longDescription": "Provides the Herdarchy orchestration skill for Codex.",
+    "developerName": "herdarchy-dev",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Instructions"
+    ],
+    "websiteURL": "https://github.com/herdarchy-dev/herdarchy"
+  }
+}

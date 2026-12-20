@@ -1,0 +1,30 @@
+{
+  "name": "herdarchy",
+  "version": "0.1.0",
+  "description": "The Codex lifecycle hooks for Herdarchy multi-agent sessions in herdr panes.",
+  "author": {
+    "name": "herdarchy-dev",
+    "url": "https://github.com/herdarchy-dev"
+  },
+  "homepage": "https://github.com/herdarchy-dev/herdarchy",
+  "repository": "https://github.com/herdarchy-dev/herdarchy",
+  "license": "Apache-2.0",
+  "keywords": [
+    "herdarchy",
+    "herdr",
+    "multi-agent",
+    "orchestration"
+  ],
+  "hooks": "./hooks/codex-hooks.json",
+  "interface": {
+    "displayName": "Herdarchy",
+    "shortDescription": "Hierarchical multi-agent orchestration for herdr",
+    "longDescription": "Carries Herdarchy mail via Codex lifecycle hooks (SessionStart, UserPromptSubmit, Stop, Interrupt, PostModelRequest).",
+    "developerName": "herdarchy-dev",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Lifecycle hooks"
+    ],
+    "websiteURL": "https://github.com/herdarchy-dev/herdarchy"
+  }
+}
