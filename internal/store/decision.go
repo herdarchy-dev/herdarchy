@@ -95,6 +95,14 @@ func (s *Snapshot) ListDecisions(status string, limit int) ([]DecisionRecord, er
 	return list, nil
 }
 
+// askHasPreconditions reports whether AskDecision enforces preconditions for
+// operation. RecordDecision refuses to answer such operations without a prior
+// successful ask, so an answered approval can never exist for an ask that was
+// refused.
+func askHasPreconditions(operation string) bool {
+	return strings.EqualFold(strings.TrimSpace(operation), "merge")
+}
+
 // AskDecision registers a question or approval request.
 //
 // Rules enforced deterministically:
@@ -125,7 +133,7 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 		return DecisionRecord{}, newError(CodePolicyRefused, "decision prompt must not be empty")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") {
+	if askHasPreconditions(in.Operation) {
 		if strings.TrimSpace(in.HeadSHA) == "" {
 			return DecisionRecord{}, newError(CodeEvidenceMissing,
 				"merge approval %q requires --head SHA, fresh green PR evidence, and an ACCEPT review", in.DecisionKey)
@@ -260,6 +268,18 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		}
 		if in.SupersedeReason == "" {
 			in.SupersedeReason = existing.SupersedeReason
+		}
+	}
+	if askHasPreconditions(in.Operation) {
+		if !found || existing.Status != DecisionOpen || !askHasPreconditions(existing.Operation) {
+			return DecisionRecord{}, newError(CodeApprovalRequired,
+				"decision %q cannot be recorded: no open ask exists for this %s approval; run 'herdarchy decision ask' first",
+				in.DecisionKey, in.Operation)
+		}
+		if in.HeadSHA != existing.HeadSHA {
+			return DecisionRecord{}, newError(CodeApprovalStaleHead,
+				"decision %q was asked for HEAD %s, not %s; run 'herdarchy decision ask' again for the new HEAD",
+				in.DecisionKey, shortSHA(existing.HeadSHA), shortSHA(in.HeadSHA))
 		}
 	}
 	nowStamp := Stamp(t.now)

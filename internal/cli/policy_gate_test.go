@@ -174,6 +174,13 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 			Backend:      "agy",
 			Verdict:      store.VerdictAccept,
 		})
+		if err != nil {
+			return err
+		}
+		_, err = tx.RecordEvidence(store.EvidenceRecord{
+			Role: store.Meta, Kind: store.EvidencePR, Target: "https://github.com/o/r/pull/25",
+			HeadSHA: currentHead, Status: store.EvidencePass, Summary: "green",
+		})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -182,6 +189,13 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 
+	// Recording a merge approval without a prior ask is refused.
+	code, doc = h.result("decision", "record", "--key", "pr-25:merge", "--operation", "merge", "--head", currentHead, "approved")
+	assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
+	code, doc = h.result("decision", "ask", "--key", "pr-25:merge", "--kind", "approval", "--operation", "merge", "--head", currentHead, "Merge PR #25?")
+	if code != ExitOK {
+		t.Fatalf("decision ask failed: exit=%d doc=%v", code, doc)
+	}
 	code, _ = h.result("decision", "record", "--key", "pr-25:merge", "--operation", "merge", "--head", currentHead, "approved")
 	if code != ExitOK {
 		t.Fatalf("decision record failed: %d", code)
