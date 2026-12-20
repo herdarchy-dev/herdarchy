@@ -97,6 +97,19 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
   - Enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
+  - Applies the optional `[spawn.claude]`, `[spawn.codex]` and `[spawn.agy]` launch settings for the chosen `--kind` (accepted only in `private.toml`, like `[review]`):
+
+    ```toml
+    [spawn.agy]
+    pre_command = ["/path/to/launcher", "--ensure-only"]  # argv run before the pane is created
+    env = { EXAMPLE_VAR = "value" }                        # set in the new pane's shell
+    extra_args = ["--settings", "/path/to/settings.json"]  # agent args placed before AGENT_ARGS
+
+    [spawn.claude]
+    extra_args = ["--remote-control"]
+    ```
+
+    `pre_command` runs after the policy checks and must succeed; if it fails, no pane is created and spawn exits 75 (`spawn_pre_command_failed`). `env` is passed to `herdr tab create --env`; for `--implementation`, where `herdr worktree create` takes no environment, the agent starts in a new tab of the worktree workspace that has it, and the workspace's first tab is closed. `extra_args` come right after `--` of `herdr agent start`, ahead of AGENT_ARGS, and the `[worker]` policy checks see both: a conflict in `extra_args` is refused with exit 2, as in AGENT_ARGS. When `extra_args` ends with a flag that has no `=value` and AGENT_ARGS starts with a value (for example `--remote-control` then `hello`), spawn refuses, because the flag could take that value as its own; start AGENT_ARGS with a flag or write `--flag=value`.
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now, checked before the tab opens) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
 - `herdarchy worker adopt NAME [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE] [--kind claude|codex|agy] [--repo PATH] [--worktree PATH]` — registers an already-running `herdr` agent (such as a manually started root orchestrator or pre-existing worker) into the local SQLite `roles` table so mail hooks, `worker list`, `patrol`, and `cleanup` track it. Renames an unnamed pane in `herdr` via `herdr agent rename` when `--pane` is given, refreshes tab/workspace metadata idempotently when re-adopted on the same pane, and refuses duplicate pane ownership or conflicting active panes.

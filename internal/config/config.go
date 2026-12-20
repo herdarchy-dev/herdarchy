@@ -36,6 +36,7 @@ type Config struct {
 	Lint    Lint    `toml:"lint"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
+	Spawn   Spawn   `toml:"spawn"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -75,6 +76,58 @@ type ReviewCodexConfig struct {
 	Profile   string            `toml:"profile"`
 	Env       map[string]string `toml:"env"`
 	ExtraArgs []string          `toml:"extra_args"`
+}
+
+// Spawn holds launch settings for `herdarchy worker spawn`, one table per
+// agent kind. Like review, it is accepted only in private.toml.
+type Spawn struct {
+	Claude SpawnLaunch `toml:"claude"`
+	Codex  SpawnLaunch `toml:"codex"`
+	Agy    SpawnLaunch `toml:"agy"`
+}
+
+// SpawnLaunch configures how one agent kind is started. PreCommand runs
+// before the pane is created and must succeed. Env is set in the new pane's
+// shell, so the agent inherits it. ExtraArgs come first in the agent's
+// arguments, before the caller's AGENT_ARGS.
+type SpawnLaunch struct {
+	PreCommand []string          `toml:"pre_command"`
+	Env        map[string]string `toml:"env"`
+	ExtraArgs  []string          `toml:"extra_args"`
+}
+
+// For returns the launch settings for kind.
+func (s Spawn) For(kind string) SpawnLaunch {
+	switch kind {
+	case "claude":
+		return s.Claude
+	case "codex":
+		return s.Codex
+	case "agy":
+		return s.Agy
+	}
+	return SpawnLaunch{}
+}
+
+func (l SpawnLaunch) validate(kind string) error {
+	if len(l.PreCommand) > 0 && strings.TrimSpace(l.PreCommand[0]) == "" {
+		return fmt.Errorf("spawn.%s.pre_command: the program must not be empty", kind)
+	}
+	for k, v := range l.Env {
+		if k == "" || strings.HasPrefix(k, "-") || strings.ContainsAny(k, "= ") || hasControl(k) || hasControl(v) {
+			return fmt.Errorf("spawn.%s.env: invalid variable %q", kind, k)
+		}
+	}
+	for _, a := range append(append([]string(nil), l.PreCommand...), l.ExtraArgs...) {
+		if hasControl(a) {
+			return fmt.Errorf("spawn.%s: argument %q contains a control character", kind, a)
+		}
+	}
+	return nil
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // Handoff configures optional layout invariants maintained for the Meta role
@@ -196,8 +249,10 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
 	}
-	if md.IsDefined("review") {
-		return Config{}, false, fmt.Errorf("%s: review is accepted only in %s", public, PrivateFile)
+	for _, key := range []string{"review", "spawn"} {
+		if md.IsDefined(key) {
+			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
+		}
 	}
 	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
 	if err != nil {
@@ -307,6 +362,11 @@ func (c Config) validate() error {
 	}
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
+	}
+	for _, kind := range []string{"claude", "codex", "agy"} {
+		if err := c.Spawn.For(kind).validate(kind); err != nil {
+			return err
+		}
 	}
 	if trimmed := strings.TrimSpace(c.Handoff.MetaTabLabel); trimmed != "" {
 		if strings.HasPrefix(trimmed, "-") {

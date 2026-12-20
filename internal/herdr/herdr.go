@@ -227,8 +227,9 @@ func safeArg(name, val string) error {
 	return nil
 }
 
-// TabCreate opens a new background tab in workspaceID at cwd.
-func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string) (PaneRef, error) {
+// TabCreate opens a new background tab in workspaceID at cwd. Each env
+// entry, KEY=VALUE, is set in the tab's shell.
+func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string, env []string) (PaneRef, error) {
 	args := []string{"tab", "create", "--no-focus"}
 	if workspaceID != "" {
 		if err := safeArg("workspace", workspaceID); err != nil {
@@ -247,6 +248,12 @@ func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string) (
 			return PaneRef{}, err
 		}
 		args = append(args, "--label", label)
+	}
+	for _, kv := range env {
+		if err := safeArg("env", kv); err != nil {
+			return PaneRef{}, err
+		}
+		args = append(args, "--env", kv)
 	}
 	out, err := c.Runner.Run(ctx, "herdr", args...)
 	if err != nil {

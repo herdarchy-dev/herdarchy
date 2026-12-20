@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -521,13 +522,43 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 
-	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, o.extraArgs, d.cfg.Worker, o.allowPolicyOverride)
+	// [spawn.<kind>] extra_args come first, so the policy checks see them
+	// together with the caller's AGENT_ARGS.
+	launch := d.cfg.Spawn.For(o.kind)
+	if n := len(launch.ExtraArgs); n > 0 && len(o.extraArgs) > 0 {
+		last := launch.ExtraArgs[n-1]
+		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("spawn.%s.extra_args ends with %s, which could take AGENT_ARGS value %q as its own", o.kind, last, o.extraArgs[0]),
+				next:    "Start AGENT_ARGS with a flag, or give the flag's value in extra_args as --flag=value."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	combinedArgs := append(append([]string(nil), launch.ExtraArgs...), o.extraArgs...)
+	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
 	if policyErr != nil {
 		recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
 		r.failure = storeFailure(policyErr)
 		return report(env, o.asJSON, r)
 	}
 	o.extraArgs = effectiveArgs
+
+	if len(launch.PreCommand) > 0 {
+		pctx, cancel := context.WithTimeout(ctx, o.timeout)
+		_, err := env.Runner.Run(pctx, launch.PreCommand[0], launch.PreCommand[1:]...)
+		cancel()
+		if err != nil {
+			r.failure = &failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
+				message: fmt.Sprintf("spawn.%s.pre_command failed: %v", o.kind, err),
+				next:    "Check the pre_command program and what it prepares, then retry."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	paneEnv := make([]string, 0, len(launch.Env))
+	for k, v := range launch.Env {
+		paneEnv = append(paneEnv, k+"="+v)
+	}
+	slices.Sort(paneEnv)
 
 	client := herdr.Client{Runner: env.Runner}
 	var ref herdr.PaneRef
@@ -537,12 +568,26 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		if err == nil && ref.RepoRoot == "" {
 			ref.RepoRoot = repoAbs
 		}
+		if err == nil && len(paneEnv) > 0 {
+			// herdr worktree create takes no environment, so the agent
+			// runs in a new tab of the worktree workspace that has it.
+			var tab herdr.PaneRef
+			tab, err = client.TabCreate(ctx, ref.WorkspaceID, ref.WorktreePath, o.name, paneEnv)
+			if err != nil {
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				_ = client.WorktreeRemove(cctx, ref.WorkspaceID, true)
+				cancel()
+			} else {
+				_ = client.TabClose(ctx, ref.TabID)
+				ref.TabID, ref.PaneID = tab.TabID, tab.PaneID
+			}
+		}
 	} else {
 		cwd := cwdAbs
 		if cwd == "" {
 			cwd = parentAgent.CWD
 		}
-		ref, err = client.TabCreate(ctx, parentAgent.WorkspaceID, cwd, o.name)
+		ref, err = client.TabCreate(ctx, parentAgent.WorkspaceID, cwd, o.name, paneEnv)
 	}
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
