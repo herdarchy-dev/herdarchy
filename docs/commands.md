@@ -85,8 +85,8 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v10) for the target named in `deployment.local_target`.
-- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v10.
+- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v11) for the target named in `deployment.local_target`.
+- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v11.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)
@@ -120,7 +120,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — forward an open ask or forward up the chain.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.
-- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON (`--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--auto-cleanup` runs safe low/medium-risk tracked-role cleanup before patrol; `--with-patrol` also refreshes `herdarchy-patrol.json`).
+- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON; BLOCKED/QUESTION notes on shown asks get a `blocked` line, and the exact Codex hook approval failure gets a restart finding instead of `silent`. `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`. `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR and that its HEAD is merged or on the default branch. It reads GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep; a failed GitHub query or default-branch fetch keeps the worktree. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.
 - `herdarchy mail sync-remotes [--machine LABEL]` — flush pending outbound SSH relays and pull unread `meta`-bound mail from remote machines.
 - `herdarchy mail hook ...` / `receive-relay` / `export-relay` / `ack-relay` — internal entry points for agent hooks and SSH relay transport.
 

@@ -22,7 +22,7 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `api_quota_limit` | Agent pane | Usage/quota/credit exhaustion stop |
 | `api_reconnecting` | Agent pane | Repeated reconnect loop on the pane |
 | `api_error` | Agent pane | Non-retrying API error stop (transient `Retrying in ...` lines are ignored) |
-| `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, or Codex plugin hook trust is missing |
+| `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, Codex plugin hook trust is missing, or the exact hook approval failure is visible; restart that session |
 | `due_passed` | Configured Lead | Lead's `due` pane metadata token is now or in the past |
 | `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
@@ -30,7 +30,7 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `leftover_tab` | Local tracked role | Tracked `worker`/`lead` role with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change |
 | `untracked_tabs` | Local host | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`) |
 
-Pane screen reads for API/auth classification skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order.
+Pane reads skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. The restart finding matches only the documented two-line Codex hook approval failure; it does not infer other hook errors.
 
 ## Episodes and `meta` wake notes
 

@@ -20,7 +20,9 @@ const (
 	CauseGone Cause = "gone"
 	// CauseSilent: a role waits for input and has filed nothing that the
 	// asker can act on.
-	CauseSilent Cause = "silent"
+	CauseSilent      Cause = "silent"
+	CauseBlocked     Cause = "blocked"
+	CauseHookFailure Cause = "hook_failure"
 	// CausePastDue: an open message is past its due time.
 	CausePastDue Cause = "past_due"
 	// CauseUnread: waking mail stays unread.
@@ -42,7 +44,7 @@ type Watched struct {
 
 // Causes is every cause, in the order in which they take a message: a
 // message has a finding of the first cause that holds for it.
-var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseUnread, CauseSilent}
+var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseBlocked, CauseUnread, CauseHookFailure, CauseSilent}
 
 // Watch records one sweep pass that decided the causes in decided. Each
 // finding in holding gains a pass, and one that did not hold in the last
@@ -121,6 +123,17 @@ func (s *Snapshot) Watching(causes []Cause) (map[Finding]int, error) {
 func (s *Snapshot) SweepMessages() ([]Message, error) {
 	return s.messages(`WHERE state IN ('sent', 'delivered')
 		AND (due IS NOT NULL OR recipient = 'user' OR state = 'sent' AND wakes = 1) ORDER BY seq`)
+}
+
+func (s *Snapshot) NotesOnShownAsk(askID string) ([]Message, error) {
+	return s.messages(`WHERE re = ? AND kind = 'note' AND message_id IN (
+		SELECT sent.message_id FROM message_events sent
+		WHERE sent.state = 'sent' AND sent.event_id > (
+			SELECT shown.event_id FROM message_events shown
+			WHERE shown.message_id = ? AND shown.state = 'delivered'
+			ORDER BY shown.event_id DESC LIMIT 1
+		)
+	) ORDER BY seq`, askID, askID)
 }
 
 // Shown returns when the ask id was last shown, and whether a

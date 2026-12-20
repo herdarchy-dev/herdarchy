@@ -323,10 +323,12 @@ $ herdarchy mail sweep
 | --- | --- | --- |
 | `gone` | an open ask is to an agent that herdr does not list | at once |
 | `past_due` | an open message is past its due time | at once |
+| `blocked` | recipient filed a BLOCKED or QUESTION note after the ask was shown | at once, quoting the verdict line |
 | `unread` | a waiting agent has unread mail that wakes it | at the 2nd pass in a row |
+| `hook_failure` | waiting (idle, done or blocked) Codex session shows the exact plugin hook approval failure | at once; restart the session |
 | `silent` | a waiting agent has filed nothing that its asker can act on | as below |
 
-An agent is *waiting* when herdr shows it `idle`, `done` or `blocked`. Each message has at most one line: that of the first cause in the table that holds.
+An agent is *waiting* when herdr shows it `idle`, `done` or `blocked`. Each task message has one status line; an exact hook failure can add a restart finding.
 
 - **`past_due`**: an ask that is not answered, or a reply that its recipient has not closed. herdr can show an agent working long after it stopped, so the agent's state holds back no `past_due` line.
 - **`unread`**: the mail is not past due. One line for each agent stands for all its unread mail that wakes it, and gives the time since which the oldest of it is unread. An ask that went back to unread counts from then. For meta the line says that meta is not listening.
@@ -343,14 +345,14 @@ An agent that waits on a message of its own gets no `silent` line. It waits on t
 
 An agent that does not wait is silent in one of two ways:
 
-- **It holds an ask that it was shown**: at the second pass in a row with no reply or open ask on the ask it was shown last, since it was shown. A note does not count, such as a status report or the note after a StopFailure. Nor does an ask on it that its sender withdrew with `mail close`.
+- **It holds an ask that it was shown**: at the second pass in a row with no reply, open ask or qualifying BLOCKED/QUESTION note on the ask it was shown last. Other notes do not count, nor does an ask on it that its sender withdrew with `mail close`.
 - **It holds no ask and has no unread ask**: 15 minutes after its last turn changed, on the last ask it was sent. The line shows at once. An agent that was never sent an ask, or whose hooks have never run, gets no line.
 
 ### When herdr does not answer
 
 When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
 
-The pass keeps the `gone`, `unread` and `silent` lines that the feed shows, and their counts, as the last pass that read herdr left them. It keeps them also when their mail is answered meanwhile.
+The pass recomputes `blocked` from stored notes; it keeps the `gone`, `unread`, `hook_failure` and `silent` lines the feed shows, and their counts, even when their mail is answered meanwhile.
 
 - The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line.
 - A feed that cannot be read keeps no line.
