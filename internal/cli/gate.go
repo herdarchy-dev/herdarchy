@@ -219,7 +219,7 @@ var (
 	reGitDashC          = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
 	reChezmoiSourceDir  = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
 	reHookBypassNoVer   = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
-	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
+	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
 	reHookBypassEnvU    = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
 	reMatchHeadCommit   = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
 	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
@@ -300,9 +300,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 	}
 
-	inert := stripInertText(cmdText)
 	// 1b. Refuse git hook bypasses (--no-verify, -n/-anm, core.hooksPath override, GIT_CONFIG_GLOBAL, HUSKY=0, env -u/unset of agent vars).
-	if reHookBypassNoVer.MatchString(cmdText) || reHookBypassCfgPath.MatchString(inert) || hooksPathOverride(inert) || reHookBypassEnvU.MatchString(cmdText) {
+	if reHookBypassNoVer.MatchString(cmdText) || (reHookBypassCfgPath.MatchString(cmdText) && !hooksPathReadOnly(cmdText)) || reHookBypassEnvU.MatchString(cmdText) {
 		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / GIT_CONFIG_GLOBAL / HUSKY=0 / agent-env unset) is refused"
 		record(false, msg)
 		r.failure = &failure{
