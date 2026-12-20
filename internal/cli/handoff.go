@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -405,6 +406,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	var current store.HandoffRecord
+	var preOpenCaptures int
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -417,7 +419,8 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
 		}
 		current = rec
-		return nil
+		preOpenCaptures, err = s.OpenCaptureCount(rec.Role)
+		return err
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
@@ -426,6 +429,13 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("handoff %s is %s; stage a replacement pane before committing", id, current.State),
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
+		return report(env, asJSON, r)
+	}
+	if preOpenCaptures > 0 {
+		r.failure = storeFailure(&store.Error{
+			Code: store.CodeCaptureUnresolved,
+			Err:  fmt.Errorf("handoff commit refused for %s: %d open capture candidate(s) remain undisposed", current.Role, preOpenCaptures),
+		})
 		return report(env, asJSON, r)
 	}
 
@@ -462,6 +472,17 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 
+	finalTabID := target.TabID
+	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
+		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
+		if arr.TabID != "" {
+			finalTabID = arr.TabID
+		}
+		if arrErr != nil && env.Stderr != nil {
+			_, _ = fmt.Fprintf(env.Stderr, "handoff commit: meta tab layout warning: %v\n", arrErr)
+		}
+	}
+
 	var committed store.HandoffRecord
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		openCaptures, cerr := tx.OpenCaptureCount(current.Role)
@@ -475,7 +496,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			}
 		}
 		var werr error
-		committed, werr = tx.CommitHandoff(id, target.TabID, target.WorkspaceID)
+		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID)
 		return werr
 	}); err != nil {
 		r.failure = storeFailure(err)
@@ -555,4 +576,132 @@ func runHandoffStatus(ctx context.Context, env Env, role string, all, asJSON boo
 		return nil
 	}
 	return report(env, asJSON, r)
+}
+
+type arrangeMetaResult struct {
+	PaneID       string   `json:"pane_id"`
+	TabID        string   `json:"tab_id"`
+	WorkspaceID  string   `json:"workspace_id"`
+	Moved        bool     `json:"moved"`
+	EvictedPanes []string `json:"evicted_panes,omitempty"`
+	Label        string   `json:"label,omitempty"`
+	Renamed      bool     `json:"renamed"`
+}
+
+func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+	res := arrangeMetaResult{
+		PaneID:      paneID,
+		TabID:       currentTabID,
+		WorkspaceID: workspaceID,
+	}
+	trimmedLabel := strings.TrimSpace(label)
+	if !enforceFirstTab && trimmedLabel == "" {
+		return res, nil
+	}
+	if runner == nil {
+		return res, fmt.Errorf("herdr runner unavailable")
+	}
+	client := herdr.Client{Runner: runner}
+	if enforceFirstTab {
+		tabs, err := client.TabList(ctx, workspaceID)
+		if err != nil {
+			return res, err
+		}
+		targetWS := workspaceID
+		if targetWS == "" && currentTabID != "" {
+			for _, t := range tabs {
+				if t.TabID == currentTabID && t.WorkspaceID != "" {
+					targetWS = t.WorkspaceID
+					res.WorkspaceID = targetWS
+					break
+				}
+			}
+		}
+		var firstTabID string
+		if targetWS != "" {
+			for _, t := range tabs {
+				if t.WorkspaceID != "" && t.WorkspaceID != targetWS {
+					continue
+				}
+				firstTabID = t.TabID
+				break
+			}
+		}
+		if firstTabID != "" {
+			if res.TabID != firstTabID {
+				if err := client.PaneMoveToTab(ctx, paneID, firstTabID, "right"); err != nil {
+					return res, err
+				}
+				res.Moved = true
+				res.TabID = firstTabID
+			}
+			panes, err := client.PaneList(ctx, targetWS)
+			if err != nil {
+				return res, err
+			}
+			for _, p := range panes {
+				if p.TabID == res.TabID && p.PaneID != paneID {
+					if err := client.PaneMoveToNewTab(ctx, p.PaneID); err != nil {
+						return res, err
+					}
+					res.EvictedPanes = append(res.EvictedPanes, p.PaneID)
+				}
+			}
+		}
+	}
+	if trimmedLabel != "" && res.TabID != "" {
+		if err := client.TabRename(ctx, res.TabID, trimmedLabel); err != nil {
+			return res, err
+		}
+		res.Label = trimmedLabel
+		res.Renamed = true
+	}
+	return res, nil
+}
+
+func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
+	if h.role != store.Meta {
+		return
+	}
+	if !h.d.cfg.Handoff.MetaFirstTab && strings.TrimSpace(h.d.cfg.Handoff.MetaTabLabel) == "" {
+		return
+	}
+	paneID := strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
+	if paneID == "" || env.Runner == nil {
+		return
+	}
+	mctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(mctx)
+	if err != nil {
+		return
+	}
+	var target *herdr.Agent
+	for i := range agents {
+		if agents[i].PaneID == paneID {
+			target = &agents[i]
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	res, err := arrangeMetaTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, h.d.cfg.Handoff.MetaFirstTab, h.d.cfg.Handoff.MetaTabLabel)
+	if (err != nil && !res.Moved) || res.TabID == "" {
+		return
+	}
+	_ = h.write(mctx, env, func(tx *store.Tx) error {
+		cur, ok, rerr := tx.Role(store.Meta)
+		if rerr != nil {
+			return rerr
+		}
+		if ok && cur.PaneID == res.PaneID && cur.TabID == res.TabID && cur.WorkspaceID == res.WorkspaceID {
+			return nil
+		}
+		agentKind := target.Agent
+		if agentKind == "" && ok {
+			agentKind = cur.AgentKind
+		}
+		return tx.RebindRolePane(store.Meta, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
+	})
 }

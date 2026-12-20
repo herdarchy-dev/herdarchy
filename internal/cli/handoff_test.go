@@ -197,3 +197,171 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 		t.Fatalf("unexpected status --all: %s (err=%v)", out, err)
 	}
 }
+
+type metaLayoutTestRunner struct {
+	agents        string
+	tabs          string
+	panes         string
+	failTabRename bool
+	calls         []string
+}
+
+func (r *metaLayoutTestRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	line := name + " " + strings.Join(args, " ")
+	r.calls = append(r.calls, line)
+	if name != "herdr" || len(args) < 2 {
+		return nil, errors.New("unexpected command: " + line)
+	}
+	switch args[0] + " " + args[1] {
+	case "agent list":
+		return []byte(r.agents), nil
+	case "tab list":
+		return []byte(r.tabs), nil
+	case "pane list":
+		return []byte(r.panes), nil
+	case "tab rename":
+		if r.failTabRename {
+			return nil, errors.New("simulated tab rename failure")
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	case "pane move":
+		return []byte(`{"result":{"ok":true}}`), nil
+	default:
+		return nil, errors.New("unexpected command: " + line)
+	}
+}
+
+func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	privPath := filepath.Join(rep.configHome, "herdarchy", "private.toml")
+	rawPriv, err := os.ReadFile(privPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawPriv = append(rawPriv, []byte("\n[handoff]\nmeta_first_tab = true\nmeta_tab_label = \"🤖 Meta\"\n")...)
+	if err := os.WriteFile(privPath, rawPriv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &metaLayoutTestRunner{
+		agents: `{"result":{"agents":[
+			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
+			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+		]}}`,
+		tabs: `{"result":{"tabs":[
+			{"tab_id":"w9:t0","workspace_id":"w9","label":"other-ws","number":1,"pane_count":1,"focused":false},
+			{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":2,"pane_count":2,"focused":true},
+			{"tab_id":"w1:t2","workspace_id":"w1","label":"2","number":3,"pane_count":1,"focused":false}
+		]}}`,
+		panes: `{"result":{"panes":[
+			{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude"},
+			{"pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1","agent":"codex"},
+			{"pane_id":"w1:p9","tab_id":"w1:t1","workspace_id":"w1","agent":""}
+		]}}`,
+	}
+
+	runCLI := func(paneID string, stdin string, args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		env := Env{
+			Stdin:  strings.NewReader(stdin),
+			Stdout: &out,
+			Stderr: &errOut,
+			Getenv: func(k string) string {
+				switch k {
+				case "HOME":
+					return rep.home()
+				case "XDG_CONFIG_HOME":
+					return rep.configHome
+				case "XDG_STATE_HOME":
+					return rep.stateHome
+				case "HERDR_PANE_ID":
+					return paneID
+				}
+				return ""
+			},
+			Runner: runner,
+			Now:    func() time.Time { return time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC) },
+		}
+		return Run(context.Background(), args, env), out.String(), errOut.String()
+	}
+
+	// Commit moves w1:p2 into w1:t1, evicts other panes, renames w1:t1, and stores w1:t1.
+	code, out, errOut := runCLI("w1:p1", "", "handoff", "prepare", "--role", "meta", "--target-kind", "codex", "--json")
+	if code != ExitOK {
+		t.Fatalf("prepare exit=%d err=%s", code, errOut)
+	}
+	var prep struct {
+		Data struct {
+			HandoffID string `json:"handoff_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &prep); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCLI("w1:p1", "", "handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w1:p2"); code != ExitOK {
+		t.Fatalf("stage exit=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runCLI("w1:p1", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK {
+		t.Fatalf("commit exit=%d err=%s", code, errOut)
+	}
+	joined := strings.Join(runner.calls, "\n")
+	for _, want := range []string{
+		"herdr pane move --no-focus --tab w1:t1 --split right w1:p2",
+		"herdr pane move --no-focus --new-tab w1:p1",
+		"herdr pane move --no-focus --new-tab w1:p9",
+		"herdr tab rename w1:t1 🤖 Meta",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing call %q in:\n%s", want, joined)
+		}
+	}
+	if code, out, errOut := runCLI("w1:p2", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t1"`) {
+		t.Fatalf("worker list after commit: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// Partial failure (tab rename fails after pane move) still commits moved tab w1:t1 with warning.
+	runner.calls = nil
+	runner.failTabRename = true
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
+		{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p3","tab_id":"w1:t1","workspace_id":"w1","agent":"agy"}]}}`
+	code, out, errOut = runCLI("w1:p2", "", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--json")
+	if code != ExitOK {
+		t.Fatalf("partial prepare exit=%d err=%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &prep); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCLI("w1:p2", "", "handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w1:p3"); code != ExitOK {
+		t.Fatalf("partial stage exit=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runCLI("w1:p2", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK || !strings.Contains(errOut, "meta tab layout warning") {
+		t.Fatalf("partial commit: code=%d err=%s", code, errOut)
+	}
+	if code, out, _ := runCLI("w1:p3", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"pane_id":"w1:p3"`) || !strings.Contains(out, `"tab_id":"w1:t1"`) {
+		t.Fatalf("partial commit lost moved tab_id: out=%s", out)
+	}
+	runner.failTabRename = false
+
+	// SessionStart hook arranges Meta best-effort and ignores non-meta roles.
+	runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"},
+		{"name":"lead-a","agent":"codex","pane_id":"w1:p8","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+	]}}`
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p8", `{"session_id":"s1","source":"startup"}`, "mail", "hook", "start", "--host", "codex"); code != ExitOK {
+		t.Fatalf("lead start hook exit=%d", code)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "tab rename") {
+		t.Fatalf("non-meta start hook must not rename tab: %v", runner.calls)
+	}
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p3", `{"session_id":"s2","source":"startup"}`, "mail", "hook", "start", "--host", "agy"); code != ExitOK {
+		t.Fatalf("meta start hook exit=%d", code)
+	}
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t1 🤖 Meta") {
+		t.Fatalf("meta start hook did not rename tab: %v", runner.calls)
+	}
+}
