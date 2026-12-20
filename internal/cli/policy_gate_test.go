@@ -386,6 +386,7 @@ func TestParseMergeInvocations(t *testing.T) {
 	}{
 		{"gh pr merge 7", "7", "", 1},
 		{"gh pr merge https://github.com/o/r/pull/7", "https://github.com/o/r/pull/7", "", 1},
+		{"gh -R o/r pr merge 7", "7", "o/r", 1},
 		{"gh pr merge 7 -R o/r", "7", "o/r", 1},
 		{"gh pr merge 7 --repo o/r", "7", "o/r", 1},
 		{"GH_REPO=o/r gh pr merge 7", "7", "o/r", 1},
@@ -404,12 +405,13 @@ func TestParseMergeInvocations(t *testing.T) {
 func TestVerifyPRMergeBaseFailClosed(t *testing.T) {
 	view := `{"number":7,"baseRefName":"main","headRefName":"feat","url":"https://github.com/o/r/pull/7"}`
 	cases := []struct {
-		name, compare, want string
-		viewErr, apiErr     error
-		timeout             bool
-		apiCalls            int
+		name, compare, want, viewJSON string
+		viewErr, apiErr               error
+		timeout                       bool
+		apiCalls                      int
 	}{
 		{name: "up to date", compare: `{"behind_by":0}`, apiCalls: 1},
+		{name: "cross-repository head", viewJSON: `{"number":7,"baseRefName":"main","headRefName":"feat","isCrossRepository":true,"headRepositoryOwner":{"login":"contributor"},"url":"https://github.com/o/r/pull/7"}`, compare: `{"behind_by":0}`, apiCalls: 1},
 		{name: "behind", compare: `{"behind_by":2}`, want: "2 commits", apiCalls: 1},
 		{name: "GitHub failure", apiErr: errors.New("offline"), want: "cannot verify", apiCalls: 1},
 		{name: "timeout", timeout: true, want: "cannot verify"},
@@ -417,8 +419,14 @@ func TestVerifyPRMergeBaseFailClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &commandtest.Fake{Handle: func(_ string, args []string) ([]byte, error) {
+			fake := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+				if name == "git" {
+					return []byte("https://github.com/o/r.git"), nil
+				}
 				if args[0] == "pr" {
+					if tc.viewJSON != "" {
+						return []byte(tc.viewJSON), tc.viewErr
+					}
 					return []byte(view), tc.viewErr
 				}
 				return []byte(tc.compare), tc.apiErr
@@ -429,7 +437,7 @@ func TestVerifyPRMergeBaseFailClosed(t *testing.T) {
 				cancel()
 				ctx = canceled
 			}
-			fail := verifyPRMergeBase(ctx, Env{Runner: fake}, mergeInvocation{selector: "7"})
+			fail := verifyPRMergeBase(ctx, Env{Runner: fake}, mergeInvocation{selector: "7"}, "/repo/worktree")
 			if tc.want == "" && fail != nil || tc.want != "" && (fail == nil || !strings.Contains(fail.message, tc.want)) {
 				t.Fatalf("failure=%v, want contains %q", fail, tc.want)
 			}
@@ -441,6 +449,17 @@ func TestVerifyPRMergeBaseFailClosed(t *testing.T) {
 			}
 			if calls != tc.apiCalls {
 				t.Fatalf("compare calls=%d, want %d", calls, tc.apiCalls)
+			}
+			if !tc.timeout {
+				foundCwd := false
+				for _, call := range fake.Calls() {
+					if call.Name == "git" && slices.Equal(call.Args, []string{"-C", "/repo/worktree", "remote", "get-url", "origin"}) {
+						foundCwd = true
+					}
+				}
+				if !foundCwd {
+					t.Fatal("PR lookup did not resolve its repository from the gate cwd")
+				}
 			}
 			if tc.name == "behind" && (fail == nil || !strings.Contains(fail.message, "#7") || !strings.Contains(fail.message, `base branch "main"`) || !strings.Contains(fail.next, "re-run checks")) {
 				t.Fatalf("behind refusal lacks PR, base, count, or next step: %+v", fail)

@@ -72,10 +72,16 @@ type reviewFlags struct {
 }
 
 type reviewPRMeta struct {
-	BaseRefName string `json:"baseRefName"`
-	Body        string `json:"body"`
-	HeadRefOid  string `json:"headRefOid"`
-	URL         string `json:"url"`
+	Number              int    `json:"number"`
+	BaseRefName         string `json:"baseRefName"`
+	Body                string `json:"body"`
+	HeadRefName         string `json:"headRefName"`
+	HeadRefOid          string `json:"headRefOid"`
+	IsCrossRepository   bool   `json:"isCrossRepository"`
+	HeadRepositoryOwner *struct {
+		Login string `json:"login"`
+	} `json:"headRepositoryOwner"`
+	URL string `json:"url"`
 }
 
 func runReview(ctx context.Context, env Env, fl reviewFlags) int {
@@ -118,7 +124,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		prBody = string(raw)
 	}
 	if prRef != "" {
-		meta, err := fetchPRMetadata(ctx, env.Runner, fl.cwd, prRef)
+		meta, err := fetchPRMetadata(ctx, env.Runner, fl.cwd, prRef, "")
 		if err != nil {
 			r.failure = &failure{
 				code: "gh_unavailable", scope: "review", exit: ExitTempFail,
@@ -372,17 +378,24 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 	}
 }
 
-func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef string) (reviewPRMeta, error) {
+func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef, repo string) (reviewPRMeta, error) {
 	if runner == nil {
 		return reviewPRMeta{}, errors.New("command runner unavailable")
 	}
-	args := []string{"pr", "view", prRef, "--json", "baseRefName,body,headRefOid,url"}
+	args := []string{"pr", "view", prRef, "--json", "number,baseRefName,body,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,url"}
+	if repo != "" {
+		args = append(args, "--repo", repo)
+	}
 	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
-	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
+	if repo == "" && strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
 		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
 			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
 				args = append(args, "--repo", ownerRepo)
+			} else {
+				return reviewPRMeta{}, errors.New("could not resolve PR repository from --cwd")
 			}
+		} else {
+			return reviewPRMeta{}, fmt.Errorf("resolve PR repository from --cwd: %w", err)
 		}
 	}
 	out, err := runner.Run(ctx, "gh", args...)

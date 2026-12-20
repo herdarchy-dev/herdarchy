@@ -276,6 +276,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		r.data = map[string]any{"decision": "allow"}
 		return finish()
 	}
+	merges, mergeParseErr := parseMergeInvocations(cmdText)
 
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
@@ -320,7 +321,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		dir string
 	}
 	var gatedOps []gatedOp
-	if hasGHPRMerge(cmdText) {
+	if mergeParseErr != nil || len(merges) > 0 {
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
@@ -347,9 +348,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
 			if gop.op == "merge" {
-				merges, parseErr := parseMergeInvocations(cmdText)
-				if parseErr != nil {
-					msg := "gh pr merge refused: cannot verify command segments: " + parseErr.Error()
+				if mergeParseErr != nil {
+					msg := "gh pr merge refused: cannot verify command segments: " + mergeParseErr.Error()
 					record(false, msg)
 					r.failure = mergeRefusal(msg, "Fix the command syntax, then retry.")
 					return finish()
@@ -392,7 +392,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						cancel()
 						return finish()
 					}
-					if fail := verifyPRMergeBase(mergeCtx, env, inv); fail != nil {
+					if fail := verifyPRMergeBase(mergeCtx, env, inv, gop.dir); fail != nil {
 						record(false, fail.message)
 						r.failure = fail
 						cancel()
@@ -624,11 +624,6 @@ type mergeInvocation struct {
 	headSHA  string
 }
 
-func hasGHPRMerge(input string) bool {
-	merges, err := parseMergeInvocations(input)
-	return err != nil || len(merges) > 0
-}
-
 func mergeRefusal(message, next string) *failure {
 	return &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: message, next: next}
 }
@@ -678,28 +673,20 @@ func parseMergeCall(call *syntax.CallExpr) (mergeInvocation, bool, error) {
 			inv.repo = value
 		}
 	}
-	i := 1
-	for i < len(args) && (args[i] == "-R" || args[i] == "--repo" || strings.HasPrefix(args[i], "--repo=") || strings.HasPrefix(args[i], "-R=")) {
-		if strings.Contains(args[i], "=") {
-			inv.repo = strings.SplitN(args[i], "=", 2)[1]
-		} else if i+1 < len(args) && literal[i+1] {
-			i++
-			inv.repo = args[i]
-		} else {
-			return inv, false, fmt.Errorf("repository flag cannot be resolved")
+	mergeAt := -1
+	for i := 1; i+1 < len(args); i++ {
+		if literal[i] && literal[i+1] && args[i] == "pr" && args[i+1] == "merge" {
+			mergeAt = i
+			break
 		}
-		i++
 	}
-	if i+1 >= len(args) || !literal[i] || !literal[i+1] || args[i] != "pr" || args[i+1] != "merge" {
+	if mergeAt < 0 {
 		return mergeInvocation{}, false, nil
 	}
-	for i += 2; i < len(args); i++ {
+	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if !literal[i] {
-			if inv.selector == "" {
-				return inv, false, fmt.Errorf("PR selector cannot be resolved")
-			}
-			continue
+			return inv, false, fmt.Errorf("merge argument cannot be resolved")
 		}
 		switch {
 		case arg == "-R" || arg == "--repo":
@@ -710,6 +697,8 @@ func parseMergeCall(call *syntax.CallExpr) (mergeInvocation, bool, error) {
 			inv.repo = args[i]
 		case strings.HasPrefix(arg, "--repo=") || strings.HasPrefix(arg, "-R="):
 			inv.repo = strings.SplitN(arg, "=", 2)[1]
+		case i <= mergeAt+1:
+			continue
 		case arg == "--match-head-commit":
 			if i+1 >= len(args) || !literal[i+1] {
 				return inv, false, fmt.Errorf("--match-head-commit cannot be resolved")
@@ -759,7 +748,7 @@ func shellPartsLiteral(parts []syntax.WordPart) (string, bool) {
 	return value.String(), true
 }
 
-func verifyPRMergeBase(ctx context.Context, env Env, inv mergeInvocation) *failure {
+func verifyPRMergeBase(ctx context.Context, env Env, inv mergeInvocation, cwd string) *failure {
 	cannotVerify := func(reason string) *failure {
 		msg := "gh pr merge refused: cannot verify PR base status"
 		if reason != "" {
@@ -770,38 +759,21 @@ func verifyPRMergeBase(ctx context.Context, env Env, inv mergeInvocation) *failu
 	if ctx.Err() != nil {
 		return cannotVerify("GitHub query timed out")
 	}
-	viewArgs := []string{"pr", "view"}
-	if inv.selector != "" {
-		viewArgs = append(viewArgs, inv.selector)
+	selector := inv.selector
+	if selector == "" {
+		selector = resolveGitBranch(ctx, env.Runner, cwd)
+		if selector == "" {
+			return cannotVerify("the current branch could not be resolved")
+		}
 	}
-	if inv.repo != "" {
-		viewArgs = append(viewArgs, "--repo", inv.repo)
-	}
-	viewArgs = append(viewArgs, "--json", "number,baseRefName,headRefName,headRepository,headRepositoryOwner,isCrossRepository,url")
-	viewJSON, err := env.Runner.Run(ctx, "gh", viewArgs...)
-	if err != nil {
+	pr, err := fetchPRMetadata(ctx, env.Runner, cwd, selector, inv.repo)
+	if err != nil || ctx.Err() != nil {
 		if ctx.Err() != nil {
 			return cannotVerify("PR lookup timed out")
 		}
 		return cannotVerify("could not resolve the pull request or repository")
 	}
-	if ctx.Err() != nil {
-		return cannotVerify("PR lookup timed out")
-	}
-	var pr struct {
-		Number              int    `json:"number"`
-		BaseRefName         string `json:"baseRefName"`
-		HeadRefName         string `json:"headRefName"`
-		URL                 string `json:"url"`
-		IsCrossRepository   bool   `json:"isCrossRepository"`
-		HeadRepositoryOwner *struct {
-			Login string `json:"login"`
-		} `json:"headRepositoryOwner"`
-		HeadRepository *struct {
-			NameWithOwner string `json:"nameWithOwner"`
-		} `json:"headRepository"`
-	}
-	if err := json.Unmarshal(viewJSON, &pr); err != nil || pr.Number < 1 || pr.BaseRefName == "" || pr.HeadRefName == "" {
+	if pr.Number < 1 || pr.BaseRefName == "" || pr.HeadRefName == "" {
 		return cannotVerify("PR details were missing or invalid")
 	}
 	u, err := url.Parse(pr.URL)
@@ -809,34 +781,24 @@ func verifyPRMergeBase(ctx context.Context, env Env, inv mergeInvocation) *failu
 		return cannotVerify("the base repository could not be resolved")
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	pullAt := -1
-	for i, part := range parts {
-		if part == "pull" && i >= 2 && i+1 < len(parts) {
-			pullAt = i
-			break
-		}
-	}
-	if pullAt < 0 {
+	if len(parts) < 4 || parts[2] != "pull" {
 		return cannotVerify("the base repository could not be resolved")
 	}
-	baseRepo := parts[pullAt-2] + "/" + parts[pullAt-1]
+	baseRepo := parts[0] + "/" + parts[1]
 	head := url.PathEscape(pr.HeadRefName)
 	if pr.IsCrossRepository {
-		if pr.HeadRepositoryOwner == nil || pr.HeadRepositoryOwner.Login == "" || pr.HeadRepository == nil || pr.HeadRepository.NameWithOwner == "" {
+		if pr.HeadRepositoryOwner == nil || pr.HeadRepositoryOwner.Login == "" {
 			return cannotVerify("the PR head repository could not be resolved")
 		}
 		head = pr.HeadRepositoryOwner.Login + ":" + head
 	}
 	endpoint := "repos/" + baseRepo + "/compare/" + url.PathEscape(pr.BaseRefName) + "..." + head
 	comparisonJSON, err := env.Runner.Run(ctx, "gh", "api", endpoint, "--hostname", u.Hostname())
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		if ctx.Err() != nil {
 			return cannotVerify("GitHub compare request timed out")
 		}
 		return cannotVerify("GitHub compare request failed")
-	}
-	if ctx.Err() != nil {
-		return cannotVerify("GitHub compare request timed out")
 	}
 	var comparison struct {
 		BehindBy *int `json:"behind_by"`
