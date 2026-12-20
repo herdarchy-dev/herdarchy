@@ -125,7 +125,7 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 
 ### Session-start briefs
 
-Meta and lead sessions receive a brief from a configured file at session start and after compaction. Set `[briefs].meta_file` or `[briefs].lead_file` in `private.toml`; these keys are private-only, and Herdarchy reads at most 2 KiB from each file. An unset or unreadable path uses a generic brief. Worker sessions receive no role brief.
+Meta and lead sessions receive a brief from a configured file at session start and after compaction. Set `[briefs].meta_file` or `[briefs].lead_file` in `private.toml`; these keys are private-only, and Herdarchy reads at most 2 KiB from each file. An unset or unreadable path uses a short default brief for that tier. Worker sessions receive no role brief.
 
 ### Enable the plugin
 
