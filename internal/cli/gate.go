@@ -275,9 +275,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 
-	// The regex rules decide; a refusal is lifted only for text proven to be inert data.
-	inert := newInertSpans(cmdText)
-	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !inert.covers(cmdText, re) }
+	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
+	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
 
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
