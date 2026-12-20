@@ -78,6 +78,11 @@ type reviewPRMeta struct {
 	URL         string `json:"url"`
 }
 
+type reviewPRHeadMeta struct {
+	HeadRefName string `json:"headRefName"`
+	HeadRefOid  string `json:"headRefOid"`
+}
+
 func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	r := reply{command: "review", outcome: OutcomeError}
 	d, f := loadDeployment(env)
@@ -376,15 +381,7 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 	if runner == nil {
 		return reviewPRMeta{}, errors.New("command runner unavailable")
 	}
-	args := []string{"pr", "view", prRef, "--json", "baseRefName,body,headRefOid,url"}
-	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
-	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
-		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
-			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
-				args = append(args, "--repo", ownerRepo)
-			}
-		}
-	}
+	args := ghPRViewArgs(ctx, runner, cwd, prRef, "baseRefName,body,headRefOid,url")
 	out, err := runner.Run(ctx, "gh", args...)
 	if err != nil {
 		return reviewPRMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
@@ -394,6 +391,35 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 		return reviewPRMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
 	}
 	return meta, nil
+}
+
+func fetchPRHeadMetadata(ctx context.Context, runner command.Runner, cwd, prRef string) (reviewPRHeadMeta, error) {
+	if runner == nil {
+		return reviewPRHeadMeta{}, errors.New("command runner unavailable")
+	}
+	args := ghPRViewArgs(ctx, runner, cwd, prRef, "headRefName,headRefOid")
+	out, err := runner.Run(ctx, "gh", args...)
+	if err != nil {
+		return reviewPRHeadMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
+	}
+	var meta reviewPRHeadMeta
+	if err := json.Unmarshal(out, &meta); err != nil {
+		return reviewPRHeadMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
+	}
+	return meta, nil
+}
+
+func ghPRViewArgs(ctx context.Context, runner command.Runner, cwd, prRef, fields string) []string {
+	args := []string{"pr", "view", prRef, "--json", fields}
+	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
+	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
+		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
+			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
+				args = append(args, "--repo", ownerRepo)
+			}
+		}
+	}
+	return args
 }
 
 func newReviewCheckCmd(env Env) *cobra.Command {
