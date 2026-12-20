@@ -447,3 +447,45 @@ func TestCaptureExtractorEmptySummaryAndTimeoutFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestGateBashHostAdapters(t *testing.T) {
+	h := newHarness(t)
+	home := filepath.Dir(h.configHome)
+	h.env = map[string]string{"HOME": home}
+	h.config(soloConfig)
+	h.init("solo")
+
+	// 1. Invalid --host fails with ExitError.
+	if code := h.run("gate", "bash", "--host", "unknown", "--command", "echo ok"); code != ExitError {
+		t.Fatalf("invalid --host exit=%d, want 1", code)
+	}
+
+	// 2. --host claude and --host codex: quiet exit 0 on allow, exit 2 + stderr on deny.
+	for _, host := range []string{hostClaude, hostCodex} {
+		h.stdin = `{"tool_name":"Bash","tool_input":{"command":"git status"}}`
+		if code := h.run("gate", "bash", "--host", host); code != ExitOK || h.stdout.String() != "" {
+			t.Fatalf("--host %s allow: code=%d stdout=%q stderr=%q", host, code, h.stdout.String(), h.stderr.String())
+		}
+		h.stdin = `{"tool_name":"Bash","tool_input":{"command":"herdr agent start w1 claude w1:p2"}}`
+		if code := h.run("gate", "bash", "--host", host); code != ExitRefused || !strings.Contains(h.stderr.String(), "--as worker") {
+			t.Fatalf("--host %s deny: code=%d stdout=%q stderr=%q", host, code, h.stdout.String(), h.stderr.String())
+		}
+	}
+
+	// 3. --host agy: parses toolCall.args.CommandLine and outputs JSON decision with exit 0.
+	h.stdin = `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`
+	if code := h.run("gate", "bash", "--host", hostAgy); code != ExitOK || strings.TrimSpace(h.stdout.String()) != `{"decision":"allow"}` {
+		t.Fatalf("--host agy allow: code=%d stdout=%q stderr=%q", code, h.stdout.String(), h.stderr.String())
+	}
+	h.stdin = `{"toolCall":{"name":"run_command","args":{"CommandLine":"git push --no-verify origin feat/x"}}}`
+	if code := h.run("gate", "bash", "--host", hostAgy); code != ExitOK {
+		t.Fatalf("--host agy deny exit=%d, want 0 (stdout=%q stderr=%q)", code, h.stdout.String(), h.stderr.String())
+	}
+	var agyResp map[string]string
+	if err := json.Unmarshal(h.stdout.Bytes(), &agyResp); err != nil {
+		t.Fatalf("decode agy deny JSON: %v (%q)", err, h.stdout.String())
+	}
+	if agyResp["decision"] != "deny" || !strings.Contains(agyResp["reason"], "--no-verify") {
+		t.Fatalf("unexpected agy deny payload: %+v", agyResp)
+	}
+}
