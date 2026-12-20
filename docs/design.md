@@ -76,7 +76,7 @@ The SQLite store is `state.sqlite3` in the state root of the machine's local tar
 Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are enforced instead of left to prompts:
 
 - **Evidence gate (`evidence`)**: Implementation roles cannot file `DONE` (in the Stop hook, `mail reply`, or `mail send --re`) without passing execution/PR/deploy/render evidence bound to the exact current HEAD SHA (or an explicit waiver).
-- **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`).
+- **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`). Merge approvals can only be recorded after a successful ask for the same HEAD.
 - **Pre-action & lint gates (`gate bash`, `gate text`)**: Check shell commands against orchestration rules, approval gates, diff budgets, and outbound text quality/denylists.
 - **Worker policy (`worker spawn`)**: Enforce `[worker]` model/effort/permission defaults.
 
