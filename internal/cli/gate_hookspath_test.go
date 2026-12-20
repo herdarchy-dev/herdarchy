@@ -132,6 +132,46 @@ func TestGateBashHooksPathWritesStayRefused(t *testing.T) {
 		"GIT_CONFIG_GLOBAL=/dev/null git push",
 		"HUSKY=0 git push",
 
+		// C1: a flag after the key is stored as the value.
+		"git config core.hooksPath --get",
+		"git config core.hooksPath --global",
+		"git config --global core.hooksPath --local",
+		"git config core.hooksPath -z",
+		"git config core.hooksPath --default=x",
+		"git config core.hooksPath --type=bool",
+		"git config --type=path core.hooksPath --get",
+		"git config -z core.hooksPath --global",
+		"git config core.hooksPath --show-origin",
+		"git config core.hooksPath --worktree",
+		"git config core.hooksPath --unset",
+
+		// C2: trailing whitespace the gate trims but the shell passes on.
+		"git config core.hooksPath \r",
+		"git config core.hooksPath \v",
+		"git config core.hooksPath \f",
+		"git config core.hooksPath  ",
+		"git config core.hooksPath 　",
+		"git config core.hooksPath \u0085",
+		"git config core.hooksPath  ",
+		"git config core.hooksPath\t\r",
+		"git config core.hooksPath \r\n",
+		"git config --global core.hooksPath \r",
+		"git config core.hooksPath \n",
+		" git config core.hooksPath",
+		"git config core.hooksPath ",
+
+		// C3: a glob character in the key word.
+		"git config core.hooksPath^y",
+		"git config core.hooksPath!x",
+		"git config core.hooksPath%x",
+		"git config =core.hooksPath",
+		"git config --default= core.hooksPath",
+
+		// Values and substitutions that must stay refused.
+		`git config core.hooksPath ""`,
+		"cat <<EOF | sh\ngit config core.hooksPath /dev/null\nEOF",
+		`echo "$(git config core.hooksPath /dev/null)"`,
+
 		// Mixed or doubled read forms and key words.
 		"git config --get --get-all core.hooksPath",
 		"git config --list core.hooksPath",
