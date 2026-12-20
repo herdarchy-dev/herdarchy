@@ -403,8 +403,24 @@ func TestSessionStartUsesRegisteredRoleTier(t *testing.T) {
 
 func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
 	h := newMailHarness(t)
+	metaBrief := "Configured meta brief."
+	leadBrief := "Configured lead brief."
+	metaPath := filepath.Join(t.TempDir(), "meta-brief.txt")
+	leadPath := filepath.Join(t.TempDir(), "lead-brief.txt")
+	if err := os.WriteFile(metaPath, []byte(metaBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leadPath, []byte(leadBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	privatePath := filepath.Join(h.configHome, "herdarchy", "private.toml")
+	data, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config(string(data) + "\n[briefs]\nmeta_file = " + strconv.Quote(metaPath) + "\nlead_file = " + strconv.Quote(leadPath) + "\n")
 	r := h.start(workerPane)
-	if r.code != ExitOK || r.stderr != "" || strings.Contains(r.stdout, "Herdarchy meta:") || strings.Contains(r.stdout, "Herdarchy lead:") {
+	if r.code != ExitOK || r.stderr != "" || strings.Contains(r.stdout, metaBrief) || strings.Contains(r.stdout, leadBrief) {
 		t.Fatalf("worker start: %+v, want no role brief", r)
 	}
 }
