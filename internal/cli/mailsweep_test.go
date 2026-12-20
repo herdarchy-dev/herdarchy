@@ -1362,7 +1362,7 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 		fail, fix func()
 	}{
 		{"store_busy", ExitTempFail, nil, nil},
-		{"schema_unsupported", ExitError,
+		{"schema_too_new", ExitError,
 			func() { storetest.RecordNewerSchema(t, r.storeRoot()) },
 			func() {
 				storetest.Exec(t, r.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion+1))
