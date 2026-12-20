@@ -15,6 +15,14 @@ import (
 // or answered with output that does not match the expected shape.
 var ErrUnavailable = errors.New("herdr state unavailable")
 
+// AgentSession identifies the agent session herdr tracks for a pane.
+type AgentSession struct {
+	Agent  string `json:"agent"`
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	Value  string `json:"value"`
+}
+
 // Agent is one entry of `herdr agent list`.
 // Name is empty for agents that were started without a name.
 type Agent struct {
@@ -27,6 +35,7 @@ type Agent struct {
 	ForegroundCWD string            `json:"foreground_cwd"`
 	Status        string            `json:"agent_status"`
 	Tokens        map[string]string `json:"tokens"`
+	AgentSession  *AgentSession     `json:"agent_session,omitempty"`
 }
 
 // SupportsNudge reports whether agentCLI is a host without asyncRewake that
