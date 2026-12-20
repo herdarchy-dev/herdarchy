@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -585,6 +586,8 @@ func runEvidenceWaiver(ctx context.Context, env Env, reason, taskID, cwd, headSH
 	return report(env, asJSON, r)
 }
 
+var headPrefixPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
 func newEvidenceListCmd(env Env) *cobra.Command {
 	var taskID, role, kind, headSHA string
 	var limit int
@@ -595,18 +598,18 @@ func newEvidenceListCmd(env Env) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runEvidenceList(cmd.Context(), env, store.EvidenceFilter{
-				TaskID:  taskID,
-				Role:    role,
-				Kind:    kind,
-				HeadSHA: headSHA,
-				Limit:   limit,
+				TaskID:     taskID,
+				Role:       role,
+				Kind:       kind,
+				HeadPrefix: headSHA,
+				Limit:      limit,
 			}, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&taskID, "task", "", "filter by task ID")
 	cmd.Flags().StringVar(&role, "role", "", "filter by role")
 	cmd.Flags().StringVar(&kind, "kind", "", "filter by kind (pr, run, deploy, render, waiver)")
-	cmd.Flags().StringVar(&headSHA, "head", "", "filter by HEAD SHA")
+	cmd.Flags().StringVar(&headSHA, "head", "", "filter by HEAD SHA or a hex prefix of at least 7 characters")
 	cmd.Flags().IntVar(&limit, "limit", 50, "maximum rows to return")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
@@ -614,6 +617,16 @@ func newEvidenceListCmd(env Env) *cobra.Command {
 
 func runEvidenceList(ctx context.Context, env Env, filter store.EvidenceFilter, asJSON bool) int {
 	r := reply{command: "evidence list", outcome: OutcomeError}
+	if filter.HeadPrefix != "" {
+		prefix := strings.ToLower(strings.TrimSpace(filter.HeadPrefix))
+		if !headPrefixPattern.MatchString(prefix) {
+			r.failure = &failure{code: "invalid_invocation", scope: "evidence", exit: ExitRefused,
+				message: fmt.Sprintf("--head %q must be hexadecimal and at least 7 characters", filter.HeadPrefix),
+				next:    "Pass a full commit SHA or a prefix of at least 7 hex characters."}
+			return report(env, asJSON, r)
+		}
+		filter.HeadPrefix = prefix
+	}
 	d, f := loadDeployment(env)
 	if f != nil {
 		r.failure = f
