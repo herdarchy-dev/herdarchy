@@ -291,19 +291,9 @@ func TestCodexSkillPluginManifest(t *testing.T) {
 }
 
 func TestCodexPluginAssetsMatchSharedPlugin(t *testing.T) {
-	assets := []struct {
-		name, codexPath, sharedPath string
-	}{
-		{
-			name:       "Codex hooks",
-			codexPath:  filepath.Join(codexHooksPluginDir, "hooks", "codex-hooks.json"),
-			sharedPath: filepath.Join(pluginDir, "hooks", "codex-hooks.json"),
-		},
-		{
-			name:       "Herdarchy skill",
-			codexPath:  filepath.Join(codexSkillPluginDir, "skills", "herdarchy", "SKILL.md"),
-			sharedPath: filepath.Join(pluginDir, "skills", "herdarchy", "SKILL.md"),
-		},
+	assets := []struct{ name, codexPath, sharedPath string }{
+		{"Codex hooks", filepath.Join(codexHooksPluginDir, "hooks", "codex-hooks.json"), filepath.Join(pluginDir, "hooks", "codex-hooks.json")},
+		{"Herdarchy skill", filepath.Join(codexSkillPluginDir, "skills", "herdarchy", "SKILL.md"), filepath.Join(pluginDir, "skills", "herdarchy", "SKILL.md")},
 	}
 	for _, asset := range assets {
 		codexContent, err := os.ReadFile(asset.codexPath)
