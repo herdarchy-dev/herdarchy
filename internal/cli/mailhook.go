@@ -1362,9 +1362,9 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // wakes an idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
-// parent process changed, or another session of the role started. From
-// its second poll on, it asks herdr for the name of its pane at each poll
-// and follows a new name, as waiter.follow describes. While herdr does not
+// parent process changed, or another session of the role started. Every
+// followEvery polls it asks herdr for the name of its pane and follows a
+// new name, as waiter.follow describes. While herdr does not
 // answer at its start, it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
 // with exit 1; later ones are waited out and reported with exit 1 if they
@@ -1414,11 +1414,12 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	}
 	defer release()
 	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
-	for first := true; ; first = false {
+	for poll := 0; ; poll++ {
+		first := poll == 0
 		if parentPID() != parent {
 			return ExitOK
 		}
-		if !first {
+		if !first && poll%followEvery == 0 {
 			w.follow(ctx, env)
 		}
 		var woke bool
@@ -1469,41 +1470,72 @@ type waiter struct {
 	gone bool
 	// unnamed: herdr last listed the pane with no role name.
 	unnamed bool
+	// refused is the name that follow last declined to take, or "".
+	refused string
 }
 
+// followEvery is how many polls apart wait asks herdr for its pane's name,
+// and followTimeout bounds each ask.
+var (
+	followEvery   = 5
+	followTimeout = 3 * time.Second
+)
+
 // follow asks herdr for the agent name of the waiter's pane, so that the
-// waiter waits on the role that the pane has now. When the name changes,
-// the role's turn record names this session from then on, as the hook of
-// any turn of it would record, unless a turn of the session is recorded
-// as running: then that turn's hooks record it and follow tries again. A
-// pane with no role name sets unnamed, which wakes nobody. While herdr
-// does not answer, or the store fails, the waiter keeps the last name.
+// waiter waits on the role that the pane has now. A pane that herdr no
+// longer lists under its ID, as after a move to another workspace, is
+// found again by its session, as resolveHook does; if that fails too, the
+// waiter keeps the last name. A pane listed with no role name sets
+// unnamed, which wakes nobody. While herdr does not answer, or the store
+// fails, the waiter keeps the last name.
+//
+// When the name changes, the new role's turn record names this session
+// from then on, with the marks of the old record, so that an Interrupt or
+// an API error still holds. It does not move while a turn of this session
+// is recorded as running, since that turn's hooks record the new name, nor
+// while another session's turn of the new role runs: then it keeps the old
+// name, says so once on standard error, and tries again later. Moving away
+// from an idle session of the new role puts the asks shown to that session
+// back to unread, as any hook of this session would.
 func (w *waiter) follow(ctx context.Context, env Env) {
+	ctx, cancel := context.WithTimeout(ctx, followTimeout)
+	defer cancel()
 	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	if err != nil {
 		return
 	}
-	name := ""
+	pane, listed := herdr.Agent{}, false
 	for _, a := range agents {
 		if a.PaneID == w.h.paneID {
-			name = a.Name
+			pane, listed = a, true
 			break
 		}
 	}
+	if !listed {
+		if pane, listed = matchAgentBySession(ctx, w.h.d, agents, w.session); !listed {
+			return
+		}
+		w.h.paneID = pane.PaneID
+	}
+	name := pane.Name
 	w.unnamed = name == "" || store.ValidRole(name) != nil
 	if w.unnamed || name == w.h.role {
 		return
 	}
 	next := w.h
 	next.role = name
-	var moved bool
+	var moved, busy bool
 	err = next.write(ctx, env, func(tx *store.Tx) error {
-		moved = false
+		moved, busy = false, false
 		rt, err := tx.Turn(name)
 		if err != nil {
 			return err
 		}
 		if rt.Session != w.session {
+			if rt.Session != "" && rt.Turn != store.TurnIdle {
+				busy = true
+				return nil
+			}
 			old, err := tx.Turn(w.h.role)
 			if err != nil {
 				return err
@@ -1514,12 +1546,29 @@ func (w *waiter) follow(ctx context.Context, env Env) {
 			if _, err := enterSession(tx, next, w.session, false, "hook:wait"); err != nil {
 				return err
 			}
+			if old.Session == w.session {
+				err := tx.SetTurn(name, store.RoleTurn{
+					Session:        w.session,
+					Turn:           store.TurnIdle,
+					WakeAfterEvent: old.WakeAfterEvent,
+					APIError:       old.APIError,
+					Interrupted:    old.Interrupted,
+				})
+				if err != nil {
+					return err
+				}
+			}
 		}
 		moved = true
 		return nil
 	})
-	if err == nil && moved {
-		w.h, w.seen = next, true
+	switch {
+	case err != nil:
+	case moved:
+		w.h, w.seen, w.refused = next, true, ""
+	case busy && w.refused != name:
+		w.refused = name
+		fmt.Fprintf(env.Stderr, "herdarchy mail hook wait: the pane is now %s, whose turn runs in another session; waiting as %s.\n", name, w.h.role)
 	}
 }
 
