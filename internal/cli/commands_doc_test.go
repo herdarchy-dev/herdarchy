@@ -40,10 +40,6 @@ func TestCommandTreeMatchesDocs(t *testing.T) {
 	}
 	walk(root)
 
-	if mismatch := firstCommandOrderMismatch(actualParents, actualChildren, documentedChildren); mismatch != "" {
-		t.Fatalf("docs/commands.md command order differs from Cobra: %s", mismatch)
-	}
-
 	var missing, extra, internalMismatch []string
 	for path, isInternal := range actual {
 		docInternal, documentedPath := documented[path]
@@ -65,6 +61,10 @@ func TestCommandTreeMatchesDocs(t *testing.T) {
 		sort.Strings(internalMismatch)
 		t.Fatalf("docs/commands.md command tree differs from the CLI:\n  missing from docs: %s\n  extra in docs: %s\n  internal marker mismatches: %s",
 			formatCommandPaths(missing), formatCommandPaths(extra), formatCommandPaths(internalMismatch))
+	}
+
+	if mismatch := firstCommandOrderMismatch(actualParents, actualChildren, documentedChildren); mismatch != "" {
+		t.Fatalf("docs/commands.md command order differs from Cobra: %s", mismatch)
 	}
 }
 
