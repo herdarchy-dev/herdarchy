@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -123,33 +122,26 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	storetest.Exec(t, root,
+		`DELETE FROM goose_db_version WHERE version_id=13`,
+		`DROP TRIGGER messages_role_rename`,
+		`DROP TRIGGER messages_fixed_fields`,
+		`CREATE TRIGGER messages_fixed_fields BEFORE UPDATE OF seq,message_id,sender,recipient,kind,re,body,wakes,sent_at,task_id ON messages BEGIN SELECT RAISE(ABORT,'only the state and due time of a message change'); END`,
+		`DROP TABLE role_renames`,
+		`ALTER TABLE roles DROP COLUMN project`)
 
-	dbPath := filepath.Join(root, store.FileName)
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = 12;
-		ALTER TABLE role_turns DROP COLUMN background;`); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Read must refuse older schema with CodeSchemaUnsupported.
+	// Read must refuse schema 12 until the explicit migration runs.
 	var se *store.Error
-	err = store.Read(ctx, root, func(*store.Snapshot) error { return nil })
+	err := store.Read(ctx, root, func(*store.Snapshot) error { return nil })
 	if !errors.As(err, &se) || se.Code != store.CodeSchemaUnsupported {
-		t.Fatalf("expected CodeSchemaUnsupported on older store, got %v", err)
+		t.Fatalf("expected CodeSchemaUnsupported on schema 12, got %v", err)
 	}
 
 	res, err := store.Migrate(ctx, root, seed, base.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if res.FromVersion >= store.SchemaVersion || res.ToVersion != store.SchemaVersion || res.AlreadyUp {
+	if res.FromVersion != 12 || res.ToVersion != 13 || res.AlreadyUp {
 		t.Fatalf("unexpected MigrateResult: %+v", res)
 	}
 	fi, err := os.Stat(res.BackupPath)

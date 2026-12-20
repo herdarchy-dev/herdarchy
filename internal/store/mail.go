@@ -124,6 +124,20 @@ func CheckAskDue(due, now time.Time) error {
 // ask needs a due time after now, a reply may have one, and a note has
 // none. Asks and replies always wake.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
+	return t.send(m, actor, true)
+}
+
+func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
+	aliased := ""
+	if aliases && m.To != User {
+		to, redirected, err := t.resolveRoleAlias(m.To)
+		if err != nil {
+			return Message{}, err
+		}
+		if redirected {
+			aliased, m.To = to, to
+		}
+	}
 	if !(m.From == User && m.To == Meta && m.Kind == KindReply) &&
 		!(m.From == Patrol && m.To == Meta && m.Kind == KindNote && actor == Patrol) {
 		if err := ValidRole(m.From); err != nil {
@@ -195,7 +209,19 @@ func (t *Tx) Send(m Message, actor string) (Message, error) {
 	if err := t.event(m.ID, m.State, actor); err != nil {
 		return m, err
 	}
-	return m, t.relayBack(m)
+	if err := t.relayBack(m); err != nil {
+		return m, err
+	}
+	if aliased != "" {
+		from := m.To
+		if m.From == User {
+			from = Meta
+		}
+		if _, err := t.send(Message{From: from, To: m.From, Kind: KindNote, Re: &m.ID, Body: "redirected to " + aliased}, actor, false); err != nil {
+			return m, err
+		}
+	}
+	return m, nil
 }
 
 // Deliver returns the unread mail of role, oldest first, and marks it
