@@ -295,7 +295,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'."}
+				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'.\n" +
+					"To compare with origin/main, read it in place: 'git diff origin/main...HEAD' or 'git show origin/main:<path>'.\n" +
+					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
 		}
 	}
@@ -336,7 +338,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			if headSHA == "" {
 				err := &store.Error{
 					Code: store.CodeApprovalStaleHead,
-					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA", gop.op),
+					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA, but %q is not a git checkout", gop.op, gop.dir),
+					Next: "The directory is not a git checkout, so there is no HEAD to bind the approval to. Pass --cwd <repo> or run the command from the repository.",
 				}
 				record(false, err.Error())
 				r.failure = storeFailure(err)
