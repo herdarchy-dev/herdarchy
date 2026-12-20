@@ -118,7 +118,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 ### D-5: Collect and cleanup (decided: A)
 
-- **A (decided)**: `worker collect` handles normal completion with open-ask, active-child, and dirty-worktree guards; `cleanup --dry-run` (default) audits orphans and leftover tabs by risk tier (`low`, `medium`, `high`), `cleanup --apply` closes safe tracked leftover tabs and low/medium orphans, `--include-untracked` opts into closing untracked `done`/`idle` tabs, and high-risk tracked items (dirty worktrees, open asks, active children) require `--force`.
+- **A (decided)**: `worker collect` handles normal completion with open-ask, active-child, and dirty-worktree guards; `cleanup --dry-run` (default) audits orphans and leftover tabs by risk tier (`low`, `medium`, `high`), `cleanup --apply` closes safe tracked leftover tabs and low/medium orphans, `--include-untracked` opts into closing untracked `done`/`idle` tabs, and high-risk tracked items (open asks, active children) require `--force`. `--force` never removes a worktree with uncommitted changes, in `worker collect` or `cleanup`.
 
 ### D-6: Where state lives (decided: A)
 

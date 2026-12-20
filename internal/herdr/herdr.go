@@ -434,16 +434,13 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// WorktreeRemove removes a herdr Git worktree workspace.
-func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bool) error {
+// WorktreeRemove removes a herdr Git worktree workspace. It never passes
+// --force, so herdr refuses a worktree with modified or untracked files.
+func (c Client) WorktreeRemove(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	args := []string{"worktree", "remove", "--workspace", workspaceID}
-	if force {
-		args = append(args, "--force")
-	}
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "worktree", "remove", "--workspace", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: worktree remove %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}
