@@ -174,8 +174,12 @@ func migrate(ctx context.Context, db *sql.DB) error {
 // begins every transaction IMMEDIATE, so a second writer waits for the
 // lock at BEGIN instead of failing at its first write.
 func dsn(path string, readOnly bool) string {
+	return dsnWithBusyTimeout(path, readOnly, BusyTimeout)
+}
+
+func dsnWithBusyTimeout(path string, readOnly bool, busyTimeout time.Duration) string {
 	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", BusyTimeout.Milliseconds()))
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	if readOnly {
 		q.Set("mode", "ro")
 	} else {
