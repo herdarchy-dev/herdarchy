@@ -228,26 +228,24 @@ func TestAWaiterFollowsItsPaneToANewID(t *testing.T) {
 	}
 }
 
-// A waiter does not take the new name from another session whose turn runs:
-// it keeps the old name, says so once, and leaves that session's record.
-func TestAWaiterDoesNotTakeARunningRoleOfAnotherSession(t *testing.T) {
+// A waiter takes the new name over from a session that died mid-turn
+// under it: mail to the new name still wakes this session.
+func TestAWaiterTakesARoleWhoseSessionDiedMidTurn(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
 	h.start(workerPane)
-	other := "00000000-0000-4000-8000-0000000000a2"
-	h.hook(leadPane, "prompt", h.turnInput(leadPane, "user-prompt-submit", map[string]any{"session_id": other}))
 	p := followPanes(t, h)
+	other := "00000000-0000-4000-8000-0000000000a2"
+	p.list.Store(strings.Replace(mailAgents, `"name":"lead"`, `"name":"w2"`, 1))
+	h.hook(leadPane, "prompt", h.turnInput(leadPane, "user-prompt-submit", map[string]any{"session_id": other}))
+	if got := h.turn("w2"); got != other+"|busy" {
+		t.Fatalf("turn of w2 %q", got)
+	}
+	p.list.Store(strings.Replace(mailAgents, `"name":"lead"`, `"name":null`, 1))
 	done := waitIn(t, h)
-	p.set(`"name":"w1"`, `"name":"lead"`)
-	p.set(`"name":"w1"`, `"name":"lead"`)
-	if got := h.turn("lead"); got != other+"|busy" {
-		t.Fatalf("turn of lead %q, want the other session's running turn kept", got)
-	}
-	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
-	r := assertWokeFor(t, done, "w1")
-	if n := strings.Count(r.stderr, "whose turn runs in another session"); n != 1 {
-		t.Fatalf("said %d times that it kept its name: %q", n, r.stderr)
-	}
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "the task")
+	p.list.Store(strings.Replace(strings.Replace(mailAgents, `"name":"lead"`, `"name":null`, 1), `"name":"w1"`, `"name":"w2"`, 1))
+	assertWokeFor(t, done, "w2")
 }
 
 // The marks of an Interrupt carry over to the new name: mail that was

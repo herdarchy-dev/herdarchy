@@ -1470,8 +1470,6 @@ type waiter struct {
 	gone bool
 	// unnamed: herdr last listed the pane with no role name.
 	unnamed bool
-	// refused is the name that follow last declined to take, or "".
-	refused string
 }
 
 // followEvery is how many polls apart wait asks herdr for its pane's name,
@@ -1492,11 +1490,10 @@ var (
 // When the name changes, the new role's turn record names this session
 // from then on, with the marks of the old record, so that an Interrupt or
 // an API error still holds. It does not move while a turn of this session
-// is recorded as running, since that turn's hooks record the new name, nor
-// while another session's turn of the new role runs: then it keeps the old
-// name, says so once on standard error, and tries again later. Moving away
-// from an idle session of the new role puts the asks shown to that session
-// back to unread, as any hook of this session would.
+// is recorded as running, since that turn's hooks record the new name. A
+// record of another session, idle or not, is taken over: herdr keeps names
+// unique among live agents, so that session has died or been renamed. As
+// at any hook of a new session, the asks shown to it go back to unread.
 func (w *waiter) follow(ctx context.Context, env Env) {
 	ctx, cancel := context.WithTimeout(ctx, followTimeout)
 	defer cancel()
@@ -1524,18 +1521,14 @@ func (w *waiter) follow(ctx context.Context, env Env) {
 	}
 	next := w.h
 	next.role = name
-	var moved, busy bool
+	var moved bool
 	err = next.write(ctx, env, func(tx *store.Tx) error {
-		moved, busy = false, false
+		moved = false
 		rt, err := tx.Turn(name)
 		if err != nil {
 			return err
 		}
 		if rt.Session != w.session {
-			if rt.Session != "" && rt.Turn != store.TurnIdle {
-				busy = true
-				return nil
-			}
 			old, err := tx.Turn(w.h.role)
 			if err != nil {
 				return err
@@ -1562,13 +1555,8 @@ func (w *waiter) follow(ctx context.Context, env Env) {
 		moved = true
 		return nil
 	})
-	switch {
-	case err != nil:
-	case moved:
-		w.h, w.seen, w.refused = next, true, ""
-	case busy && w.refused != name:
-		w.refused = name
-		fmt.Fprintf(env.Stderr, "herdarchy mail hook wait: the pane is now %s, whose turn runs in another session; waiting as %s.\n", name, w.h.role)
+	if err == nil && moved {
+		w.h, w.seen = next, true
 	}
 }
 
