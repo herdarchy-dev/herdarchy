@@ -46,7 +46,7 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 		agents: `{"result":{"agents":[
 			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
 			{"name":"other-lead","agent":"codex","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","agent_status":"idle"},
-			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
 		]}}`,
 	}
 
@@ -125,8 +125,12 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	if code, _, errOut := runCLI("w1:p1", "handoff", "stage", "--id", hid, "--pane", "w1:p2"); code != ExitOK {
 		t.Fatalf("stage w1:p2 exit=%d, stderr=%s", code, errOut)
 	}
-	// Commit refuses while the outgoing agent is mid-turn.
-	if code, out, _ := runCLI("w1:p1", "handoff", "commit", "--id", hid, "--json"); code != ExitRefused || !strings.Contains(out, "is working") {
+	// The outgoing agent is working while it runs commit itself, so it is refused outright.
+	if code, out, _ := runCLI("w1:p1", "handoff", "commit", "--id", hid, "--json"); code != ExitRefused || !strings.Contains(out, "cannot commit its own handoff") {
+		t.Fatalf("commit from outgoing pane exit=%d, out=%s, want 2", code, out)
+	}
+	// The incoming agent (w1:p2, working while it runs commit) is refused while the outgoing agent is mid-turn.
+	if code, out, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid, "--json"); code != ExitRefused || !strings.Contains(out, "is working") {
 		t.Fatalf("commit with working outgoing exit=%d, out=%s, want 2", code, out)
 	}
 	if len(runner.renames) != 0 {
@@ -136,7 +140,7 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	// and the store keeps the old binding.
 	runner.agents = strings.Replace(runner.agents, `"agent_status":"working"`, `"agent_status":"blocked"`, 1)
 	runner.failRename = "w1:p2 meta"
-	if code, _, errOut := runCLI("w1:p1", "handoff", "commit", "--id", hid); code != ExitTempFail || !strings.Contains(errOut, "binding is unchanged") {
+	if code, _, errOut := runCLI("w1:p2", "handoff", "commit", "--id", hid); code != ExitTempFail || !strings.Contains(errOut, "binding is unchanged") {
 		t.Fatalf("commit with failing rename exit=%d, stderr=%s, want 75", code, errOut)
 	}
 	if want := []string{"w1:p1 --clear", "w1:p2 meta", "w1:p1 meta"}; strings.Join(runner.renames, "|") != strings.Join(want, "|") {
@@ -150,7 +154,7 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	}
 	runner.agents = strings.Replace(runner.agents, `"agent_status":"blocked"`, `"agent_status":"done"`, 1)
 	runner.failRename, runner.renames = "", nil
-	if code, out, errOut := runCLI("w1:p1", "handoff", "commit", "--id", hid, "--json"); code != ExitOK || !strings.Contains(out, `"state":"committed"`) {
+	if code, out, errOut := runCLI("w1:p2", "handoff", "commit", "--id", hid, "--json"); code != ExitOK || !strings.Contains(out, `"state":"committed"`) {
 		t.Fatalf("commit exit=%d, out=%s, stderr=%s", code, out, errOut)
 	}
 	if want := []string{"w1:p1 --clear", "w1:p2 meta"}; strings.Join(runner.renames, "|") != strings.Join(want, "|") {
@@ -203,20 +207,20 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
 		{"name":"","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
 	]}}`
-	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
 		t.Fatalf("commit after kind drift exit=%d, want 2", code)
 	}
 	runner.agents = `{"result":{"agents":[
 		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
 		{"name":"other-lead","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
 	]}}`
-	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
 		t.Fatalf("commit after owner hijack exit=%d, want 2", code)
 	}
 	runner.agents = `{"result":{"agents":[
 		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
 	]}}`
-	if code, _, _ := runCLI("w1:p2", "handoff", "commit", "--id", hid2); code != ExitRefused {
+	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
 		t.Fatalf("commit after pane died exit=%d, want 2", code)
 	}
 	if code, _, errOut := runCLI("w1:p2", "handoff", "abort", "--id", hid2); code != ExitOK {
@@ -284,7 +288,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	runner := &metaLayoutTestRunner{
 		agents: `{"result":{"agents":[
 			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
-			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
+			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
 		]}}`,
 		tabs: `{"result":{"tabs":[
 			{"tab_id":"w9:t0","workspace_id":"w9","label":"other-ws","number":1,"pane_count":1,"focused":false},
@@ -323,7 +327,8 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 		return Run(context.Background(), args, env), out.String(), errOut.String()
 	}
 
-	// Commit moves w1:p2 into w1:t1, evicts other panes, renames w1:t1, and stores w1:t1.
+	// After meta (w1:p1) ends its turn, the incoming agent w1:p2 commits: it moves w1:p2 into
+	// w1:t1, evicts other panes, renames w1:t1, and stores w1:t1.
 	code, out, errOut := runCLI("w1:p1", "", "handoff", "prepare", "--role", "meta", "--target-kind", "codex", "--json")
 	if code != ExitOK {
 		t.Fatalf("prepare exit=%d err=%s", code, errOut)
@@ -339,7 +344,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	if code, _, errOut := runCLI("w1:p1", "", "handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w1:p2"); code != ExitOK {
 		t.Fatalf("stage exit=%d err=%s", code, errOut)
 	}
-	if code, _, errOut := runCLI("w1:p1", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK {
+	if code, _, errOut := runCLI("w1:p2", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK {
 		t.Fatalf("commit exit=%d err=%s", code, errOut)
 	}
 	joined := strings.Join(runner.calls, "\n")
@@ -377,8 +382,8 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 		t.Fatalf("partial stage exit=%d err=%s", code, errOut)
 	}
 	// The outgoing pane is gone: commit does not check it and only names the incoming pane.
-	runner.agents = `{"result":{"agents":[{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}]}}`
-	if code, _, errOut := runCLI("w1:p2", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK || !strings.Contains(errOut, "meta tab layout warning") {
+	runner.agents = `{"result":{"agents":[{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}]}}`
+	if code, _, errOut := runCLI("w1:p3", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK || !strings.Contains(errOut, "meta tab layout warning") {
 		t.Fatalf("partial commit: code=%d err=%s", code, errOut)
 	}
 	if code, out, _ := runCLI("w1:p3", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"pane_id":"w1:p3"`) || !strings.Contains(out, `"tab_id":"w1:t1"`) {

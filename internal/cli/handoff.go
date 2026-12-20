@@ -407,6 +407,13 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
 		return report(env, asJSON, r)
 	}
+	// The outgoing agent is working while it runs this command, so it can never pass the check below.
+	if current.FromPaneID != "" && env.Getenv("HERDR_PANE_ID") == current.FromPaneID {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("the outgoing agent (pane %s) cannot commit its own handoff", current.FromPaneID),
+			next:    "End your turn; the incoming agent (after it reads the bundle) or the parent runs 'herdarchy handoff commit --id " + id + "'."}
+		return report(env, asJSON, r)
+	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -450,7 +457,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	if outgoing != nil && herdr.State(outgoing.Status) == herdr.Working {
 		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
 			message: fmt.Sprintf("outgoing pane %s is working; commit needs it idle, done or blocked", outgoing.PaneID),
-			next:    "Let the outgoing agent finish its turn, then commit again."}
+			next:    "Wait until the outgoing agent ends its turn, then commit again from the incoming pane or the parent."}
 		return report(env, asJSON, r)
 	}
 

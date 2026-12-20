@@ -126,10 +126,13 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 # 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
-# 3. Rebind: refused (exit 2) while the outgoing agent is working; moves the herdr
-#    agent name from the outgoing pane to the staged pane, then rebinds the store
-#    (exit 75 with names restored and the store unchanged if a rename fails)
-herdarchy handoff commit --id <handoff-id>
+# 3. The outgoing agent ends its turn. The incoming agent (after it reads the
+#    bundle) or the parent rebinds; the outgoing agent cannot commit its own
+#    handoff. Refused (exit 2) while the outgoing agent is working (unknown
+#    passes); moves the herdr agent name from the outgoing pane to the staged
+#    pane, then rebinds the store (exit 75 with names restored and the store
+#    unchanged if a rename fails)
+herdarchy handoff commit --id <handoff-id>    # run from the incoming pane
 
 # Cancel an uncommitted handoff without touching the active role
 herdarchy handoff abort --id <handoff-id>
