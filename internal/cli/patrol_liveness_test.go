@@ -405,3 +405,69 @@ func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t
 		t.Fatalf("expected 2 untracked tabs closed, got %v", closedTabs)
 	}
 }
+
+func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
+	h := newHarness(t)
+	home := filepath.Dir(h.configHome)
+	h.env = map[string]string{"HOME": home}
+	h.config(soloConfig)
+	h.init("solo")
+
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{
+			Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", AgentKind: "claude",
+		}); err != nil {
+			return err
+		}
+		for _, rec := range []store.RoleRecord{
+			{Role: "w-done", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "codex"},
+			{Role: "w-open-ask", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p3", TabID: "w1:t3", AgentKind: "codex"},
+		} {
+			if _, err := tx.RegisterRole(rec); err != nil {
+				return err
+			}
+		}
+		due := h.now().Add(30 * time.Minute)
+		_, err := tx.Send(store.Message{From: "meta", To: "w-open-ask", Kind: store.KindAsk, Body: "still working", Due: &due}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var closedTabs []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 {
+			switch args[0] + " " + args[1] {
+			case "agent list":
+				return []byte(`{"result":{"agents":[
+					{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+					{"name":"w-done","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"},
+					{"name":"w-open-ask","agent":"codex","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"done"},
+					{"name":"untracked-done","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}
+				]}}`), nil
+			case "tab close":
+				closedTabs = append(closedTabs, args[len(args)-1])
+				return []byte(`{"result":{"ok":true}}`), nil
+			}
+		}
+		return nil, errors.New("unexpected command: " + name)
+	}
+
+	// --auto-cleanup is mutually exclusive with --print-feed.
+	if code := h.run("mail", "sweep", "--auto-cleanup", "--print-feed"); code != ExitError {
+		t.Fatalf("mail sweep --auto-cleanup --print-feed exit=%d, want 1", code)
+	}
+
+	// mail sweep --auto-cleanup closes ONLY w-done (safe tracked role), leaving
+	// meta, w-open-ask (open ask), and untracked-done completely untouched.
+	if code := h.run("mail", "sweep", "--auto-cleanup"); code != ExitOK {
+		t.Fatalf("mail sweep --auto-cleanup exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if len(closedTabs) != 1 || closedTabs[0] != "w1:t2" {
+		t.Fatalf("auto-cleanup closed=%v, want [w1:t2] only", closedTabs)
+	}
+	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 failed=0") {
+		t.Fatalf("expected auto-cleanup log on stderr, got %q", h.stderr.String())
+	}
+}
