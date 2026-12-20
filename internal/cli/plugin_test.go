@@ -213,6 +213,19 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	var got []string
 	for event, groups := range hooksFile.Hooks {
 		for _, g := range groups {
+			if event == "PreToolUse" {
+				if g.Matcher != "Bash" {
+					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
+				}
+				for _, h := range g.Hooks {
+					if h.Type != "command" || h.Command != "herdarchy gate bash --host codex" || h.Timeout <= 0 {
+						t.Errorf("%s: unexpected hook %+v", event, h)
+						continue
+					}
+					got = append(got, "PreToolUse gate-bash")
+				}
+				continue
+			}
 			if g.Matcher != "" {
 				t.Errorf("%s: matcher %q, want none", event, g.Matcher)
 			}
@@ -234,6 +247,7 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	want := []string{
 		"Interrupt interrupt",
 		"PostModelRequest model-request",
+		"PreToolUse gate-bash",
 		"SessionStart start",
 		"Stop stop",
 		"UserPromptSubmit prompt",
@@ -272,6 +286,14 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hooksFile map[string]struct {
+		PreToolUse []struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"PreToolUse"`
 		SessionStart []struct {
 			Type    string `json:"type"`
 			Command string `json:"command"`
@@ -294,8 +316,16 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 		t.Fatalf("hooks.json: %v", err)
 	}
 	spec, ok := hooksFile["herdarchy-mail"]
-	if !ok || len(hooksFile) != 1 {
-		t.Fatalf("hooks.json keys = %v, want only herdarchy-mail", hooksFile)
+	gateSpec, gateOK := hooksFile["herdarchy-gate"]
+	if !ok || !gateOK || len(hooksFile) != 2 {
+		t.Fatalf("hooks.json keys = %v, want herdarchy-mail and herdarchy-gate", hooksFile)
+	}
+	if len(gateSpec.PreToolUse) != 1 || gateSpec.PreToolUse[0].Matcher != "run_command" ||
+		len(gateSpec.PreToolUse[0].Hooks) != 1 ||
+		gateSpec.PreToolUse[0].Hooks[0].Type != "command" ||
+		gateSpec.PreToolUse[0].Hooks[0].Command != "herdarchy gate bash --host agy" ||
+		gateSpec.PreToolUse[0].Hooks[0].Timeout <= 0 {
+		t.Fatalf("unexpected herdarchy-gate PreToolUse config: %+v", gateSpec.PreToolUse)
 	}
 
 	root := newRoot(Env{})
