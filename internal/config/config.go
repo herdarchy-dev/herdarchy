@@ -36,6 +36,7 @@ type Config struct {
 	Lint    Lint    `toml:"lint"`
 	Capture Capture `toml:"capture"`
 	Review  Review  `toml:"review"`
+	Handoff Handoff `toml:"handoff"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -75,6 +76,17 @@ type ReviewCodexConfig struct {
 	Profile   string            `toml:"profile"`
 	Env       map[string]string `toml:"env"`
 	ExtraArgs []string          `toml:"extra_args"`
+}
+
+// Handoff configures optional layout invariants maintained for the Meta role
+// during handoff commit, SessionStart, and `herdarchy handoff arrange-meta`.
+type Handoff struct {
+	// MetaFirstTab, when true, places Meta alone in the first tab of its
+	// herdr workspace (moving Meta into the first tab and moving any other
+	// panes in that tab to new tabs without closing them).
+	MetaFirstTab bool `toml:"meta_first_tab"`
+	// MetaTabLabel, when non-empty, renames Meta's tab to this label.
+	MetaTabLabel string `toml:"meta_tab_label"`
 }
 
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
@@ -303,6 +315,16 @@ func (c Config) validate() error {
 	}
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
+	}
+	if trimmed := strings.TrimSpace(c.Handoff.MetaTabLabel); trimmed != "" {
+		if strings.HasPrefix(trimmed, "-") {
+			return fmt.Errorf("handoff.meta_tab_label must not start with '-'")
+		}
+		for _, r := range trimmed {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("handoff.meta_tab_label contains control character")
+			}
+		}
 	}
 	return c.validateDeployment()
 }
