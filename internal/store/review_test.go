@@ -122,7 +122,6 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an existing schema-10 database by removing the version 11 row.
 	dbPath := filepath.Join(root, store.FileName)
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)")
 	if err != nil {
@@ -143,7 +142,6 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 		t.Fatalf("expected CodeSchemaUnsupported on older store, got %v", err)
 	}
 
-	// Migrate upgrades to SchemaVersion with a 0600 backup file.
 	res, err := store.Migrate(ctx, root, seed, base.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)

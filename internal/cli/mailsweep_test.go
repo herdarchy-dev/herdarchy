@@ -975,17 +975,15 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }
-
 func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	ask := r.ask("Write the docs")
 	r.showAsks(workerPane)
-	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
-		_, err := tx.Send(store.Message{From: "w1", To: "meta", Kind: store.KindNote, Re: &ask, Body: "BLOCKED: dependency unavailable"}, "test")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	addBlockedNote(t, r, "w1", ask)
+	leadAsk := r.send(metaPane, "--to", "lead", "--ask", "--due", "+60m", "Review the release")["id"].(string)
+	r.set("lead", "idle")
+	r.showAsks(leadPane)
+	r.set("lead", "")
 	r.set("w1", "done")
 	list := r.runner.Handle
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
@@ -994,16 +992,22 @@ func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 		}
 		return list(name, args)
 	}
-	want := []string{"blocked w1 is blocked on meta's ask: BLOCKED: dependency unavailable", "hook_failure w1's session hooks are failing; restart the session"}
-	if got := r.passLines(clock.Add(pass)); !slices.Equal(got, want) {
-		t.Fatalf("lines = %q, want %q", got, want)
-	}
+	r.passLines(clock.Add(pass))
+	addBlockedNote(t, r, "lead", leadAsk)
 	r.herdrDown()
-	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, want) {
-		t.Fatalf("lines with herdr down = %q, want %q", got, want)
+	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: dependency unavailable", "blocked lead is blocked on meta's ask: BLOCKED: dependency unavailable", "hook_failure w1's session hooks are failing; restart the session"}
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, blocked) {
+		t.Fatalf("lines with herdr down = %q, want %q", got, blocked)
 	}
 }
-
+func addBlockedNote(t *testing.T, r *replay, role, ask string) {
+	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: role, To: "meta", Kind: store.KindNote, Re: &ask, Body: "BLOCKED: dependency unavailable"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")

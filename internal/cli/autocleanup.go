@@ -12,7 +12,6 @@ type autoCleanupGuard struct {
 	env   Env
 	repos map[string]*autoCleanupRepo
 }
-
 type autoCleanupRepo struct {
 	slug          string
 	defaultBranch string
@@ -39,7 +38,6 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if err != nil {
 		return false, "cannot verify GitHub repository or default branch"
 	}
-
 	open, err := g.env.Runner.Run(ctx, "gh", "pr", "list", "--repo", repo.slug, "--head", branch,
 		"--state", "open", "--limit", "100", "--json", "number", "--jq", "length")
 	if err != nil {
@@ -48,7 +46,6 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if strings.TrimSpace(string(open)) != "0" {
 		return false, "branch has an open pull request"
 	}
-
 	merged, err := g.env.Runner.Run(ctx, "gh", "pr", "list", "--repo", repo.slug, "--head", branch,
 		"--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt",
 		"--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
@@ -58,7 +55,6 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if strings.TrimSpace(string(merged)) == "true" {
 		return true, "branch head was merged"
 	}
-
 	if !repo.fetched {
 		repo.fetched = true
 		ref := "+refs/heads/" + repo.defaultBranch + ":refs/remotes/origin/" + repo.defaultBranch
@@ -73,7 +69,6 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	}
 	return true, "branch head is on the default branch"
 }
-
 func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupRepo, error) {
 	if got := g.repos[root]; got != nil {
 		return got, got.initErr
@@ -96,7 +91,6 @@ func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupR
 	got.slug, got.defaultBranch = slug, branch
 	return got, nil
 }
-
 func githubSlug(remote string) string {
 	if !strings.HasPrefix(remote, "git@github.com:") && !strings.HasPrefix(remote, "https://github.com/") {
 		return ""

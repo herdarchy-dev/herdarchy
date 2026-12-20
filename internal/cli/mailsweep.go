@@ -389,14 +389,11 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	for _, row := range rows {
 		f := store.Finding{MessageID: row.MessageID, Cause: store.Cause(row.Cause)}
 		n, ok := counts[f]
-		if !ok || f.Cause == store.CausePastDue || f.Cause == store.CauseUserAsk {
+		if !ok || f.Cause == store.CausePastDue || f.Cause == store.CauseUserAsk || f.Cause == store.CauseBlocked {
 			continue
 		}
 		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
 			Title: row.Title, Detail: row.Detail})
-		if f.Cause == store.CauseGone {
-			taken[f.MessageID] = true
-		}
 	}
 	msgs, err := tx.SweepMessages()
 	if err != nil {
@@ -408,6 +405,14 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	}
 	if err := p.blocked(msgs); err != nil {
 		return nil, err
+	}
+	var goneLines []sweepLineJSON
+	for _, l := range kept[store.CauseGone] {
+		if p.taken[l.MessageID] {
+			continue
+		}
+		p.taken[l.MessageID] = true
+		goneLines = append(goneLines, l)
 	}
 	if err := p.pastDue(msgs); err != nil {
 		return nil, err
@@ -428,7 +433,7 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 		}
 	}
 	lines := append(userLines, blockedLines...)
-	lines = append(lines, kept[store.CauseGone]...)
+	lines = append(lines, goneLines...)
 	lines = append(lines, pastDueLines...)
 	for _, c := range []store.Cause{store.CauseUnread, store.CauseHookFailure, store.CauseSilent} {
 		for _, l := range kept[c] {
@@ -537,7 +542,7 @@ func (p *sweeper) userAsk(msgs []store.Message) error {
 func (p *sweeper) blocked(msgs []store.Message) error {
 	for i := range msgs {
 		ask := &msgs[i]
-		if p.outbound[ask.ID] != "" || (ask.Kind != store.KindAsk && ask.Kind != store.KindForward) || ask.State != store.StateDelivered {
+		if p.taken[ask.ID] || p.outbound[ask.ID] != "" || (ask.Kind != store.KindAsk && ask.Kind != store.KindForward) || ask.State != store.StateDelivered {
 			continue
 		}
 		note, err := p.blockedNote(ask)
@@ -559,7 +564,7 @@ func (p *sweeper) blocked(msgs []store.Message) error {
 func (p *sweeper) gone(msgs []store.Message) error {
 	for i := range msgs {
 		m := &msgs[i]
-		if p.outbound[m.ID] != "" {
+		if p.taken[m.ID] || p.outbound[m.ID] != "" {
 			continue
 		}
 		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) ||

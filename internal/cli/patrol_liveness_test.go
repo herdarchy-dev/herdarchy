@@ -473,40 +473,26 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 }
 
 func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
-	for _, tc := range []struct {
-		name, open, merged string
-		want               bool
-	}{{"open PR", "1", "false", false}, {"merged head", "0", "true", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
-				switch name {
-				case "git":
-					switch args[2] {
-					case "symbolic-ref":
-						return []byte("feature"), nil
-					case "rev-parse":
-						return []byte("abc123"), nil
-					case "config":
-						return []byte("https://github.com/example/project.git"), nil
-					case "fetch":
-						return nil, nil
-					}
-				case "gh":
-					if args[0] == "repo" {
-						return []byte("main"), nil
-					}
-					if args[7] == "open" {
-						return []byte(tc.open), nil
-					}
-					return []byte(tc.merged), nil
-				}
-				return nil, errors.New("unexpected command: " + name)
-			}}
-			guard := &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
-			got, _ := guard.canRemove(context.Background(), store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"})
-			if got != tc.want {
-				t.Fatalf("canRemove=%v, want %v", got, tc.want)
-			}
-		})
+	open, merged := "1", "false"
+	runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
+		if name == "git" {
+			return []byte(map[string]string{"symbolic-ref": "feature", "rev-parse": "abc123", "config": "https://github.com/example/project.git"}[args[2]]), nil
+		}
+		if args[0] == "repo" {
+			return []byte("main"), nil
+		}
+		if args[7] == "open" {
+			return []byte(open), nil
+		}
+		return []byte(merged), nil
+	}}
+	guard := &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
+	role := store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"}
+	if safe, reason := guard.canRemove(context.Background(), role); safe || reason != "branch has an open pull request" {
+		t.Fatalf("open PR: canRemove=%v, reason=%q", safe, reason)
+	}
+	open, merged = "0", "true"
+	if safe, reason := guard.canRemove(context.Background(), role); !safe || reason != "branch head was merged" {
+		t.Fatalf("merged PR: canRemove=%v, reason=%q", safe, reason)
 	}
 }
