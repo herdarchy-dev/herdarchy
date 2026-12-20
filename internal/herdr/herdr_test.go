@@ -435,3 +435,22 @@ func TestAgentRename(t *testing.T) {
 		t.Fatal("expected AgentRename to reject leading '-' name")
 	}
 }
+
+func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
+	tabNF := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"tab_not_found","message":"no such tab"}}`}
+	wsNF := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"workspace_not_found","message":"no such workspace"}}`}
+	other := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"internal_error"}}`}
+
+	if err := (Client{Runner: runnerReturning(nil, tabNF)}).TabClose(context.Background(), "w1:t1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("TabClose tab_not_found = %v, want ErrNotFound + ErrUnavailable", err)
+	}
+	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorkspaceClose(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WorkspaceClose workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
+	}
+	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1", false); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WorktreeRemove workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
+	}
+	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1", false); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WorktreeRemove other = %v, want ErrUnavailable only", err)
+	}
+}

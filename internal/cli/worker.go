@@ -98,19 +98,22 @@ func newWorkerListCmd(env Env) *cobra.Command {
 }
 
 func newWorkerCollectCmd(env Env) *cobra.Command {
-	var closePane, removeWorktree, force, asJSON bool
+	var keepOpen, closePane, removeWorktree, force, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "collect NAME",
-		Short: "Collect a finished role after verifying no open asks, active children, or dirty worktree",
+		Short: "Collect a finished role and close its tab or clean worktree after safety checks",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runWorkerCollect(cmd.Context(), env, args[0], closePane, removeWorktree, force, asJSON))
+			return done(runWorkerCollect(cmd.Context(), env, args[0], keepOpen, closePane, removeWorktree, force, asJSON))
 		},
 	}
-	cmd.Flags().BoolVar(&closePane, "close", false, "also close the role's herdr tab or workspace")
-	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "also remove a clean linked Git worktree workspace")
+	cmd.Flags().BoolVar(&keepOpen, "keep-open", false, "mark the role collected without closing its herdr tab or removing its linked worktree")
+	cmd.Flags().BoolVar(&closePane, "close", false, "close the role's herdr tab or workspace (default for tab roles unless --keep-open)")
+	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "remove a clean linked Git worktree workspace (default for worktree roles unless --keep-open)")
 	cmd.Flags().BoolVar(&force, "force", false, "override open-ask, active-child, and dirty-worktree safety refusals")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	cmd.MarkFlagsMutuallyExclusive("keep-open", "close")
+	cmd.MarkFlagsMutuallyExclusive("keep-open", "remove-worktree")
 	return writesResult(cmd)
 }
 
@@ -810,7 +813,37 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-func runWorkerCollect(ctx context.Context, env Env, name string, closePane, removeWorktree, force, asJSON bool) int {
+// removeWorktreeWithFallback removes rl's herdr worktree workspace. If herdr
+// reports workspace_not_found, it checks whether rl.WorktreePath still exists
+// on disk and falls back to `git -C <repo_root> worktree remove` so an
+// orphaned Git worktree is not leaked while still letting already-removed
+// workspaces transition cleanly to closed.
+func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord, force bool) error {
+	err := client.WorktreeRemove(ctx, rl.WorkspaceID, force)
+	if err == nil || !errors.Is(err, herdr.ErrNotFound) {
+		return err
+	}
+	if rl.WorktreePath == "" {
+		return nil
+	}
+	if _, statErr := os.Stat(rl.WorktreePath); os.IsNotExist(statErr) {
+		return nil
+	}
+	if rl.RepoRoot == "" {
+		return fmt.Errorf("herdr workspace %s not found and repo_root is unknown for remaining worktree %s", rl.WorkspaceID, rl.WorktreePath)
+	}
+	args := []string{"-C", rl.RepoRoot, "worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, "--", rl.WorktreePath)
+	if _, gitErr := env.Runner.Run(ctx, "git", args...); gitErr != nil {
+		return fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, gitErr)
+	}
+	return nil
+}
+
+func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, closePane, removeWorktree, force, asJSON bool) int {
 	r := reply{command: "worker collect", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -843,8 +876,20 @@ func runWorkerCollect(ctx context.Context, env Env, name string, closePane, remo
 	if removeWorktree && rec.WorktreePath == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: fmt.Sprintf("role %q does not have a linked worktree; refusing --remove-worktree", name),
-			next:    "Use --close to close a tab role without touching the parent workspace."}
+			next:    "Use bare 'herdarchy worker collect' or --close to close a tab role without touching the parent workspace."}
 		return report(env, asJSON, r)
+	}
+
+	// Default behavior unless --keep-open is set: tear down the finished role
+	// automatically (remove clean worktree for worktree roles; close tab for
+	// tab roles). Explicit --close without --remove-worktree on a worktree role
+	// preserves workspace-only close semantics.
+	if !keepOpen && !closePane && !removeWorktree {
+		if rec.WorktreePath != "" {
+			removeWorktree = true
+		} else {
+			closePane = true
+		}
 	}
 
 	// Always verify worktree cleanliness before collecting a worktree role unless --force.
@@ -880,7 +925,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, closePane, remo
 	client := herdr.Client{Runner: env.Runner}
 	shouldMarkClosed := false
 	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
-		if err := client.WorktreeRemove(ctx, updated.WorkspaceID, force); err != nil {
+		if err := removeWorktreeWithFallback(ctx, env, client, updated, force); err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
 				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
@@ -893,9 +938,15 @@ func runWorkerCollect(ctx context.Context, env Env, name string, closePane, remo
 			// WorkspaceClose closes the UI workspace but leaves the Git worktree on disk,
 			// so keep state=collected for later cleanup --apply / --remove-worktree.
 			closeErr = client.WorkspaceClose(ctx, updated.WorkspaceID)
+			if errors.Is(closeErr, herdr.ErrNotFound) {
+				closeErr = nil
+			}
 		} else {
 			if updated.TabID != "" {
 				closeErr = client.TabClose(ctx, updated.TabID)
+				if errors.Is(closeErr, herdr.ErrNotFound) {
+					closeErr = nil
+				}
 			}
 			if closeErr == nil {
 				shouldMarkClosed = true

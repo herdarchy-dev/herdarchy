@@ -307,6 +307,14 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 // input to the pane.
 var ErrPaneBusy = errors.New("pane is not an available shell")
 
+// ErrNotFound means herdr reported that the referenced tab, pane, or
+// workspace does not exist (tab_not_found, pane_not_found, workspace_not_found).
+var ErrNotFound = errors.New("herdr resource not found")
+
+func isNotFoundCode(code string) bool {
+	return code == "tab_not_found" || code == "pane_not_found" || code == "workspace_not_found"
+}
+
 // errorCode returns the code of the JSON error herdr wrote to standard error
 // when it exited with err, or "" when there is none.
 func errorCode(err error) string {
@@ -395,6 +403,9 @@ func (c Client) TabClose(ctx context.Context, tabID string) error {
 		return err
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", "--", tabID); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: tab close %s: %v", ErrUnavailable, ErrNotFound, tabID, err)
+		}
 		return fmt.Errorf("%w: tab close %s: %v", ErrUnavailable, tabID, err)
 	}
 	return nil
@@ -406,6 +417,9 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 		return err
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", "--", workspaceID); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: workspace close %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
+		}
 		return fmt.Errorf("%w: workspace close %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil
@@ -421,6 +435,9 @@ func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bo
 		args = append(args, "--force")
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: worktree remove %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
+		}
 		return fmt.Errorf("%w: worktree remove %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil

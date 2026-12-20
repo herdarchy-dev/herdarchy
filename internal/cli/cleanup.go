@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -119,14 +120,17 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 	items := make([]cleanupItem, 0)
 	failures := 0
 
-	applyAction := func(it *cleanupItem, rl store.RoleRecord, state herdr.State, useForce bool) {
+	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
 		var actionErr error
 		switch it.Action {
 		case "remove_worktree":
-			actionErr = client.WorktreeRemove(ctx, rl.WorkspaceID, useForce)
+			actionErr = removeWorktreeWithFallback(ctx, env, client, rl, useForce)
 		case "close_tab":
-			if state != herdr.Gone {
+			if rl.TabID != "" {
 				actionErr = client.TabClose(ctx, rl.TabID)
+				if errors.Is(actionErr, herdr.ErrNotFound) {
+					actionErr = nil
+				}
 			}
 		case "mark_closed":
 		}
@@ -178,7 +182,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply && force {
-					applyAction(&item, rl, state, true)
+					applyAction(&item, rl, true)
 				}
 			} else if hasWorktree {
 				item = cleanupItem{
@@ -187,7 +191,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			} else if rl.TabID != "" {
 				item = cleanupItem{
@@ -195,7 +199,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					Reason: fmt.Sprintf("finished (%s) with 0 open asks and 0 active children", state),
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			} else {
 				item = cleanupItem{
@@ -203,7 +207,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					Reason: fmt.Sprintf("finished (%s) with 0 open asks and no tracked tab", state),
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			}
 			items = append(items, item)
@@ -221,7 +225,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply && force {
-					applyAction(&item, rl, state, true)
+					applyAction(&item, rl, true)
 				}
 			} else if hasWorktree {
 				item = cleanupItem{
@@ -230,7 +234,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			} else {
 				item = cleanupItem{
@@ -239,7 +243,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			}
 			items = append(items, item)
@@ -259,7 +263,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply && force {
-					applyAction(&item, rl, state, true)
+					applyAction(&item, rl, true)
 				}
 			} else if hasWorktree {
 				item = cleanupItem{
@@ -268,7 +272,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					WorktreePath: rl.WorktreePath,
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			} else if rl.TabID != "" {
 				item = cleanupItem{
@@ -276,7 +280,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					Reason: "collected role still has open tab",
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			} else {
 				item = cleanupItem{
@@ -284,7 +288,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 					Reason: "collected role has no open pane or worktree",
 				}
 				if apply {
-					applyAction(&item, rl, state, false)
+					applyAction(&item, rl, false)
 				}
 			}
 			items = append(items, item)
@@ -315,7 +319,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 			if a.TabID == "" {
 				it.Error = "missing tab_id for untracked agent"
 				failures++
-			} else if err := client.TabClose(ctx, a.TabID); err != nil {
+			} else if err := client.TabClose(ctx, a.TabID); err != nil && !errors.Is(err, herdr.ErrNotFound) {
 				it.Error = err.Error()
 				failures++
 			} else {
