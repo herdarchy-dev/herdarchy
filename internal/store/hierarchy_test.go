@@ -189,3 +189,89 @@ func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 		t.Fatalf("cycle spawn err = %v, want CodeHierarchyRefused", err)
 	}
 }
+
+func TestAdoptRoleEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	seed := Seed{Target: "mac", MachineID: "local"}
+	if _, err := Init(ctx, root, seed, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Adopting a worker with an untracked parent auto-seeds the parent lead with pane_id="".
+	if err := Write(ctx, root, seed, now, func(tx *Tx) error {
+		w, err := tx.AdoptRole(RoleRecord{
+			Role: "w-1", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "codex",
+		})
+		if err != nil || w.ParentRole != "orch-lead" {
+			t.Fatalf("adopt w-1 = (%+v, %v)", w, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cannot adopt the auto-seeded parent as a worker while it has active child w-1.
+	var se *Error
+	err = Write(ctx, root, seed, now.Add(time.Second), func(tx *Tx) error {
+		_, err := tx.AdoptRole(RoleRecord{
+			Role: "orch-lead", ParentRole: Meta, Tier: TierWorker, PaneID: "w1:p1", AgentKind: "claude",
+		})
+		return err
+	})
+	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("adopt parent as worker err = %v, want CodeHierarchyRefused", err)
+	}
+
+	// Adopting the auto-seeded parent as a root lead binds its pane cleanly!
+	if err := Write(ctx, root, seed, now.Add(2*time.Second), func(tx *Tx) error {
+		lead, err := tx.AdoptRole(RoleRecord{
+			Role: "orch-lead", Tier: TierLead, PaneID: "w1:p1", TabID: "w1:t1", AgentKind: "claude",
+		})
+		if err != nil || lead.PaneID != "w1:p1" || lead.Tier != TierLead {
+			t.Fatalf("adopt auto-seeded orch-lead = (%+v, %v)", lead, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-adopting on same pane with changed tier or changed parent is refused.
+	err = Read(ctx, root, func(s *Snapshot) error {
+		return s.CanAdopt(RoleRecord{Role: "w-1", ParentRole: Meta, Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"})
+	})
+	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("re-adopt with changed parent err = %v, want CodeHierarchyRefused", err)
+	}
+	err = Read(ctx, root, func(s *Snapshot) error {
+		return s.CanAdopt(RoleRecord{Role: "w-1", ParentRole: "orch-lead", Tier: TierLead, PaneID: "w1:p2", AgentKind: "codex"})
+	})
+	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("re-adopt with changed tier err = %v, want CodeHierarchyRefused", err)
+	}
+
+	// Collect (not closed) w-1: pane w1:p2 remains reserved and w-1 cannot be re-adopted while collected.
+	if err := Write(ctx, root, seed, now.Add(3*time.Second), func(tx *Tx) error {
+		_, err := tx.CollectRole("w-1", false, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err = Read(ctx, root, func(s *Snapshot) error {
+		return s.CanAdopt(RoleRecord{Role: "w-new", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"})
+	})
+	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("pane owned by collected role err = %v, want CodeHierarchyRefused", err)
+	}
+	err = Read(ctx, root, func(s *Snapshot) error {
+		return s.CanAdopt(RoleRecord{Role: "w-1", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p9", AgentKind: "codex"})
+	})
+	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("re-adopt collected role err = %v, want CodeHierarchyRefused", err)
+	}
+}

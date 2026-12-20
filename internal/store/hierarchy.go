@@ -42,6 +42,71 @@ func validAgentKind(kind string) bool {
 	return kind == "" || kind == "claude" || kind == "codex" || kind == "agy"
 }
 
+func (s *Snapshot) validateParentAndNoCycle(parentRole, childRole string) error {
+	if parentRole == "" {
+		return nil
+	}
+	if err := ValidRole(parentRole); err != nil {
+		return err
+	}
+	if parentRole == childRole {
+		return newError(CodeHierarchyRefused, "role %q cannot be its own parent", parentRole)
+	}
+	if parent, ok, err := s.Role(parentRole); err != nil {
+		return err
+	} else if ok {
+		if parent.Tier == TierWorker {
+			return newError(CodeHierarchyRefused,
+				"worker role %q cannot have children; only meta or a lead may be a parent", parentRole)
+		}
+		if parent.State != RoleActive {
+			return newError(CodeHierarchyRefused,
+				"parent role %q is %s, not active", parentRole, parent.State)
+		}
+	}
+	seen := map[string]bool{}
+	cur := parentRole
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		if cur == childRole {
+			return newError(CodeHierarchyRefused,
+				"placing %q under %q would create a hierarchy cycle", childRole, parentRole)
+		}
+		rec, ok, err := s.Role(cur)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			break
+		}
+		cur = rec.ParentRole
+	}
+	return nil
+}
+
+func (tx *Tx) ensureParentSeed(parentRole, ts string) error {
+	if parentRole == "" {
+		return nil
+	}
+	if _, ok, err := tx.Role(parentRole); err != nil {
+		return err
+	} else if !ok {
+		pTier := TierLead
+		if parentRole == Meta {
+			pTier = TierMeta
+		}
+		_, err := tx.tx.ExecContext(tx.ctx,
+			`INSERT INTO roles (role, parent_role, tier, machine, state, created_at, updated_at)
+			 VALUES (?, NULL, ?, 'local', ?, ?, ?)`,
+			parentRole, pTier, RoleActive, ts, ts,
+		)
+		if err != nil {
+			return classify(err)
+		}
+	}
+	return nil
+}
+
 // CanSpawn enforces D-1 Option A: Meta and Leads may spawn Leads or Workers;
 // Workers may never spawn children. Refuses spawning reserved roles,
 // duplicating active/collected roles, or introducing hierarchy cycles.
@@ -58,43 +123,8 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if parentRole == "" && childTier == TierWorker {
 		return newError(CodeHierarchyRefused, "worker role %q requires an active parent role", childRole)
 	}
-	if parentRole != "" {
-		if err := ValidRole(parentRole); err != nil {
-			return err
-		}
-		if parentRole == childRole {
-			return newError(CodeHierarchyRefused, "role %q cannot spawn itself", parentRole)
-		}
-		if parent, ok, err := s.Role(parentRole); err != nil {
-			return err
-		} else if ok {
-			if parent.Tier == TierWorker {
-				return newError(CodeHierarchyRefused,
-					"worker role %q cannot spawn children; only meta or a lead may spawn", parentRole)
-			}
-			if parent.State != RoleActive {
-				return newError(CodeHierarchyRefused,
-					"parent role %q is %s, not active", parentRole, parent.State)
-			}
-		}
-		// Prevent hierarchy cycles: childRole must not already be an ancestor of parentRole.
-		seen := map[string]bool{}
-		cur := parentRole
-		for cur != "" && !seen[cur] {
-			seen[cur] = true
-			if cur == childRole {
-				return newError(CodeHierarchyRefused,
-					"spawning %q under %q would create a hierarchy cycle", childRole, parentRole)
-			}
-			rec, ok, err := s.Role(cur)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				break
-			}
-			cur = rec.ParentRole
-		}
+	if err := s.validateParentAndNoCycle(parentRole, childRole); err != nil {
+		return err
 	}
 	if existing, ok, err := s.Role(childRole); err != nil {
 		return err
@@ -129,23 +159,8 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 		machine = "local"
 	}
 	// Auto-seed an untracked parent (meta or human-started lead) so the FK holds.
-	if rec.ParentRole != "" {
-		if _, ok, err := tx.Role(rec.ParentRole); err != nil {
-			return RoleRecord{}, err
-		} else if !ok {
-			pTier := TierLead
-			if rec.ParentRole == Meta {
-				pTier = TierMeta
-			}
-			_, err := tx.tx.ExecContext(tx.ctx,
-				`INSERT INTO roles (role, parent_role, tier, machine, state, created_at, updated_at)
-				 VALUES (?, NULL, ?, 'local', ?, ?, ?)`,
-				rec.ParentRole, pTier, RoleActive, ts, ts,
-			)
-			if err != nil {
-				return RoleRecord{}, classify(err)
-			}
-		}
+	if err := tx.ensureParentSeed(rec.ParentRole, ts); err != nil {
+		return RoleRecord{}, err
 	}
 
 	var parentVal any
@@ -355,4 +370,182 @@ func (tx *Tx) RebindRolePane(name, paneID, tabID, workspaceID, agentKind string)
 		}
 	}
 	return nil
+}
+
+// CanAdopt checks whether adopting rec would be accepted by AdoptRole without
+// modifying the store. Callers can invoke this before mutating external herdr
+// state (such as renaming an unnamed pane).
+func (s *Snapshot) CanAdopt(rec RoleRecord) error {
+	if err := ValidRole(rec.Role); err != nil {
+		return err
+	}
+	if strings.TrimSpace(rec.PaneID) == "" {
+		return newError(CodeHierarchyRefused, "adopt requires a non-empty pane_id for role %q", rec.Role)
+	}
+	if !validAgentKind(rec.AgentKind) {
+		return newError(CodeHierarchyRefused, "unsupported agent kind %q", rec.AgentKind)
+	}
+	if rec.Role == Meta {
+		if rec.Tier != "" && rec.Tier != TierMeta {
+			return newError(CodeHierarchyRefused, "reserved role %q must use tier %q, got %q", Meta, TierMeta, rec.Tier)
+		}
+		if rec.ParentRole != "" {
+			return newError(CodeHierarchyRefused, "reserved role %q cannot have a parent role", Meta)
+		}
+		rec.Tier = TierMeta
+	} else {
+		if rec.Tier != TierLead && rec.Tier != TierWorker {
+			return newError(CodeHierarchyRefused, "adopt tier for %q must be lead or worker, got %q", rec.Role, rec.Tier)
+		}
+		if rec.Tier == TierWorker && rec.ParentRole == "" {
+			return newError(CodeHierarchyRefused, "worker role %q requires --parent", rec.Role)
+		}
+	}
+	var owner string
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT role FROM roles WHERE pane_id = ? AND state != ? AND role != ? LIMIT 1`,
+		rec.PaneID, RoleClosed, rec.Role,
+	).Scan(&owner)
+	if err == nil {
+		return newError(CodeHierarchyRefused, "pane %s is already owned by unclosed role %q", rec.PaneID, owner)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return classify(err)
+	}
+	existing, exists, err := s.Role(rec.Role)
+	if err != nil {
+		return err
+	}
+	if exists && existing.State != RoleClosed {
+		if existing.State == RoleActive && existing.PaneID == rec.PaneID {
+			if rec.Tier != existing.Tier {
+				return newError(CodeHierarchyRefused,
+					"role %q is already active on pane %s with tier %q, cannot re-adopt as %q",
+					rec.Role, rec.PaneID, existing.Tier, rec.Tier)
+			}
+			if rec.ParentRole != existing.ParentRole {
+				return newError(CodeHierarchyRefused,
+					"role %q is already active on pane %s with parent %q, cannot re-adopt with parent %q",
+					rec.Role, rec.PaneID, existing.ParentRole, rec.ParentRole)
+			}
+			return nil
+		}
+		if existing.State == RoleActive && existing.PaneID == "" {
+			// Binding an auto-seeded unbound stub (meta or parent lead).
+			if rec.Role != Meta {
+				if rec.Tier == TierWorker {
+					kids, kerr := s.ActiveChildren(rec.Role)
+					if kerr != nil {
+						return kerr
+					}
+					if len(kids) > 0 {
+						return newError(CodeHierarchyRefused,
+							"role %q has active child role(s) (%s) and cannot be adopted as worker",
+							rec.Role, strings.Join(kids, ", "))
+					}
+				}
+				if err := s.validateParentAndNoCycle(rec.ParentRole, rec.Role); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return newError(CodeHierarchyRefused,
+			"role %q is already %s (pane=%q); use handoff or collect before adopting a different pane",
+			rec.Role, existing.State, existing.PaneID)
+	}
+	if rec.Role != Meta {
+		return s.CanSpawn(rec.ParentRole, rec.Role, rec.Tier)
+	}
+	return nil
+}
+
+// AdoptRole registers an already-running herdr agent (such as a manually
+// started root orchestrator, meta, or pre-existing worker) in the roles table.
+// Re-adopting the same role on the same pane is idempotent and refreshes its
+// tab/workspace/repo metadata; adopting a role that is already active on a
+// different pane or adopting a pane owned by another active role is refused.
+func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
+	if err := tx.CanAdopt(rec); err != nil {
+		return RoleRecord{}, err
+	}
+	if rec.Role == Meta {
+		rec.Tier = TierMeta
+	}
+
+	existing, exists, err := tx.Role(rec.Role)
+	if err != nil {
+		return RoleRecord{}, err
+	}
+	if exists && existing.State == RoleActive && existing.PaneID == rec.PaneID {
+		// Idempotent refresh for the same live role/pane.
+		ts := tx.now.UTC().Format(time.RFC3339Nano)
+		machine := strings.TrimSpace(rec.Machine)
+		if machine == "" {
+			machine = existing.Machine
+			if machine == "" {
+				machine = "local"
+			}
+		}
+		worktreePath := existing.WorktreePath
+		if rec.WorktreePath != "" {
+			worktreePath = rec.WorktreePath
+		}
+		repoRoot := existing.RepoRoot
+		if rec.RepoRoot != "" {
+			repoRoot = rec.RepoRoot
+		}
+		agentKind := existing.AgentKind
+		if rec.AgentKind != "" {
+			agentKind = rec.AgentKind
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx,
+			`UPDATE roles SET machine = ?, tab_id = ?, workspace_id = ?, worktree_path = ?, repo_root = ?, agent_kind = ?, updated_at = ? WHERE role = ?`,
+			machine, rec.TabID, rec.WorkspaceID, worktreePath, repoRoot, agentKind, ts, rec.Role,
+		); err != nil {
+			return RoleRecord{}, classify(err)
+		}
+		saved, _, err := tx.Role(rec.Role)
+		return saved, err
+	}
+
+	ts := tx.now.UTC().Format(time.RFC3339Nano)
+	machine := strings.TrimSpace(rec.Machine)
+	if machine == "" {
+		machine = "local"
+	}
+	if err := tx.ensureParentSeed(rec.ParentRole, ts); err != nil {
+		return RoleRecord{}, err
+	}
+
+	var parentVal any
+	if rec.ParentRole != "" {
+		parentVal = rec.ParentRole
+	}
+	if _, err := tx.tx.ExecContext(tx.ctx,
+		`INSERT INTO roles (
+			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
+			worktree_path, repo_root, agent_kind, state, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(role) DO UPDATE SET
+			parent_role = excluded.parent_role,
+			tier = excluded.tier,
+			machine = excluded.machine,
+			pane_id = excluded.pane_id,
+			tab_id = excluded.tab_id,
+			workspace_id = excluded.workspace_id,
+			worktree_path = excluded.worktree_path,
+			repo_root = excluded.repo_root,
+			agent_kind = excluded.agent_kind,
+			state = excluded.state,
+			updated_at = excluded.updated_at`,
+		rec.Role, parentVal, rec.Tier, machine,
+		rec.PaneID, rec.TabID, rec.WorkspaceID,
+		rec.WorktreePath, rec.RepoRoot, rec.AgentKind,
+		RoleActive, ts, ts,
+	); err != nil {
+		return RoleRecord{}, classify(err)
+	}
+	saved, _, err := tx.Role(rec.Role)
+	return saved, err
 }
