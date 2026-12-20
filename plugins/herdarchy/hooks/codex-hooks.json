@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy gate bash --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy gate bash --host codex",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook start --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook start --host codex",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook prompt --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook prompt --host codex",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook stop --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook stop --host codex",
             "timeout": 20
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook interrupt --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook interrupt --host codex",
             "timeout": 3
           }
         ]
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook model-request --host codex",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook model-request --host codex",
             "timeout": 10
           }
         ]

@@ -59,7 +59,7 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
 				}
 				for _, h := range g.Hooks {
-					if h.Type != "command" || h.Command != "herdarchy gate bash --host claude" || h.AsyncRewake {
+					if h.Type != "command" || h.Command != hooksRevPrefix+"herdarchy gate bash --host claude" || h.AsyncRewake {
 						t.Errorf("%s: unexpected hook %+v", event, h)
 						continue
 					}
@@ -71,7 +71,7 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 				t.Errorf("%s: matcher %q, want none", event, g.Matcher)
 			}
 			for _, h := range g.Hooks {
-				step, ok := strings.CutPrefix(h.Command, "herdarchy mail hook ")
+				step, ok := strings.CutPrefix(h.Command, hooksRevPrefix+"herdarchy mail hook ")
 				if h.Type != "command" || !ok || !slices.Contains(steps, step) {
 					t.Errorf("%s: %s hook %q is not a step of 'herdarchy mail hook' (%q)", event, h.Type, h.Command, steps)
 					continue
@@ -218,7 +218,7 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
 				}
 				for _, h := range g.Hooks {
-					if h.Type != "command" || h.Command != "herdarchy gate bash --host codex" || h.Timeout <= 0 {
+					if h.Type != "command" || h.Command != hooksRevPrefix+"herdarchy gate bash --host codex" || h.Timeout <= 0 {
 						t.Errorf("%s: unexpected hook %+v", event, h)
 						continue
 					}
@@ -230,7 +230,7 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 				t.Errorf("%s: matcher %q, want none", event, g.Matcher)
 			}
 			for _, h := range g.Hooks {
-				rest, ok := strings.CutPrefix(h.Command, "herdarchy mail hook ")
+				rest, ok := strings.CutPrefix(h.Command, hooksRevPrefix+"herdarchy mail hook ")
 				step, hasHost := strings.CutSuffix(rest, " --host codex")
 				if h.Type != "command" || !ok || !hasHost || !slices.Contains(steps, step) {
 					t.Errorf("%s: %s hook %q must run 'herdarchy mail hook <step> --host codex' (%q)", event, h.Type, h.Command, steps)
@@ -323,7 +323,7 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 	if len(gateSpec.PreToolUse) != 1 || gateSpec.PreToolUse[0].Matcher != "run_command" ||
 		len(gateSpec.PreToolUse[0].Hooks) != 1 ||
 		gateSpec.PreToolUse[0].Hooks[0].Type != "command" ||
-		gateSpec.PreToolUse[0].Hooks[0].Command != "herdarchy gate bash --host agy" ||
+		gateSpec.PreToolUse[0].Hooks[0].Command != hooksRevPrefix+"herdarchy gate bash --host agy" ||
 		gateSpec.PreToolUse[0].Hooks[0].Timeout <= 0 {
 		t.Fatalf("unexpected herdarchy-gate PreToolUse config: %+v", gateSpec.PreToolUse)
 	}
@@ -355,7 +355,7 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 
 	var got []string
 	for _, h := range handlers {
-		rest, ok := strings.CutPrefix(h.cmd, "herdarchy mail hook ")
+		rest, ok := strings.CutPrefix(h.cmd, hooksRevPrefix+"herdarchy mail hook ")
 		step, hasHost := strings.CutSuffix(rest, " --host agy")
 		if h.typ != "command" || !ok || !hasHost || !slices.Contains(steps, step) {
 			t.Errorf("%s: %s hook %q must run 'herdarchy mail hook <step> --host agy' (%q)", h.event, h.typ, h.cmd, steps)

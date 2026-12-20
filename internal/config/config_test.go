@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, dir, name, text string) {
@@ -54,6 +55,7 @@ queue_command = "/usr/local/bin/example-queue"
 			Leads:         []string{"lead-b", "lead-c"},
 			DueToken:      "due",
 			ConfirmPasses: 3,
+			HookGrace:     10 * time.Minute,
 		},
 		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
 		Worker: Worker{DiffBudget: 400},

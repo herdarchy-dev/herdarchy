@@ -23,6 +23,8 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `api_reconnecting` | Agent pane | Repeated reconnect loop on the pane |
 | `api_error` | Agent pane | Non-retrying API error stop (transient `Retrying in ...` lines are ignored) |
 | `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, or Codex plugin hook trust is missing |
+| `stale_hooks` | Live named agent | The role's latest hook call came from a session whose hooks passed an older `HERDARCHY_HOOKS_REV` than the binary's (see [design.md](design.md#hooks-revision)); restart or resume the session |
+| `no_hooks` | Live named `claude` / `codex` / `agy` agent | No hook call recorded for the agent's session since patrol first saw it, past `patrol.hook_grace`: the session has not loaded the herdarchy plugin. Not repeated for a role already reported as `enforcer_down` |
 | `due_passed` | Configured Lead | Lead's `due` pane metadata token is now or in the past |
 | `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
@@ -31,6 +33,8 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `untracked_tabs` | Local host | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`) |
 
 Pane screen reads for API/auth classification skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order.
+
+Patrol records the first time it sees each agent's session as a `patrol_sighting` row in `enforcer_events`, and counts the `no_hooks` grace from it. Those rows are not hook calls, and the hook liveness checks ignore them.
 
 ## Episodes and `meta` wake notes
 
@@ -59,6 +63,7 @@ Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.confi
 leads = []                # optional agent names to check for due_passed / stalled / invalid_due
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
+hook_grace = "10m"        # how long a live agent may run with no hook call before no_hooks
 ```
 
 ## Run a pass

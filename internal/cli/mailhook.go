@@ -282,6 +282,10 @@ type hook struct {
 	role   string
 	paneID string
 	host   string
+	// session and hooksRev are the hook input's session and the hooks
+	// revision its command line passed.
+	session  string
+	hooksRev int
 }
 
 // errNoHook means the hook has nothing to do.
@@ -440,7 +444,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		}
 		var h hook
 		h, err = resolveHook(ctx, env, in.SessionID)
-		h.host = host
+		h.host, h.session, h.hooksRev = host, in.SessionID, hooksRevOf(env)
 		switch {
 		case err != nil:
 			if host == hostAgy && errors.Is(err, errNoHook) {
@@ -734,6 +738,21 @@ func releaseHeld(tx *store.Tx, role string, rt store.RoleTurn, why, actor string
 // collectNotes appends the role's unread replies and notes to b, which the
 // host adds to the context.
 func collectNotes(tx *store.Tx, b *strings.Builder, h hook, actor string) error {
+	if h.hooksRev < hooksRevision {
+		first, err := tx.RecordEnforcerEventOnce(store.EnforcerEvent{
+			Enforcer:  store.EnforcerHooksStale,
+			Host:      h.host,
+			Role:      h.role,
+			SessionID: h.session,
+			Detail:    fmt.Sprintf("hooks revision %d, installed %d", h.hooksRev, hooksRevision),
+		})
+		if err != nil {
+			return err
+		}
+		if first {
+			b.WriteString(staleHooksNotice)
+		}
+	}
 	msgs, err := tx.DeliverNotes(h.role, actor)
 	if err != nil || len(msgs) == 0 {
 		return err

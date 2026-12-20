@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy gate bash --host agy",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy gate bash --host agy",
             "timeout": 10
           }
         ]
@@ -17,21 +17,21 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "herdarchy mail hook start --host agy",
+        "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook start --host agy",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "herdarchy mail hook prompt --host agy",
+        "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook prompt --host agy",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "herdarchy mail hook stop --host agy",
+        "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook stop --host agy",
         "timeout": 20
       }
     ]

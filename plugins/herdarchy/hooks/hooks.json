@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy gate bash --host claude",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy gate bash --host claude",
             "timeout": 10
           }
         ]
@@ -17,12 +17,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook start",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook start",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook wait",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -34,11 +34,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook prompt"
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook prompt"
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook wait",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -50,12 +50,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook stop",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook stop",
             "timeout": 20
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook wait",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook stopfailure"
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook stopfailure"
           }
         ]
       }
@@ -77,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "herdarchy mail hook interrupt"
+            "command": "HERDARCHY_HOOKS_REV=1 herdarchy mail hook interrupt"
           }
         ]
       }

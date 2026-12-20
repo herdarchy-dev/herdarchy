@@ -69,7 +69,7 @@ The SQLite store is `state.sqlite3` in the state root of the machine's local tar
 
 ## Patrol
 
-`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule (via `herdarchy service install --every 2m --remotes` or `herdarchy mail sweep --remotes --with-patrol`). It checks the local host and (by default, `--remotes=true`) enabled remote `herdr` hosts over SSH for transport/SSH errors, sign-in/auth expiration (`api_auth_expired`), API rate/quota/non-retrying errors (`api_error`), enforcer liveness (`enforcer_down`), configured Leads (`due_passed`, `stalled`, `invalid_due`), `blocked` agents, and leftover tabs (`leftover_tab`, `untracked_tabs`). Active findings are written to `herdarchy-patrol.json` and wake `meta` once per episode via `patrol_notices`. See [patrol.md](patrol.md).
+`herdarchy patrol` is a non-LLM, one-pass check intended to run on a schedule (via `herdarchy service install --every 2m --remotes` or `herdarchy mail sweep --remotes --with-patrol`). It checks the local host and (by default, `--remotes=true`) enabled remote `herdr` hosts over SSH for transport/SSH errors, sign-in/auth expiration (`api_auth_expired`), API rate/quota/non-retrying errors (`api_error`), enforcer liveness (`enforcer_down`), old or missing plugin hooks (`stale_hooks`, `no_hooks`), configured Leads (`due_passed`, `stalled`, `invalid_due`), `blocked` agents, and leftover tabs (`leftover_tab`, `untracked_tabs`). Active findings are written to `herdarchy-patrol.json` and wake `meta` once per episode via `patrol_notices`. See [patrol.md](patrol.md).
 
 ## Enforcers and verification gates
 
@@ -79,6 +79,14 @@ Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are
 - **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`).
 - **Pre-action & lint gates (`gate bash`, `gate text`)**: Check shell commands against orchestration rules, approval gates, diff budgets, and outbound text quality/denylists.
 - **Worker policy (`worker spawn`)**: Enforce `[worker]` model/effort/permission defaults.
+
+### Hooks revision
+
+Claude Code, Codex, and Antigravity read a plugin's hooks file once, at session start, while every hook call runs the `herdarchy` binary on `PATH`, which a dotfiles apply replaces in place. A session started before a hook was added runs without it. So every hook command in `plugins/herdarchy` starts with `HERDARCHY_HOOKS_REV=N`, and the binary holds the expected `N` in one constant (`hooksRevision` in `internal/cli/hooksrev.go`). The revision is an environment prefix, not a flag, because all three agents run hook commands through a shell, and an older binary ignores the variable instead of failing on an unknown flag.
+
+**Rule: any change to a hooks file bumps `hooksRevision`, and every hook command in all three hooks files carries the new value.** `TestHooksFilesCarryHooksRevision` fails otherwise.
+
+When a SessionStart or prompt hook passes an older revision, or none, the binary records a `hooks_stale` event once per session, adds one line of context asking the agent to restart or resume the session, and still does its normal work. Patrol reports `stale_hooks` and `no_hooks` (see [patrol.md](patrol.md)).
 
 ## CLI shape (proposed)
 

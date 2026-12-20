@@ -149,6 +149,75 @@ type EnforcerEvent struct {
 	CreatedAt time.Time
 }
 
+const (
+	// EnforcerHooksStale marks a session whose hooks passed an older hooks
+	// revision than the binary's, once per session.
+	EnforcerHooksStale = "hooks_stale"
+	// EnforcerPatrolSighting is the first time patrol saw an agent's
+	// session. It is not a hook call.
+	EnforcerPatrolSighting = "patrol_sighting"
+)
+
+// RecordEnforcerEventOnce records ev unless an event of the same enforcer,
+// role, and session exists, and reports whether it recorded it.
+func (t *Tx) RecordEnforcerEventOnce(ev EnforcerEvent) (bool, error) {
+	var n int
+	if err := t.tx.QueryRowContext(t.ctx, `
+		SELECT count(*) FROM enforcer_events WHERE enforcer = ? AND role = ? AND session_id = ?`,
+		ev.Enforcer, ev.Role, ev.SessionID).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	_, err := t.RecordEnforcerEvent(ev)
+	return err == nil, err
+}
+
+// SightAgent records the first time patrol saw role run session, and
+// returns that time and whether a hook of role ran since then or in session.
+func (t *Tx) SightAgent(role, session string) (time.Time, bool, error) {
+	ev := EnforcerEvent{Enforcer: EnforcerPatrolSighting, Role: role, SessionID: session}
+	if _, err := t.RecordEnforcerEventOnce(ev); err != nil {
+		return time.Time{}, false, err
+	}
+	var first string
+	var hooked bool
+	err := t.tx.QueryRowContext(t.ctx, `
+		SELECT s.created_at, EXISTS (SELECT 1 FROM enforcer_events e
+			WHERE e.role = s.role AND e.enforcer <> s.enforcer
+			AND (e.created_at >= s.created_at OR (s.session_id <> '' AND e.session_id = s.session_id)))
+		FROM enforcer_events s WHERE s.enforcer = ? AND s.role = ? AND s.session_id = ?`,
+		EnforcerPatrolSighting, role, session).Scan(&first, &hooked)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read patrol sighting: %w", err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, first)
+	return at, hooked, err
+}
+
+// StaleHookRoles returns the roles whose latest hook call came from a
+// session marked EnforcerHooksStale.
+func (s *Snapshot) StaleHookRoles() (map[string]bool, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT DISTINCT m.role FROM enforcer_events m
+		WHERE m.enforcer = ? AND m.session_id = (
+			SELECT e.session_id FROM enforcer_events e
+			WHERE e.role = m.role AND e.session_id <> '' AND e.enforcer <> ?
+			ORDER BY e.created_at DESC LIMIT 1)`,
+		EnforcerHooksStale, EnforcerPatrolSighting)
+	if err != nil {
+		return nil, fmt.Errorf("query stale hook roles: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var role string
+		if err := rows.Scan(&role); err != nil {
+			return nil, fmt.Errorf("scan stale hook roles: %w", err)
+		}
+		out[role] = true
+	}
+	return out, rows.Err()
+}
+
 // RecordEnforcerEvent appends one entry to enforcer_events.
 func (t *Tx) RecordEnforcerEvent(ev EnforcerEvent) (EnforcerEvent, error) {
 	if strings.TrimSpace(ev.Enforcer) == "" {
@@ -175,11 +244,12 @@ func (s *Snapshot) EnforcerSeenRoles(cutoff time.Time) (map[string]time.Time, er
 	var err error
 	if cutoff.IsZero() {
 		rows, err = s.tx.QueryContext(s.ctx,
-			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' GROUP BY role`)
+			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND enforcer <> ? GROUP BY role`,
+			EnforcerPatrolSighting)
 	} else {
 		rows, err = s.tx.QueryContext(s.ctx,
-			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND created_at >= ? GROUP BY role`,
-			Stamp(cutoff))
+			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND enforcer <> ? AND created_at >= ? GROUP BY role`,
+			EnforcerPatrolSighting, Stamp(cutoff))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query enforcer_events by role: %w", err)

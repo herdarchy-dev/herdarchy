@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -120,6 +121,9 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
+	// HookGrace is how long a live agent may run with no hook call before
+	// patrol reports no_hooks.
+	HookGrace time.Duration `toml:"hook_grace"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -137,6 +141,7 @@ func Default() Config {
 		Patrol: Patrol{
 			DueToken:      "due",
 			ConfirmPasses: 2,
+			HookGrace:     10 * time.Minute,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -287,6 +292,9 @@ func (c Config) validate() error {
 	}
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
+	}
+	if p.HookGrace <= 0 {
+		return fmt.Errorf("patrol.hook_grace must be positive, got %s", p.HookGrace)
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")

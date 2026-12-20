@@ -253,6 +253,13 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				})
 			}
 		}
+		down := map[string]bool{}
+		for _, iss := range snap.Issues {
+			if iss.Kind == patrol.KindEnforcerDown {
+				down[iss.Subject] = true
+			}
+		}
+		snap.Issues = append(snap.Issues, hookRevisionIssues(ctx, d, agents, patrolCfg.HookGrace, now, machineLabel, down)...)
 	}
 
 	// Aggregate untracked done agents (not in herdarchy active/collected roles) into one summary row.

@@ -76,7 +76,8 @@ func (h *harness) hook(pane, step, input string, extra ...string) hookResult {
 	}
 	start := time.Now()
 	var stdout, stderr bytes.Buffer
-	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent"}
+	env := map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HOME": "/nonexistent",
+		hooksRevEnv: fmt.Sprint(hooksRevision)}
 	maps.Copy(env, h.hookEnv)
 	if pane != "" {
 		env["HERDR_PANE_ID"] = pane

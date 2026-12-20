@@ -18,7 +18,7 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
-	h.config(soloConfig)
+	h.config(soloConfig + "[patrol]\nhook_grace = \"1h\"\n") // keep no_hooks out of this test
 	h.init("solo")
 
 	feedsDir := filepath.Join(home, ".local", "state", "inbox", "feeds")
