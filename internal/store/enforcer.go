@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -173,6 +174,7 @@ func (t *Tx) RecordEnforcerEventOnce(ev EnforcerEvent) (bool, error) {
 
 // SightAgent records the first time patrol saw role run session, and
 // returns that time and whether a hook of role ran since then or in session.
+// Only rows that agent hooks write count; CLI records such as evidence_run do not.
 func (t *Tx) SightAgent(role, session string) (time.Time, bool, error) {
 	ev := EnforcerEvent{Enforcer: EnforcerPatrolSighting, Role: role, SessionID: session}
 	if _, err := t.RecordEnforcerEventOnce(ev); err != nil {
@@ -182,10 +184,10 @@ func (t *Tx) SightAgent(role, session string) (time.Time, bool, error) {
 	var hooked bool
 	err := t.tx.QueryRowContext(t.ctx, `
 		SELECT s.created_at, EXISTS (SELECT 1 FROM enforcer_events e
-			WHERE e.role = s.role AND e.enforcer <> s.enforcer
+			WHERE e.role = s.role AND (e.enforcer LIKE 'mail_hook_%' OR e.enforcer IN ('gate_bash', ?))
 			AND (e.created_at >= s.created_at OR (s.session_id <> '' AND e.session_id = s.session_id)))
 		FROM enforcer_events s WHERE s.enforcer = ? AND s.role = ? AND s.session_id = ?`,
-		EnforcerPatrolSighting, role, session).Scan(&first, &hooked)
+		EnforcerHooksStale, EnforcerPatrolSighting, role, session).Scan(&first, &hooked)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read patrol sighting: %w", err)
 	}
@@ -193,27 +195,32 @@ func (t *Tx) SightAgent(role, session string) (time.Time, bool, error) {
 	return at, hooked, err
 }
 
-// StaleHookRoles returns the roles whose latest hook call came from a
-// session marked EnforcerHooksStale.
-func (s *Snapshot) StaleHookRoles() (map[string]bool, error) {
+// HooksRevDetail starts the detail of every mail hook liveness event,
+// followed by the hooks revision that the hook passed.
+const HooksRevDetail = "hooks_rev="
+
+// LatestHookRevs returns, for each role whose latest mail hook event names
+// a hooks revision, that revision.
+func (s *Snapshot) LatestHookRevs() (map[string]int, error) {
 	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT DISTINCT m.role FROM enforcer_events m
-		WHERE m.enforcer = ? AND m.session_id = (
-			SELECT e.session_id FROM enforcer_events e
-			WHERE e.role = m.role AND e.session_id <> '' AND e.enforcer <> ?
-			ORDER BY e.created_at DESC LIMIT 1)`,
-		EnforcerHooksStale, EnforcerPatrolSighting)
+		SELECT e.role, e.detail FROM enforcer_events e
+		WHERE e.role <> '' AND e.enforcer LIKE 'mail_hook_%' AND e.created_at = (
+			SELECT MAX(created_at) FROM enforcer_events WHERE role = e.role AND enforcer LIKE 'mail_hook_%')`)
 	if err != nil {
-		return nil, fmt.Errorf("query stale hook roles: %w", err)
+		return nil, fmt.Errorf("query latest hook revisions: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string]int{}
 	for rows.Next() {
-		var role string
-		if err := rows.Scan(&role); err != nil {
-			return nil, fmt.Errorf("scan stale hook roles: %w", err)
+		var role, detail string
+		if err := rows.Scan(&role, &detail); err != nil {
+			return nil, fmt.Errorf("scan latest hook revisions: %w", err)
 		}
-		out[role] = true
+		rest, ok := strings.CutPrefix(detail, HooksRevDetail)
+		num, _, _ := strings.Cut(rest, " ")
+		if rev, err := strconv.Atoi(num); ok && err == nil {
+			out[role] = rev
+		}
 	}
 	return out, rows.Err()
 }

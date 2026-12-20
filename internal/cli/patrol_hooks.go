@@ -11,12 +11,13 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-// hookRevisionIssues reports live named agents whose hooks are older than
-// this binary's (stale_hooks), and those that have made no hook call since
-// patrol first saw their session, past grace (no_hooks). Roles that already
-// carry an enforcer_down issue are not reported again as no_hooks.
-func hookRevisionIssues(ctx context.Context, d deployment, agents []herdr.Agent, grace time.Duration,
-	now time.Time, machine string, reported map[string]bool) []patrolIssue {
+// hookRevisionIssues reports live named agents whose latest hook call passed
+// an older hooks revision than this binary's (stale_hooks), and those with no
+// hook call since patrol first saw their session, past grace (no_hooks).
+// Roles already reported as enforcer_down are not reported as no_hooks.
+func hookRevisionIssues(ctx context.Context, env Env, d deployment, agents []herdr.Agent, grace time.Duration,
+	machine string, reported map[string]bool) []patrolIssue {
+	now := env.Now()
 	if grace <= 0 {
 		grace = config.Default().Patrol.HookGrace
 	}
@@ -28,8 +29,9 @@ func hookRevisionIssues(ctx context.Context, d deployment, agents []herdr.Agent,
 			Detail: detail,
 		})
 	}
-	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		stale, err := tx.StaleHookRoles()
+	err := hook{d: d}.write(ctx, env, func(tx *store.Tx) error {
+		issues = nil
+		revs, err := tx.LatestHookRevs()
 		if err != nil {
 			return err
 		}
@@ -38,7 +40,7 @@ func hookRevisionIssues(ctx context.Context, d deployment, agents []herdr.Agent,
 				(a.Agent != hostClaude && a.Agent != hostCodex && a.Agent != hostAgy) {
 				continue
 			}
-			if stale[a.Name] {
+			if rev, ok := revs[a.Name]; ok && rev < hooksRevision {
 				add("stale_hooks", a, fmt.Sprintf("The session's hooks are older than the installed herdarchy "+
 					"(hooks revision %d). Restart or resume the session in pane %s.", hooksRevision, patrol.Printable(a.PaneID)))
 			}
@@ -59,6 +61,7 @@ func hookRevisionIssues(ctx context.Context, d deployment, agents []herdr.Agent,
 		return nil
 	})
 	if err != nil {
+		fmt.Fprintf(env.Stderr, "herdarchy patrol: hook revision check: %v\n", err)
 		return nil
 	}
 	return issues

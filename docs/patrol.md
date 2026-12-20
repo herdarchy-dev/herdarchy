@@ -23,8 +23,8 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `api_reconnecting` | Agent pane | Repeated reconnect loop on the pane |
 | `api_error` | Agent pane | Non-retrying API error stop (transient `Retrying in ...` lines are ignored) |
 | `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, or Codex plugin hook trust is missing |
-| `stale_hooks` | Live named agent | The role's latest hook call came from a session whose hooks passed an older `HERDARCHY_HOOKS_REV` than the binary's (see [design.md](design.md#hooks-revision)); restart or resume the session |
-| `no_hooks` | Live named `claude` / `codex` / `agy` agent | No hook call recorded for the agent's session since patrol first saw it, past `patrol.hook_grace`: the session has not loaded the herdarchy plugin. Not repeated for a role already reported as `enforcer_down` |
+| `stale_hooks` | Live named agent | The role's latest mail hook call passed no `HERDARCHY_HOOKS_REV`, or an older one than the binary's (see [design.md](design.md#hooks-revision)); restart or resume the session |
+| `no_hooks` | Live named `claude` / `codex` / `agy` agent | No hook call (`mail_hook_*`, `gate_bash`, `hooks_stale` rows; CLI records such as `evidence_run` do not count) recorded for the agent's session since patrol first saw it, past `patrol.hook_grace`: the session has not loaded the herdarchy plugin. Not repeated for a role already reported as `enforcer_down` |
 | `due_passed` | Configured Lead | Lead's `due` pane metadata token is now or in the past |
 | `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |

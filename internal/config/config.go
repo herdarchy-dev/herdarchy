@@ -293,9 +293,6 @@ func (c Config) validate() error {
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
 	}
-	if p.HookGrace <= 0 {
-		return fmt.Errorf("patrol.hook_grace must be positive, got %s", p.HookGrace)
-	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
 	}

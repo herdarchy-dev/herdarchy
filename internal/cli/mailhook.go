@@ -282,8 +282,7 @@ type hook struct {
 	role   string
 	paneID string
 	host   string
-	// session and hooksRev are the hook input's session and the hooks
-	// revision its command line passed.
+	// session and hooksRev: the input's session and the hooks revision passed.
 	session  string
 	hooksRev int
 }
@@ -444,7 +443,8 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		}
 		var h hook
 		h, err = resolveHook(ctx, env, in.SessionID)
-		h.host, h.session, h.hooksRev = host, in.SessionID, hooksRevOf(env)
+		h.host, h.session = host, in.SessionID
+		h.hooksRev, _ = strconv.Atoi(strings.TrimSpace(env.Getenv(hooksRevEnv))) // 0 for none
 		switch {
 		case err != nil:
 			if host == hostAgy && errors.Is(err, errNoHook) {
@@ -468,10 +468,10 @@ func recordHookLiveness(ctx context.Context, env Env, h hook, stepName, sessionI
 		}
 	}
 	decision := "ok"
-	detail := ""
+	detail := fmt.Sprintf("%s%d", store.HooksRevDetail, h.hooksRev)
 	if runErr != nil {
 		decision = "error"
-		detail = runErr.Error()
+		detail += " " + runErr.Error()
 		if r := []rune(detail); len(r) > 200 {
 			detail = string(r[:200])
 		}

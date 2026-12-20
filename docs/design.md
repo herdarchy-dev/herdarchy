@@ -82,11 +82,11 @@ Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are
 
 ### Hooks revision
 
-Claude Code, Codex, and Antigravity read a plugin's hooks file once, at session start, while every hook call runs the `herdarchy` binary on `PATH`, which a dotfiles apply replaces in place. A session started before a hook was added runs without it. So every hook command in `plugins/herdarchy` starts with `HERDARCHY_HOOKS_REV=N`, and the binary holds the expected `N` in one constant (`hooksRevision` in `internal/cli/hooksrev.go`). The revision is an environment prefix, not a flag, because all three agents run hook commands through a shell, and an older binary ignores the variable instead of failing on an unknown flag.
+Claude Code, Codex, and Antigravity read a plugin's hooks file once, at session start, while every hook call runs the `herdarchy` binary on `PATH`, which an update replaces in place. A session started before a hook was added runs without it. So every hook command in `plugins/herdarchy` starts with `HERDARCHY_HOOKS_REV=N`, and the binary holds the expected `N` in one constant (`hooksRevision` in `internal/cli/hooksrev.go`). The revision is an environment prefix, not a flag, because all three agents run hook commands through a shell, and an older binary ignores the variable instead of failing on an unknown flag.
 
 **Rule: any change to a hooks file bumps `hooksRevision`, and every hook command in all three hooks files carries the new value.** `TestHooksFilesCarryHooksRevision` fails otherwise.
 
-When a SessionStart or prompt hook passes an older revision, or none, the binary records a `hooks_stale` event once per session, adds one line of context asking the agent to restart or resume the session, and still does its normal work. Patrol reports `stale_hooks` and `no_hooks` (see [patrol.md](patrol.md)).
+When a SessionStart or prompt hook passes an older revision, or none, the binary records a `hooks_stale` event once per session, adds one line of context asking the agent to restart or resume the session, and still does its normal work. Every mail hook call also records the revision it passed, so patrol's `stale_hooks` clears once a resumed session calls with the current one. Patrol reports `stale_hooks` and `no_hooks` (see [patrol.md](patrol.md)).
 
 ## CLI shape (proposed)
 
