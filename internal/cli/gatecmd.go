@@ -10,170 +10,194 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// gateCmd is one simple command that a shell would run: its base name, with
-// assignment, env, command and exec prefixes removed, and its resolved
-// arguments. A word that cannot be resolved to a literal is a NUL byte.
+// The gate's regex rules on the raw text are the floor: whatever they refuse
+// stays refused unless the parser proves every matched text is inert data.
+// Data here means the body of a heredoc, or a quoted argument, that a command
+// which never runs its input receives, with no other kind of command in its
+// pipeline and with the whole text parsing into literal words. Evaluators
+// (bash -c, eval, ssh, xargs, sudo, ...) are never listed: anything not on
+// the allowlist keeps the regex refusal.
+
 type gateCmd struct {
 	name string
 	args []string
 }
 
-// gateMatcher finds the commands a shell text would run. Text it cannot
-// resolve (a parse error, an expansion in command position, a script nested
-// too deep) goes to fallback and is checked with the regex rules on raw text,
-// so it is never let through more easily than a plain regex scan.
-type gateMatcher struct {
-	cmds     []gateCmd
-	fallback []string
-}
+type textSpan struct{ a, b int }
 
-const (
-	gateMaxDepth = 4
-	gateHeadLen  = 6 // words that must resolve: prefixes, command and subcommands
-)
+// inertSpans are byte ranges of the command text proven to be inert data.
+type inertSpans []textSpan
 
-var (
-	reShellAssign = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	gateShells    = []string{"bash", "sh", "zsh", "dash", "ksh"}
-)
-
-func newGateMatcher(text string) gateMatcher {
-	var m gateMatcher
-	m.scan(text, 0)
-	return m
-}
-
-// scan walks the commands in text, including command substitutions, subshells
-// and unquoted heredoc bodies. Quoted strings, comments and heredoc bodies fed
-// to non-shell commands are data and never become commands.
-func (m *gateMatcher) scan(text string, depth int) {
+func newInertSpans(text string) inertSpans {
 	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
-	if err != nil || depth > gateMaxDepth {
-		m.fallback = append(m.fallback, text)
-		return
+	if err != nil {
+		return nil
 	}
-	src := func(n syntax.Node) string {
-		a, b := int(n.Pos().Offset()), int(n.End().Offset())
-		if a > b || b > len(text) {
-			return text
-		}
-		return text[a:b]
-	}
+	var spans inertSpans
+	tainted := map[*syntax.Stmt]bool{}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch n := n.(type) {
-		case *syntax.CallExpr:
-			if c, ok := m.add(n, src(n)); ok {
-				m.runsScript(c, src(n), depth)
+		case *syntax.CmdSubst:
+			return false // its output flows to an unknown consumer
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				taintPipeline(n, tainted)
 			}
 		case *syntax.Stmt:
-			m.feedsShell(n, src, depth)
+			if !tainted[n] {
+				spans = append(spans, stmtInertSpans(n)...)
+			}
 		}
 		return true
 	})
+	return spans
 }
 
-// gateCallCmd resolves a call; headOK is false when a head word is unresolved.
-func gateCallCmd(call *syntax.CallExpr) (c gateCmd, ok, headOK bool) {
-	words := make([]string, len(call.Args))
-	headOK = true
-	for i, w := range call.Args {
-		s, resolved := resolveShellWord(w)
-		words[i] = s
-		if !resolved && i < gateHeadLen {
-			headOK = false
-		}
+func pipelineStmts(s *syntax.Stmt) []*syntax.Stmt {
+	if b, ok := s.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+		return append(pipelineStmts(b.X), pipelineStmts(b.Y)...)
 	}
-	c, ok = normalizeGateCmd(words)
-	return c, ok, headOK
+	return []*syntax.Stmt{s}
 }
 
-func (m *gateMatcher) add(call *syntax.CallExpr, raw string) (gateCmd, bool) {
-	c, ok, headOK := gateCallCmd(call)
-	if !headOK {
-		m.fallback = append(m.fallback, raw)
-		return gateCmd{}, false
-	}
-	if ok {
-		m.cmds = append(m.cmds, c)
-	}
-	return c, ok
-}
-
-// runsScript parses the script argument of evaluators: shell -c, eval and ssh.
-func (m *gateMatcher) runsScript(c gateCmd, raw string, depth int) {
-	var scripts []string
-	switch {
-	case slices.Contains(gateShells, c.name):
-		for i, a := range c.args {
-			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && i+1 < len(c.args) {
-				scripts = append(scripts, c.args[i+1])
-				break
+// taintPipeline marks every member of a pipeline when one member is not a
+// consumer that never runs its input (for example `| bash`).
+func taintPipeline(b *syntax.BinaryCmd, tainted map[*syntax.Stmt]bool) {
+	members := append(pipelineStmts(b.X), pipelineStmts(b.Y)...)
+	for _, s := range members {
+		if c, _, ok := stmtCmd(s); !ok || !c.consumer() {
+			for _, m := range members {
+				tainted[m] = true
 			}
-		}
-	case c.name == "eval":
-		scripts = append(scripts, strings.Join(c.args, " "))
-	case c.name == "ssh":
-		for i, a := range c.args {
-			if !strings.HasPrefix(a, "-") {
-				scripts = append(scripts, strings.Join(c.args[i:], " "))
-			}
-		}
-	}
-	for _, s := range scripts {
-		if strings.ContainsRune(s, 0) {
-			m.fallback = append(m.fallback, raw)
 			return
 		}
-		m.scan(s, depth+1)
 	}
 }
 
-// feedsShell parses a heredoc or here-string body when the command reads it as
-// a script, even with a quoted delimiter.
-func (m *gateMatcher) feedsShell(s *syntax.Stmt, src func(syntax.Node) string, depth int) {
+// stmtCmd resolves a plain command whose words and redirect targets are all
+// literals.
+func stmtCmd(s *syntax.Stmt) (gateCmd, []*syntax.Word, bool) {
 	call, ok := s.Cmd.(*syntax.CallExpr)
-	if !ok {
-		return
-	}
-	c, ok, headOK := gateCallCmd(call)
-	if !ok || !headOK || !(slices.Contains(gateShells, c.name) || c.name == "ssh") {
-		return
+	if !ok || len(call.Args) == 0 || len(call.Assigns) > 0 {
+		return gateCmd{}, nil, false
 	}
 	for _, r := range s.Redirs {
-		var w *syntax.Word
-		switch r.Op {
-		case syntax.Hdoc, syntax.DashHdoc:
-			w = r.Hdoc
-		case syntax.WordHdoc:
-			w = r.Word
+		if r.Word != nil && !literalParts(r.Word.Parts) {
+			return gateCmd{}, nil, false
 		}
-		if w == nil || len(w.Parts) == 0 {
-			continue
-		}
-		body, resolved := resolveShellWord(w)
-		if lit, isLit := w.Parts[0].(*syntax.Lit); isLit && len(w.Parts) == 1 && r.Op != syntax.WordHdoc {
-			body, resolved = lit.Value, true
-		}
-		if !resolved {
-			m.fallback = append(m.fallback, src(w))
-			continue
-		}
-		m.scan(body, depth+1)
 	}
+	words := make([]string, len(call.Args))
+	for i, w := range call.Args {
+		var resolved bool
+		if words[i], resolved = resolveShellWord(w); !resolved {
+			return gateCmd{}, nil, false
+		}
+	}
+	return gateCmd{name: path.Base(words[0]), args: words[1:]}, call.Args, true
 }
 
-// resolveShellWord returns the value the shell gives a word made only of
-// literals and quotes (backslashes and $'...' resolved). Any expansion makes
-// the word unresolved and the result a NUL byte.
+func stmtInertSpans(s *syntax.Stmt) inertSpans {
+	c, words, ok := stmtCmd(s)
+	if !ok || !c.consumer() {
+		return nil
+	}
+	var out inertSpans
+	add := func(n syntax.Node) { out = append(out, textSpan{int(n.Pos().Offset()), int(n.End().Offset())}) }
+	for _, r := range s.Redirs {
+		switch {
+		case (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && r.Hdoc != nil && literalParts(r.Hdoc.Parts):
+			add(r.Hdoc)
+		case r.Op == syntax.WordHdoc:
+			add(r.Word)
+		}
+	}
+	for i := 1; i < len(words); i++ {
+		prev := ""
+		if i >= 2 {
+			prev = c.args[i-2]
+		}
+		if quotedWord(words[i]) && c.inertArg(prev) {
+			add(words[i])
+		}
+	}
+	return out
+}
+
+func quotedWord(w *syntax.Word) bool {
+	return slices.ContainsFunc(w.Parts, func(p syntax.WordPart) bool {
+		switch p.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		}
+		return false
+	})
+}
+
+// consumer reports whether the command never runs its stdin or arguments.
+func (c gateCmd) consumer() bool {
+	switch c.name {
+	case "cat", "tee", "printf", "echo", "grep":
+		return true
+	case "rg":
+		return !slices.ContainsFunc(c.args, func(a string) bool {
+			return strings.HasPrefix(a, "--pre") || strings.HasPrefix(a, "--hostname-bin")
+		})
+	case "git":
+		sub := c.gitSub().args
+		return len(sub) > 0 && (sub[0] == "commit" || sub[0] == "log")
+	case "gh":
+		return len(c.args) > 1 && slices.Contains([]string{"pr", "issue", "release"}, c.args[0])
+	case "herdarchy":
+		return len(c.args) > 1 && c.args[0] == "mail" && slices.Contains([]string{"send", "reply", "forward"}, c.args[1])
+	}
+	return false
+}
+
+// inertArg reports whether a quoted argument that follows word prev is data.
+func (c gateCmd) inertArg(prev string) bool {
+	switch c.name {
+	case "git":
+		if c.gitSub().args[0] == "log" {
+			return prev == "--grep"
+		}
+		return prev == "--message" || (strings.HasPrefix(prev, "-") && !strings.HasPrefix(prev, "--") && strings.HasSuffix(prev, "m"))
+	case "gh":
+		return slices.Contains([]string{"--body", "-b", "--title", "-t", "--notes", "--message"}, prev)
+	}
+	return true
+}
+
+// gitSub drops leading -C and -c pairs of a git command.
+func (c gateCmd) gitSub() gateCmd {
+	args := c.args
+	for len(args) >= 2 && (args[0] == "-C" || args[0] == "-c") {
+		args = args[2:]
+	}
+	return gateCmd{name: c.name, args: args}
+}
+
+// covers reports whether every match of re in text lies inside inert data.
+func (sp inertSpans) covers(text string, re *regexp.Regexp) bool {
+	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		p := m[3] // first byte after the separator
+		for p < m[1] && (text[p] == ' ' || text[p] == '\t') {
+			p++
+		}
+		if !slices.ContainsFunc(sp, func(s textSpan) bool { return s.a <= p && m[1] <= s.b }) {
+			return false
+		}
+	}
+	return len(sp) > 0
+}
+
+// resolveShellWord returns the value of a word made only of literals and
+// quotes; any expansion makes it unresolved.
 func resolveShellWord(w *syntax.Word) (string, bool) {
 	if !literalParts(w.Parts) {
-		return "\x00", false
+		return "", false
 	}
 	s, err := expand.Literal(&expand.Config{Env: expand.ListEnviron()}, w)
-	if err != nil {
-		return "\x00", false
-	}
-	return s, true
+	return s, err == nil
 }
 
 func literalParts(parts []syntax.WordPart) bool {
@@ -191,70 +215,28 @@ func literalParts(parts []syntax.WordPart) bool {
 	return true
 }
 
-func normalizeGateCmd(argv []string) (gateCmd, bool) {
-	for len(argv) > 0 {
-		switch path.Base(argv[0]) {
-		case "env":
-			i := 1
-			for i < len(argv) && (strings.HasPrefix(argv[i], "-") || reShellAssign.MatchString(argv[i])) {
-				if slices.Contains([]string{"-u", "--unset", "-C", "--chdir", "-S"}, argv[i]) {
-					i++
-				}
-				i++
-			}
-			argv = argv[min(i, len(argv)):]
-		case "command", "exec":
-			i := 1
-			for i < len(argv) && strings.HasPrefix(argv[i], "-") {
-				i++
-			}
-			argv = argv[i:]
-		default:
-			return gateCmd{name: path.Base(argv[0]), args: argv[1:]}, true
+// matchHeadArg reads --match-head-commit from the argument words of one
+// command, so the flag inside another flag's value does not count. The last
+// occurrence wins, as in gh. ok is false when the text does not parse.
+func matchHeadArg(cmd string) (sha string, ok bool) {
+	f, err := syntax.NewParser().Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return "", false
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, isCall := n.(*syntax.CallExpr)
+		if !isCall {
+			return true
 		}
-	}
-	return gateCmd{}, false
-}
-
-func (c gateCmd) is(name string, sub ...string) bool {
-	return c.name == name && len(c.args) >= len(sub) && slices.Equal(c.args[:len(sub)], sub)
-}
-
-// gitSub drops leading -C and -c pairs of a git command.
-func (c gateCmd) gitSub() gateCmd {
-	args := c.args
-	for len(args) >= 2 && (args[0] == "-C" || args[0] == "-c") {
-		args = args[2:]
-	}
-	return gateCmd{name: c.name, args: args}
-}
-
-func isHerdrAgentStart(c gateCmd) bool { return c.is("herdr", "agent", "start") }
-func isGitWorktreeAdd(c gateCmd) bool {
-	return c.name == "git" && c.gitSub().is("git", "worktree", "add")
-}
-func isGHPRMerge(c gateCmd) bool { return c.is("gh", "pr", "merge") }
-
-// match reports whether a parsed command satisfies pred or any fallback text
-// matches the regex.
-func (m gateMatcher) match(re *regexp.Regexp, pred func(gateCmd) bool) bool {
-	return slices.ContainsFunc(m.cmds, pred) || slices.ContainsFunc(m.fallback, re.MatchString)
-}
-
-// segments returns the text of each matching command, for flag extraction.
-func (m gateMatcher) segments(re *regexp.Regexp, pred func(gateCmd) bool) []string {
-	var out []string
-	for _, c := range m.cmds {
-		if pred(c) {
-			out = append(out, strings.Join(append([]string{c.name}, c.args...), " "))
-		}
-	}
-	for _, text := range m.fallback {
-		for _, seg := range reCmdSplit.Split(text, -1) {
-			if re.MatchString(seg) {
-				out = append(out, seg)
+		for i, w := range call.Args {
+			word, _ := resolveShellWord(w)
+			if v, found := strings.CutPrefix(word, "--match-head-commit="); found {
+				sha = v
+			} else if word == "--match-head-commit" && i+1 < len(call.Args) {
+				sha, _ = resolveShellWord(call.Args[i+1])
 			}
 		}
-	}
-	return out
+		return true
+	})
+	return strings.TrimSpace(sha), true
 }
