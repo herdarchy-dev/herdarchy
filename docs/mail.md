@@ -217,7 +217,8 @@ When the ask that a turn holds is no longer open at the turn's Stop, the last me
 At one of the first 8 Stops of a turn that holds no ask and has filed nothing, the Stop hook blocks only when there is an ask to show or unread mail that wakes the agent. Its block shows:
 
 - all unread replies and notes, also those that wake nobody;
-- one ask: the oldest unread ask, or else the oldest set-aside ask that waits on no answer.
+- one ask: of the unread asks and the set-aside asks that wait on no answer, the one shown least recently. An ask never shown goes first, and ties go to the oldest. So with N open asks each is shown within N turns, and an old ask that goes back to unread mail cannot keep a newer one, such as one from a child, from a turn;
+- a line that lists the other open asks, with their IDs and senders, so that the agent sees the backlog.
 
 Unread notes that wake nobody do not make it block on their own: `start` or `prompt` shows them at the next turn. Meta's Stop is different: when some of meta's unread mail wakes it, the block shows all of it, asks included, and meta files nothing on them.
 
@@ -227,7 +228,7 @@ A set-aside ask stays `delivered`, is not answered, and wakes nobody. It waits o
 
 A set-aside ask that waits on no answer comes back in these ways:
 
-- When a Stop files `DONE` and the agent has no unread ask left, the oldest such ask goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
+- When a Stop files `DONE` and the agent has no unread ask left, the one of them shown least recently goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
 - The first Stop of any later turn of the same session shows it when no unread ask is left, such as a turn the user types or one that a task notification starts.
 
 A set-aside ask that is shown again and ends without a verdict is set aside again, and the note wakes its asker. The hook asks for a verdict on it only when it has not asked before.

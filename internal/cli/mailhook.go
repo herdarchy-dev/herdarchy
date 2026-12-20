@@ -911,6 +911,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			}
 		}
 		var shown []store.Message
+		backlog := ""
 		switch {
 		case !canBlock || filed != "":
 		case h.role == store.Meta:
@@ -938,6 +939,9 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return err
 				}
 				shown, held = append(shown, *next), next
+				if backlog, err = backlogText(tx.Snapshot, h.role, next.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if len(shown) > 0 {
@@ -945,7 +949,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			if err != nil {
 				return err
 			}
-			reason = strings.TrimSpace(reason + "\n\n" + text)
+			reason = strings.TrimSpace(reason + "\n\n" + text + backlog)
 		} else if held != nil {
 			reason += " " + filedOn(held)
 		}
@@ -1102,6 +1106,26 @@ func noteOnFiled(tx *store.Tx, role, id, last string) error {
 	}
 	_, err = tx.Send(note, "hook:stop")
 	return err
+}
+
+// backlogText lists the open asks of role other than shown, with their
+// senders, so that the agent sees what waits behind the ask of this turn.
+func backlogText(s *store.Snapshot, role, shown string) (string, error) {
+	open, err := s.OpenAsks(role)
+	if err != nil {
+		return "", err
+	}
+	var others []string
+	for i := range open {
+		if open[i].ID != shown {
+			others = append(others, fmt.Sprintf("%s from %s", open[i].ID, open[i].From))
+		}
+	}
+	if len(others) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("\n\nOther open asks waiting (%d), shown at later turns: %s.",
+		len(others), strings.Join(others, ", ")), nil
 }
 
 // filedOn tells the turn which ask its last message is filed on.

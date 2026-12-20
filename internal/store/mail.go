@@ -648,19 +648,30 @@ func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq`, role)
 }
 
-// NextAsk returns the ask or forward to show role next, or nil: the oldest
-// unread one, else the oldest one that role was shown and has not answered
-// or closed, other than one that waits on an open ask or forward filed on it.
+// NextAsk returns the ask or forward to show role next, or nil: of the
+// unread ones and those that role was shown and has not answered or closed,
+// other than one that waits on an open ask or forward filed on it, the one
+// shown least recently, with one never shown first and ties going to the
+// oldest. So every open ask is shown within N turns when N are open, and an
+// old ask that goes back to unread mail cannot keep a newer one from a turn.
 func (s *Snapshot) NextAsk(role string) (*Message, error) {
 	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
-		OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
-			WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
-				AND f.state IN ('sent', 'delivered')))
-		ORDER BY state = 'delivered', seq LIMIT 1`, role)
+			OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
+				WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
+					AND f.state IN ('sent', 'delivered')))
+			ORDER BY coalesce((SELECT max(event_id) FROM message_events e
+				WHERE e.message_id = messages.message_id AND e.state = 'delivered'), 0), seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
 		return nil, err
 	}
 	return &msgs[0], nil
+}
+
+// OpenAsks returns the asks and forwards that role has not answered or
+// closed, oldest first, whether it was shown them or not.
+func (s *Snapshot) OpenAsks(role string) ([]Message, error) {
+	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
+		AND state IN ('sent', 'delivered') ORDER BY seq`, role)
 }
 
 // OpenUserAsks returns open asks and forwards addressed to User, oldest first.
