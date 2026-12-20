@@ -115,7 +115,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 ### D-4: Handoff (decided: A)
 
 - **A (decided)**: one `prepare → stage → commit | abort` state machine (`handoffs` table) for both a Lead changing agent engines and Meta's periodic rotation.
-- Since a role is its `herdr` agent name, `commit` moves that name from the outgoing pane to the staged pane before the store rebind, and refuses while the outgoing agent is `working`, so one conversation is never split between two agents.
+- Since a role is its `herdr` agent name, `commit` moves that name from the outgoing pane to the staged pane before the store rebind, and refuses while herdr reports the outgoing agent `working`, so a turn in progress is not split between two agents. An outgoing agent in state `unknown` passes, so a failover is not blocked by an agent herdr cannot classify. The outgoing agent cannot run `commit` itself: the incoming agent, the parent, or an operator shell does.
 
 ### D-5: Collect and cleanup (decided: A)
 

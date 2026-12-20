@@ -456,7 +456,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	}
 	if outgoing != nil && herdr.State(outgoing.Status) == herdr.Working {
 		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
-			message: fmt.Sprintf("outgoing pane %s is working; commit needs it idle, done or blocked", outgoing.PaneID),
+			message: fmt.Sprintf("outgoing pane %s is working; commit needs it idle, done, blocked or unknown", outgoing.PaneID),
 			next:    "Wait until the outgoing agent ends its turn, then commit again from the incoming pane or the parent."}
 		return report(env, asJSON, r)
 	}

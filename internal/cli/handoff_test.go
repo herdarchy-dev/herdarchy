@@ -202,26 +202,19 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	if code, _, errOut := runCLI("w1:p2", "handoff", "stage", "--id", hid2, "--pane", "w1:p3"); code != ExitOK {
 		t.Fatalf("stage w1:p3 exit=%d, stderr=%s", code, errOut)
 	}
-	// If w1:p3 disappears or changes kind/owner before commit, commit refuses!
-	runner.agents = `{"result":{"agents":[
-		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
-		{"name":"","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
-	]}}`
-	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
-		t.Fatalf("commit after kind drift exit=%d, want 2", code)
-	}
-	runner.agents = `{"result":{"agents":[
-		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
-		{"name":"other-lead","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}
-	]}}`
-	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
-		t.Fatalf("commit after owner hijack exit=%d, want 2", code)
-	}
-	runner.agents = `{"result":{"agents":[
-		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
-	]}}`
-	if code, _, _ := runCLI("w1:p0", "handoff", "commit", "--id", hid2); code != ExitRefused {
-		t.Fatalf("commit after pane died exit=%d, want 2", code)
+	// If w1:p3 disappears or changes kind/owner before commit, commit refuses. The outgoing
+	// meta has ended its turn (idle) and the operator shell (no HERDR_PANE_ID) runs commit,
+	// so each refusal can only come from its own check.
+	for _, tc := range []struct{ name, staged, reason string }{
+		{"kind drift", `,{"name":"","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}`, "now runs"},
+		{"owner hijack", `,{"name":"other-lead","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","workspace_id":"w1","agent_status":"idle"}`, "is now named"},
+		{"pane died", "", "no longer live"},
+	} {
+		runner.agents = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}` + tc.staged + `]}}`
+		if code, _, errOut := runCLI("", "handoff", "commit", "--id", hid2); code != ExitRefused || !strings.Contains(errOut, tc.reason) {
+			t.Fatalf("commit after %s exit=%d, stderr=%s, want 2 with %q", tc.name, code, errOut, tc.reason)
+		}
 	}
 	if code, _, errOut := runCLI("w1:p2", "handoff", "abort", "--id", hid2); code != ExitOK {
 		t.Fatalf("abort exit=%d, stderr=%s", code, errOut)

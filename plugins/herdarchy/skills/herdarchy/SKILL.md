@@ -127,7 +127,7 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
 # 3. The outgoing agent ends its turn. The incoming agent (after it reads the
-#    bundle) or the parent rebinds; the outgoing agent cannot commit its own
+#    bundle), the parent, or an operator shell rebinds; the outgoing agent cannot commit its own
 #    handoff. Refused (exit 2) while the outgoing agent is working (unknown
 #    passes); moves the herdr agent name from the outgoing pane to the staged
 #    pane, then rebinds the store (exit 75 with names restored and the store
