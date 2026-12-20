@@ -148,6 +148,12 @@ func (h *harness) assertNoSideEffects() {
 
 // Run takes its arguments only from args: nil means no arguments, never the
 // process's own command line.
+func TestNewRootWithEmptyEnv(t *testing.T) {
+	if root := newRoot(Env{}); root == nil {
+		t.Fatal("newRoot returned nil")
+	}
+}
+
 func TestRunWithNilArgsIgnoresOSArgs(t *testing.T) {
 	saved := os.Args
 	os.Args = []string{"herdarchy", "store", "init", "--target", "solo"}

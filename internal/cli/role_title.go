@@ -23,18 +23,22 @@ func newRoleCmd(env Env) *cobra.Command {
 }
 
 func newRoleTitleCmd(env Env) *cobra.Command {
-	pane := env.Getenv("HERDR_PANE_ID")
+	var pane string
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "title",
 		Short: "Print a role's short title for a pane",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			paneID := pane
+			if !cmd.Flags().Changed("pane") {
+				paneID = env.Getenv("HERDR_PANE_ID")
+			}
 			root, err := xdg.StateDir(env.Getenv)
 			if err != nil {
 				return nil
 			}
-			data, found, err := store.RoleTitleForPane(cmd.Context(), root, pane)
+			data, found, err := store.RoleTitleForPane(cmd.Context(), root, paneID)
 			if err != nil || !found {
 				return nil
 			}
