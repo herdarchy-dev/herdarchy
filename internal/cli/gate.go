@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
@@ -212,7 +215,6 @@ func reportGateBash(env Env, host string, asJSON bool, r reply) int {
 var (
 	reHerdrAgentStart   = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
 	reGitWorktreeAdd    = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
-	reGHPRMerge         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
 	reGHPRCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
 	reChezmoiApply      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
 	reOutboundWrite     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
@@ -221,9 +223,9 @@ var (
 	reHookBypassNoVer   = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
 	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
 	reHookBypassEnvU    = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
-	reMatchHeadCommit   = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
+
+const mergeBaseVerifyTimeout = 5 * time.Second
 
 func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride, host string, asJSON bool) int {
 	r := reply{command: "gate bash", outcome: OutcomeError}
@@ -318,7 +320,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		dir string
 	}
 	var gatedOps []gatedOp
-	if reGHPRMerge.MatchString(cmdText) {
+	if hasGHPRMerge(cmdText) {
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
@@ -345,11 +347,15 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
 			if gop.op == "merge" {
-				for _, seg := range reCmdSplit.Split(cmdText, -1) {
-					if !reGHPRMerge.MatchString(seg) {
-						continue
-					}
-					matchedSHA := extractMatchHeadCommit(seg)
+				merges, parseErr := parseMergeInvocations(cmdText)
+				if parseErr != nil {
+					msg := "gh pr merge refused: cannot verify command segments: " + parseErr.Error()
+					record(false, msg)
+					r.failure = mergeRefusal(msg, "Fix the command syntax, then retry.")
+					return finish()
+				}
+				for _, inv := range merges {
+					matchedSHA := inv.headSHA
 					if matchedSHA == "" {
 						msg := fmt.Sprintf("gh pr merge refused: --match-head-commit %s is required to prevent remote HEAD drift", headSHA)
 						record(false, msg)
@@ -371,6 +377,29 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						return finish()
 					}
 				}
+				if len(merges) == 0 {
+					msg := "gh pr merge refused: cannot verify command segments"
+					record(false, msg)
+					r.failure = mergeRefusal(msg, "Pass a directly resolvable 'gh pr merge' command.")
+					return finish()
+				}
+				mergeCtx, cancel := context.WithTimeout(ctx, mergeBaseVerifyTimeout)
+				for _, inv := range merges {
+					if mergeCtx.Err() != nil {
+						msg := "gh pr merge refused: cannot verify PR base status; GitHub query timed out"
+						record(false, msg)
+						r.failure = mergeRefusal(msg, "Retry after GitHub responds.")
+						cancel()
+						return finish()
+					}
+					if fail := verifyPRMergeBase(mergeCtx, env, inv); fail != nil {
+						record(false, fail.message)
+						r.failure = fail
+						cancel()
+						return finish()
+					}
+				}
+				cancel()
 				// Verify latest ACCEPT independent review (or range-diff carry-over) for HEAD.
 				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
 				if commonDir != "" {
@@ -589,17 +618,242 @@ func formatLintSummary(findings []lint.Finding) string {
 	return strings.Join(parts, "; ")
 }
 
-func extractMatchHeadCommit(cmd string) string {
-	m := reMatchHeadCommit.FindStringSubmatch(cmd)
-	if len(m) < 4 {
-		return ""
+type mergeInvocation struct {
+	selector string
+	repo     string
+	headSHA  string
+}
+
+func hasGHPRMerge(input string) bool {
+	merges, err := parseMergeInvocations(input)
+	return err != nil || len(merges) > 0
+}
+
+func mergeRefusal(message, next string) *failure {
+	return &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: message, next: next}
+}
+
+func parseMergeInvocations(input string) ([]mergeInvocation, error) {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(input), "")
+	if err != nil {
+		if strings.Contains(input, "gh pr merge") {
+			return nil, err
+		}
+		return nil, nil
 	}
-	for _, g := range m[1:4] {
-		if strings.TrimSpace(g) != "" {
-			return strings.TrimSpace(g)
+	var merges []mergeInvocation
+	var parseErr error
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || parseErr != nil {
+			return parseErr == nil
+		}
+		inv, ok, err := parseMergeCall(call)
+		if err != nil {
+			parseErr = err
+		} else if ok {
+			merges = append(merges, inv)
+		}
+		return parseErr == nil
+	})
+	return merges, parseErr
+}
+
+func parseMergeCall(call *syntax.CallExpr) (mergeInvocation, bool, error) {
+	args := make([]string, len(call.Args))
+	literal := make([]bool, len(call.Args))
+	for i, arg := range call.Args {
+		args[i], literal[i] = shellWordLiteral(arg)
+	}
+	if len(args) < 3 || !literal[0] || args[0] != "gh" {
+		return mergeInvocation{}, false, nil
+	}
+	var inv mergeInvocation
+	for _, assignment := range call.Assigns {
+		if assignment.Name != nil && assignment.Name.Value == "GH_REPO" {
+			value, ok := shellWordLiteral(assignment.Value)
+			if !ok {
+				return inv, false, fmt.Errorf("GH_REPO cannot be resolved")
+			}
+			inv.repo = value
 		}
 	}
-	return ""
+	i := 1
+	for i < len(args) && (args[i] == "-R" || args[i] == "--repo" || strings.HasPrefix(args[i], "--repo=") || strings.HasPrefix(args[i], "-R=")) {
+		if strings.Contains(args[i], "=") {
+			inv.repo = strings.SplitN(args[i], "=", 2)[1]
+		} else if i+1 < len(args) && literal[i+1] {
+			i++
+			inv.repo = args[i]
+		} else {
+			return inv, false, fmt.Errorf("repository flag cannot be resolved")
+		}
+		i++
+	}
+	if i+1 >= len(args) || !literal[i] || !literal[i+1] || args[i] != "pr" || args[i+1] != "merge" {
+		return mergeInvocation{}, false, nil
+	}
+	for i += 2; i < len(args); i++ {
+		arg := args[i]
+		if !literal[i] {
+			if inv.selector == "" {
+				return inv, false, fmt.Errorf("PR selector cannot be resolved")
+			}
+			continue
+		}
+		switch {
+		case arg == "-R" || arg == "--repo":
+			if i+1 >= len(args) || !literal[i+1] {
+				return inv, false, fmt.Errorf("repository flag cannot be resolved")
+			}
+			i++
+			inv.repo = args[i]
+		case strings.HasPrefix(arg, "--repo=") || strings.HasPrefix(arg, "-R="):
+			inv.repo = strings.SplitN(arg, "=", 2)[1]
+		case arg == "--match-head-commit":
+			if i+1 >= len(args) || !literal[i+1] {
+				return inv, false, fmt.Errorf("--match-head-commit cannot be resolved")
+			}
+			i++
+			inv.headSHA = args[i]
+		case arg == "-A" || arg == "--author-email" || arg == "-b" || arg == "--body" || arg == "-F" || arg == "--body-file" || arg == "-t" || arg == "--subject":
+			i++
+			if i >= len(args) {
+				return inv, false, fmt.Errorf("%s has no value", arg)
+			}
+		case strings.HasPrefix(arg, "--match-head-commit="):
+			inv.headSHA = strings.TrimPrefix(arg, "--match-head-commit=")
+		case strings.HasPrefix(arg, "-"):
+		case inv.selector == "":
+			inv.selector = arg
+		}
+	}
+	return inv, true, nil
+}
+
+func shellWordLiteral(word *syntax.Word) (string, bool) {
+	if word == nil {
+		return "", false
+	}
+	return shellPartsLiteral(word.Parts)
+}
+
+func shellPartsLiteral(parts []syntax.WordPart) (string, bool) {
+	var value strings.Builder
+	for _, part := range parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			value.WriteString(part.Value)
+		case *syntax.SglQuoted:
+			value.WriteString(part.Value)
+		case *syntax.DblQuoted:
+			inner, ok := shellPartsLiteral(part.Parts)
+			if !ok {
+				return "", false
+			}
+			value.WriteString(inner)
+		default:
+			return "", false
+		}
+	}
+	return value.String(), true
+}
+
+func verifyPRMergeBase(ctx context.Context, env Env, inv mergeInvocation) *failure {
+	cannotVerify := func(reason string) *failure {
+		msg := "gh pr merge refused: cannot verify PR base status"
+		if reason != "" {
+			msg += ": " + reason
+		}
+		return mergeRefusal(msg, "Resolve the PR and repository, then retry when GitHub is available.")
+	}
+	if ctx.Err() != nil {
+		return cannotVerify("GitHub query timed out")
+	}
+	viewArgs := []string{"pr", "view"}
+	if inv.selector != "" {
+		viewArgs = append(viewArgs, inv.selector)
+	}
+	if inv.repo != "" {
+		viewArgs = append(viewArgs, "--repo", inv.repo)
+	}
+	viewArgs = append(viewArgs, "--json", "number,baseRefName,headRefName,headRepository,headRepositoryOwner,isCrossRepository,url")
+	viewJSON, err := env.Runner.Run(ctx, "gh", viewArgs...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return cannotVerify("PR lookup timed out")
+		}
+		return cannotVerify("could not resolve the pull request or repository")
+	}
+	if ctx.Err() != nil {
+		return cannotVerify("PR lookup timed out")
+	}
+	var pr struct {
+		Number              int    `json:"number"`
+		BaseRefName         string `json:"baseRefName"`
+		HeadRefName         string `json:"headRefName"`
+		URL                 string `json:"url"`
+		IsCrossRepository   bool   `json:"isCrossRepository"`
+		HeadRepositoryOwner *struct {
+			Login string `json:"login"`
+		} `json:"headRepositoryOwner"`
+		HeadRepository *struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"headRepository"`
+	}
+	if err := json.Unmarshal(viewJSON, &pr); err != nil || pr.Number < 1 || pr.BaseRefName == "" || pr.HeadRefName == "" {
+		return cannotVerify("PR details were missing or invalid")
+	}
+	u, err := url.Parse(pr.URL)
+	if err != nil || u.Hostname() == "" {
+		return cannotVerify("the base repository could not be resolved")
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	pullAt := -1
+	for i, part := range parts {
+		if part == "pull" && i >= 2 && i+1 < len(parts) {
+			pullAt = i
+			break
+		}
+	}
+	if pullAt < 0 {
+		return cannotVerify("the base repository could not be resolved")
+	}
+	baseRepo := parts[pullAt-2] + "/" + parts[pullAt-1]
+	head := url.PathEscape(pr.HeadRefName)
+	if pr.IsCrossRepository {
+		if pr.HeadRepositoryOwner == nil || pr.HeadRepositoryOwner.Login == "" || pr.HeadRepository == nil || pr.HeadRepository.NameWithOwner == "" {
+			return cannotVerify("the PR head repository could not be resolved")
+		}
+		head = pr.HeadRepositoryOwner.Login + ":" + head
+	}
+	endpoint := "repos/" + baseRepo + "/compare/" + url.PathEscape(pr.BaseRefName) + "..." + head
+	comparisonJSON, err := env.Runner.Run(ctx, "gh", "api", endpoint, "--hostname", u.Hostname())
+	if err != nil {
+		if ctx.Err() != nil {
+			return cannotVerify("GitHub compare request timed out")
+		}
+		return cannotVerify("GitHub compare request failed")
+	}
+	if ctx.Err() != nil {
+		return cannotVerify("GitHub compare request timed out")
+	}
+	var comparison struct {
+		BehindBy *int `json:"behind_by"`
+	}
+	if err := json.Unmarshal(comparisonJSON, &comparison); err != nil || comparison.BehindBy == nil || *comparison.BehindBy < 0 {
+		return cannotVerify("GitHub compare response was missing behind_by")
+	}
+	if *comparison.BehindBy == 0 {
+		return nil
+	}
+	behind := *comparison.BehindBy
+	unit := "commits"
+	if behind == 1 {
+		unit = "commit"
+	}
+	msg := fmt.Sprintf("gh pr merge #%d refused: PR is %d %s behind base branch %q", pr.Number, behind, unit, pr.BaseRefName)
+	return mergeRefusal(msg, "Update the branch, re-run checks, and obtain a review on the new HEAD before merging.")
 }
 
 func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cmdText, cwd string) *failure {

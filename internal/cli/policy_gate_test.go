@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -150,6 +151,14 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 				return []byte(diffNumstat), nil
 			}
 		}
+		if name == "gh" {
+			if len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
+				return []byte(`{"number":25,"baseRefName":"main","headRefName":"feat","url":"https://github.com/owner/repo/pull/25"}`), nil
+			}
+			if len(args) >= 2 && args[0] == "api" {
+				return []byte(`{"behind_by":0}`), nil
+			}
+		}
 		return nil, errors.New("unexpected command: " + name)
 	}
 
@@ -189,6 +198,30 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	if code != ExitOK || doc["outcome"] != "ok" {
 		t.Fatalf("expected gh pr merge allowed with matching HEAD approval & ACCEPT review, got exit=%d doc=%v", code, doc)
+	}
+	for _, command := range []string{
+		"gh pr merge 25 --squash --match-head-commit " + currentHead + " # it's ready",
+		"# Merge now that it's green\ngh pr merge 25 --squash --match-head-commit " + currentHead,
+		"git fetch && gh pr merge 25 --squash --match-head-commit " + currentHead,
+	} {
+		code, doc = h.result("gate", "bash", "--command", command)
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("commented or chained merge refused: command=%q exit=%d doc=%v", command, code, doc)
+		}
+	}
+	apiCalls := func() int {
+		n := 0
+		for _, call := range h.runner.Calls() {
+			if call.Name == "gh" && len(call.Args) > 0 && call.Args[0] == "api" {
+				n++
+			}
+		}
+		return n
+	}
+	beforeCalls := apiCalls()
+	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead+" && gh pr merge 26 --squash --match-head-commit "+currentHead)
+	if code != ExitOK || doc["outcome"] != "ok" || apiCalls()-beforeCalls != 2 {
+		t.Fatalf("every chained merge must be checked: exit=%d api calls=%d doc=%v", code, apiCalls()-beforeCalls, doc)
 	}
 
 	// 1 commit lands -> stale HEAD refused!
@@ -343,5 +376,75 @@ func TestGateBashHostAdapters(t *testing.T) {
 	}
 	if agyResp["decision"] != "deny" || !strings.Contains(agyResp["reason"], "--no-verify") {
 		t.Fatalf("unexpected agy deny payload: %+v", agyResp)
+	}
+}
+
+func TestParseMergeInvocations(t *testing.T) {
+	cases := []struct {
+		command, selector, repo string
+		count                   int
+	}{
+		{"gh pr merge 7", "7", "", 1},
+		{"gh pr merge https://github.com/o/r/pull/7", "https://github.com/o/r/pull/7", "", 1},
+		{"gh pr merge 7 -R o/r", "7", "o/r", 1},
+		{"gh pr merge 7 --repo o/r", "7", "o/r", 1},
+		{"GH_REPO=o/r gh pr merge 7", "7", "o/r", 1},
+		{"gh pr merge", "", "", 1},
+		{"# Merge now that it's green\ngh pr merge 7 # it's ready", "7", "", 1},
+		{"git fetch && gh pr merge 7 && gh pr merge 8", "7", "", 2},
+	}
+	for _, tc := range cases {
+		merges, err := parseMergeInvocations(tc.command)
+		if err != nil || len(merges) != tc.count || merges[0].selector != tc.selector || merges[0].repo != tc.repo {
+			t.Errorf("parse %q: merges=%+v err=%v", tc.command, merges, err)
+		}
+	}
+}
+
+func TestVerifyPRMergeBaseFailClosed(t *testing.T) {
+	view := `{"number":7,"baseRefName":"main","headRefName":"feat","url":"https://github.com/o/r/pull/7"}`
+	cases := []struct {
+		name, compare, want string
+		viewErr, apiErr     error
+		timeout             bool
+		apiCalls            int
+	}{
+		{name: "up to date", compare: `{"behind_by":0}`, apiCalls: 1},
+		{name: "behind", compare: `{"behind_by":2}`, want: "2 commits", apiCalls: 1},
+		{name: "GitHub failure", apiErr: errors.New("offline"), want: "cannot verify", apiCalls: 1},
+		{name: "timeout", timeout: true, want: "cannot verify"},
+		{name: "unresolvable PR", viewErr: errors.New("not found"), want: "cannot verify"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &commandtest.Fake{Handle: func(_ string, args []string) ([]byte, error) {
+				if args[0] == "pr" {
+					return []byte(view), tc.viewErr
+				}
+				return []byte(tc.compare), tc.apiErr
+			}}
+			ctx := context.Background()
+			if tc.timeout {
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = canceled
+			}
+			fail := verifyPRMergeBase(ctx, Env{Runner: fake}, mergeInvocation{selector: "7"})
+			if tc.want == "" && fail != nil || tc.want != "" && (fail == nil || !strings.Contains(fail.message, tc.want)) {
+				t.Fatalf("failure=%v, want contains %q", fail, tc.want)
+			}
+			calls := 0
+			for _, call := range fake.Calls() {
+				if call.Name == "gh" && len(call.Args) > 0 && call.Args[0] == "api" {
+					calls++
+				}
+			}
+			if calls != tc.apiCalls {
+				t.Fatalf("compare calls=%d, want %d", calls, tc.apiCalls)
+			}
+			if tc.name == "behind" && (fail == nil || !strings.Contains(fail.message, "#7") || !strings.Contains(fail.message, `base branch "main"`) || !strings.Contains(fail.next, "re-run checks")) {
+				t.Fatalf("behind refusal lacks PR, base, count, or next step: %+v", fail)
+			}
+		})
 	}
 }
