@@ -287,7 +287,10 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
 - After `--for` (default 23h), it exits 0 while a turn runs, since that turn's Stop starts a new waiter. Otherwise it wakes the session once with a notice, so that the Stop of that turn starts one. After an Interrupt, that turn is shown no mail.
-- While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
+- From its second read of the store on, it first asks herdr for the agent name of its pane, so it follows a rename, or a handoff that moves a role name onto the pane. When the name changes, it waits on the new name from then on: the new role's turn record names its session, and its unread mail wakes the session at that read. Mail to the old name no longer wakes it. While a turn of the session is recorded as running, the hooks of that turn record the new name instead.
+- While the pane has no role name, it keeps waiting, with its lock, and wakes for no mail, not even the old name's. At its limit it then exits 0. Once the pane has a name again, it waits on that name.
+- When herdr does not answer while it waits, it keeps the last name it knew and does not wake for that fault.
+- While herdr does not answer at its start, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
 - A store fault on its first read, other than a busy store, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
 
 ### Faults

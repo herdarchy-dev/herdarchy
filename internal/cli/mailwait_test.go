@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -86,5 +87,83 @@ func TestAWaiterReportsAStoreFaultAtItsLimit(t *testing.T) {
 	r := h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "100ms")
 	if r.code != ExitError || !strings.Contains(r.stderr, "herdarchy mail hook wait:") {
 		t.Fatalf("got %+v, want exit 1 with a fault on stderr", r)
+	}
+}
+
+// A waiter follows the herdr agent name of its pane: after a rename from w1
+// to w2 it wakes for mail to w2 and no longer for mail to w1.
+func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	var list atomic.Value
+	list.Store(mailAgents)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			return []byte(list.Load().(string)), nil
+		}
+		return nil, nil
+	}
+	done := make(chan hookResult, 1)
+	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil)) }()
+	waitFor(t, func() bool { _, err := os.Stat(h.waiterFile(session)); return err == nil })
+	list.Store(strings.Replace(mailAgents, `"name":"w1"`, `"name":"w2"`, 1))
+	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "for the old name")
+	select {
+	case r := <-done:
+		t.Fatalf("woke for mail to the old name: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "for the new name")
+	r := <-done
+	if r.code != ExitRefused || !strings.Contains(r.stderr, "new mail for w2") {
+		t.Fatalf("the waiter: %+v, want a wake for w2", r)
+	}
+	if got := h.turn("w2"); got != session+"|busy" {
+		t.Fatalf("turn of w2 %q", got)
+	}
+}
+
+// A waiter whose pane loses its name keeps waiting and does not wake for
+// mail to the old name. While herdr does not answer, it keeps the last
+// name it knew.
+func TestAWaiterKeepsWaitingWhenItsPaneLosesItsName(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	var list atomic.Value
+	list.Store(mailAgents)
+	var down atomic.Bool
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			if down.Load() {
+				return nil, errors.New("herdr: no server")
+			}
+			return []byte(list.Load().(string)), nil
+		}
+		return nil, nil
+	}
+	done := make(chan hookResult, 1)
+	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil)) }()
+	waitFor(t, func() bool { _, err := os.Stat(h.waiterFile(session)); return err == nil })
+	list.Store(strings.Replace(mailAgents, `"name":"w1"`, `"name":null`, 1))
+	time.Sleep(50 * time.Millisecond)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	select {
+	case r := <-done:
+		t.Fatalf("an unnamed pane woke for mail to its old name: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	down.Store(true)
+	list.Store(mailAgents)
+	select {
+	case r := <-done:
+		t.Fatalf("woke while herdr did not answer: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	down.Store(false)
+	if r := <-done; r.code != ExitRefused || !strings.Contains(r.stderr, "new mail for w1") {
+		t.Fatalf("the waiter: %+v, want a wake for w1 once named again", r)
 	}
 }

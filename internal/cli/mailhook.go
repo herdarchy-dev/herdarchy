@@ -1362,8 +1362,10 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // wakes an idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
-// parent process changed, or another session of the role started. While
-// herdr does not answer, it asks again every poll, and reports that fault
+// parent process changed, or another session of the role started. From
+// its second poll on, it asks herdr for the name of its pane at each poll
+// and follows a new name, as waiter.follow describes. While herdr does not
+// answer at its start, it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
 // with exit 1; later ones are waited out and reported with exit 1 if they
 // still hold at limit.
@@ -1416,7 +1418,14 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 		if parentPID() != parent {
 			return ExitOK
 		}
-		woke, err := w.once(ctx, env, false)
+		if !first {
+			w.follow(ctx, env)
+		}
+		var woke bool
+		var err error
+		if !w.unnamed {
+			woke, err = w.once(ctx, env, false)
+		}
 		switch {
 		case woke:
 			return ExitRefused
@@ -1429,7 +1438,7 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 		case <-ctx.Done():
 			return ExitOK
 		case <-deadline.C:
-			if parentPID() != parent {
+			if parentPID() != parent || w.unnamed {
 				return ExitOK
 			}
 			woke, err := w.once(ctx, env, true)
@@ -1458,6 +1467,60 @@ type waiter struct {
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
+	// unnamed: herdr last listed the pane with no role name.
+	unnamed bool
+}
+
+// follow asks herdr for the agent name of the waiter's pane, so that the
+// waiter waits on the role that the pane has now. When the name changes,
+// the role's turn record names this session from then on, as the hook of
+// any turn of it would record, unless a turn of the session is recorded
+// as running: then that turn's hooks record it and follow tries again. A
+// pane with no role name sets unnamed, which wakes nobody. While herdr
+// does not answer, or the store fails, the waiter keeps the last name.
+func (w *waiter) follow(ctx context.Context, env Env) {
+	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	if err != nil {
+		return
+	}
+	name := ""
+	for _, a := range agents {
+		if a.PaneID == w.h.paneID {
+			name = a.Name
+			break
+		}
+	}
+	w.unnamed = name == "" || store.ValidRole(name) != nil
+	if w.unnamed || name == w.h.role {
+		return
+	}
+	next := w.h
+	next.role = name
+	var moved bool
+	err = next.write(ctx, env, func(tx *store.Tx) error {
+		moved = false
+		rt, err := tx.Turn(name)
+		if err != nil {
+			return err
+		}
+		if rt.Session != w.session {
+			old, err := tx.Turn(w.h.role)
+			if err != nil {
+				return err
+			}
+			if old.Session == w.session && old.Turn != store.TurnIdle {
+				return nil
+			}
+			if _, err := enterSession(tx, next, w.session, false, "hook:wait"); err != nil {
+				return err
+			}
+		}
+		moved = true
+		return nil
+	})
+	if err == nil && moved {
+		w.h, w.seen = next, true
+	}
 }
 
 // startGrace is how long a waiter that SessionStart started waits for its
