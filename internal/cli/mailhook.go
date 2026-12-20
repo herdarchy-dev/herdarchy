@@ -236,6 +236,9 @@ type hookInput struct {
 	Status               string  `json:"status"`
 	StopHookActive       bool    `json:"stop_hook_active"`
 	TranscriptPath       string  `json:"transcript_path"`
+	// BackgroundTasks lists the background work of the session that still
+	// runs when a Claude Code turn stops.
+	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 
 	// Antigravity (camelCase) hook fields.
 	ConversationID     string `json:"conversationId"`
@@ -1001,6 +1004,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if held != nil {
 			next.Ask = held.ID
 		}
+		next.Background = next.Turn == store.TurnIdle && len(in.BackgroundTasks) > 0
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}

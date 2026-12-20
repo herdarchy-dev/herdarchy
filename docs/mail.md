@@ -343,6 +343,8 @@ An agent that waits on a message of its own gets no `silent` line. It waits on t
 - The wait ends when the agent holds an ask that it was shown after that message was sent, whenever the ask itself was sent. An example is the next ask of a batch, or a set-aside ask that comes back. A reply left open does not hide the asks the agent is shown next.
 - The ask must be shown and still held: not answered, closed or put back as unread. An ask that the agent has not read does not end the wait.
 
+An agent whose last turn ended with background work of its session still running, such as a test run it started in the background, also gets no `silent` line. The Claude Code Stop input lists that work in `background_tasks`, and Claude Code wakes the session when it ends. Once a turn ends with nothing listed there, the rules below apply again.
+
 An agent that does not wait is silent in one of two ways:
 
 - **It holds an ask that it was shown**: at the second pass in a row with no reply, open ask or qualifying BLOCKED/QUESTION note on the ask it was shown last. Other notes do not count, nor does an ask on it that its sender withdrew with `mail close`.
