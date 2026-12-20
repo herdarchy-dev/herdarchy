@@ -419,6 +419,7 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 		{Role: "worker-c", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p4", TabID: "w1:t4", AgentKind: "agy", State: store.RoleActive},
 		{Role: "worker-d", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p5", TabID: "w1:t5", AgentKind: "codex", State: store.RoleActive},
 		{Role: "worker-e", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p6", TabID: "w1:t6", AgentKind: "claude", State: store.RoleActive},
+		{Role: "worker-f", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p7", TabID: "w1:t7", AgentKind: "agy", State: store.RoleActive},
 	}
 	if err := store.Write(context.Background(), h.storeRoot(), seed, created, func(tx *store.Tx) error {
 		for _, role := range roles {
@@ -426,7 +427,8 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.CollectRole("worker-f", false, false)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -444,10 +446,16 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 				`{"name":"worker-b","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"done"},` +
 				`{"name":"worker-c","agent":"agy","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"},` +
 				`{"name":"worker-d","agent":"codex","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"done"},` +
-				`{"name":"worker-e","agent":"claude","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"done"}]}}`), nil
+				`{"name":"worker-e","agent":"claude","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"done"},` +
+				`{"name":"worker-f","agent":"agy","pane_id":"w1:p7","tab_id":"w1:t7","agent_status":"done"}]}}`), nil
 		case "pane read":
 			switch args[len(args)-1] {
 			case "w1:p2":
+				if timerRunning {
+					return []byte("timer running\n"), nil
+				}
+				return []byte("idle\n"), nil
+			case "w1:p7":
 				if timerRunning {
 					return []byte("timer running\n"), nil
 				}
@@ -524,7 +532,7 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 	for _, tab := range closed {
 		closedSet[tab] = true
 	}
-	for _, tab := range []string{"w1:t2", "w1:t4"} {
+	for _, tab := range []string{"w1:t2", "w1:t4", "w1:t7"} {
 		if closedSet[tab] {
 			t.Errorf("cleanup must keep protected agy tab %s, closed=%v", tab, closed)
 		}
@@ -545,6 +553,9 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 	}
 	if !strings.Contains(keptReason["worker-c"], "pane read failed") {
 		t.Errorf("cleanup should report why unreadable pane was kept: %+v", cleanup.Items)
+	}
+	if !strings.Contains(keptReason["worker-f"], "timer running") {
+		t.Errorf("cleanup should retain collected role state while its timer is running: %+v", cleanup.Items)
 	}
 }
 

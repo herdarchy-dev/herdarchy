@@ -265,6 +265,8 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
 		isFinishedLeftover := rl.State == store.RoleActive && isLeftover
 		if keepReason != "" {
+			// Keep the tracked state too: the collected-role path below would
+			// otherwise close the pane before its background work can resume.
 			items = append(items, cleanupItem{
 				Role: rl.Role, Risk: RiskLow, Action: "keep_tab", Reason: keepReason,
 			})
