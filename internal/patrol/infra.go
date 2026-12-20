@@ -7,16 +7,19 @@ import (
 
 // Generic OpenSSH error and agent API/quota stop classification codes.
 const (
-	InfraSSHCertExpired  = "ssh_cert_expired"
-	InfraSSHAuthFailed   = "ssh_auth_failed"
-	InfraSSHTimeout      = "ssh_timeout"
-	InfraSSHUnreachable  = "ssh_unreachable"
-	InfraSSHError        = "ssh_error"
-	InfraAPIRateLimit    = "api_rate_limit"
-	InfraAPIQuotaLimit   = "api_quota_limit"
-	InfraAPIAuthExpired  = "api_auth_expired"
-	InfraAPIReconnecting = "api_reconnecting"
-	InfraAPIError        = "api_error"
+	InfraSSHCertExpired = "ssh_cert_expired"
+	InfraSSHAuthFailed  = "ssh_auth_failed"
+	InfraSSHTimeout     = "ssh_timeout"
+	// InfraRemoteCommandTimeout is a local deadline that expired after ssh
+	// had connected, so the remote command was slow.
+	InfraRemoteCommandTimeout = "remote_command_timeout"
+	InfraSSHUnreachable       = "ssh_unreachable"
+	InfraSSHError             = "ssh_error"
+	InfraAPIRateLimit         = "api_rate_limit"
+	InfraAPIQuotaLimit        = "api_quota_limit"
+	InfraAPIAuthExpired       = "api_auth_expired"
+	InfraAPIReconnecting      = "api_reconnecting"
+	InfraAPIError             = "api_error"
 )
 
 var (
@@ -47,9 +50,11 @@ func ClassifySSHError(errText string) (code, summary, nextAction string) {
 		strings.Contains(lower, "publickey"):
 		return InfraSSHAuthFailed, "SSH authentication failed",
 			"Check SSH keys, agent forwarding, or certificate validity."
-	case strings.Contains(lower, "connection timed out") ||
-		strings.Contains(lower, "operation timed out") ||
-		strings.Contains(lower, "deadline exceeded"):
+	case strings.Contains(lower, "deadline exceeded"):
+		return InfraRemoteCommandTimeout, "remote command timed out",
+			"The remote host answered but the command was slow. Check the load on the host and retry."
+	case strings.Contains(lower, "operation timed out") ||
+		strings.Contains(lower, "connection") && strings.Contains(lower, "timed out"):
 		return InfraSSHTimeout, "SSH connection timed out",
 			"Check network or VPN connectivity and host reachability."
 	case strings.Contains(lower, "could not resolve hostname") ||

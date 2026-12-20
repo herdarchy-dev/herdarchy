@@ -36,6 +36,7 @@ type Config struct {
 	Lint    Lint    `toml:"lint"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
+	Remote  Remote  `toml:"remote"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -122,6 +123,15 @@ type Patrol struct {
 	ConfirmPasses int `toml:"confirm_passes"`
 }
 
+// Remote configures the SSH calls that patrol, mail sweep and mail sync make
+// to remote hosts.
+type Remote struct {
+	// ConnectTimeoutSeconds is passed to ssh as ConnectTimeout. Each call's
+	// command budget is added to it, so a connect failure always ends before
+	// the call's own deadline.
+	ConnectTimeoutSeconds int `toml:"connect_timeout_seconds"`
+}
+
 // Notify configures where patrol findings are delivered.
 type Notify struct {
 	// Title is the title of the herdr notification.
@@ -143,6 +153,9 @@ func Default() Config {
 		},
 		Worker: Worker{
 			DiffBudget: 400,
+		},
+		Remote: Remote{
+			ConnectTimeoutSeconds: 15,
 		},
 		Review: Review{
 			DefaultBackend: "agy",
@@ -290,6 +303,9 @@ func (c Config) validate() error {
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
+	}
+	if c.Remote.ConnectTimeoutSeconds < 1 {
+		return fmt.Errorf("remote.connect_timeout_seconds must be at least 1, got %d", c.Remote.ConnectTimeoutSeconds)
 	}
 	if c.Worker.DiffBudget < 0 {
 		return fmt.Errorf("worker.diff_budget must be >= 0, got %d", c.Worker.DiffBudget)

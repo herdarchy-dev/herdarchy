@@ -5,6 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +410,49 @@ func TestAnswersToPulledMailGoBackToTheRemoteSender(t *testing.T) {
 	}
 	if got := pair.remote.rows(toLead); len(got) != 3 || got[2] != "note|NULL|0|Thanks, merged." {
 		t.Fatalf("remote mail to lead-remote = %v", got)
+	}
+}
+
+type sshArgvRunner struct{ args []string }
+
+func (r *sshArgvRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	r.args = args
+	return nil, nil
+}
+
+func TestRunRemoteSSHConnectTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{"default", "", "ConnectTimeout=15"},
+		{"configured", "[remote]\nconnect_timeout_seconds = 40\n", "ConnectTimeout=40"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgHome := t.TempDir()
+			dir := filepath.Join(cfgHome, "herdarchy")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := &sshArgvRunner{}
+			env := Env{
+				Stderr: io.Discard,
+				Getenv: func(k string) string {
+					if k == "XDG_CONFIG_HOME" {
+						return cfgHome
+					}
+					return ""
+				},
+				Runner: runner,
+			}
+			if _, err := runRemoteSSH(context.Background(), env, "host", "true", time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(runner.args, tc.want) {
+				t.Fatalf("ssh args = %v, want %s", runner.args, tc.want)
+			}
+		})
 	}
 }

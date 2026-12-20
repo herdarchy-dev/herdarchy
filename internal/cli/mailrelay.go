@@ -14,8 +14,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const (
@@ -74,15 +76,31 @@ type remoteSendJSON struct {
 	Delivered       bool        `json:"delivered"`
 }
 
-func runRemoteSSH(ctx context.Context, env Env, target, remoteCmd string, timeout time.Duration) ([]byte, error) {
+// remoteConnectTimeout is the ssh ConnectTimeout: remote.connect_timeout_seconds
+// from the config, or its default when the config cannot be read.
+func remoteConnectTimeout(env Env) time.Duration {
+	secs := config.Default().Remote.ConnectTimeoutSeconds
+	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
+		if cfg, err := config.Load(dir); err == nil {
+			secs = cfg.Remote.ConnectTimeoutSeconds
+		}
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// runRemoteSSH runs remoteCmd on target. The call's deadline is the ssh
+// connect timeout plus commandTimeout, so a connect failure is reported by ssh
+// itself, and a context deadline means that the remote command was slow.
+func runRemoteSSH(ctx context.Context, env Env, target, remoteCmd string, commandTimeout time.Duration) ([]byte, error) {
 	if !validSSHTarget(target) {
 		return nil, fmt.Errorf("unsafe ssh target %q", target)
 	}
-	rctx, cancel := context.WithTimeout(ctx, timeout)
+	connect := remoteConnectTimeout(env)
+	rctx, cancel := context.WithTimeout(ctx, connect+commandTimeout)
 	defer cancel()
 	return env.Runner.Run(rctx, "ssh",
 		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=5",
+		"-o", fmt.Sprintf("ConnectTimeout=%d", int(connect/time.Second)),
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
 		"-o", "ControlPersist=no",

@@ -113,7 +113,7 @@ herdarchy service install --every 2m --remotes
 herdarchy service status
 ```
 
-`patrol` writes `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `ssh_unreachable`, `herdr_unavailable`, `api_auth_expired`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `api_error`, `enforcer_down`, `due_passed`, `invalid_due`, `stalled`, `blocked`, `leftover_tab`, `untracked_tabs`) and wakes `meta` once per episode via `patrol_notices`. When an infrastructure error occurs (expired SSH cert, network/VPN outage, sign-in expiration, or API quota limit), report it once to the user and pause affected retries until connectivity, auth, or quota recovers.
+`patrol` writes `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `remote_command_timeout`, `ssh_unreachable`, `herdr_unavailable`, `api_auth_expired`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `api_error`, `enforcer_down`, `due_passed`, `invalid_due`, `stalled`, `blocked`, `leftover_tab`, `untracked_tabs`) and wakes `meta` once per episode via `patrol_notices`. When an infrastructure error occurs (expired SSH cert, network/VPN outage, sign-in expiration, or API quota limit), report it once to the user and pause affected retries until connectivity, auth, or quota recovers.
 
 ## Transactional Handoffs (Meta Rotation & Lead Engine Switching)
 

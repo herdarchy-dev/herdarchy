@@ -58,6 +58,7 @@ queue_command = "/usr/local/bin/example-queue"
 		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
 		Worker: Worker{DiffBudget: 400},
 		Review: Default().Review,
+		Remote: Default().Remote,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -74,6 +75,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty due token": {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":  {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
 		"empty title":     {"[notify]\ntitle = \"\"\n", "notify.title"},
+		"zero connect":    {"[remote]\nconnect_timeout_seconds = 0\n", "remote.connect_timeout_seconds"},
 		"meta tab ctrl":   {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":   {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
 	}
