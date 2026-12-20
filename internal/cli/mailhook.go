@@ -589,7 +589,11 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
 			return err
 		}
-		return h.writeContext(env.Stdout, withRoleBrief(h.role, out.String()))
+		brief, err := roleBrief(tx.Snapshot, h.role)
+		if err != nil {
+			return err
+		}
+		return h.writeContext(env.Stdout, appendRoleBrief(out.String(), brief))
 	})
 	if err == nil {
 		arrangeMetaOnStart(ctx, env, h)
@@ -603,7 +607,13 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 // and shows nothing.
 func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) error {
 	var text string
+	var brief string
 	err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
+		var err error
+		brief, err = roleBrief(s, h.role)
+		if err != nil {
+			return err
+		}
 		rt, err := s.Turn(h.role)
 		if err != nil || rt.Session != session || rt.Ask == "" || rt.Prompt != prompt {
 			return err
@@ -619,7 +629,7 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	if err != nil {
 		return err
 	}
-	return h.writeContext(env.Stdout, withRoleBrief(h.role, text))
+	return h.writeContext(env.Stdout, appendRoleBrief(text, brief))
 }
 
 const (
@@ -627,14 +637,22 @@ const (
 	leadRoleBrief = "Herdarchy lead: plan, dispatch to workers, review and report; do not implement, test, or edit repository files yourself. Read the herdarchy skill before acting."
 )
 
-func withRoleBrief(role, context string) string {
-	var brief string
-	switch role {
-	case store.Meta:
-		brief = metaRoleBrief
-	case "lead":
-		brief = leadRoleBrief
-	default:
+func roleBrief(s *store.Snapshot, role string) (string, error) {
+	if role == store.Meta {
+		return metaRoleBrief, nil
+	}
+	rec, ok, err := s.Role(role)
+	if err != nil {
+		return "", err
+	}
+	if (ok && rec.Tier == store.TierLead) || (!ok && role == "lead") {
+		return leadRoleBrief, nil
+	}
+	return "", nil
+}
+
+func appendRoleBrief(context, brief string) string {
+	if brief == "" {
 		return context
 	}
 	if context != "" && !strings.HasSuffix(context, "\n") {

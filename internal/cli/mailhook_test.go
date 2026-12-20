@@ -378,6 +378,26 @@ func TestSessionStartAddsRoleBrief(t *testing.T) {
 	}
 }
 
+func TestSessionStartUsesRegisteredRoleTier(t *testing.T) {
+	h := newMailHarness(t)
+	h.answer(`{"result":{"type":"agent_list","agents":[
+ {"name":"lead-a","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"idle"}]}}`, nil)
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{
+			Role: "lead-a", ParentRole: store.Meta, Tier: store.TierLead,
+			Machine: "local", PaneID: "w1:p6", State: store.RoleActive,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.hook("w1:p6", "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || r.stderr != "" || !strings.Contains(r.stdout, "Herdarchy lead: plan, dispatch to workers") {
+		t.Fatalf("registered lead start: %+v, want the tier brief", r)
+	}
+}
+
 func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
 	h := newMailHarness(t)
 	r := h.start(workerPane)
