@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -227,9 +228,108 @@ type ghStatusCheckRow struct {
 	TypeName   string `json:"__typename"`
 	Name       string `json:"name"`
 	Context    string `json:"context"`
+	DetailsURL string `json:"detailsUrl"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	State      string `json:"state"`
+}
+
+type ghCheckAnnotation struct {
+	Message string `json:"message"`
+}
+
+// githubActionCheckRunRef returns the repository and check-run ID from a
+// GitHub Actions job URL exposed as a check's detailsUrl.
+func githubActionCheckRunRef(prURL, detailsURL string) (string, string, bool) {
+	pr, err := url.Parse(prURL)
+	if err != nil || pr.Host == "" || pr.Scheme != "https" {
+		return "", "", false
+	}
+	details, err := url.Parse(detailsURL)
+	if err != nil || !strings.EqualFold(details.Host, pr.Host) || details.Scheme != pr.Scheme {
+		return "", "", false
+	}
+
+	prParts := strings.Split(strings.Trim(pr.Path, "/"), "/")
+	pullIndex := -1
+	for i := len(prParts) - 2; i >= 2; i-- {
+		if prParts[i] == "pull" && numericID(prParts[i+1]) {
+			pullIndex = i
+			break
+		}
+	}
+	if pullIndex != 2 {
+		return "", "", false
+	}
+	repoParts := prParts[:pullIndex]
+	for _, part := range repoParts {
+		if !githubPathPart(part) {
+			return "", "", false
+		}
+	}
+
+	detailParts := strings.Split(strings.Trim(details.Path, "/"), "/")
+	for i := 0; i+4 < len(detailParts); i++ {
+		if detailParts[i] == "actions" &&
+			detailParts[i+1] == "runs" &&
+			numericID(detailParts[i+2]) &&
+			detailParts[i+3] == "job" &&
+			numericID(detailParts[i+4]) &&
+			i+5 == len(detailParts) {
+			return strings.Join(repoParts, "/"), detailParts[i+4], true
+		}
+	}
+	return "", "", false
+}
+
+func numericID(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func githubPathPart(value string) bool {
+	if value == "" || value == "." || value == ".." {
+		return false
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func checkRunWasNotStarted(ctx context.Context, env Env, prURL string, chk ghStatusCheckRow) (bool, error) {
+	repo, checkRunID, ok := githubActionCheckRunRef(prURL, chk.DetailsURL)
+	if !ok {
+		return false, nil
+	}
+	endpoint := fmt.Sprintf("repos/%s/check-runs/%s/annotations", repo, checkRunID)
+	raw, err := env.Runner.Run(ctx, "gh", "api", "--paginate", "--slurp", endpoint)
+	if err != nil {
+		return false, err
+	}
+	var pages [][]ghCheckAnnotation
+	if err := json.Unmarshal(raw, &pages); err != nil {
+		return false, fmt.Errorf("decode check-run annotations: %w", err)
+	}
+	for _, page := range pages {
+		for _, annotation := range page {
+			if strings.Contains(strings.ToLower(annotation.Message), "job was not started") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRole string, asJSON bool) int {
@@ -269,6 +369,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 	}
 
 	var problems []string
+	var notRunChecks []string
 	if strings.EqualFold(view.State, "CLOSED") {
 		problems = append(problems, "PR is CLOSED")
 	}
@@ -291,9 +392,6 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		}
 		isStatusCtx := strings.EqualFold(chk.TypeName, "StatusContext") || (chk.Conclusion == "" && chk.State != "")
 		if isStatusCtx {
-			if !strings.EqualFold(chk.State, "SUCCESS") {
-				problems = append(problems, fmt.Sprintf("%s=%s", label, chk.State))
-			}
 			continue
 		}
 		if !strings.EqualFold(chk.Status, "COMPLETED") {
@@ -301,9 +399,72 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 			continue
 		}
 		switch strings.ToUpper(chk.Conclusion) {
-		case "SUCCESS", "NEUTRAL", "SKIPPED":
+		case "SUCCESS", "NEUTRAL":
+			continue
+		}
+		neverStarted, inspectErr := checkRunWasNotStarted(ctx, env, view.URL, chk)
+		if inspectErr != nil {
+			problems = append(problems, fmt.Sprintf("%s=%s (could not inspect start annotation: %v)", label, chk.Conclusion, inspectErr))
+			continue
+		}
+		if neverStarted {
+			notRunChecks = append(notRunChecks, label)
+			continue
+		}
+		if strings.EqualFold(chk.Conclusion, "SKIPPED") {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s=%s", label, chk.Conclusion))
+	}
+
+	substitute := strings.TrimSpace(d.cfg.Evidence.PRSubstituteStatus)
+	substituteFound, substituteSuccess := false, true
+	substituteState := "MISSING"
+	for _, chk := range view.StatusCheckRollup {
+		isStatusCtx := strings.EqualFold(chk.TypeName, "StatusContext") || (chk.Conclusion == "" && chk.State != "")
+		if !isStatusCtx {
+			continue
+		}
+		label := chk.Context
+		if label == "" {
+			label = chk.Name
+		}
+		state := strings.ToUpper(strings.TrimSpace(chk.State))
+		if state == "" {
+			state = "UNKNOWN"
+		}
+		if len(notRunChecks) > 0 && substitute != "" && chk.Context == substitute {
+			substituteFound = true
+			if state != "SUCCESS" {
+				substituteSuccess = false
+				if substituteState == "MISSING" || substituteState == "SUCCESS" {
+					substituteState = state
+				}
+			} else if substituteState == "MISSING" {
+				substituteState = "SUCCESS"
+			}
+			continue
+		}
+		if state != "SUCCESS" {
+			problems = append(problems, fmt.Sprintf("%s=%s", label, chk.State))
+		}
+	}
+
+	notRunSummary := ""
+	if len(notRunChecks) > 0 {
+		notRunNames := strings.Join(notRunChecks, ", ")
+		switch {
+		case substitute == "":
+			problems = append(problems, "not-run checks require a configured substitute status")
+			notRunSummary = fmt.Sprintf("not run: %s; substitute status is not configured", notRunNames)
+		case !substituteFound:
+			problems = append(problems, fmt.Sprintf("not-run checks require substitute status %s, which is missing", substitute))
+			notRunSummary = fmt.Sprintf("not run: %s; substitute status %s=MISSING", notRunNames, substitute)
+		case !substituteSuccess:
+			problems = append(problems, fmt.Sprintf("not-run checks require substitute status %s=SUCCESS (found %s)", substitute, substituteState))
+			notRunSummary = fmt.Sprintf("not run: %s; substitute status %s=%s", notRunNames, substitute, substituteState)
 		default:
-			problems = append(problems, fmt.Sprintf("%s=%s", label, chk.Conclusion))
+			notRunSummary = fmt.Sprintf("not run: %s; substitute status %s=SUCCESS", notRunNames, substitute)
 		}
 	}
 
@@ -312,6 +473,9 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 	if len(problems) > 0 {
 		status = store.EvidenceFail
 		summary = fmt.Sprintf("PR #%d checks not green: %s", view.Number, strings.Join(problems, ", "))
+	}
+	if notRunSummary != "" {
+		summary += "; " + notRunSummary
 	}
 	target := view.URL
 	if target == "" {
@@ -353,12 +517,16 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		return report(env, asJSON, r)
 	}
 	if status != store.EvidencePass {
+		next := "Wait for all PR checks to pass (and fix any failures), then re-run 'herdarchy evidence pr'."
+		if len(notRunChecks) > 0 {
+			next = "Resolve the not-run checks or configure evidence.pr_substitute_status with a successful PR status context, then re-run 'herdarchy evidence pr'."
+		}
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
 			scope:   "evidence",
 			exit:    ExitRefused,
 			message: summary,
-			next:    "Wait for all PR checks to pass (and fix any failures), then re-run 'herdarchy evidence pr'.",
+			next:    next,
 		}
 		return report(env, asJSON, r)
 	}

@@ -29,13 +29,14 @@ const (
 
 // Config holds every setting.
 type Config struct {
-	Patrol  Patrol  `toml:"patrol"`
-	Notify  Notify  `toml:"notify"`
-	Mail    Mail    `toml:"mail"`
-	Worker  Worker  `toml:"worker"`
-	Lint    Lint    `toml:"lint"`
-	Review  Review  `toml:"review"`
-	Handoff Handoff `toml:"handoff"`
+	Patrol   Patrol   `toml:"patrol"`
+	Notify   Notify   `toml:"notify"`
+	Mail     Mail     `toml:"mail"`
+	Worker   Worker   `toml:"worker"`
+	Lint     Lint     `toml:"lint"`
+	Evidence Evidence `toml:"evidence"`
+	Review   Review   `toml:"review"`
+	Handoff  Handoff  `toml:"handoff"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -101,6 +102,13 @@ type Worker struct {
 type Lint struct {
 	DenylistFile string `toml:"denylist_file"`
 	MaxDiffLines int    `toml:"max_diff_lines"`
+}
+
+// Evidence configures evidence-specific checks.
+type Evidence struct {
+	// PRSubstituteStatus is the status context required to pass PR evidence
+	// when GitHub reports checks that never started.
+	PRSubstituteStatus string `toml:"pr_substitute_status"`
 }
 
 // Mail configures optional mail integrations.
@@ -296,6 +304,9 @@ func (c Config) validate() error {
 	}
 	if c.Lint.MaxDiffLines < 0 {
 		return fmt.Errorf("lint.max_diff_lines must be >= 0, got %d", c.Lint.MaxDiffLines)
+	}
+	if c.Evidence.PRSubstituteStatus != "" && strings.TrimSpace(c.Evidence.PRSubstituteStatus) == "" {
+		return errors.New("evidence.pr_substitute_status must not be empty")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Review.DefaultBackend)) {
 	case "", "agy", "codex":

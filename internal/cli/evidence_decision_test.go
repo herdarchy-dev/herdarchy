@@ -449,3 +449,135 @@ func TestImplementationRoleDoneBlockedWithoutFreshEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEvidencePRNeverStartedChecksRequireSubstitute(t *testing.T) {
+	tests := []struct {
+		name            string
+		configured      string
+		substituteState string
+		checkState      string
+		annotation      string
+		wantPass        bool
+		wantText        string
+		wantAPICalls    int
+	}{
+		{
+			name:            "never started with successful substitute",
+			configured:      "signoff/local",
+			substituteState: "SUCCESS",
+			checkState:      "FAILURE",
+			annotation:      "The job was not started because a runner was unavailable",
+			wantPass:        true,
+			wantText:        "not run: CI/check; substitute status signoff/local=SUCCESS",
+			wantAPICalls:    1,
+		},
+		{
+			name:         "never started with configured substitute missing",
+			configured:   "signoff/local",
+			checkState:   "FAILURE",
+			annotation:   "The job was not started because a runner was unavailable",
+			wantText:     "not run: CI/check; substitute status signoff/local=MISSING",
+			wantAPICalls: 1,
+		},
+		{
+			name:            "never started with pending substitute",
+			configured:      "signoff/local",
+			substituteState: "PENDING",
+			checkState:      "FAILURE",
+			annotation:      "The job was not started because a runner was unavailable",
+			wantText:        "not run: CI/check; substitute status signoff/local=PENDING",
+			wantAPICalls:    1,
+		},
+		{
+			name:         "skipped but explicitly never started",
+			configured:   "signoff/local",
+			checkState:   "SKIPPED",
+			annotation:   "The job was not started because a runner was unavailable",
+			wantText:     "not run: CI/check; substitute status signoff/local=MISSING",
+			wantAPICalls: 1,
+		},
+		{
+			name:         "skipped without never-started annotation",
+			checkState:   "SKIPPED",
+			wantPass:     true,
+			wantAPICalls: 1,
+		},
+		{
+			name:            "never started without configured substitute",
+			substituteState: "SUCCESS",
+			checkState:      "FAILURE",
+			annotation:      "The job was not started because a runner was unavailable",
+			wantText:        "not run: CI/check; substitute status is not configured",
+			wantAPICalls:    1,
+		},
+		{
+			name:            "real failure",
+			configured:      "signoff/local",
+			substituteState: "SUCCESS",
+			checkState:      "FAILURE",
+			annotation:      "A test step failed",
+			wantText:        "CI/check=FAILURE",
+			wantAPICalls:    1,
+		},
+		{
+			name:         "all green",
+			checkState:   "SUCCESS",
+			wantPass:     true,
+			wantAPICalls: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := soloConfig
+			if tc.configured != "" {
+				cfg += "\n[evidence]\npr_substitute_status = \"" + tc.configured + "\"\n"
+			}
+			h.config(cfg)
+			h.init("solo")
+
+			check := "{\"__typename\":\"CheckRun\",\"name\":\"CI/check\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/100/job/200\",\"status\":\"COMPLETED\",\"conclusion\":\"" + tc.checkState + "\"}"
+			checks := []string{check}
+			if tc.substituteState != "" {
+				checks = append(checks, "{\"__typename\":\"StatusContext\",\"context\":\"signoff/local\",\"state\":\""+tc.substituteState+"\"}")
+			}
+			prJSON := "{\"number\":24,\"url\":\"https://github.com/o/r/pull/24\",\"state\":\"OPEN\",\"headRefOid\":\"1111222233334444\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[" + strings.Join(checks, ",") + "]}"
+
+			apiCalls := 0
+			h.runner.Handle = func(name string, args []string) ([]byte, error) {
+				if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
+					return []byte(prJSON), nil
+				}
+				if name == "gh" && len(args) >= 2 && args[0] == "api" {
+					apiCalls++
+					if args[len(args)-1] != "repos/o/r/check-runs/200/annotations" {
+						return nil, errors.New("unexpected annotation endpoint")
+					}
+					var response [][]ghCheckAnnotation
+					if tc.annotation != "" {
+						response = append(response, []ghCheckAnnotation{{Message: tc.annotation}})
+					}
+					raw, err := json.Marshal(response)
+					return raw, err
+				}
+				return nil, errors.New("unexpected command: " + name + " " + strings.Join(args, " "))
+			}
+
+			code, doc := h.result("evidence", "pr", "24")
+			if tc.wantPass {
+				if code != ExitOK || doc["outcome"] != string(OutcomeOK) {
+					t.Fatalf("evidence pr should pass: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+				}
+			} else if code != ExitRefused || doc["outcome"] != string(OutcomeError) {
+				t.Fatalf("evidence pr should fail: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+			}
+			if !strings.Contains(h.stdout.String(), tc.wantText) {
+				t.Fatalf("output = %s, want it to contain %q", h.stdout.String(), tc.wantText)
+			}
+			if apiCalls != tc.wantAPICalls {
+				t.Fatalf("annotation API calls = %d, want %d", apiCalls, tc.wantAPICalls)
+			}
+		})
+	}
+}

@@ -72,6 +72,15 @@ expected_peer_routes = []             # optional legacy field accepted for confi
 
 Cross-machine coordination uses SSH relays (`mail send --machine`, `mail sync-remotes`, `patrol --remotes`) rather than peer-route imports. `herdarchy status` always reports local store availability (`outcome: "ok"`, exit 0).
 
+## PR checks that never started
+
+herdarchy evidence pr fails when a GitHub check never started unless a substitute status context is explicitly configured and is SUCCESS on the PR head. Configure the context in herdarchy.toml or override it in private.toml:
+
+    [evidence]
+    pr_substitute_status = "signoff/local"
+
+There is no default substitute. A missing or unsuccessful configured status keeps PR evidence failing, and never-started checks are still listed as not run in the evidence summary.
+
 ## Protection
 
 Every command that uses the store reads `private.toml` only when:
