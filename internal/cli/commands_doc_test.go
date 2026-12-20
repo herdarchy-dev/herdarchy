@@ -40,25 +40,6 @@ func TestCommandTreeMatchesDocs(t *testing.T) {
 	}
 	walk(root)
 
-	// Cobra may add help and completion commands automatically. Keep either in
-	// the comparison only when docs/commands.md lists that full command path.
-	for path := range actual {
-		name := path[strings.LastIndex(path, " ")+1:]
-		if name == "help" || name == "completion" {
-			if _, documentedPath := documented[path]; documentedPath {
-				continue
-			}
-			delete(actual, path)
-			parentPath := strings.TrimSuffix(path, " "+name)
-			children := actualChildren[parentPath]
-			for i, child := range children {
-				if child == name {
-					actualChildren[parentPath] = append(children[:i], children[i+1:]...)
-					break
-				}
-			}
-		}
-	}
 	if mismatch := firstCommandOrderMismatch(actualParents, actualChildren, documentedChildren); mismatch != "" {
 		t.Fatalf("docs/commands.md command order differs from Cobra: %s", mismatch)
 	}
