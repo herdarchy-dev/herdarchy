@@ -4,7 +4,14 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestCommandTimeoutRemainsBoundedForHerdrCalls(t *testing.T) {
+	if commandTimeout != 40*time.Second {
+		t.Fatalf("shared command timeout = %s, want 40s", commandTimeout)
+	}
+}
 
 // The fixture harness seeds rows that no command writes; the binary must not
 // link it.
