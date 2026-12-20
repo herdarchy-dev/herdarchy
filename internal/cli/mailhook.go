@@ -237,8 +237,8 @@ type hookInput struct {
 	StopHookActive       bool    `json:"stop_hook_active"`
 	TranscriptPath       string  `json:"transcript_path"`
 	// BackgroundTasks lists the background work of the session that still
-	// runs when a Claude Code turn stops.
-	BackgroundTasks []json.RawMessage `json:"background_tasks"`
+	// runs when a Claude Code turn stops. It is read by backgroundWork.
+	BackgroundTasks json.RawMessage `json:"background_tasks"`
 
 	// Antigravity (camelCase) hook fields.
 	ConversationID     string `json:"conversationId"`
@@ -552,6 +552,31 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 	return err
 }
 
+// backgroundTasks are the background_tasks types that the Claude Code hooks
+// reference lists for the Stop input. Claude Code wakes the session when
+// such work ends; an entry of any other type is not counted.
+var backgroundTasks = map[string]bool{
+	"shell": true, "subagent": true, "monitor": true, "workflow": true,
+	"teammate": true, "cloud session": true, "MCP task": true,
+}
+
+// backgroundWork reports whether raw, the background_tasks of a Stop input,
+// lists work of a known type. A value that is not such a list counts as none.
+func backgroundWork(raw json.RawMessage) bool {
+	var tasks []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &tasks) != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if backgroundTasks[t.Type] {
+			return true
+		}
+	}
+	return false
+}
+
 // startHook records the session of the role with no turn running and adds
 // unread replies and notes to the context. A session that is resumed with
 // a turn recorded as running lost that turn: its ask goes back to unread
@@ -559,7 +584,8 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // nothing and adds the ask that the turn of the compaction's prompt ID
 // holds to the context again. After /clear the session starts again with
 // nothing shown. A resumed session keeps the mark that an API error or an
-// Interrupt left: only a Stop clears it.
+// Interrupt left: only a Stop clears it. Any start but compaction clears the
+// background mark: the background work died with the process that ran it.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
@@ -582,6 +608,11 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				Interrupted:    rt.Interrupted,
 			}
 			if err := tx.SetTurn(h.role, idle); err != nil {
+				return err
+			}
+		} else if rt.Background {
+			rt.Background = false
+			if err := tx.SetTurn(h.role, rt); err != nil {
 				return err
 			}
 		}
@@ -1004,7 +1035,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if held != nil {
 			next.Ask = held.ID
 		}
-		next.Background = next.Turn == store.TurnIdle && len(in.BackgroundTasks) > 0
+		next.Background = next.Turn == store.TurnIdle && backgroundWork(in.BackgroundTasks)
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}

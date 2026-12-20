@@ -272,4 +272,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
-The schema has a version, 10 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
+The schema has a version, 12 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
