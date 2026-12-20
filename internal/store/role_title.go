@@ -18,6 +18,9 @@ type RoleTitle struct {
 // store. It performs one read-only query with a 200ms busy timeout and does
 // not migrate, create, or modify the store.
 func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, error) {
+	if pane == "" {
+		return RoleTitle{}, false, nil
+	}
 	path, err := checkLayout(root)
 	if err != nil {
 		return RoleTitle{}, false, err

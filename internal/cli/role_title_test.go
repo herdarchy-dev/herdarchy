@@ -81,6 +81,12 @@ func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
 }
 
 func TestRoleTitleEmptyForUnknownPaneMissingStoreAndNewerSchema(t *testing.T) {
+	t.Run("empty pane", func(t *testing.T) {
+		h := newHarness(t)
+		seedRoleTitleStore(t, h, "pane-1")
+		h.env = map[string]string{"HERDR_PANE_ID": ""}
+		assertRoleTitleEmpty(t, h)
+	})
 	t.Run("unknown pane", func(t *testing.T) {
 		h := newHarness(t)
 		seedRoleTitleStore(t, h, "pane-1")
