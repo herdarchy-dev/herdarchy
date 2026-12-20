@@ -1,6 +1,8 @@
 package patrol
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -34,6 +36,18 @@ func StripANSI(s string) string {
 	return s
 }
 
+// ClassifyRemoteError classifies the error of an ssh call. A local context
+// deadline is decided on the error value, not its text: ssh connected and the
+// remote command was slow. Any other error goes through ClassifySSHError, so
+// ssh's own stderr is never mistaken for a local deadline.
+func ClassifyRemoteError(err error) (code, summary, nextAction string) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return InfraRemoteCommandTimeout, "remote command timed out",
+			"The remote host answered but the command was slow. Check the load on the host and retry."
+	}
+	return ClassifySSHError(err.Error())
+}
+
 // ClassifySSHError categorizes standard OpenSSH failure text into a stable
 // code, short summary, and generic next action without leaking raw secrets.
 func ClassifySSHError(errText string) (code, summary, nextAction string) {
@@ -50,11 +64,10 @@ func ClassifySSHError(errText string) (code, summary, nextAction string) {
 		strings.Contains(lower, "publickey"):
 		return InfraSSHAuthFailed, "SSH authentication failed",
 			"Check SSH keys, agent forwarding, or certificate validity."
-	case strings.Contains(lower, "deadline exceeded"):
-		return InfraRemoteCommandTimeout, "remote command timed out",
-			"The remote host answered but the command was slow. Check the load on the host and retry."
-	case strings.Contains(lower, "operation timed out") ||
-		strings.Contains(lower, "connection") && strings.Contains(lower, "timed out"):
+	case strings.Contains(lower, "connection timed out") ||
+		strings.Contains(lower, "operation timed out") ||
+		strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "connection to ") && strings.Contains(lower, " port ") && strings.Contains(lower, "timed out"):
 		return InfraSSHTimeout, "SSH connection timed out",
 			"Check network or VPN connectivity and host reachability."
 	case strings.Contains(lower, "could not resolve hostname") ||

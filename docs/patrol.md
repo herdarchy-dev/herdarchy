@@ -12,8 +12,8 @@ Patrol reports actionable symptoms across local and remote hosts:
 | --- | --- | --- |
 | `ssh_cert_expired` | Remote host | SSH certificate expired or invalid (`certificate expired`, `cert expired`, `invalid certificate`) |
 | `ssh_auth_failed` | Remote host | SSH permission/key failure |
-| `ssh_timeout` | Remote host | SSH connection timed out (`Connection timed out`, `timed out during banner exchange`) |
-| `remote_command_timeout` | Remote host | SSH connected but the remote command ran past the deadline (the connect timeout plus 15 seconds): the host answered and the command was slow |
+| `ssh_timeout` | Remote host | SSH connection timed out (`Connection timed out`, `Connection to ... port N timed out`) |
+| `remote_command_timeout` | Remote host | The local deadline (the connect timeout plus 15 seconds) expired: the host answered and the command was slow |
 | `ssh_unreachable` | Remote host | Host/VPN/network unreachable |
 | `ssh_error` | Remote host | Other unclassified SSH transport error |
 | `machine_list_failed` / `invalid_snapshot` | Coordinator / remote | Failed to list remote machines or parse a remote `--local-snapshot` payload |

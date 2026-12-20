@@ -77,15 +77,17 @@ type remoteSendJSON struct {
 }
 
 // remoteConnectTimeout is the ssh ConnectTimeout: remote.connect_timeout_seconds
-// from the config, or its default when the config cannot be read.
-func remoteConnectTimeout(env Env) time.Duration {
+// from the config. An unreadable or invalid config is an error.
+func remoteConnectTimeout(env Env) (time.Duration, error) {
 	secs := config.Default().Remote.ConnectTimeoutSeconds
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
-		if cfg, err := config.Load(dir); err == nil {
-			secs = cfg.Remote.ConnectTimeoutSeconds
+		cfg, err := config.Load(dir)
+		if err != nil {
+			return 0, fmt.Errorf("remote connect timeout: %w", err)
 		}
+		secs = cfg.Remote.ConnectTimeoutSeconds
 	}
-	return time.Duration(secs) * time.Second
+	return time.Duration(secs) * time.Second, nil
 }
 
 // runRemoteSSH runs remoteCmd on target. The call's deadline is the ssh
@@ -95,7 +97,10 @@ func runRemoteSSH(ctx context.Context, env Env, target, remoteCmd string, comman
 	if !validSSHTarget(target) {
 		return nil, fmt.Errorf("unsafe ssh target %q", target)
 	}
-	connect := remoteConnectTimeout(env)
+	connect, err := remoteConnectTimeout(env)
+	if err != nil {
+		return nil, err
+	}
 	rctx, cancel := context.WithTimeout(ctx, connect+commandTimeout)
 	defer cancel()
 	return env.Runner.Run(rctx, "ssh",

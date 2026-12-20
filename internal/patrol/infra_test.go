@@ -1,6 +1,9 @@
 package patrol
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -16,7 +19,7 @@ func TestClassifySSHError(t *testing.T) {
 		{"ssh: connect to host box port 22: Connection timed out", InfraSSHTimeout},
 		{"ssh_dial: Connection timed out during banner exchange", InfraSSHTimeout},
 		{"Connection to UNKNOWN port 65535 timed out", InfraSSHTimeout},
-		{"ssh: context deadline exceeded", "remote_command_timeout"},
+		{"ssh: connect to host box port 22: context deadline exceeded", InfraSSHTimeout},
 		{"ssh: Could not resolve hostname box: nodename nor servname provided", InfraSSHUnreachable},
 		{"ssh: connect to host box port 22: No route to host", InfraSSHUnreachable},
 		{"something else failed", InfraSSHError},
@@ -68,5 +71,23 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
+	}
+}
+
+func TestClassifyRemoteError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"local deadline", fmt.Errorf("ssh: %w", context.DeadlineExceeded), InfraRemoteCommandTimeout},
+		{"ssh stderr mentions a deadline", errors.New(`ssh: exit status 255: "context deadline exceeded"`), InfraSSHTimeout},
+		{"banner exchange", errors.New("ssh: exit status 255: Connection timed out during banner exchange"), InfraSSHTimeout},
+		{"remote output with the same words", errors.New("ssh: exit status 1: connection pool timed out"), InfraSSHError},
+	}
+	for _, tc := range cases {
+		if got, _, _ := ClassifyRemoteError(tc.err); got != tc.want {
+			t.Errorf("%s: code = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

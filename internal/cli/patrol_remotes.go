@@ -462,7 +462,7 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 	var snap localPatrolSnapshot
 	decErr := json.Unmarshal(out, &snap)
 	if err != nil && (decErr != nil || snap.CheckedAt == "") {
-		code, headline, next := patrol.ClassifySSHError(err.Error())
+		code, headline, next := patrol.ClassifyRemoteError(err)
 		summary.OK = false
 		summary.ErrorCode = code
 		summary.Error = headline

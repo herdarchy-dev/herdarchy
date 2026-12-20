@@ -456,3 +456,25 @@ func TestRunRemoteSSHConnectTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestRunRemoteSSHRejectsInvalidConfig(t *testing.T) {
+	cfgHome := t.TempDir()
+	dir := filepath.Join(cfgHome, "herdarchy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte("[remote]\nconnect_timeout_seconds = 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &sshArgvRunner{}
+	env := Env{Getenv: func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return cfgHome
+		}
+		return ""
+	}, Runner: runner}
+	_, err := runRemoteSSH(context.Background(), env, "host", "true", time.Second)
+	if err == nil || !strings.Contains(err.Error(), "connect_timeout_seconds") || runner.args != nil {
+		t.Fatalf("err = %v, ssh args = %v; want a config error and no ssh call", err, runner.args)
+	}
+}
