@@ -50,7 +50,7 @@ herdarchy
 │   ├── forward               Forward an open ask or forward up the chain
 │   ├── reply                 Reply to an open ask or forward (relays down forwarded chains)
 │   ├── close                 Close an open message with a reason
-│   ├── sweep                 Write unhandled mail to Inbox feeds (--remotes, --with-patrol)
+│   ├── sweep                 Write unhandled mail to Inbox feeds (--remotes, --with-patrol, --auto-cleanup)
 │   ├── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
 │   ├── hook                  Agent lifecycle hooks (--host claude|codex|agy)  [internal]
 │   │   ├── start             SessionStart: record session, show replies and notes
@@ -76,7 +76,7 @@ herdarchy
 │   └── arrange-meta          Place Meta alone in the first tab of its workspace and apply its tab label
 │
 └── service                   macOS LaunchAgent for periodic mail sweep + patrol
-    ├── install               Install and load LaunchAgent (--every, --remotes, --patrol)
+    ├── install               Install and load LaunchAgent (--every, --remotes, --patrol, --auto-cleanup)
     ├── uninstall             Unload and remove LaunchAgent
     └── status                Check LaunchAgent install and load state
 ```
@@ -126,7 +126,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — forward an open ask or forward up the chain.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.
-- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--print-feed]` — write unhandled mail to Inbox feed JSON (`--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`).
+- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON (`--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--auto-cleanup` runs safe low/medium-risk tracked-role cleanup before patrol; `--with-patrol` also refreshes `herdarchy-patrol.json`).
 - `herdarchy mail sync-remotes [--machine LABEL]` — flush pending outbound SSH relays and pull unread `meta`-bound mail from remote machines.
 - `herdarchy mail hook ...` / `receive-relay` / `export-relay` / `ack-relay` — internal entry points for agent hooks and SSH relay transport.
 
@@ -158,7 +158,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 
 macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
-- `herdarchy service install [--every 2m] [--remotes] [--patrol] [--bin PATH] [--label LABEL] [--no-load]` — installs and loads the LaunchAgent (default runs `--remotes --with-patrol` every 2 minutes).
+- `herdarchy service install [--every 2m] [--remotes] [--patrol] [--auto-cleanup] [--bin PATH] [--label LABEL] [--no-load]` — installs and loads the LaunchAgent (default runs `--remotes --with-patrol --auto-cleanup` every 2 minutes).
 - `herdarchy service status [--label LABEL]` — reports whether the LaunchAgent is installed and loaded.
 - `herdarchy service uninstall [--label LABEL]` — unloads and removes the LaunchAgent.
 

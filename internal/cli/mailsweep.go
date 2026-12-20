@@ -75,7 +75,7 @@ Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
 unavailable after a partial pass.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
-	var asJSON, printFeed, remotes, withPatrol, notifyMeta bool
+	var asJSON, printFeed, remotes, withPatrol, notifyMeta, autoCleanup bool
 	var every time.Duration
 	var source, displayName string
 	cmd := &cobra.Command{
@@ -91,6 +91,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 				remotes:     remotes,
 				withPatrol:  withPatrol,
 				notifyMeta:  notifyMeta || (!notifySet && withPatrol),
+				autoCleanup: autoCleanup,
 				every:       every,
 				source:      source,
 				displayName: displayName,
@@ -106,6 +107,8 @@ func newMailSweepCmd(env Env) *cobra.Command {
 		"also run cross-host patrol and refresh the herdarchy-patrol Inbox feed")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", false,
 		"file one waking note to meta per unhandled gone/past_due/silent sweep episode (enabled automatically with --with-patrol)")
+	cmd.Flags().BoolVar(&autoCleanup, "auto-cleanup", false,
+		"also run safe low/medium-risk tracked-role cleanup (never touches meta, untracked tabs, dirty worktrees, open asks, or active children)")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().StringVar(&source, "source", "",
@@ -116,6 +119,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("remotes", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("with-patrol", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("notify-meta", "print-feed")
+	cmd.MarkFlagsMutuallyExclusive("auto-cleanup", "print-feed")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "source")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "display-name")
 	return writesResult(cmd)
@@ -127,6 +131,7 @@ type mailSweepOpts struct {
 	remotes     bool
 	withPatrol  bool
 	notifyMeta  bool
+	autoCleanup bool
 	every       time.Duration
 	source      string
 	displayName string
@@ -172,6 +177,9 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 		return report(env, asJSON, r)
 	}
 	code := runMailSweepLocal(ctx, env, opts, feedOpts)
+	if opts.autoCleanup {
+		autoCleanupSafeQuiet(ctx, env)
+	}
 	if opts.remotes {
 		sweepRemotes(ctx, env, opts.every)
 	}

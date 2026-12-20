@@ -91,6 +91,7 @@ func TestServiceInstallStatusUninstallMacOS(t *testing.T) {
 		"<string>2m0s</string>",
 		"<string>--remotes</string>",
 		"<string>--with-patrol</string>",
+		"<string>--auto-cleanup</string>",
 		"<integer>120</integer>",
 		"<true/>",
 		filepath.Join(home, ".local", "state", "herdarchy", "mail-sweep.log"),
@@ -133,18 +134,18 @@ func TestServiceInstallStatusUninstallMacOS(t *testing.T) {
 		t.Fatalf("plist still exists after uninstall: err=%v", err)
 	}
 
-	// Install with --patrol=false omits --with-patrol from the plist.
+	// Install with --patrol=false --auto-cleanup=false omits both flags from the plist.
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"service", "install", "--no-load", "--patrol=false"}, env); code != ExitOK {
-		t.Fatalf("install --patrol=false exit=%d, stderr=%s", code, stderr.String())
+	if code := Run(context.Background(), []string{"service", "install", "--no-load", "--patrol=false", "--auto-cleanup=false"}, env); code != ExitOK {
+		t.Fatalf("install --patrol=false --auto-cleanup=false exit=%d, stderr=%s", code, stderr.String())
 	}
 	rawNoPatrol, err := os.ReadFile(plistPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawNoPatrol), "--with-patrol") {
-		t.Fatalf("--patrol=false should omit --with-patrol:\n%s", string(rawNoPatrol))
+	if strings.Contains(string(rawNoPatrol), "--with-patrol") || strings.Contains(string(rawNoPatrol), "--auto-cleanup") {
+		t.Fatalf("--patrol=false --auto-cleanup=false should omit both flags:\n%s", string(rawNoPatrol))
 	}
 }
 
@@ -221,6 +222,7 @@ func TestRenderLaunchAgentPlistEscapesXML(t *testing.T) {
 		"/Users/a&b",
 		"/Users/a&b/.local/state/herdarchy/mail-sweep.log",
 		2*time.Minute,
+		true,
 		true,
 		true,
 	)

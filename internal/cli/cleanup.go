@@ -75,6 +75,76 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
+	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked)
+	if cf != nil {
+		r.failure = cf
+		return report(env, asJSON, r)
+	}
+	r.data = cleanupJSON{Items: items}
+	if failures > 0 {
+		r.outcome = OutcomePartial
+		r.failure = &failure{
+			code:    "cleanup_partial",
+			scope:   "cleanup",
+			exit:    ExitTempFail,
+			message: fmt.Sprintf("%d cleanup item(s) failed", failures),
+			next:    "Inspect item errors and retry 'herdarchy cleanup --apply'.",
+		}
+	} else {
+		r.outcome = OutcomeOK
+	}
+	r.human = func(w io.Writer) error {
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, "nothing to clean up")
+			return err
+		}
+		for _, it := range items {
+			verb := "planned"
+			if it.Applied {
+				verb = "applied"
+			} else if it.Error != "" {
+				verb = "failed"
+			}
+			line := fmt.Sprintf("[%s] %s %-18s %-15s %s", it.Risk, verb, it.Role, it.Action, it.Reason)
+			if it.Error != "" {
+				line += " (error: " + it.Error + ")"
+			}
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return report(env, asJSON, r)
+}
+
+// autoCleanupSafeQuiet runs strictly low- and medium-risk tracked-role cleanup
+// (never touching meta, untracked tabs, dirty worktrees, open asks, or active
+// children) as a best-effort pass during periodic `mail sweep --auto-cleanup`.
+func autoCleanupSafeQuiet(ctx context.Context, env Env) {
+	d, f := loadDeployment(env)
+	if f != nil {
+		return
+	}
+	items, failures, cf := executeCleanup(ctx, env, d, true, false, false)
+	if cf != nil {
+		if env.Stderr != nil {
+			fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup skipped: %s\n", cf.message)
+		}
+		return
+	}
+	applied := 0
+	for _, it := range items {
+		if it.Applied {
+			applied++
+		}
+	}
+	if env.Stderr != nil && (applied > 0 || failures > 0) {
+		fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup applied=%d failed=%d\n", applied, failures)
+	}
+}
+
+func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked bool) ([]cleanupItem, int, *failure) {
 	var roles []store.RoleRecord
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
@@ -103,17 +173,15 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		}
 		return nil
 	}); err != nil {
-		r.failure = storeFailure(err)
-		return report(env, asJSON, r)
+		return nil, 0, storeFailure(err)
 	}
 
 	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)
 	if err != nil {
-		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+		return nil, 0, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
 			next:    "Retry when 'herdr agent list' answers."}
-		return report(env, asJSON, r)
 	}
 	live := herdr.RolesOf(agents)
 
@@ -329,42 +397,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		items = append(items, it)
 	}
 
-	r.data = cleanupJSON{Items: items}
-	if failures > 0 {
-		r.outcome = OutcomePartial
-		r.failure = &failure{
-			code:    "cleanup_partial",
-			scope:   "cleanup",
-			exit:    ExitTempFail,
-			message: fmt.Sprintf("%d cleanup item(s) failed", failures),
-			next:    "Inspect item errors and retry 'herdarchy cleanup --apply'.",
-		}
-	} else {
-		r.outcome = OutcomeOK
-	}
-	r.human = func(w io.Writer) error {
-		if len(items) == 0 {
-			_, err := fmt.Fprintln(w, "nothing to clean up")
-			return err
-		}
-		for _, it := range items {
-			verb := "planned"
-			if it.Applied {
-				verb = "applied"
-			} else if it.Error != "" {
-				verb = "failed"
-			}
-			line := fmt.Sprintf("[%s] %s %-18s %-15s %s", it.Risk, verb, it.Role, it.Action, it.Reason)
-			if it.Error != "" {
-				line += " (error: " + it.Error + ")"
-			}
-			if _, err := fmt.Fprintln(w, line); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return report(env, asJSON, r)
+	return items, failures, nil
 }
 
 func markRoleClosed(ctx context.Context, d deployment, now time.Time, role string, force bool) error {
