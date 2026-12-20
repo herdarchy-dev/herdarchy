@@ -112,6 +112,15 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews. Review packets keep every changed path in `changed_files`, but omit diff hunks for binary files, lockfiles (`go.sum`, `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `cargo.lock`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `flake.lock`, `bun.lock`, `bun.lockb`), and generated artifacts ending in `.pb.go`, `_generated.go`, `.gen.go`, `.min.js`, `.min.css`, `.svg`, or `.snap`. They also omit hunks for paths marked `linguist-generated=true` or set without a value by the reviewed HEAD's `.gitattributes`; explicit unset/false attributes keep the hunks, and an attribute lookup failure keeps them too.
 - `herdarchy gate bash|pre-push|text` — deterministic enforcers: `gate pre-push` enforces default-branch push blocking, gitleaks, diff-line budgets (`[worker].diff_budget`), and public/unknown-visibility repo review checks on agent pushes (passing through human manual pushes); `gate bash [--host claude|codex|agy]` blocks `--no-verify`/`core.hooksPath` bypasses, enforces `--match-head-commit` + approval + `ACCEPT` review on `gh pr merge`, checks reviewed PR-body draft hashes on public `gh pr create`, and lints `gh pr/issue/release` writes and `git commit` (formatting PreToolUse responses per host when `--host` is set); `gate text` lints outbound text and denylists.
 
+For `chezmoi apply` commands that pass a bare source name to a wrapper that takes source names, configure `[gate].chezmoi_sources` in `private.toml`:
+
+```toml
+[gate]
+chezmoi_sources = { public = "~/sources/public", private = "~/sources/private" }
+```
+
+The table is empty by default. A leading `~` in a mapped directory expands to the home directory. Source values containing a path separator continue to resolve relative to the command's working directory; an unmapped bare name does not resolve to a directory.
+
 ### Mail (`mail`)
 
 See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUESTION`), hooks, and Inbox feeds.
