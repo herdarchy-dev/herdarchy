@@ -27,7 +27,7 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
 | `blocked` | Any live agent | Agent is in `blocked` state waiting on interactive input |
-| `leftover_tab` | Local tracked role | Tracked `worker`/`lead` role with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change |
+| `leftover_tab` | Local tracked role | Tracked `worker` role (never a resident `lead`) with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change |
 | `untracked_tabs` | Local host | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`) |
 
 Pane screen reads for API/auth classification skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order.

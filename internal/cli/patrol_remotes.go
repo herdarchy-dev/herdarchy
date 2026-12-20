@@ -228,7 +228,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				}
 			}
 			for _, r := range activeRoles {
-				if r.Role == store.Meta || r.Tier == store.TierMeta {
+				// Meta and leads are resident and never leftovers.
+				if r.Role == store.Meta || r.Tier == store.TierMeta || r.Tier == store.TierLead {
 					continue
 				}
 				ag, live := liveByName[r.Role]

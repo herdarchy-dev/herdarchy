@@ -43,7 +43,8 @@ herdarchy worker collect w-feat --remove-worktree
 
 # Audit orphaned roles, worktrees, and leftover tabs (--dry-run is the default)
 herdarchy cleanup --dry-run
-# Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans
+# Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans.
+# Active leads are resident and always kept ("lead (resident)"); close one only with `herdarchy worker collect`.
 herdarchy cleanup --apply
 # Opt in to closing untracked done/idle herdr tabs only after confirming with the user
 herdarchy cleanup --apply --include-untracked

@@ -100,7 +100,9 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		}
 		for _, it := range items {
 			verb := "planned"
-			if it.Applied {
+			if it.Action == "keep" {
+				verb = "kept"
+			} else if it.Applied {
 				verb = "applied"
 			} else if it.Error != "" {
 				verb = "failed"
@@ -233,6 +235,16 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 
 		isFinishedLeftover := rl.State == store.RoleActive &&
 			isLeftoverTrackedRole(state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+
+		// A lead is resident: only an explicit `worker collect` may close it.
+		if rl.Tier == store.TierLead && rl.State == store.RoleActive &&
+			(isFinishedLeftover || state == herdr.Gone) {
+			items = append(items, cleanupItem{
+				Role: rl.Role, Risk: RiskLow, Action: "keep",
+				Reason: "lead (resident)", WorktreePath: rl.WorktreePath,
+			})
+			continue
+		}
 
 		switch {
 		case isFinishedLeftover:
