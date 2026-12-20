@@ -135,6 +135,20 @@ func (c Client) AgentPrompt(ctx context.Context, target, text string) error {
 	return nil
 }
 
+// AgentRename assigns name to target (a pane ID or existing agent name) via `herdr agent rename`.
+func (c Client) AgentRename(ctx context.Context, target, name string) error {
+	if err := safeArg("target", target); err != nil {
+		return err
+	}
+	if err := safeArg("name", name); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, name); err != nil {
+		return fmt.Errorf("%w: agent rename %s -> %s: %v", ErrUnavailable, target, name, err)
+	}
+	return nil
+}
+
 // PaneRef identifies a newly created pane/tab/workspace from herdr.
 type PaneRef struct {
 	WorkspaceID  string

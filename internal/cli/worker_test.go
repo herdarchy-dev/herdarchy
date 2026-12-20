@@ -399,3 +399,133 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 		t.Fatalf("expected rollback worktree remove --force, calls=%v", runner.calls)
 	}
 }
+
+type adoptTestRunner struct {
+	agents string
+	calls  []string
+}
+
+func (r *adoptTestRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	line := name + " " + strings.Join(args, " ")
+	r.calls = append(r.calls, line)
+	if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "list" {
+		return []byte(r.agents), nil
+	}
+	if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "rename" {
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	return nil, errors.New("unexpected command: " + line)
+}
+
+func TestWorkerAdoptCLI(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &adoptTestRunner{
+		agents: `{"result":{"agents":[
+			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
+			{"name":"orch-root","agent":"claude","pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"},
+			{"name":"","agent":"codex","pane_id":"w2:p2","tab_id":"w2:t2","workspace_id":"w2","agent_status":"working"},
+			{"name":"","agent":"codex","pane_id":"w2:p3","tab_id":"w2:t3","workspace_id":"w2","agent_status":"idle"},
+			{"name":"dup-agent","agent":"codex","pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3","agent_status":"idle"},
+			{"name":"dup-agent","agent":"codex","pane_id":"w3:p2","tab_id":"w3:t2","workspace_id":"w3","agent_status":"idle"}
+		]}}`,
+	}
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		env := Env{
+			Stdout: &out,
+			Stderr: &errOut,
+			Getenv: func(k string) string {
+				switch k {
+				case "HOME":
+					return rep.home()
+				case "XDG_CONFIG_HOME":
+					return rep.configHome
+				case "XDG_STATE_HOME":
+					return rep.stateHome
+				}
+				return ""
+			},
+			Runner: runner,
+			Now:    func() time.Time { return time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC) },
+		}
+		return Run(context.Background(), args, env), out.String(), errOut.String()
+	}
+
+	// 1. Adopt a manually started root orchestrator (defaults to tier=lead, no parent).
+	code, out, errOut := runCLI("worker", "adopt", "orch-root", "--json")
+	if code != ExitOK || !strings.Contains(out, `"role":"orch-root"`) || !strings.Contains(out, `"tier":"lead"`) || !strings.Contains(out, `"pane_id":"w2:p1"`) {
+		t.Fatalf("adopt orch-root: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 2. Re-adopting the same role on the same pane is idempotent and refreshes tab_id.
+	runner.agents = strings.Replace(runner.agents, `"tab_id":"w2:t1"`, `"tab_id":"w2:t9"`, 1)
+	code, out, errOut = runCLI("worker", "adopt", "orch-root", "--json")
+	if code != ExitOK || !strings.Contains(out, `"tab_id":"w2:t9"`) {
+		t.Fatalf("re-adopt orch-root: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 3. Adopting a worker without --parent is refused BEFORE renaming the unnamed pane.
+	runner.calls = nil
+	if code, _, _ := runCLI("worker", "adopt", "w-orphan", "--pane", "w2:p2", "--as", "worker"); code != ExitRefused {
+		t.Fatalf("adopt worker without parent exit=%d, want 2", code)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "agent rename") {
+		t.Fatalf("refused adopt must not mutate herdr via agent rename: %v", runner.calls)
+	}
+
+	// 4. Adopting an unnamed pane with --parent renames it in herdr and records it as worker.
+	runner.calls = nil
+	code, out, errOut = runCLI("worker", "adopt", "w-adopted", "--pane", "w2:p2", "--parent", "orch-root", "--json")
+	if code != ExitOK || !strings.Contains(out, `"tier":"worker"`) || !strings.Contains(out, `"parent_role":"orch-root"`) {
+		t.Fatalf("adopt unnamed worker: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr agent rename w2:p2 w-adopted") {
+		t.Fatalf("expected herdr agent rename for unnamed pane, calls=%v", runner.calls)
+	}
+
+	// 5. Adopting meta binds pane_id/tab_id cleanly with tier=meta.
+	code, out, errOut = runCLI("worker", "adopt", "meta", "--json")
+	if code != ExitOK || !strings.Contains(out, `"tier":"meta"`) || !strings.Contains(out, `"pane_id":"w1:p1"`) {
+		t.Fatalf("adopt meta: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 6. Refuses duplicate herdr name, store pane collision, conflicting active pane,
+	// changed tier/parent on re-adopt, and conflicting --kind — all without calling agent rename.
+	runner.calls = nil
+	if code, _, _ := runCLI("worker", "adopt", "dup-agent"); code != ExitRefused {
+		t.Fatalf("ambiguous adopt exit=%d, want 2", code)
+	}
+	if code, _, errOut := runCLI("worker", "adopt", "other-name", "--pane", "w2:p1"); code != ExitRefused || !strings.Contains(errOut, "already named") {
+		t.Fatalf("adopt pane named differently: code=%d err=%s", code, errOut)
+	}
+	// Live herdr duplicate name collision when adopting an unnamed pane w2:p3 as orch-root.
+	if code, _, errOut := runCLI("worker", "adopt", "orch-root", "--pane", "w2:p3"); code != ExitRefused || !strings.Contains(errOut, "already named") {
+		t.Fatalf("adopt unnamed pane with existing live name: code=%d err=%s", code, errOut)
+	}
+	// Store pane collision: w2:p2 is unnamed in herdr mock but already owned by active w-adopted in store.
+	if code, _, errOut := runCLI("worker", "adopt", "w-hijack", "--pane", "w2:p2", "--parent", "orch-root"); code != ExitRefused || !strings.Contains(errOut, "already owned") {
+		t.Fatalf("store pane collision: code=%d err=%s", code, errOut)
+	}
+	// Store active-role conflict: w-adopted is active on w2:p2, cannot adopt unnamed free pane w2:p3.
+	if code, _, errOut := runCLI("worker", "adopt", "w-adopted", "--pane", "w2:p3", "--parent", "orch-root"); code != ExitRefused || !strings.Contains(errOut, "already active") {
+		t.Fatalf("active role different pane: code=%d err=%s", code, errOut)
+	}
+	// Conflicting --kind against detected herdr agent kind.
+	if code, _, errOut := runCLI("worker", "adopt", "w-badkind", "--pane", "w2:p3", "--kind", "claude"); code != ExitRefused || !strings.Contains(errOut, "conflicting with --kind") {
+		t.Fatalf("conflicting --kind: code=%d err=%s", code, errOut)
+	}
+	// Explicit conflicting --as on same-pane re-adopt is refused.
+	if code, _, errOut := runCLI("worker", "adopt", "orch-root", "--as", "worker", "--parent", "meta"); code != ExitRefused || !strings.Contains(errOut, "cannot re-adopt") {
+		t.Fatalf("conflicting --as on re-adopt: code=%d err=%s", code, errOut)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "agent rename") {
+		t.Fatalf("refused adopts must never invoke herdr agent rename: %v", runner.calls)
+	}
+
+	// 7. worker list shows all adopted roles.
+	code, out, errOut = runCLI("worker", "list", "--json")
+	if code != ExitOK || !strings.Contains(out, `"orch-root"`) || !strings.Contains(out, `"w-adopted"`) || !strings.Contains(out, `"meta"`) {
+		t.Fatalf("worker list: code=%d out=%s err=%s", code, out, errOut)
+	}
+}

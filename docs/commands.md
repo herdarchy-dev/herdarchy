@@ -15,6 +15,7 @@ herdarchy
 │
 ├── worker                    Manage the Meta -> Lead -> Worker hierarchy
 │   ├── spawn                 Spawn a Worker or sub-Lead (tab or --implementation worktree)
+│   ├── adopt                 Register an already-running herdr agent into the local store
 │   ├── list                  List tracked roles and live herdr state (--tree, --all)
 │   └── collect               Collect a finished role after safety checks (--close, --remove-worktree)
 ├── cleanup                   Audit orphaned roles/worktrees and leftover tabs (--dry-run, --apply, --force, --include-untracked)
@@ -104,6 +105,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
   - Enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now, checked before the tab opens) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
+- `herdarchy worker adopt NAME [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE] [--kind claude|codex|agy] [--repo PATH] [--worktree PATH]` — registers an already-running `herdr` agent (such as a manually started root orchestrator or pre-existing worker) into the local SQLite `roles` table so mail hooks, `worker list`, `patrol`, and `cleanup` track it. Renames an unnamed pane in `herdr` via `herdr agent rename` when `--pane` is given, refreshes tab/workspace metadata idempotently when re-adopted on the same pane, and refuses duplicate pane ownership or conflicting active panes.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker collect NAME [--close] [--remove-worktree] [--force]` — collects a finished role; refuses when open asks, active children, or a dirty linked worktree remain unless `--force` is given.
 - `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (dirty worktrees, open asks, active children) require `--apply --force`.
