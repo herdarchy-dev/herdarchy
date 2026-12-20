@@ -49,7 +49,7 @@ herdarchy cleanup --apply
 herdarchy cleanup --apply --include-untracked
 ```
 
-## Evidence, Decisions, Gates, and Capture
+## Evidence, Decisions, and Gates
 
 ```bash
 # Record verifiable proof bound to current HEAD (required before implementation roles file DONE)
@@ -67,11 +67,6 @@ herdarchy decision check --key owner/repo:pr-42:merge --cwd /path/to/repo
 herdarchy gate bash --cwd /path/to/repo --approval-key owner/repo:pr-42:merge --command "gh pr merge 42 --squash"
 herdarchy gate text --file /tmp/pr-body.md
 
-# Capture unrecorded commitments/questions before compaction or handoff commit
-herdarchy capture sweep --role meta --transcript /path/to/transcript.jsonl
-herdarchy capture list --role meta
-herdarchy capture link <id> --to task-123
-herdarchy capture dismiss <id> --reason "already resolved"
 ```
 
 `evidence run` and `evidence deploy` default to a 30-minute command timeout. Set `--timeout` to a positive duration when a different bound is needed; expiry records failed evidence with the timeout value.
@@ -131,7 +126,7 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 # 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
-# 3. Verify the outgoing session is idle and no unresolved capture_candidates remain, then rebind atomically
+# 3. Verify the outgoing session is idle, then rebind atomically
 herdarchy handoff commit --id <handoff-id>
 
 # Cancel an uncommitted handoff without touching the active role

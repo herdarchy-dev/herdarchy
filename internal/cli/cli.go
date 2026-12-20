@@ -137,7 +137,6 @@ func newRoot(env Env) *cobra.Command {
 		newDecisionCmd(env),
 		newReviewCmd(env),
 		newGateCmd(env),
-		newCaptureCmd(env),
 	)
 	return root
 }

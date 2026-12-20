@@ -267,10 +267,9 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `remote_relays` | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs` | `handoff prepare`, `stage`, `commit`, and `abort` |
 | `patrol_notices` | `patrol` and `mail sweep --notify-meta` / `--with-patrol` (once-per-episode `meta` wake tracking) |
-| `enforcer_events` | hooks, `gate`, `evidence`, `capture sweep`, and `worker spawn` policy checks (read by `status --enforcers`) |
+| `enforcer_events` | hooks, `gate`, `evidence`, and `worker spawn` policy checks (read by `status --enforcers`) |
 | `evidence` | `evidence run`, `pr`, `deploy`, `render`, and `waiver` |
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
-| `capture_candidates` | `capture sweep`, `link`, and `dismiss` (checked by `handoff commit`) |
 | `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
 The schema has a version, 10 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.

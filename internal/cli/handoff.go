@@ -35,20 +35,19 @@ func newHandoffCmd(env Env) *cobra.Command {
 }
 
 func newHandoffPrepareCmd(env Env) *cobra.Command {
-	var role, targetKind, notesFile, transcriptPath string
+	var role, targetKind, notesFile string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "prepare --role ROLE --target-kind KIND [--notes-file PATH] [--transcript PATH]",
+		Use:   "prepare --role ROLE --target-kind KIND [--notes-file PATH]",
 		Short: "Snapshot role state and open asks into a handoff bundle (state=preparing)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runHandoffPrepare(cmd.Context(), env, role, targetKind, notesFile, transcriptPath, asJSON))
+			return done(runHandoffPrepare(cmd.Context(), env, role, targetKind, notesFile, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&role, "role", store.Meta, "role being handed off (e.g. meta or a lead name)")
 	cmd.Flags().StringVar(&targetKind, "target-kind", "", "incoming agent kind: claude, codex, or agy (required)")
 	cmd.Flags().StringVar(&notesFile, "notes-file", "", "optional file with operator/agent handoff notes")
-	cmd.Flags().StringVar(&transcriptPath, "transcript", "", "optional transcript path to run capture sweep before preparing")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	_ = cmd.MarkFlagRequired("target-kind")
 	return writesResult(cmd)
@@ -125,23 +124,22 @@ func newHandoffStatusCmd(env Env) *cobra.Command {
 }
 
 type handoffBundle struct {
-	Version               int                      `json:"version"`
-	HandoffID             string                   `json:"handoff_id"`
-	Role                  string                   `json:"role"`
-	FromPaneID            string                   `json:"from_pane_id,omitempty"`
-	TargetKind            string                   `json:"target_kind"`
-	PreparedAt            string                   `json:"prepared_at"`
-	ActiveChildren        []string                 `json:"active_children"`
-	OpenAsks              []messageJSON            `json:"open_asks"`
-	OpenCaptureCandidates []store.CaptureCandidate `json:"open_capture_candidates,omitempty"`
-	Notes                 string                   `json:"notes,omitempty"`
+	Version        int           `json:"version"`
+	HandoffID      string        `json:"handoff_id"`
+	Role           string        `json:"role"`
+	FromPaneID     string        `json:"from_pane_id,omitempty"`
+	TargetKind     string        `json:"target_kind"`
+	PreparedAt     string        `json:"prepared_at"`
+	ActiveChildren []string      `json:"active_children"`
+	OpenAsks       []messageJSON `json:"open_asks"`
+	Notes          string        `json:"notes,omitempty"`
 }
 
 type handoffStatusJSON struct {
 	Handoffs []store.HandoffRecord `json:"handoffs"`
 }
 
-func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile, transcriptPath string, asJSON bool) int {
+func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile string, asJSON bool) int {
 	r := reply{command: "handoff prepare", outcome: OutcomeError}
 	if err := store.ValidRole(role); err != nil {
 		r.failure = storeFailure(err)
@@ -189,7 +187,6 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 	var fromPane string
 	var children []string
 	var openAsks []store.Message
-	var openCaptures []store.CaptureCandidate
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -216,29 +213,10 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		if err != nil {
 			return err
 		}
-		openCaptures, err = s.ListCaptureCandidates(role, false, 100)
-		return err
+		return nil
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
-	}
-
-	if strings.TrimSpace(transcriptPath) != "" {
-		if _, _, serr := sweepTranscriptToStore(ctx, env, d, role, transcriptPath); serr != nil {
-			r.failure = captureSweepFailure(serr)
-			return report(env, asJSON, r)
-		}
-		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-			if _, err := s.Enrollment(d.seed()); err != nil {
-				return err
-			}
-			var rerr error
-			openCaptures, rerr = s.ListCaptureCandidates(role, false, 100)
-			return rerr
-		}); err != nil {
-			r.failure = storeFailure(err)
-			return report(env, asJSON, r)
-		}
 	}
 
 	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
@@ -268,16 +246,15 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		children = []string{}
 	}
 	bundle := handoffBundle{
-		Version:               1,
-		HandoffID:             handoffID,
-		Role:                  role,
-		FromPaneID:            fromPane,
-		TargetKind:            targetKind,
-		PreparedAt:            now.UTC().Format(time.RFC3339Nano),
-		ActiveChildren:        children,
-		OpenAsks:              askJSON,
-		OpenCaptureCandidates: openCaptures,
-		Notes:                 notes,
+		Version:        1,
+		HandoffID:      handoffID,
+		Role:           role,
+		FromPaneID:     fromPane,
+		TargetKind:     targetKind,
+		PreparedAt:     now.UTC().Format(time.RFC3339Nano),
+		ActiveChildren: children,
+		OpenAsks:       askJSON,
+		Notes:          notes,
 	}
 	rawBundle, err := json.MarshalIndent(bundle, "", "  ")
 	if err != nil {
@@ -407,7 +384,6 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	var current store.HandoffRecord
-	var preOpenCaptures int
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -420,8 +396,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
 		}
 		current = rec
-		preOpenCaptures, err = s.OpenCaptureCount(rec.Role)
-		return err
+		return nil
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
@@ -432,14 +407,6 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
 		return report(env, asJSON, r)
 	}
-	if preOpenCaptures > 0 {
-		r.failure = storeFailure(&store.Error{
-			Code: store.CodeCaptureUnresolved,
-			Err:  fmt.Errorf("handoff commit refused for %s: %d open capture candidate(s) remain undisposed", current.Role, preOpenCaptures),
-		})
-		return report(env, asJSON, r)
-	}
-
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -486,16 +453,6 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 
 	var committed store.HandoffRecord
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-		openCaptures, cerr := tx.OpenCaptureCount(current.Role)
-		if cerr != nil {
-			return cerr
-		}
-		if openCaptures > 0 {
-			return &store.Error{
-				Code: store.CodeCaptureUnresolved,
-				Err:  fmt.Errorf("handoff commit refused for %s: %d open capture candidate(s) remain undisposed", current.Role, openCaptures),
-			}
-		}
 		var werr error
 		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID)
 		return werr

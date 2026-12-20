@@ -61,7 +61,7 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | --- | --- |
 | Workspaces, tabs, panes, agent state | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
 | A Lead's next due time | The Lead's pane metadata (`due` token) |
-| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, capture candidates, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode, Schema v8) |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode, Schema v8) |
 | Mail between roles, and each role's agent session and turn | Herdarchy's SQLite store |
 | Active patrol findings for human visibility | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`) |
 
@@ -78,7 +78,7 @@ Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are
 - **Evidence gate (`evidence`)**: Implementation roles cannot file `DONE` (in the Stop hook, `mail reply`, or `mail send --re`) without passing execution/PR/deploy/render evidence bound to the exact current HEAD SHA (or an explicit waiver).
 - **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`).
 - **Pre-action & lint gates (`gate bash`, `gate text`)**: Check shell commands against orchestration rules, approval gates, diff budgets, and outbound text quality/denylists.
-- **Worker policy & capture guards (`worker spawn`, `capture`)**: Enforce `[worker]` model/effort/permission defaults and block `handoff commit` while unrecorded commitments or deferred questions (`capture_candidates`) remain unresolved.
+- **Worker policy (`worker spawn`)**: Enforce `[worker]` model/effort/permission defaults.
 
 ## CLI shape (proposed)
 
@@ -122,7 +122,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 ### D-6: Where state lives (decided: A)
 
-Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store (Schema v9) holds logical state, mail, evidence, decisions, captures, enforcer events, and patrol notice episodes, while active findings are published to Inbox feeds. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
+Settings and state follow XDG; herdr is the source of truth for terminal state; Herdarchy's SQLite store (Schema v9) holds logical state, mail, evidence, decisions, enforcer events, and patrol notice episodes, while active findings are published to Inbox feeds. See [State and configuration](#state-and-configuration-decided-d-6-option-a).
 
 ### D-7: How it runs (decided: A)
 

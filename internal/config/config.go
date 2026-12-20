@@ -34,7 +34,6 @@ type Config struct {
 	Mail    Mail    `toml:"mail"`
 	Worker  Worker  `toml:"worker"`
 	Lint    Lint    `toml:"lint"`
-	Capture Capture `toml:"capture"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
 
@@ -102,13 +101,6 @@ type Worker struct {
 type Lint struct {
 	DenylistFile string `toml:"denylist_file"`
 	MaxDiffLines int    `toml:"max_diff_lines"`
-}
-
-// Capture configures optional transcript capture extraction (R2).
-type Capture struct {
-	// Command, when set, is invoked with JSON {"role":..., "turns":[...]} on
-	// stdin and must output JSON {"candidates":[{"source_span":..., "summary":...}]}.
-	Command string `toml:"command"`
 }
 
 // Mail configures optional mail integrations.

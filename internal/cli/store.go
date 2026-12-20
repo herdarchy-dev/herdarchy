@@ -117,7 +117,6 @@ var storeNext = map[string]string{
 	store.CodeApprovalRequired:   "Obtain and record user approval via 'herdarchy decision record' before running this operation.",
 	store.CodeApprovalStaleHead:  "HEAD changed since approval was granted; request and record fresh approval for the current HEAD.",
 	store.CodePolicyRefused:      "Adjust the command or flags to satisfy the configured worker/gate policy.",
-	store.CodeCaptureUnresolved:  "Dispose every open capture candidate via 'herdarchy capture link' or 'herdarchy capture dismiss' before committing handoff.",
 	store.CodeReviewRequired:     "Run 'herdarchy review' for the current HEAD to obtain an ACCEPT verdict.",
 	store.CodeReviewRejected:     "Address every blocker finding from the latest review and re-run 'herdarchy review'.",
 }
@@ -142,7 +141,7 @@ func storeFailure(err error) *failure {
 		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid ||
 		e.Code == store.CodeEvidenceMissing || e.Code == store.CodeDecisionDuplicate ||
 		e.Code == store.CodeApprovalRequired || e.Code == store.CodeApprovalStaleHead ||
-		e.Code == store.CodePolicyRefused || e.Code == store.CodeCaptureUnresolved ||
+		e.Code == store.CodePolicyRefused ||
 		e.Code == store.CodeReviewRequired || e.Code == store.CodeReviewRejected:
 		f.scope, f.exit = "orchestration", ExitRefused
 	}
