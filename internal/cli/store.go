@@ -93,6 +93,7 @@ var storeNext = map[string]string{
 	store.CodeUnenrolled:         reportStore,
 	store.CodeEnrollmentMismatch: reportStore,
 	store.CodeSchemaUnsupported:  "Stop and report this to the user. Do not move the store files or run store init.",
+	store.CodeSchemaTooNew:       "Stop and report this to the user. Do not move the store files or run store init.",
 	store.CodeCorrupt:            reportStore,
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath: "Make the state root a directory owned by you with mode 0700 " +

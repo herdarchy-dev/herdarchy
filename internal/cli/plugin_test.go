@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -17,6 +19,30 @@ var (
 	repoRoot  = filepath.Join("..", "..")
 	pluginDir = filepath.Join(repoRoot, "plugins", "herdarchy")
 )
+
+const claudeWaitCommand = `sh -c 'herdarchy mail hook wait; status=$?; if [ "$status" -eq 76 ]; then exit 2; fi; exit "$status"'`
+
+func TestClaudeWaitCommandWakesOnRestartExit(t *testing.T) {
+	tmp := t.TempDir()
+	herdarchy := filepath.Join(tmp, "herdarchy")
+	for childExit, want := range map[int]int{0: 0, 1: 1, 2: 2, 76: 2} {
+		t.Run(strconv.Itoa(childExit), func(t *testing.T) {
+			if err := os.WriteFile(herdarchy, []byte("#!/bin/sh\nexit "+strconv.Itoa(childExit)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", claudeWaitCommand)
+			cmd.Env = append(os.Environ(), "PATH="+tmp+":"+os.Getenv("PATH"))
+			err := cmd.Run()
+			if err == nil && want == 0 {
+				return
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != want {
+				t.Fatalf("wrapper for child exit %d returned %v, want %d", childExit, err, want)
+			}
+		})
+	}
+}
 
 // The plugin's hooks/hooks.json holds the 8 hook entries, each running a
 // step of 'herdarchy mail hook' that the CLI has, and runs every step.
@@ -72,9 +98,15 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 			}
 			for _, h := range g.Hooks {
 				step, ok := strings.CutPrefix(h.Command, "herdarchy mail hook ")
+				if h.Command == claudeWaitCommand {
+					step, ok = "wait", true
+				}
 				if h.Type != "command" || !ok || !slices.Contains(steps, step) {
 					t.Errorf("%s: %s hook %q is not a step of 'herdarchy mail hook' (%q)", event, h.Type, h.Command, steps)
 					continue
+				}
+				if step == "wait" && h.Command != claudeWaitCommand {
+					t.Errorf("%s: wait hook command %q does not map restart exit 76 to Claude wake exit 2", event, h.Command)
 				}
 				used[step] = true
 				// wait runs until its own limit, 23 hours by default, which

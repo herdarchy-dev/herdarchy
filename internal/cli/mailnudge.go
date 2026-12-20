@@ -9,8 +9,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-// nudgeText is the short, fixed prompt sent to idle Codex or Antigravity
-// panes when waking mail is waiting and their input box is empty.
+// nudgeText is the fixed wake prompt used by idle Codex or Antigravity panes
+// with an empty input box, and by a stale Claude waiter through asyncRewake.
 // It begins with "Herdarchy:" so isUserPrompt does not mistake it for human input,
 // and instructs the agent to end the turn without running tools so Stop delivers the mail.
 const nudgeText = "Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."
