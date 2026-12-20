@@ -45,7 +45,7 @@ func liftsRefusal(text string, re *regexp.Regexp) bool {
 	}
 	words := make([]string, len(call.Args))
 	for i, w := range call.Args {
-		if words[i], ok = resolveShellWord(w); !ok {
+		if words[i], ok = plainWord(w); !ok {
 			return false
 		}
 	}
@@ -56,12 +56,16 @@ func liftsRefusal(text string, re *regexp.Regexp) bool {
 	var spans []textSpan
 	for _, r := range s.Redirs {
 		switch {
-		case (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && r.N == nil && r.Hdoc != nil && literalParts(r.Hdoc.Parts):
-			if !strings.ContainsAny(text[r.Word.Pos().Offset():r.Word.End().Offset()], `'"\`) {
-				return false // an unquoted delimiter can close early in a shell
+		case r.Op == syntax.Hdoc && r.N == nil && r.Hdoc != nil && literalParts(r.Hdoc.Parts):
+			// Only 'WORD': other delimiter spellings can close early in a shell.
+			if d, ok := r.Word.Parts[0].(*syntax.SglQuoted); !ok || len(r.Word.Parts) != 1 || d.Dollar || !reHeredocWord.MatchString(d.Value) {
+				return false
 			}
 			spans = append(spans, span(r.Hdoc))
-		case (r.Op == syntax.RdrOut || r.Op == syntax.AppOut) && r.N == nil && literalParts(r.Word.Parts):
+		case (r.Op == syntax.RdrOut || r.Op == syntax.AppOut) && r.N == nil:
+			if _, ok := plainWord(r.Word); !ok {
+				return false
+			}
 		default:
 			return false
 		}
@@ -87,8 +91,10 @@ func liftsRefusal(text string, re *regexp.Regexp) bool {
 // The first word must be a bare name: no path, env, command or exec prefix.
 func inertConsumer(w []string) bool {
 	switch w[0] {
-	case "cat", "printf", "echo", "grep":
+	case "cat", "echo", "grep":
 		return true
+	case "printf":
+		return !slices.ContainsFunc(w[1:], func(a string) bool { return strings.HasPrefix(a, "-v") })
 	case "rg":
 		return !slices.ContainsFunc(w[1:], func(a string) bool {
 			return strings.HasPrefix(a, "--pre") || strings.HasPrefix(a, "--hostname-bin") || a == "--search-zip" ||
@@ -102,6 +108,24 @@ func inertConsumer(w []string) bool {
 		return len(w) > 2 && w[1] == "mail" && slices.Contains([]string{"send", "reply", "forward"}, w[2])
 	}
 	return false
+}
+
+var reHeredocWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// plainWord returns the text of a word that is one plain literal or one
+// '...' string, which the shell reads exactly as written: no $'...' or $"...",
+// no backslash, braces, glob characters or tilde.
+func plainWord(w *syntax.Word) (string, bool) {
+	if len(w.Parts) != 1 {
+		return "", false
+	}
+	switch p := w.Parts[0].(type) {
+	case *syntax.Lit:
+		return p.Value, !strings.ContainsAny(p.Value, `{}*?[]~^\`)
+	case *syntax.SglQuoted:
+		return p.Value, !p.Dollar
+	}
+	return "", false
 }
 
 // resolveShellWord returns the value of a word made only of literals and
