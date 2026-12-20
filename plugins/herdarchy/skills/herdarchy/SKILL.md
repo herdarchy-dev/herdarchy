@@ -53,7 +53,8 @@ herdarchy cleanup --apply --include-untracked
 
 ```bash
 # Record verifiable proof bound to current HEAD (required before implementation roles file DONE)
-herdarchy evidence run --role w-feat --cwd /path/to/repo -- make test
+herdarchy evidence run --timeout 30m --role w-feat --cwd /path/to/repo -- make test
+herdarchy evidence deploy --timeout 30m --targets host-a,host-b --role w-feat -- ./deploy-check.sh
 herdarchy evidence pr 42 --repo owner/repo --role w-feat
 herdarchy evidence list --role w-feat
 
@@ -72,6 +73,8 @@ herdarchy capture list --role meta
 herdarchy capture link <id> --to task-123
 herdarchy capture dismiss <id> --reason "already resolved"
 ```
+
+`evidence run` and `evidence deploy` default to a 30-minute command timeout. Set `--timeout` to a positive duration when a different bound is needed; expiry records failed evidence with the timeout value.
 
 ## Mail and Cross-Host SSH Relay
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,94 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
+
+func TestEvidenceExecTimeout(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	getenv := func(key string) string {
+		switch key {
+		case "HOME":
+			return filepath.Dir(h.configHome)
+		case "XDG_CONFIG_HOME":
+			return h.configHome
+		case "XDG_STATE_HOME":
+			return h.stateHome
+		default:
+			return ""
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		code := Run(context.Background(), args, Env{
+			Stdin:  strings.NewReader(""),
+			Stdout: &stdout,
+			Stderr: &stderr,
+			Getenv: getenv,
+			// A short runner limit proves the evidence deadline takes precedence
+			// over the shared limit used by herdr-bound commands.
+			Runner: command.Exec{Timeout: 30 * time.Millisecond},
+			Now:    func() time.Time { return clock },
+		})
+		return code, stdout.String() + stderr.String()
+	}
+
+	code, output := run("evidence", "run", "--timeout", "200ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.06; printf ok")
+	if code != ExitOK || !strings.Contains(output, `"status":"pass"`) {
+		t.Fatalf("command exceeding the Runner limit should pass under --timeout: exit=%d output=%s", code, output)
+	}
+
+	code, output = run("evidence", "deploy", "--targets", "local", "--timeout", "200ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.06; printf ok")
+	if code != ExitOK || !strings.Contains(output, `"status":"pass"`) {
+		t.Fatalf("deployment command exceeding the Runner limit should pass under --timeout: exit=%d output=%s", code, output)
+	}
+
+	code, output = run("evidence", "run", "--timeout", "80ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 1")
+	if code != ExitRefused || !strings.Contains(output, "timed out after 80ms") {
+		t.Fatalf("expired evidence command should report its timeout: exit=%d output=%s", code, output)
+	}
+	code, output = run("evidence", "list", "--role", "timeout-test", "--json")
+	if code != ExitOK {
+		t.Fatalf("list evidence after timeout: exit=%d output=%s", code, output)
+	}
+	var listed struct {
+		Data struct {
+			Evidence []store.EvidenceRecord `json:"evidence"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(output), &listed); err != nil {
+		t.Fatalf("decode evidence list: %v (%s)", err, output)
+	}
+	foundTimeout := false
+	for _, ev := range listed.Data.Evidence {
+		if ev.Kind == store.EvidenceRun && ev.Status == store.EvidenceFail && strings.Contains(ev.Summary, "timed out") && strings.Contains(ev.Summary, "80ms") {
+			foundTimeout = true
+		}
+	}
+	if !foundTimeout {
+		t.Fatalf("expected failed evidence row with timeout detail, got %+v", listed.Data.Evidence)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		name string
+	}{
+		{args: []string{"evidence", "run", "--timeout", "0", "--", "true"}, name: "run zero"},
+		{args: []string{"evidence", "deploy", "--targets", "local", "--timeout", "-1s", "--", "true"}, name: "deploy negative"},
+	} {
+		code, output = run(tc.args...)
+		if code != ExitError || !strings.Contains(output, "--timeout must be greater than 0") {
+			t.Errorf("%s timeout should be rejected: exit=%d output=%s", tc.name, code, output)
+		}
+	}
+	code, output = run("evidence", "run", "--help")
+	if code != ExitOK || !strings.Contains(output, "default 30m0s") {
+		t.Errorf("evidence run should document the 30-minute default: exit=%d output=%s", code, output)
+	}
+}
 
 func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 	h := newHarness(t)

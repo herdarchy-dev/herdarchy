@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
+
+const defaultEvidenceTimeout = 30 * time.Minute
 
 func newEvidenceCmd(env Env) *cobra.Command {
 	return newParent("evidence", "Record and inspect verifiable execution, PR, deploy, render, or waiver evidence",
@@ -34,35 +37,44 @@ func newEvidenceCmd(env Env) *cobra.Command {
 
 func newEvidenceRunCmd(env Env) *cobra.Command {
 	var taskID, cwd, headSHA, role string
+	var timeout time.Duration
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "run [--task ID] [--cwd PATH] [--head SHA] [--role ROLE] -- CMD [ARGS...]",
 		Short: "Run a real verification command and bind its result to current HEAD",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runEvidenceExec(cmd.Context(), env, store.EvidenceRun, "", taskID, cwd, headSHA, role, args, asJSON))
+			if err := validateEvidenceTimeout(timeout); err != nil {
+				return err
+			}
+			return done(runEvidenceExec(cmd.Context(), env, store.EvidenceRun, "", taskID, cwd, headSHA, role, timeout, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&taskID, "task", "", "task ID to bind this evidence to")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory (and git repository) for the command")
 	cmd.Flags().StringVar(&headSHA, "head", "", "explicit git HEAD SHA (auto-detected from --cwd or current directory if omitted)")
 	cmd.Flags().StringVar(&role, "role", "", "role recording the evidence (auto-detected from HERDR_PANE_ID if omitted)")
+	cmd.Flags().DurationVar(&timeout, "timeout", defaultEvidenceTimeout, "maximum command runtime (must be greater than 0)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
 
 func newEvidenceDeployCmd(env Env) *cobra.Command {
 	var targets, taskID, cwd, headSHA, role string
+	var timeout time.Duration
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "deploy --targets HOST[,HOST...] [--task ID] [--cwd PATH] -- CMD [ARGS...]",
 		Short: "Run a deployment verification command across targets and record evidence",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateEvidenceTimeout(timeout); err != nil {
+				return err
+			}
 			if strings.TrimSpace(targets) == "" {
 				return errors.New("--targets must not be empty")
 			}
-			return done(runEvidenceExec(cmd.Context(), env, store.EvidenceDeploy, targets, taskID, cwd, headSHA, role, args, asJSON))
+			return done(runEvidenceExec(cmd.Context(), env, store.EvidenceDeploy, targets, taskID, cwd, headSHA, role, timeout, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&targets, "targets", "", "comma-separated deployment targets verified")
@@ -70,14 +82,23 @@ func newEvidenceDeployCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory (and git repository) for the command")
 	cmd.Flags().StringVar(&headSHA, "head", "", "explicit git HEAD SHA (auto-detected if omitted)")
 	cmd.Flags().StringVar(&role, "role", "", "role recording the evidence (auto-detected if omitted)")
+	cmd.Flags().DurationVar(&timeout, "timeout", defaultEvidenceTimeout, "maximum command runtime (must be greater than 0)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
+}
+
+func validateEvidenceTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		return errors.New("--timeout must be greater than 0")
+	}
+	return nil
 }
 
 func runEvidenceExec(
 	ctx context.Context,
 	env Env,
 	kind, target, taskID, cwd, headSHA, explicitRole string,
+	timeout time.Duration,
 	cmdArgs []string,
 	asJSON bool,
 ) int {
@@ -98,11 +119,13 @@ func runEvidenceExec(
 
 	var out []byte
 	var runErr error
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if cwd != "" {
 		shArgs := append([]string{"-c", `cd -- "$1" && shift && exec "$@"`, "_", cwd}, cmdArgs...)
-		out, runErr = env.Runner.Run(ctx, "sh", shArgs...)
+		out, runErr = env.Runner.Run(runCtx, "sh", shArgs...)
 	} else {
-		out, runErr = env.Runner.Run(ctx, cmdArgs[0], cmdArgs[1:]...)
+		out, runErr = env.Runner.Run(runCtx, cmdArgs[0], cmdArgs[1:]...)
 	}
 
 	hashInput := out
@@ -111,6 +134,9 @@ func runEvidenceExec(
 	if runErr != nil {
 		status = store.EvidenceFail
 		summary = fmt.Sprintf("command failed: %s (%v)", strings.Join(cmdArgs, " "), runErr)
+		if errors.Is(runErr, context.DeadlineExceeded) {
+			summary = fmt.Sprintf("command timed out after %s: %s (%v)", timeout, strings.Join(cmdArgs, " "), runErr)
+		}
 		var ee *command.ExitError
 		if errors.As(runErr, &ee) && ee.Stderr != "" {
 			hashInput = append(append([]byte{}, out...), []byte("\n"+ee.Stderr)...)
