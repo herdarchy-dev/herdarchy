@@ -331,3 +331,101 @@ func TestDecisionDuplicateSupersedeMergeEvidenceAndStrictHeadApproval(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestCheckApprovalByOperation(t *testing.T) {
+	ctx := context.Background()
+	root := evalTempDir(t)
+	seed := store.Seed{Target: "mac", MachineID: "m1"}
+	base := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
+
+	if _, err := store.Init(ctx, root, seed, base); err != nil {
+		t.Fatal(err)
+	}
+
+	var se *store.Error
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		_, err := s.CheckApprovalByOperation("merge", "aaaa1111")
+		if !errors.As(err, &se) || se.Code != store.CodeApprovalRequired {
+			t.Fatalf("expected CodeApprovalRequired, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Write(ctx, root, seed, base, func(tx *store.Tx) error {
+		_, err := tx.RecordDecision(store.DecisionRecord{
+			DecisionKey: "pr-25:merge",
+			Kind:        store.DecisionApproval,
+			Operation:   "merge",
+			HeadSHA:     "aaaa1111",
+			Answer:      "approved",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		if _, err := s.CheckApprovalByOperation("merge", "aaaa1111"); err != nil {
+			t.Fatalf("expected approval OK for matching HEAD, got %v", err)
+		}
+		_, err := s.CheckApprovalByOperation("merge", "bbbb2222")
+		if !errors.As(err, &se) || se.Code != store.CodeApprovalStaleHead {
+			t.Fatalf("expected CodeApprovalStaleHead for moved HEAD, got %v", err)
+		}
+		_, err = s.CheckApprovalByOperation("merge", "")
+		if !errors.As(err, &se) || se.Code != store.CodeApprovalStaleHead {
+			t.Fatalf("expected CodeApprovalStaleHead for empty HEAD, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-approval kinds (question/ruling) must NOT satisfy CheckApprovalByOperation.
+	if err := store.Write(ctx, root, seed, base.Add(time.Minute), func(tx *store.Tx) error {
+		_, err := tx.RecordDecision(store.DecisionRecord{
+			DecisionKey: "q:apply",
+			Kind:        store.DecisionQuestion,
+			Operation:   "apply",
+			HeadSHA:     "cccc3333",
+			Answer:      "yes",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		_, err := s.CheckApprovalByOperation("apply", "cccc3333")
+		if !errors.As(err, &se) || se.Code != store.CodeApprovalRequired {
+			t.Fatalf("question kind must not satisfy CheckApprovalByOperation, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A newer denial for the same (operation, HEAD) invalidates an older approval.
+	if err := store.Write(ctx, root, seed, base.Add(2*time.Minute), func(tx *store.Tx) error {
+		_, err := tx.RecordDecision(store.DecisionRecord{
+			DecisionKey: "pr-25:merge:revoked",
+			Kind:        store.DecisionApproval,
+			Operation:   "merge",
+			HeadSHA:     "aaaa1111",
+			Answer:      "rejected",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		_, err := s.CheckApprovalByOperation("merge", "aaaa1111")
+		if !errors.As(err, &se) || se.Code != store.CodeApprovalRequired {
+			t.Fatalf("newer denial must override older approval for same HEAD, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
