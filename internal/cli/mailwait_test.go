@@ -29,8 +29,7 @@ func TestAWaiterOutlivesHerdrNotAnswering(t *testing.T) {
 		}
 		return nil, nil
 	}
-	done := make(chan hookResult, 1)
-	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "5s") }()
+	done := goWait(t, h, "--for", "5s")
 	select {
 	case r := <-done:
 		t.Fatalf("the waiter ended while herdr did not answer: %+v", r)
@@ -128,10 +127,23 @@ func (p *fakePanes) set(old, new string) {
 	waitFor(p.t, func() bool { return p.calls.Load() >= n+2 })
 }
 
-// waitIn starts the waiter of the worker pane and returns its result.
+// goWait starts the waiter of the worker pane and returns its result. The
+// test waits for the waiter to end before it cleans up, so that a waiter
+// of a failed test does not outlive it.
+func goWait(t *testing.T, h *harness, extra ...string) chan hookResult {
+	done, ended := make(chan hookResult, 1), make(chan struct{})
+	in := fixture(t, "stop", nil)
+	go func() {
+		defer close(ended)
+		done <- h.hook(workerPane, "wait", in, extra...)
+	}()
+	t.Cleanup(func() { <-ended })
+	return done
+}
+
+// waitIn is goWait that returns once the waiter holds its lock.
 func waitIn(t *testing.T, h *harness, extra ...string) chan hookResult {
-	done := make(chan hookResult, 1)
-	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil), extra...) }()
+	done := goWait(t, h, extra...)
 	waitFor(t, func() bool { _, err := os.Stat(h.waiterFile(session)); return err == nil })
 	return done
 }
@@ -201,7 +213,10 @@ func TestAWaiterKeepsItsNameWhileHerdrIsDown(t *testing.T) {
 	done := waitIn(t, h)
 	p.down.Store(true)
 	p.set("", "")
-	storetest.Exec(t, h.storeRoot(), `UPDATE role_turns SET turn = 'idle' WHERE role = 'w1'`)
+	// The waiter reads the store meanwhile, so the write tries again.
+	waitFor(t, func() bool {
+		return storetest.TryExec(h.storeRoot(), `UPDATE role_turns SET turn = 'idle' WHERE role = 'w1'`) == nil
+	})
 	assertWokeFor(t, done, "w1")
 }
 
