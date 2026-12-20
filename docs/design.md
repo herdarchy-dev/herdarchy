@@ -115,6 +115,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 ### D-4: Handoff (decided: A)
 
 - **A (decided)**: one `prepare → stage → commit | abort` state machine (`handoffs` table) for both a Lead changing agent engines and Meta's periodic rotation.
+- Since a role is its `herdr` agent name, `commit` moves that name from the outgoing pane to the staged pane before the store rebind, and refuses while the outgoing agent is `working`, so one conversation is never split between two agents.
 
 ### D-5: Collect and cleanup (decided: A)
 

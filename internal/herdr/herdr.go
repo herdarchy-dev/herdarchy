@@ -158,6 +158,17 @@ func (c Client) AgentRename(ctx context.Context, target, name string) error {
 	return nil
 }
 
+// AgentClearName removes the agent name of target via `herdr agent rename <target> --clear`.
+func (c Client) AgentClearName(ctx context.Context, target string) error {
+	if err := safeArg("target", target); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, "--clear"); err != nil {
+		return fmt.Errorf("%w: agent rename %s --clear: %v", ErrUnavailable, target, err)
+	}
+	return nil
+}
+
 // PaneRef identifies a newly created pane/tab/workspace from herdr.
 type PaneRef struct {
 	WorkspaceID  string
@@ -538,7 +549,8 @@ func (c Client) TabRename(ctx context.Context, tabID, label string) error {
 	return nil
 }
 
-// PaneMoveToTab moves paneID into tabID (with optional split direction) without changing focus.
+// PaneMoveToTab moves paneID into tabID, split right or down, without changing focus.
+// herdr requires the pane ID first and --split with --tab.
 func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
@@ -546,15 +558,10 @@ func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) 
 	if err := safeArg("tab", tabID); err != nil {
 		return err
 	}
-	args := []string{"pane", "move", "--no-focus", "--tab", tabID}
-	if split != "" {
-		if split != "right" && split != "down" {
-			return fmt.Errorf("unsafe split %q", split)
-		}
-		args = append(args, "--split", split)
+	if split != "right" && split != "down" {
+		return fmt.Errorf("unsafe split %q", split)
 	}
-	args = append(args, paneID)
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--tab", tabID, "--split", split, "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s -> tab %s: %v", ErrUnavailable, paneID, tabID, err)
 	}
 	return nil
@@ -565,7 +572,7 @@ func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", "--no-focus", "--new-tab", paneID); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--new-tab", "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s --new-tab: %v", ErrUnavailable, paneID, err)
 	}
 	return nil
