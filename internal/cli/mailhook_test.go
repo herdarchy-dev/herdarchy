@@ -420,7 +420,7 @@ func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
 	}
 	h.config(string(data) + "\n[briefs]\nmeta_file = " + strconv.Quote(metaPath) + "\nlead_file = " + strconv.Quote(leadPath) + "\n")
 	r := h.start(workerPane)
-	if r.code != ExitOK || r.stderr != "" || strings.Contains(r.stdout, metaBrief) || strings.Contains(r.stdout, leadBrief) {
+	if r.code != ExitOK || r.stderr != "" || r.stdout != "" {
 		t.Fatalf("worker start: %+v, want no role brief", r)
 	}
 }
