@@ -31,7 +31,6 @@ no longer holds.
   past_due  An open message is past its due time: an ask that is not
             answered, or a reply that its recipient has not closed.
             The line shows at once, whatever herdr shows of the role.
-  blocked   The recipient filed BLOCKED/QUESTION on a shown ask; first line shows at once.
   unread    A role that herdr shows idle, done or blocked has unread mail
             that wakes it and is not past due, for 2 passes in a row. One
             line for each role stands for all of it; for meta it says that
@@ -48,7 +47,7 @@ no longer holds.
             an ask that its sender withdrew does not count. With no ask, 15
             minutes after its last turn changed, on the last ask it was
             sent.
-  hook_failure A waiting Codex pane shows the exact plugin hook approval failure; restart now.
+  blocked: BLOCKED/QUESTION note on shown ask; hook_failure: exact Codex hook failure (restart).
 
 Each task message has one status line; an exact hook failure may add a restart line. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -395,7 +394,7 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 		}
 		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
 			Title: row.Title, Detail: row.Detail})
-		if f.Cause == store.CauseGone || f.Cause == store.CauseBlocked || f.Cause == store.CauseHookFailure {
+		if f.Cause == store.CauseGone {
 			taken[f.MessageID] = true
 		}
 	}
@@ -433,7 +432,7 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	lines = append(lines, pastDueLines...)
 	for _, c := range []store.Cause{store.CauseUnread, store.CauseHookFailure, store.CauseSilent} {
 		for _, l := range kept[c] {
-			if !p.taken[l.MessageID] {
+			if c == store.CauseHookFailure || !p.taken[l.MessageID] {
 				lines = append(lines, l)
 			}
 		}
@@ -551,7 +550,7 @@ func (p *sweeper) blocked(msgs []store.Message) error {
 		first := sweepFirstLine(note.Body)
 		p.add(ask, store.CauseBlocked, 1,
 			fmt.Sprintf("%s is blocked on %s's ask: %s", ask.To, ask.From, excerpt(first, 200)),
-			fmt.Sprintf("The ask was shown to %s. Its first BLOCKED or QUESTION note was sent at %s: %s",
+			fmt.Sprintf("The ask was shown to %s. Its latest qualifying note was sent at %s: %s",
 				ask.To, p.clock(note.SentAt), excerpt(first, 200)))
 	}
 	return nil

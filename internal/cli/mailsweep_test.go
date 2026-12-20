@@ -988,6 +988,10 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
+	r.herdrDown()
+	if got = r.passLines(clock.Add(3 * pass)); !slices.Equal(got, want) {
+		t.Fatalf("lines with herdr down = %q, want %q", got, want)
+	}
 }
 
 func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
