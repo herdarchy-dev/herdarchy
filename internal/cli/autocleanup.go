@@ -86,7 +86,7 @@ func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupR
 		got.initErr = fmt.Errorf("cannot determine GitHub repository")
 		return nil, got.initErr
 	}
-	defaultBranch, err := g.env.Runner.Run(ctx, "gh", "repo", "view", "--repo", slug,
+	defaultBranch, err := g.env.Runner.Run(ctx, "gh", "repo", "view", slug,
 		"--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
 	branch := strings.TrimSpace(string(defaultBranch))
 	if err != nil || branch == "" {

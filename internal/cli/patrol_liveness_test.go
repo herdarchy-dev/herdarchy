@@ -421,9 +421,8 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 			return err
 		}
 		for _, rec := range []store.RoleRecord{
-			{Role: "w-done", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", WorkspaceID: "ws-done", RepoRoot: "/repo", WorktreePath: "/wt/merged", AgentKind: "codex"},
+			{Role: "w-done", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "codex"},
 			{Role: "w-open-ask", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p3", TabID: "w1:t3", AgentKind: "codex"},
-			{Role: "w-open-pr", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p5", WorkspaceID: "ws-open", RepoRoot: "/repo", WorktreePath: "/wt/open", AgentKind: "codex"},
 		} {
 			if _, err := tx.RegisterRole(rec); err != nil {
 				return err
@@ -436,7 +435,7 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var removed []string
+	var closedTabs []string
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) >= 2 {
 			switch args[0] + " " + args[1] {
@@ -445,41 +444,12 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 					{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
 					{"name":"w-done","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"},
 					{"name":"w-open-ask","agent":"codex","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"done"},
-					{"name":"w-open-pr","agent":"codex","pane_id":"w1:p5","agent_status":"done"},
 					{"name":"untracked-done","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}
 				]}}`), nil
-			case "worktree remove":
-				removed = append(removed, args[len(args)-1])
+			case "tab close":
+				closedTabs = append(closedTabs, args[len(args)-1])
 				return []byte(`{"result":{"ok":true}}`), nil
 			}
-		}
-		if name == "git" && len(args) >= 3 {
-			switch args[2] {
-			case "status", "fetch", "merge-base":
-				return nil, nil
-			case "config":
-				return []byte("https://github.com/example/project.git"), nil
-			case "symbolic-ref":
-				branch := "feature/merged"
-				if args[1] == "/wt/open" {
-					branch = "feature/open"
-				}
-				return []byte(branch), nil
-			case "rev-parse":
-				return []byte("abc123"), nil
-			}
-		}
-		if name == "gh" && len(args) >= 2 && args[0] == "repo" && args[1] == "view" {
-			return []byte("main"), nil
-		}
-		if name == "gh" && len(args) > 7 && args[0] == "pr" && args[1] == "list" {
-			if args[5] == "feature/open" && args[7] == "open" {
-				return []byte("1"), nil
-			}
-			if args[5] == "feature/merged" && args[7] == "merged" {
-				return []byte("true"), nil
-			}
-			return []byte("0"), nil
 		}
 		return nil, errors.New("unexpected command: " + name)
 	}
@@ -489,14 +459,54 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 		t.Fatalf("mail sweep --auto-cleanup --print-feed exit=%d, want 1", code)
 	}
 
-	// Auto-cleanup removes the merged branch and retains the open PR.
+	// mail sweep --auto-cleanup closes ONLY w-done (safe tracked role), leaving
+	// meta, w-open-ask (open ask), and untracked-done completely untouched.
 	if code := h.run("mail", "sweep", "--auto-cleanup"); code != ExitOK {
 		t.Fatalf("mail sweep --auto-cleanup exit=%d stderr=%s", code, h.stderr.String())
 	}
-	if len(removed) != 1 || removed[0] != "ws-done" {
-		t.Fatalf("auto-cleanup removed=%v, want merged ws-done only", removed)
+	if len(closedTabs) != 1 || closedTabs[0] != "w1:t2" {
+		t.Fatalf("auto-cleanup closed=%v, want [w1:t2] only", closedTabs)
 	}
-	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 kept=1 failed=0") {
+	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 kept=0 failed=0") {
 		t.Fatalf("expected auto-cleanup log on stderr, got %q", h.stderr.String())
+	}
+}
+
+func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
+	for _, tc := range []struct {
+		name, open, merged string
+		want               bool
+	}{{"open PR", "1", "false", false}, {"merged head", "0", "true", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
+				switch name {
+				case "git":
+					switch args[2] {
+					case "symbolic-ref":
+						return []byte("feature"), nil
+					case "rev-parse":
+						return []byte("abc123"), nil
+					case "config":
+						return []byte("https://github.com/example/project.git"), nil
+					case "fetch":
+						return nil, nil
+					}
+				case "gh":
+					if args[0] == "repo" {
+						return []byte("main"), nil
+					}
+					if args[7] == "open" {
+						return []byte(tc.open), nil
+					}
+					return []byte(tc.merged), nil
+				}
+				return nil, errors.New("unexpected command: " + name)
+			}}
+			guard := &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
+			got, _ := guard.canRemove(context.Background(), store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"})
+			if got != tc.want {
+				t.Fatalf("canRemove=%v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -125,7 +125,6 @@ func (s *Snapshot) SweepMessages() ([]Message, error) {
 		AND (due IS NOT NULL OR recipient = 'user' OR state = 'sent' AND wakes = 1) ORDER BY seq`)
 }
 
-// NotesOnShownAsk returns notes sent after the ask was most recently shown.
 func (s *Snapshot) NotesOnShownAsk(askID string) ([]Message, error) {
 	return s.messages(`WHERE re = ? AND kind = 'note' AND message_id IN (
 		SELECT sent.message_id FROM message_events sent

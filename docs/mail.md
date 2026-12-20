@@ -352,7 +352,7 @@ An agent that does not wait is silent in one of two ways:
 
 When `herdr agent list` fails, the pass still writes the `past_due` lines, which need no herdr. A `past_due` line shows at the first pass after the due time, also while herdr does not answer.
 
-The pass keeps the `blocked`, `gone`, `unread`, `hook_failure` and `silent` lines the feed shows, and their counts, as the last pass that read herdr left them, even when their mail is answered meanwhile.
+The pass recomputes `blocked` from stored notes; it keeps the `gone`, `unread`, `hook_failure` and `silent` lines the feed shows, and their counts, even when their mail is answered meanwhile.
 
 - The causes keep their order: a kept `gone` line keeps its message, and a `past_due` line takes the message of a kept `unread` or `silent` line.
 - A feed that cannot be read keeps no line.

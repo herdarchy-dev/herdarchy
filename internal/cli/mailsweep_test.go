@@ -961,6 +961,23 @@ func TestMailSweepUnreadFromWhenAMessageWentBack(t *testing.T) {
 
 func TestMailSweepMetaNotListening(t *testing.T) {
 	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	r.stopFailure()
+	r.set("meta", "blocked")
+	r.passLines(clock.Add(pass))
+	got := r.passLines(clock.Add(2 * pass))
+	want := []string{
+		"unread meta is not listening: 1 message(s) unread since 09:00",
+		"silent w1 is idle and has filed nothing on meta's ask: Write the docs",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+}
+
+func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
+	r := newReplay(t, clock, clock)
 	ask := r.ask("Write the docs")
 	r.showAsks(workerPane)
 	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
@@ -969,8 +986,7 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.stopFailure()
-	r.set("meta", "blocked")
+	r.set("w1", "done")
 	list := r.runner.Handle
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
@@ -978,18 +994,12 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 		}
 		return list(name, args)
 	}
-	r.passLines(clock.Add(pass))
-	got := r.passLines(clock.Add(2 * pass))
-	want := []string{
-		"blocked w1 is blocked on meta's ask: BLOCKED: dependency unavailable",
-		"unread meta is not listening: 1 message(s) unread since 09:00",
-		"hook_failure w1's session hooks are failing; restart the session",
-	}
-	if !slices.Equal(got, want) {
+	want := []string{"blocked w1 is blocked on meta's ask: BLOCKED: dependency unavailable", "hook_failure w1's session hooks are failing; restart the session"}
+	if got := r.passLines(clock.Add(pass)); !slices.Equal(got, want) {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
 	r.herdrDown()
-	if got = r.passLines(clock.Add(3 * pass)); !slices.Equal(got, want) {
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, want) {
 		t.Fatalf("lines with herdr down = %q, want %q", got, want)
 	}
 }
