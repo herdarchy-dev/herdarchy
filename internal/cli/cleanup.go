@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -189,6 +190,12 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			next:    "Retry when 'herdr agent list' answers."}
 	}
 	live := herdr.RolesOf(agents)
+	liveAgents := make(map[string]herdr.Agent, len(agents))
+	for _, agent := range agents {
+		if agent.Name != "" {
+			liveAgents[agent.Name] = agent
+		}
+	}
 
 	items := make([]cleanupItem, 0)
 	failures := 0
@@ -245,8 +252,24 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		hasWorktree := rl.WorktreePath != "" && rl.WorkspaceID != ""
 		reasons := highRiskReasons(openAsks[rl.Role], activeKids[rl.Role], dirty)
 
-		isFinishedLeftover := rl.State == store.RoleActive &&
-			isLeftoverTrackedRole(state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+		agent := liveAgents[rl.Role]
+		agentKind := rl.AgentKind
+		if agent.Agent == "agy" {
+			agentKind = "agy"
+		}
+		paneID := agent.PaneID
+		if paneID == "" {
+			paneID = rl.PaneID
+		}
+		isLeftover, keepReason := classifyLeftoverTrackedRole(ctx, client, agentKind, paneID,
+			state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+		isFinishedLeftover := rl.State == store.RoleActive && isLeftover
+		if keepReason != "" {
+			items = append(items, cleanupItem{
+				Role: rl.Role, Risk: RiskLow, Action: "keep_tab", Reason: keepReason,
+			})
+			continue
+		}
 
 		switch {
 		case isFinishedLeftover:
@@ -449,4 +472,27 @@ func isLeftoverTrackedRole(state herdr.State, openAsks, activeKids int, lastActi
 	default:
 		return false
 	}
+}
+
+// classifyLeftoverTrackedRole applies the shared leftover eligibility rule and
+// protects agy panes whose visible screen shows a timer or cannot be read.
+func classifyLeftoverTrackedRole(ctx context.Context, client herdr.Client, agentKind, paneID string,
+	state herdr.State, openAsks, activeKids int, lastActive, now time.Time) (bool, string) {
+	if !isLeftoverTrackedRole(state, openAsks, activeKids, lastActive, now) {
+		return false, ""
+	}
+	if agentKind != "agy" {
+		return true, ""
+	}
+	if paneID == "" {
+		return false, "kept because the agy pane screen could not be read: missing pane ID"
+	}
+	text, err := client.PaneRead(ctx, paneID)
+	if err != nil {
+		return false, "kept because the agy pane screen could not be read: " + err.Error()
+	}
+	if strings.Contains(strings.ToLower(patrol.StripANSI(text)), "timer running") {
+		return false, "kept because the agy screen shows timer running"
+	}
+	return true, ""
 }
