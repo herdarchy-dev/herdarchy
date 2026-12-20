@@ -392,3 +392,98 @@ private_repo_rules = ["github.com/org/private-*"]
 		t.Fatalf("refusal message = %q, want added-line count", message)
 	}
 }
+
+func newPrePushAddedLineBudgetFixture(t *testing.T, deletedLines, addedLines int) (*harness, string, string) {
+	t.Helper()
+
+	h := newHarness(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, repo, "init", "-b", "main")
+	runRealGit(t, repo, "config", "user.name", "Test")
+	runRealGit(t, repo, "config", "user.email", "test@example.invalid")
+	runRealGit(t, repo, "config", "commit.gpgsign", "false")
+	runRealGit(t, repo, "remote", "add", "origin", "https://github.com/org/private-example.git")
+	if err := os.WriteFile(filepath.Join(repo, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if deletedLines > 0 {
+		if err := os.WriteFile(filepath.Join(repo, "deleted.txt"), []byte(strings.Repeat("old line\n", deletedLines)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runRealGit(t, repo, "add", ".")
+	runRealGit(t, repo, "commit", "--no-verify", "-m", "baseline")
+	runRealGit(t, repo, "checkout", "-b", "feat/added-line-budget-boundary")
+	if deletedLines > 0 {
+		if err := os.Remove(filepath.Join(repo, "deleted.txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "added.txt"), []byte(strings.Repeat("new line\n", addedLines)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, repo, "add", "-A")
+	runRealGit(t, repo, "commit", "--no-verify", "-m", "change line counts")
+	head := runRealGit(t, repo, "rev-parse", "HEAD")
+
+	realExec := command.Exec{}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" {
+			return []byte(`{"result":{"agents":[]}}`), nil
+		}
+		return realExec.Run(context.Background(), name, args...)
+	}
+	h.env = map[string]string{"HOME": t.TempDir(), "HERDR_PANE_ID": "w1:p1"}
+	h.config(soloConfig + `
+[worker]
+diff_budget = 400
+
+[review]
+gitleaks = false
+private_repo_rules = ["github.com/org/private-*"]
+`)
+	h.init("solo")
+	return h, repo, head
+}
+
+func runAddedLineBudgetPrePush(h *harness, repo, head string) (int, map[string]any) {
+	h.t.Helper()
+	h.stdin = "refs/heads/feat/added-line-budget-boundary " + head + " refs/heads/feat/added-line-budget-boundary " + zeroGitOID + "\n"
+	return h.result("gate", "pre-push", "origin", "https://github.com/org/private-example.git", "--cwd", repo)
+}
+
+func TestPrePushAddedLineBudgetAllows390AddedAnd100Deleted(t *testing.T) {
+	h, repo, head := newPrePushAddedLineBudgetFixture(t, 100, 390)
+	code, doc := runAddedLineBudgetPrePush(h, repo, head)
+	if code != ExitOK {
+		t.Fatalf("+390/-100 diff should pass the 400 added-line budget: exit=%d doc=%v", code, doc)
+	}
+}
+
+func TestPrePushAddedLineBudgetRefuses401AddedAndZeroDeleted(t *testing.T) {
+	h, repo, head := newPrePushAddedLineBudgetFixture(t, 0, 401)
+	code, doc := runAddedLineBudgetPrePush(h, repo, head)
+	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+	errInfo, _ := doc["error"].(map[string]any)
+	if message, _ := errInfo["message"].(string); !strings.Contains(message, "401 added lines (budget 400)") {
+		t.Fatalf("refusal message = %q, want the +401 count and budget", message)
+	}
+}
+
+func TestPrePushAddedLineBudgetApprovalAllows401AddedAndZeroDeleted(t *testing.T) {
+	h, repo, head := newPrePushAddedLineBudgetFixture(t, 0, 401)
+	code, doc := runAddedLineBudgetPrePush(h, repo, head)
+	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+
+	code, doc = h.result("decision", "record", "--key", "push:added-line-boundary", "--operation", "large_diff", "--head", head, "approved")
+	if code != ExitOK {
+		t.Fatalf("large_diff approval record failed: exit=%d doc=%v", code, doc)
+	}
+	code, doc = runAddedLineBudgetPrePush(h, repo, head)
+	if code != ExitOK {
+		t.Fatalf("+401/-0 diff should pass with a HEAD-bound approval: exit=%d doc=%v", code, doc)
+	}
+}

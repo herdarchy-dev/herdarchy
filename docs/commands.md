@@ -37,7 +37,7 @@ herdarchy
 │   └── list                  List recorded independent reviews
 ├── gate                      Deterministic pre-action command, pre-push, and outbound text enforcers
 │   ├── bash                  Enforce orchestration, hook-bypass, approval, review, and outbound lint rules
-│   ├── pre-push              Unified git pre-push gate (default branch, gitleaks, diff budget, public review)
+│   ├── pre-push              Unified git pre-push gate (default branch, gitleaks, added-line budget, public review)
 │   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
 ├── mail                      Store-backed messaging between roles (docs/mail.md)
 │   ├── send                  Send an ask (--due <= 4h), note, or --re reply/close (local or --machine SSH)
@@ -160,12 +160,12 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 ## Exit codes and `--json`
 
-| Exit code | Meaning |
-| --- | --- |
-| `0` | Success (`outcome: "ok"`). |
-| `1` | Invocation, configuration, store, or output error (`outcome: "error"`). |
-| `2` | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
-| `75` | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later. |
+| Exit code | Meaning                                                                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Success (`outcome: "ok"`).                                                                                                                                                                                    |
+| `1`       | Invocation, configuration, store, or output error (`outcome: "error"`).                                                                                                                                       |
+| `2`       | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
+| `75`      | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later.                 |
 
 Commands that support `--json` emit a `schema_version: 1` envelope with `command`, `outcome`, `data`, `operation_id`, and `error` (`code`, `message`, `scope`, `next_action`).
 
