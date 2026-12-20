@@ -13,8 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -31,8 +33,12 @@ func newWorkerCmd(env Env) *cobra.Command {
 
 type workerSpawnOpts struct {
 	name                string
+	nameSet             bool
 	kind                string
 	tier                string
+	task                string
+	project             string
+	engine              string
 	implementation      bool
 	repo                string
 	branch              string
@@ -42,7 +48,7 @@ type workerSpawnOpts struct {
 	askSet              bool
 	promptFile          string
 	due                 string
-	taskID              string
+	taskLinkID          string
 	timeout             time.Duration
 	allowPolicyOverride bool
 	asJSON              bool
@@ -52,13 +58,20 @@ type workerSpawnOpts struct {
 func newWorkerSpawnCmd(env Env) *cobra.Command {
 	var o workerSpawnOpts
 	cmd := &cobra.Command{
-		Use:   "spawn NAME [flags] [-- AGENT_ARGS...]",
+		Use:   "spawn [NAME] [flags] [-- AGENT_ARGS...]",
 		Short: "Spawn a Worker or sub-Lead in a herdr tab or dedicated Git worktree workspace",
-		Args:  cobra.MinimumNArgs(1),
+		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o.name = args[0]
-			if len(args) > 1 {
-				o.extraArgs = args[1:]
+			nameEnd := len(args)
+			if dashAt := cmd.Flags().ArgsLenAtDash(); dashAt >= 0 {
+				nameEnd = dashAt
+				o.extraArgs = args[dashAt:]
+			}
+			if nameEnd > 0 {
+				o.name, o.nameSet = args[0], true
+				if cmd.Flags().ArgsLenAtDash() < 0 && nameEnd > 1 {
+					o.extraArgs = args[1:]
+				}
 			}
 			o.askSet = cmd.Flags().Changed("ask")
 			return done(runWorkerSpawn(cmd.Context(), env, o))
@@ -66,6 +79,9 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required)")
 	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
+	cmd.Flags().StringVar(&o.task, "task", "", "short task slug used to generate a worker name")
+	cmd.Flags().StringVar(&o.project, "project", "", "project slug used to generate a lead name (defaults from the repository)")
+	cmd.Flags().StringVar(&o.engine, "engine", "", "worker engine name when it cannot be inferred from the selected model")
 	cmd.Flags().BoolVar(&o.implementation, "implementation", false, "create a dedicated Git worktree workspace (requires --repo and --branch)")
 	cmd.Flags().StringVar(&o.repo, "repo", "", "Git repository root for --implementation worktree creation")
 	cmd.Flags().StringVar(&o.branch, "branch", "", "branch name for --implementation worktree creation")
@@ -74,7 +90,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.ask, "ask", "", "optional initial ask body to file immediately after startup")
 	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
 	cmd.Flags().StringVar(&o.due, "due", "+30m", "due time for the initial ask (+DURATION or RFC 3339)")
-	cmd.Flags().StringVar(&o.taskID, "task", "", "optional external task ID linked to the initial ask")
+	cmd.Flags().StringVar(&o.taskLinkID, "task-id", "", "optional external task ID linked to the initial ask")
 	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup timeout, applied to the wait for the new pane's shell and then to herdr agent start")
 	cmd.Flags().BoolVar(&o.allowPolicyOverride, "allow-policy-override", false, "allow explicit agent args that differ from configured [worker] defaults")
 	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
@@ -368,6 +384,96 @@ func validGitRefArg(s string) bool {
 	return true
 }
 
+func namePolicyFailure(err error) *failure {
+	next := "Pass --task and either a configured model or --engine for a worker, or pass --project for a lead."
+	if strings.Contains(err.Error(), "NAME ") {
+		next = "Pass the generated role name shown in the error, or omit NAME."
+	}
+	return &failure{code: "name_policy", scope: "policy", exit: ExitRefused,
+		message: err.Error(), next: next}
+}
+
+func selectedModel(args []string, fallback string) string {
+	model := ""
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-m" || args[i] == "--model":
+			if i+1 < len(args) {
+				model = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(args[i], "-m="):
+			model = strings.TrimPrefix(args[i], "-m=")
+		case strings.HasPrefix(args[i], "--model="):
+			model = strings.TrimPrefix(args[i], "--model=")
+		}
+	}
+	if model == "" {
+		return fallback
+	}
+	return model
+}
+
+func generatedWorkerName(ctx context.Context, env Env, o workerSpawnOpts, cfg config.Config, parentCWD string) (string, error) {
+	var generated string
+	switch o.tier {
+	case store.TierWorker:
+		if o.project != "" {
+			return "", errors.New("--project applies only to --as lead")
+		}
+		engine := o.engine
+		if engine == "" {
+			model := selectedModel(o.extraArgs, cfg.Worker.DefaultModel)
+			var err error
+			engine, err = policy.Engine(model, cfg.Naming.Engines)
+			if err != nil {
+				return "", err
+			}
+		}
+		var err error
+		generated, err = policy.WorkerName(engine, o.task, cfg.Naming.Engines)
+		if err != nil {
+			return "", err
+		}
+	case store.TierLead:
+		if o.task != "" || o.engine != "" {
+			return "", errors.New("--task and --engine apply only to worker names")
+		}
+		dir := parentCWD
+		if o.cwd != "" {
+			dir = o.cwd
+		}
+		origin := ""
+		if dir != "" && o.project == "" {
+			if out, err := env.Runner.Run(ctx, "git", "-C", dir, "remote", "get-url", "origin"); err == nil {
+				origin = strings.TrimSpace(string(out))
+			}
+		}
+		project, err := policy.Project(o.project, origin, dir)
+		if err != nil {
+			return "", err
+		}
+		generated, err = policy.LeadName(project)
+		if err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("--as must be %q or %q", store.TierWorker, store.TierLead)
+	}
+	if o.nameSet && o.name != generated {
+		return "", fmt.Errorf("NAME %q does not match generated name %q", o.name, generated)
+	}
+	return generated, nil
+}
+
+func gitWorktreeCWD(ctx context.Context, runner command.Runner, cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	out, err := runner.Run(ctx, "git", "-C", cwd, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
 	if o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
@@ -458,14 +564,14 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	if o.taskID != "" {
+	if o.taskLinkID != "" {
 		if initialBody == "" {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-				message: "--task requires --ask or --prompt-file",
-				next:    "Provide an initial ask with --ask/--prompt-file, or omit --task."}
+				message: "--task-id requires --ask or --prompt-file",
+				next:    "Provide an initial ask with --ask/--prompt-file, or omit --task-id."}
 			return report(env, o.asJSON, r)
 		}
-		if err := store.ValidTaskID(o.taskID); err != nil {
+		if err := store.ValidTaskID(o.taskLinkID); err != nil {
 			r.failure = storeFailure(err)
 			return report(env, o.asJSON, r)
 		}
@@ -497,12 +603,33 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 
-	// Refuse if a live herdr agent already uses this name (even if untracked in store).
 	var parentAgent herdr.Agent
 	for _, a := range agents {
 		if a.Name == caller {
 			parentAgent = a
 		}
+	}
+	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, o.extraArgs, d.cfg.Worker, o.allowPolicyOverride)
+	if policyErr != nil {
+		recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
+		r.failure = storeFailure(policyErr)
+		return report(env, o.asJSON, r)
+	}
+	o.extraArgs = effectiveArgs
+	if !o.implementation && gitWorktreeCWD(ctx, env.Runner, cwdAbs) {
+		r.failure = &failure{code: "placement_refused", scope: "placement", exit: ExitRefused,
+			message: fmt.Sprintf("--cwd %q is inside a Git working tree", o.cwd),
+			next:    "Pass a directory outside a Git working tree for a non-implementation role."}
+		return report(env, o.asJSON, r)
+	}
+	name, nameErr := generatedWorkerName(ctx, env, o, d.cfg, parentAgent.CWD)
+	if nameErr != nil {
+		r.failure = namePolicyFailure(nameErr)
+		return report(env, o.asJSON, r)
+	}
+	o.name = name
+	// Refuse if a live herdr agent already uses this name (even if untracked in store).
+	for _, a := range agents {
 		if a.Name == o.name {
 			r.failure = &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
 				message: fmt.Sprintf("herdr already has a live agent named %q (pane %s)", o.name, a.PaneID),
@@ -512,14 +639,48 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 
 	// Enforce D-1 Option A BEFORE creating any pane or worktree.
+	var hierarchyWarning string
+	var hierarchyRefusal *failure
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
 		}
-		return s.CanSpawn(caller, o.name, o.tier)
+		if err := s.CanSpawn(caller, o.name, o.tier); err != nil {
+			return err
+		}
+		parentTier := store.TierLead
+		if caller == store.Meta {
+			parentTier = store.TierMeta
+		} else if parent, ok, err := s.Role(caller); err != nil {
+			return err
+		} else if ok {
+			parentTier = parent.Tier
+		}
+		rule := ""
+		if parentTier == store.TierMeta && o.tier == store.TierWorker && o.implementation {
+			rule = "meta cannot directly spawn an implementation worker"
+		} else if parentTier == store.TierLead && o.tier == store.TierLead {
+			rule = "a lead cannot spawn another lead"
+		}
+		if rule != "" {
+			if d.cfg.Hierarchy.Mode == policy.ModeEnforce {
+				hierarchyRefusal = &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
+					message: rule, next: "Spawn this role under a lead or choose a permitted tier."}
+			} else {
+				hierarchyWarning = rule
+			}
+		}
+		return nil
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, o.asJSON, r)
+	}
+	if hierarchyRefusal != nil {
+		r.failure = hierarchyRefusal
+		return report(env, o.asJSON, r)
+	}
+	if hierarchyWarning != "" {
+		fmt.Fprintf(env.Stderr, "herdarchy worker spawn: warning: %s\n", hierarchyWarning)
 	}
 
 	// [spawn.<kind>] extra_args come first, so the policy checks see them
@@ -541,7 +702,6 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = storeFailure(policyErr)
 		return report(env, o.asJSON, r)
 	}
-	o.extraArgs = effectiveArgs
 
 	if len(launch.PreCommand) > 0 {
 		pctx, cancel := context.WithTimeout(ctx, o.timeout)
@@ -646,7 +806,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 				Kind:   store.KindAsk,
 				Body:   initialBody,
 				Due:    dueAt,
-				TaskID: o.taskID,
+				TaskID: o.taskLinkID,
 			}, "worker spawn")
 			if werr != nil {
 				return werr
