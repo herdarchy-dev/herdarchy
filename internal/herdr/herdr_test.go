@@ -418,3 +418,20 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 		t.Fatalf("calls = %v, want 5", calls)
 	}
 }
+
+func TestAgentRename(t *testing.T) {
+	fake := runnerReturning([]byte(`{"result":{"ok":true}}`), nil)
+	if err := (Client{Runner: fake}).AgentRename(context.Background(), "w1:p2", "worker-a"); err != nil {
+		t.Fatalf("AgentRename: %v", err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 1 || calls[0].Name != "herdr" || !slices.Equal(calls[0].Args, []string{"agent", "rename", "w1:p2", "worker-a"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if err := (Client{Runner: fake}).AgentRename(context.Background(), "-bad", "worker-a"); err == nil {
+		t.Fatal("expected AgentRename to reject leading '-' target")
+	}
+	if err := (Client{Runner: fake}).AgentRename(context.Background(), "w1:p2", "-bad"); err == nil {
+		t.Fatal("expected AgentRename to reject leading '-' name")
+	}
+}

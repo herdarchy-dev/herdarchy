@@ -20,8 +20,9 @@ import (
 func newWorkerCmd(env Env) *cobra.Command {
 	return newParent(
 		"worker",
-		"Spawn, inspect, and collect roles in the agent hierarchy",
+		"Spawn, adopt, inspect, and collect roles in the agent hierarchy",
 		newWorkerSpawnCmd(env),
+		newWorkerAdoptCmd(env),
 		newWorkerListCmd(env),
 		newWorkerCollectCmd(env),
 	)
@@ -111,6 +112,239 @@ func newWorkerCollectCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "override open-ask, active-child, and dirty-worktree safety refusals")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
+}
+
+type workerAdoptOpts struct {
+	name      string
+	paneID    string
+	tier      string
+	tierSet   bool
+	parent    string
+	parentSet bool
+	kind      string
+	repo      string
+	worktree  string
+	asJSON    bool
+}
+
+func newWorkerAdoptCmd(env Env) *cobra.Command {
+	var o workerAdoptOpts
+	cmd := &cobra.Command{
+		Use:   "adopt NAME [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE]",
+		Short: "Register an already-running herdr agent (such as a manually started orchestrator) into the store",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			o.name = args[0]
+			o.tierSet = cmd.Flags().Changed("as")
+			o.parentSet = cmd.Flags().Changed("parent")
+			return done(runWorkerAdopt(cmd.Context(), env, o))
+		},
+	}
+	cmd.Flags().StringVar(&o.paneID, "pane", "", "herdr pane ID (defaults to live herdr agent named NAME)")
+	cmd.Flags().StringVar(&o.tier, "as", "", "hierarchy tier: meta, lead, or worker (defaults to meta for meta, worker when --parent is set, else lead)")
+	cmd.Flags().StringVar(&o.parent, "parent", "", "parent role name (required for --as worker; optional for --as lead)")
+	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind override when herdr does not report it: claude, codex, or agy")
+	cmd.Flags().StringVar(&o.repo, "repo", "", "optional Git repository root for worktree-backed roles")
+	cmd.Flags().StringVar(&o.worktree, "worktree", "", "optional linked Git worktree checkout path")
+	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
+	r := reply{command: "worker adopt", outcome: OutcomeError}
+	if err := store.ValidRole(o.name); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+	tier := strings.TrimSpace(o.tier)
+	if o.tierSet && tier == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "--as cannot be empty",
+			next:    "Pass --as meta, --as lead, or --as worker, or omit --as."}
+		return report(env, o.asJSON, r)
+	}
+	parent := strings.TrimSpace(o.parent)
+	if o.kind != "" && o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("--kind must be claude, codex, or agy (got %q)", o.kind),
+			next:    "Pass --kind claude, --kind codex, or --kind agy."}
+		return report(env, o.asJSON, r)
+	}
+	var repoAbs, wtAbs string
+	if strings.TrimSpace(o.repo) != "" {
+		var err error
+		repoAbs, err = filepath.Abs(o.repo)
+		if err != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("resolve --repo %q: %v", o.repo, err),
+				next:    "Pass a valid path for --repo."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	if strings.TrimSpace(o.worktree) != "" {
+		var err error
+		wtAbs, err = filepath.Abs(o.worktree)
+		if err != nil {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("resolve --worktree %q: %v", o.worktree, err),
+				next:    "Pass a valid path for --worktree."}
+			return report(env, o.asJSON, r)
+		}
+	}
+
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
+		return report(env, o.asJSON, r)
+	}
+
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
+	if err != nil {
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Retry when 'herdr agent list' answers."}
+		return report(env, o.asJSON, r)
+	}
+
+	wantPane := strings.TrimSpace(o.paneID)
+	var matches []herdr.Agent
+	for _, a := range agents {
+		if wantPane != "" {
+			if a.PaneID == wantPane {
+				matches = append(matches, a)
+			}
+		} else if a.Name == o.name {
+			matches = append(matches, a)
+		}
+	}
+	if len(matches) == 0 {
+		msg := fmt.Sprintf("no live herdr agent named %q found", o.name)
+		if wantPane != "" {
+			msg = fmt.Sprintf("pane %q is not a live agent in herdr", wantPane)
+		}
+		r.failure = &failure{code: store.CodeRoleNotFound, scope: "orchestration", exit: ExitRefused,
+			message: msg,
+			next:    "Verify 'herdr agent list' and pass --pane <pane_id> if the agent is unnamed."}
+		return report(env, o.asJSON, r)
+	}
+	if len(matches) > 1 {
+		r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("multiple live herdr agents match %q; disambiguate with --pane", o.name),
+			next:    "Re-run with --pane <pane_id> selecting the exact pane to adopt."}
+		return report(env, o.asJSON, r)
+	}
+	target := matches[0]
+	if target.Name != "" && target.Name != o.name {
+		r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s is already named %q in herdr, cannot adopt as %q", target.PaneID, target.Name, o.name),
+			next:    "Adopt it under its existing herdr name or rename it explicitly first."}
+		return report(env, o.asJSON, r)
+	}
+	for _, a := range agents {
+		if a.Name == o.name && a.PaneID != target.PaneID {
+			r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+				message: fmt.Sprintf("another live herdr pane (%s) is already named %q", a.PaneID, o.name),
+				next:    "Choose a distinct role name or adopt the existing named pane instead."}
+			return report(env, o.asJSON, r)
+		}
+	}
+
+	detected := strings.TrimSpace(target.Agent)
+	if detected == "unknown" {
+		detected = ""
+	}
+	if o.kind != "" && detected != "" && o.kind != detected {
+		r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s runs %q in herdr, conflicting with --kind %q", target.PaneID, detected, o.kind),
+			next:    "Omit --kind or pass the matching agent kind."}
+		return report(env, o.asJSON, r)
+	}
+	kind := detected
+	if kind == "" {
+		kind = o.kind
+	}
+	if kind != "claude" && kind != "codex" && kind != "agy" {
+		r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("pane %s has unrecognized agent kind %q", target.PaneID, kind),
+			next:    "Pass --kind claude|codex|agy if herdr did not detect the agent kind."}
+		return report(env, o.asJSON, r)
+	}
+
+	var adoptRec store.RoleRecord
+	// Pre-validate against the store before mutating herdr (e.g. renaming an unnamed pane).
+	// On an idempotent same-pane re-adopt with omitted --as/--parent, preserve stored values.
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		effTier := tier
+		effParent := parent
+		if existing, ok, err := s.Role(o.name); err != nil {
+			return err
+		} else if ok && existing.State == store.RoleActive && existing.PaneID == target.PaneID {
+			if !o.tierSet {
+				effTier = existing.Tier
+			}
+			if !o.parentSet {
+				effParent = existing.ParentRole
+			}
+		}
+		if effTier == "" {
+			switch {
+			case o.name == store.Meta:
+				effTier = store.TierMeta
+			case effParent != "":
+				effTier = store.TierWorker
+			default:
+				effTier = store.TierLead
+			}
+		}
+		adoptRec = store.RoleRecord{
+			Role:         o.name,
+			ParentRole:   effParent,
+			Tier:         effTier,
+			Machine:      d.local.MachineID,
+			PaneID:       target.PaneID,
+			TabID:        target.TabID,
+			WorkspaceID:  target.WorkspaceID,
+			WorktreePath: wtAbs,
+			RepoRoot:     repoAbs,
+			AgentKind:    kind,
+		}
+		return s.CanAdopt(adoptRec)
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+
+	// If adopting an unnamed pane by --pane, name it in herdr so mail hooks resolve its role.
+	if target.Name == "" {
+		if err := client.AgentRename(ctx, target.PaneID, o.name); err != nil {
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: err.Error(),
+				next:    "Retry when herdr can rename the pane."}
+			return report(env, o.asJSON, r)
+		}
+	}
+
+	var saved store.RoleRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		saved, werr = tx.AdoptRole(adoptRec)
+		return werr
+	}); err != nil {
+		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+
+	r.outcome, r.data = OutcomeOK, saved
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "adopted %s (%s, %s) on pane %s tab %s\n",
+			saved.Role, saved.Tier, saved.AgentKind, saved.PaneID, saved.TabID)
+		return err
+	}
+	return report(env, o.asJSON, r)
 }
 
 type workerSpawnJSON struct {
