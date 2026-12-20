@@ -278,11 +278,11 @@ func readHookInput(r io.Reader) (hookInput, error) {
 // hook is the role a hook runs for, its store, its resolved live pane ID,
 // and its agent host adapter.
 type hook struct {
-	d       deployment
-	role    string
-	paneID  string
-	host    string
-	warning string
+	d      deployment
+	role   string
+	paneID string
+	host   string
+	warn   string
 }
 
 // errNoHook means the hook has nothing to do.
@@ -373,12 +373,12 @@ func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, s
 		return hook{}, storeFailure(err)
 	}
 	h := hook{d: d, role: a.Name, paneID: a.PaneID}
-	if registered {
+	if registered || a.Name == store.Meta {
 		return h, nil
 	}
 	message := fmt.Sprintf("named agent %q is not registered as a role", a.Name)
 	if d.cfg.Hierarchy.Mode != "enforce" {
-		h.warning = "herdarchy: " + message
+		h.warn = "herdarchy: " + message
 		return h, nil
 	}
 	newFault := false
@@ -487,8 +487,8 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		case in.SessionID == "":
 			err = errNoSession
 		default:
-			if h.warning != "" {
-				fmt.Fprintln(env.Stderr, h.warning)
+			if h.warn != "" {
+				fmt.Fprintln(env.Stderr, h.warn)
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)

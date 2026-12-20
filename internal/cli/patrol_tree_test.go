@@ -95,6 +95,9 @@ func TestEnforceHookRejectsUnregisteredNamedAgentOnce(t *testing.T) {
 	h.init("solo")
 	h.answer(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","agent_status":"working"},{"name":"w1","agent":"claude","pane_id":"w1:p2","agent_status":"working"}]}}`, nil)
 	in := fixture(t, "session-start", map[string]any{"session_id": "session-unregistered"})
+	if meta := h.hook(metaPane, "start", in); meta.code != ExitOK || meta.stderr != "" {
+		t.Fatalf("meta hook = %+v", meta)
+	}
 	if first := h.hook(workerPane, "start", in); first.code != ExitError || !strings.Contains(first.stderr, "not registered") {
 		t.Fatalf("enforce hook = %+v", first)
 	}
