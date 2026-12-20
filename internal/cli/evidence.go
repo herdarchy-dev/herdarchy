@@ -422,7 +422,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 }
 
 func verifyNeverStartedCheck(ctx context.Context, env Env, view ghPRView, chk ghStatusCheckRow) (json.RawMessage, bool, string) {
-	ownerRepo, host, err := repositoryFromPRURL(view.URL)
+	ownerRepo, _, err := repositoryFromPRURL(view.URL)
 	if err != nil {
 		return nil, false, "cannot identify the PR repository"
 	}
@@ -430,12 +430,8 @@ func verifyNeverStartedCheck(ctx context.Context, env Env, view ghPRView, chk gh
 	if err != nil {
 		return nil, false, "cannot identify an Actions job from the check URL"
 	}
-	repoArg := ownerRepo
-	if !strings.EqualFold(host, "github.com") {
-		repoArg = host + "/" + ownerRepo
-	}
 	endpoint := fmt.Sprintf("repos/%s/actions/jobs/%d", ownerRepo, jobID)
-	raw, runErr := env.Runner.Run(ctx, "gh", "api", endpoint, "--repo", repoArg)
+	raw, runErr := env.Runner.Run(ctx, "gh", "api", endpoint)
 	if runErr != nil {
 		return nil, false, "could not verify never-started status through the Actions jobs API"
 	}

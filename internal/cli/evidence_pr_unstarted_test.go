@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ func TestEvidencePRAcceptsNeverStartedCheckOnlyWithLocalSignoff(t *testing.T) {
 			t.Errorf("summary %q does not explain acceptance with %q", summary, want)
 		}
 	}
-	if !containsCommand(h.commands(), "gh api repos/example-org/example-repo/actions/jobs/123 --repo example-org/example-repo") {
+	if !containsCommand(h.commands(), "gh api repos/example-org/example-repo/actions/jobs/123") {
 		t.Fatalf("Actions jobs API was not queried: %v", h.commands())
 	}
 }
@@ -99,7 +100,7 @@ func TestEvidencePRJobsAPIErrorFailsClosed(t *testing.T) {
 		if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
 			return neverStartedPRView("", `,{"__typename":"StatusContext","context":"signoff/local","state":"SUCCESS"}`), nil
 		}
-		if name == "gh" && len(args) > 0 && args[0] == "api" && strings.Contains(strings.Join(args, " "), "actions/jobs/123") {
+		if name == "gh" && slices.Equal(args, []string{"api", "repos/example-org/example-repo/actions/jobs/123"}) {
 			return nil, errors.New("not found")
 		}
 		return nil, fmt.Errorf("unexpected command: %s %v", name, args)
@@ -121,7 +122,7 @@ func setNeverStartedPRRunnerWithRows(h *harness, job, rows string) {
 		if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
 			return neverStartedPRView(job, rows), nil
 		}
-		if name == "gh" && len(args) > 0 && args[0] == "api" && strings.Contains(strings.Join(args, " "), "actions/jobs/123") {
+		if name == "gh" && slices.Equal(args, []string{"api", "repos/example-org/example-repo/actions/jobs/123"}) {
 			if job == "" {
 				return nil, errors.New("not found")
 			}
