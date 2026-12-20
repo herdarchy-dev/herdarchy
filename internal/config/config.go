@@ -120,6 +120,9 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
+	// NoWaiterMinutes is how long mail that wakes a role may stay unread
+	// with no live waiter for the role's session before patrol reports it.
+	NoWaiterMinutes int `toml:"no_waiter_minutes"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -135,8 +138,9 @@ type Notify struct {
 func Default() Config {
 	return Config{
 		Patrol: Patrol{
-			DueToken:      "due",
-			ConfirmPasses: 2,
+			DueToken:        "due",
+			ConfirmPasses:   2,
+			NoWaiterMinutes: 10,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -287,6 +291,9 @@ func (c Config) validate() error {
 	}
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
+	}
+	if p.NoWaiterMinutes < 1 {
+		return fmt.Errorf("patrol.no_waiter_minutes must be at least 1, got %d", p.NoWaiterMinutes)
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")

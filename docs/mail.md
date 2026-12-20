@@ -282,7 +282,8 @@ Herdarchy: new mail for worker-a. It is shown by the end of this turn or of a la
 
 The notice shows no mail: the hooks of the woken turn show it, one ask per turn. When the turn that takes the wake in can show no more, because it filed its end or is past its 8th Stop, the next turn shows it, and `wait` wakes that turn too. With several asks unread, each is shown in a woken turn of its own, which gets a notice of its own.
 
-- It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
+- It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 after a few quick tries of the lock.
+- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as [patrol.md](patrol.md#no-waiter) describes.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
