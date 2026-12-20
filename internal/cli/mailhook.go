@@ -635,9 +635,8 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 }
 
 const (
-	metaRoleBriefDefault = "Herdarchy meta: orchestrate; delegate work to leads and workers. Read the herdarchy skill."
-	leadRoleBriefDefault = "Herdarchy lead: plan and delegate to workers; review and report. Read the herdarchy skill."
-	maxRoleBriefSize     = 2 * 1024
+	genericRoleBrief = "Herdarchy: follow your role instructions and the herdarchy skill."
+	maxRoleBriefSize = 2 * 1024
 )
 
 func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
@@ -656,37 +655,33 @@ func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
 	if tier == "" {
 		return "", nil
 	}
-	fallback := metaRoleBriefDefault
-	if tier == "lead" {
-		fallback = leadRoleBriefDefault
-	}
 	configDir, err := xdg.ConfigDir(env.Getenv)
 	if err != nil {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	cfg, err := config.Load(configDir)
 	if err != nil {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	path := cfg.Briefs.MetaFile
 	if tier == "lead" {
 		path = cfg.Briefs.LeadFile
 	}
 	if path == "" {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxRoleBriefSize))
 	if err != nil {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	brief := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
 	if brief == "" {
-		return fallback, nil
+		return genericRoleBrief, nil
 	}
 	return brief, nil
 }

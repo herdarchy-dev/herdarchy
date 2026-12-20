@@ -462,19 +462,16 @@ func TestSessionStartBriefMatchesClaudeAndCodex(t *testing.T) {
 	}
 }
 
-func TestSessionStartUsesTierDefaultBriefWhenUnsetOrUnreadable(t *testing.T) {
-	const (
-		metaFallback = "Herdarchy meta: orchestrate; delegate work to leads and workers. Read the herdarchy skill."
-		leadFallback = "Herdarchy lead: plan and delegate to workers; review and report. Read the herdarchy skill."
-	)
+func TestSessionStartUsesGenericBriefWhenUnsetOrUnreadable(t *testing.T) {
+	const genericFallback = "Herdarchy: follow your role instructions and the herdarchy skill."
 	for _, tc := range []struct {
 		name, pane, tier, fallback string
 		unreadable                 bool
 	}{
-		{"meta unset", metaPane, "meta", metaFallback, false},
-		{"lead unset", leadPane, "lead", leadFallback, false},
-		{"meta unreadable", metaPane, "meta", metaFallback, true},
-		{"lead unreadable", leadPane, "lead", leadFallback, true},
+		{"meta unset", metaPane, "meta", genericFallback, false},
+		{"lead unset", leadPane, "lead", genericFallback, false},
+		{"meta unreadable", metaPane, "meta", genericFallback, true},
+		{"lead unreadable", leadPane, "lead", genericFallback, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMailHarness(t)
@@ -487,7 +484,7 @@ func TestSessionStartUsesTierDefaultBriefWhenUnsetOrUnreadable(t *testing.T) {
 			}
 			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
 			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.fallback+"\n" {
-				t.Fatalf("start: %+v, want tier fallback %q", r, tc.fallback)
+				t.Fatalf("start: %+v, want generic fallback %q", r, tc.fallback)
 			}
 		})
 	}
