@@ -411,3 +411,122 @@ func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bo
 	}
 	return nil
 }
+
+// Tab is one entry of `herdr tab list`.
+type Tab struct {
+	TabID       string `json:"tab_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Label       string `json:"label"`
+	Number      int    `json:"number"`
+	PaneCount   int    `json:"pane_count"`
+	Focused     bool   `json:"focused"`
+}
+
+// Pane is one entry of `herdr pane list`.
+type Pane struct {
+	PaneID      string `json:"pane_id"`
+	TabID       string `json:"tab_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Agent       string `json:"agent"`
+}
+
+// TabList returns tabs from `herdr tab list` (optionally scoped to workspaceID).
+func (c Client) TabList(ctx context.Context, workspaceID string) ([]Tab, error) {
+	args := []string{"tab", "list"}
+	if workspaceID != "" {
+		if err := safeArg("workspace", workspaceID); err != nil {
+			return nil, err
+		}
+		args = append(args, "--workspace", workspaceID)
+	}
+	out, err := c.Runner.Run(ctx, "herdr", args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: tab list: %v", ErrUnavailable, err)
+	}
+	var resp struct {
+		Result *struct {
+			Tabs *[]Tab `json:"tabs"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("%w: tab list: %v", ErrUnavailable, err)
+	}
+	if resp.Result == nil || resp.Result.Tabs == nil {
+		return nil, fmt.Errorf("%w: tab list: no result.tabs in the output", ErrUnavailable)
+	}
+	return *resp.Result.Tabs, nil
+}
+
+// PaneList returns panes from `herdr pane list` (optionally scoped to workspaceID).
+func (c Client) PaneList(ctx context.Context, workspaceID string) ([]Pane, error) {
+	args := []string{"pane", "list"}
+	if workspaceID != "" {
+		if err := safeArg("workspace", workspaceID); err != nil {
+			return nil, err
+		}
+		args = append(args, "--workspace", workspaceID)
+	}
+	out, err := c.Runner.Run(ctx, "herdr", args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: pane list: %v", ErrUnavailable, err)
+	}
+	var resp struct {
+		Result *struct {
+			Panes *[]Pane `json:"panes"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("%w: pane list: %v", ErrUnavailable, err)
+	}
+	if resp.Result == nil || resp.Result.Panes == nil {
+		return nil, fmt.Errorf("%w: pane list: no result.panes in the output", ErrUnavailable)
+	}
+	return *resp.Result.Panes, nil
+}
+
+// TabRename sets the label of tabID via `herdr tab rename`.
+func (c Client) TabRename(ctx context.Context, tabID, label string) error {
+	if err := safeArg("tab", tabID); err != nil {
+		return err
+	}
+	if err := safeArg("label", label); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "tab", "rename", tabID, label); err != nil {
+		return fmt.Errorf("%w: tab rename %s: %v", ErrUnavailable, tabID, err)
+	}
+	return nil
+}
+
+// PaneMoveToTab moves paneID into tabID (with optional split direction) without changing focus.
+func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if err := safeArg("tab", tabID); err != nil {
+		return err
+	}
+	args := []string{"pane", "move", "--no-focus", "--tab", tabID}
+	if split != "" {
+		if split != "right" && split != "down" {
+			return fmt.Errorf("unsafe split %q", split)
+		}
+		args = append(args, "--split", split)
+	}
+	args = append(args, paneID)
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		return fmt.Errorf("%w: pane move %s -> tab %s: %v", ErrUnavailable, paneID, tabID, err)
+	}
+	return nil
+}
+
+// PaneMoveToNewTab moves paneID into a new background tab in its workspace without closing it.
+func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", "--no-focus", "--new-tab", paneID); err != nil {
+		return fmt.Errorf("%w: pane move %s --new-tab: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
+}

@@ -74,6 +74,8 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty due token": {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":  {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
 		"empty title":     {"[notify]\ntitle = \"\"\n", "notify.title"},
+		"meta tab ctrl":   {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
+		"meta tab dash":   {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

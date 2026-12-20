@@ -374,3 +374,47 @@ func TestAgentStartReportsABusyPane(t *testing.T) {
 		t.Fatalf("not-ready error = %v, want ErrUnavailable only", err)
 	}
 }
+
+func TestTabAndPaneLayoutHelpers(t *testing.T) {
+	var calls []string
+	runner := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch args[0] + " " + args[1] {
+		case "tab list":
+			return []byte(`{"result":{"tabs":[{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":1,"pane_count":1,"focused":true}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude"}]}}`), nil
+		case "tab rename", "pane move":
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}}
+	c := Client{Runner: runner}
+	tabs, err := c.TabList(context.Background(), "w1")
+	if err != nil || len(tabs) != 1 || tabs[0].TabID != "w1:t1" {
+		t.Fatalf("TabList = (%+v, %v)", tabs, err)
+	}
+	panes, err := c.PaneList(context.Background(), "w1")
+	if err != nil || len(panes) != 1 || panes[0].PaneID != "w1:p1" {
+		t.Fatalf("PaneList = (%+v, %v)", panes, err)
+	}
+	if err := c.TabRename(context.Background(), "w1:t1", "🤖 Meta"); err != nil {
+		t.Fatalf("TabRename: %v", err)
+	}
+	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", "right"); err != nil {
+		t.Fatalf("PaneMoveToTab: %v", err)
+	}
+	if err := c.PaneMoveToNewTab(context.Background(), "w1:p9"); err != nil {
+		t.Fatalf("PaneMoveToNewTab: %v", err)
+	}
+	if err := c.TabRename(context.Background(), "w1:t1", "-bad"); err == nil {
+		t.Fatal("expected TabRename to reject leading '-' label")
+	}
+	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", "diagonal"); err == nil {
+		t.Fatal("expected PaneMoveToTab to reject invalid split")
+	}
+	if len(calls) != 5 {
+		t.Fatalf("calls = %v, want 5", calls)
+	}
+}
