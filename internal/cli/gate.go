@@ -377,12 +377,6 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						return finish()
 					}
 				}
-				if len(merges) == 0 {
-					msg := "gh pr merge refused: cannot verify command segments"
-					record(false, msg)
-					r.failure = mergeRefusal(msg, "Pass a directly resolvable 'gh pr merge' command.")
-					return finish()
-				}
 				mergeCtx, cancel := context.WithTimeout(ctx, mergeBaseVerifyTimeout)
 				for _, inv := range merges {
 					if mergeCtx.Err() != nil {
