@@ -338,7 +338,7 @@ func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
 			_, err := tx.RecordReview(store.ReviewRecord{
 				GitCommonDir: "/repo/.git",
 				HeadSHA:      currentHead,
-				Backend:      "agy",
+				Backend:      "test",
 				Verdict:      store.VerdictAccept,
 			})
 			return err
