@@ -85,8 +85,8 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v10) for the target named in `deployment.local_target`.
-- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v10.
+- `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v11) for the target named in `deployment.local_target`.
+- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v11.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)
@@ -109,8 +109,17 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy evidence run|pr|deploy|render|waiver|list` — records verifiable proof bound to the exact repository HEAD SHA (or an explicit waiver). Implementation roles cannot file `DONE` via the Stop hook, `mail reply`, or `mail send --re` without fresh passing evidence for the current HEAD (fail-closed on unresolved or stale HEAD).
 - `herdarchy evidence run` and `herdarchy evidence deploy` accept `--timeout DURATION` for the verification command. The default is `30m`; values must be greater than zero. A timed-out command records failed evidence with the configured timeout in its summary. Other commands that use the shared command runner retain its 40-second limit.
 - `herdarchy decision ask|record|check|list` — registers user questions and approval asks (`ask` refuses re-asking an already-answered decision unless `--supersede` is supplied, updates an existing open decision in place, and refuses merge asks without passing `evidence pr` and an `ACCEPT` review for current HEAD), records answers/approvals bound to HEAD (`record`), and verifies HEAD-exact approval before merge/publish actions (`check`).
-- `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews.
+- `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews. Review packets keep every changed path in `changed_files`, but omit diff hunks for binary files, lockfiles (`go.sum`, `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `cargo.lock`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `flake.lock`, `bun.lock`, `bun.lockb`), and generated artifacts ending in `.pb.go`, `_generated.go`, `.gen.go`, `.min.js`, `.min.css`, `.svg`, or `.snap`. They also omit hunks for paths marked `linguist-generated=true` or set without a value by the reviewed HEAD's `.gitattributes`; explicit unset/false attributes keep the hunks, and an attribute lookup failure keeps them too.
 - `herdarchy gate bash|pre-push|text` — deterministic enforcers: `gate pre-push` enforces default-branch push blocking, gitleaks, diff-line budgets (`[worker].diff_budget`), and public/unknown-visibility repo review checks on agent pushes (passing through human manual pushes); `gate bash [--host claude|codex|agy]` blocks `--no-verify`/`core.hooksPath` bypasses, enforces `--match-head-commit` + approval + `ACCEPT` review on `gh pr merge`, checks reviewed PR-body draft hashes on public `gh pr create`, and lints `gh pr/issue/release` writes and `git commit` (formatting PreToolUse responses per host when `--host` is set); `gate text` lints outbound text and denylists.
+
+For `chezmoi apply` commands that pass a bare source name to a wrapper that takes source names, configure `[gate].chezmoi_sources` in `private.toml`:
+
+```toml
+[gate]
+chezmoi_sources = { public = "~/sources/public", private = "~/sources/private" }
+```
+
+The table is empty by default. A leading `~` in a mapped directory expands to the home directory. Source values containing a path separator continue to resolve relative to the command's working directory; an unmapped bare name does not resolve to a directory.
 
 ### Mail (`mail`)
 
@@ -120,7 +129,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — forward an open ask or forward up the chain.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.
-- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON (`--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--auto-cleanup` runs safe low/medium-risk tracked-role cleanup before patrol; `--with-patrol` also refreshes `herdarchy-patrol.json`).
+- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON; BLOCKED/QUESTION notes on shown asks get a `blocked` line, and the exact Codex hook approval failure gets a restart finding instead of `silent`. `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`. `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR and that its HEAD is merged or on the default branch. It reads GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep; a failed GitHub query or default-branch fetch keeps the worktree. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.
 - `herdarchy mail sync-remotes [--machine LABEL]` — flush pending outbound SSH relays and pull unread `meta`-bound mail from remote machines.
 - `herdarchy mail hook ...` / `receive-relay` / `export-relay` / `ack-relay` — internal entry points for agent hooks and SSH relay transport.
 
@@ -160,12 +169,12 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 ## Exit codes and `--json`
 
-| Exit code | Meaning |
-| --- | --- |
-| `0` | Success (`outcome: "ok"`). |
-| `1` | Invocation, configuration, store, or output error (`outcome: "error"`). |
-| `2` | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
-| `75` | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later. |
+| Exit code | Meaning                                                                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Success (`outcome: "ok"`).                                                                                                                                                                                    |
+| `1`       | Invocation, configuration, store, or output error (`outcome: "error"`).                                                                                                                                       |
+| `2`       | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
+| `75`      | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later.                 |
 
 Commands that support `--json` emit a `schema_version: 1` envelope with `command`, `outcome`, `data`, `operation_id`, and `error` (`code`, `message`, `scope`, `next_action`).
 
