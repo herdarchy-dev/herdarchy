@@ -75,7 +75,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked)
+	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked, false)
 	if cf != nil {
 		r.failure = cf
 		return report(env, asJSON, r)
@@ -126,25 +126,30 @@ func autoCleanupSafeQuiet(ctx context.Context, env Env) {
 	if f != nil {
 		return
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, true, false, false)
+	items, failures, cf := executeCleanup(ctx, env, d, true, false, false, true)
 	if cf != nil {
 		if env.Stderr != nil {
 			fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup skipped: %s\n", cf.message)
 		}
 		return
 	}
-	applied := 0
+	applied, kept := 0, 0
 	for _, it := range items {
 		if it.Applied {
 			applied++
+		} else if it.Action == "keep_worktree" {
+			kept++
+			if env.Stderr != nil {
+				fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup kept %s: %s\n", it.Role, it.Reason)
+			}
 		}
 	}
-	if env.Stderr != nil && (applied > 0 || failures > 0) {
-		fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup applied=%d failed=%d\n", applied, failures)
+	if env.Stderr != nil && (applied > 0 || failures > 0 || kept > 0) {
+		fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup applied=%d kept=%d failed=%d\n", applied, kept, failures)
 	}
 }
 
-func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked bool) ([]cleanupItem, int, *failure) {
+func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked, autoCleanup bool) ([]cleanupItem, int, *failure) {
 	var roles []store.RoleRecord
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
@@ -187,8 +192,17 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 
 	items := make([]cleanupItem, 0)
 	failures := 0
+	guard := &autoCleanupGuard{env: env, repos: map[string]*autoCleanupRepo{}}
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
+		if autoCleanup && it.Action == "remove_worktree" {
+			if safe, reason := guard.canRemove(ctx, rl); !safe {
+				it.Risk = RiskHigh
+				it.Action = "keep_worktree"
+				it.Reason = "auto-cleanup retained implementation worktree: " + reason
+				return
+			}
+		}
 		var actionErr error
 		switch it.Action {
 		case "remove_worktree":

@@ -76,7 +76,7 @@ func (r *replay) list() {
 			}
 		}
 	}) {
-		agents = append(agents, map[string]any{"name": role, "pane_id": panes[role], "tab_id": "w1:t1", "agent_status": r.status[role]})
+		agents = append(agents, map[string]any{"name": role, "agent": "codex", "pane_id": panes[role], "tab_id": "w1:t1", "agent_status": r.status[role]})
 	}
 	data, err := json.Marshal(map[string]any{"result": map[string]any{"type": "agent_list", "agents": agents}})
 	if err != nil {
@@ -961,15 +961,29 @@ func TestMailSweepUnreadFromWhenAMessageWentBack(t *testing.T) {
 
 func TestMailSweepMetaNotListening(t *testing.T) {
 	r := newReplay(t, clock, clock)
-	r.ask("Write the docs")
+	ask := r.ask("Write the docs")
 	r.showAsks(workerPane)
+	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: "w1", To: "meta", Kind: store.KindNote, Re: &ask, Body: "BLOCKED: dependency unavailable"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	r.stopFailure()
 	r.set("meta", "blocked")
+	list := r.runner.Handle
+	r.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
+			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
+		}
+		return list(name, args)
+	}
 	r.passLines(clock.Add(pass))
 	got := r.passLines(clock.Add(2 * pass))
 	want := []string{
+		"blocked w1 is blocked on meta's ask: BLOCKED: dependency unavailable",
 		"unread meta is not listening: 1 message(s) unread since 09:00",
-		"silent w1 is idle and has filed nothing on meta's ask: Write the docs",
+		"hook_failure w1's session hooks are failing; restart the session",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("lines = %q, want %q", got, want)

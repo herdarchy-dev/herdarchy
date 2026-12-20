@@ -115,6 +115,8 @@ herdarchy service status
 
 `patrol` writes `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `ssh_unreachable`, `herdr_unavailable`, `api_auth_expired`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `api_error`, `enforcer_down`, `due_passed`, `invalid_due`, `stalled`, `blocked`, `leftover_tab`, `untracked_tabs`) and wakes `meta` once per episode via `patrol_notices`. When an infrastructure error occurs (expired SSH cert, network/VPN outage, sign-in expiration, or API quota limit), report it once to the user and pause affected retries until connectivity, auth, or quota recovers.
 
+`patrol` reports only the exact Codex pane output `• Hook failed` followed by `└ plugin contents changed; hook approval required` as `enforcer_down`; restart the session. `mail sweep` reports BLOCKED/QUESTION notes on shown asks as `blocked` (quoting the first line) and the same hook error as `hook_failure`, not `silent`. Periodic `mail sweep --auto-cleanup` checks that implementation worktrees have no open PR and their HEAD is merged or on the fetched default branch. It reads the default branch once per repository and checks PR state twice per eligible branch per sweep; GitHub or fetch failures keep the worktree. Explicit `worker collect` and `cleanup --apply` are unchanged.
+
 ## Transactional Handoffs (Meta Rotation & Lead Engine Switching)
 
 Use the handoff state machine (`preparing` → `staged` → `committed` | `aborted`) whenever rotating `meta` or switching a Lead between `claude`, `codex`, and `agy`:

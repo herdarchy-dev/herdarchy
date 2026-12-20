@@ -122,13 +122,13 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an existing pre-v10 database by dropping reviews table and removing version 10 row.
+	// Simulate an existing schema-10 database by removing the version 11 row.
 	dbPath := filepath.Join(root, store.FileName)
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DROP TABLE reviews; DELETE FROM goose_db_version WHERE version_id = 10;`); err != nil {
+	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = 11;`); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 		t.Fatalf("expected CodeSchemaUnsupported on older store, got %v", err)
 	}
 
-	// Migrate upgrades to SchemaVersion (10) with a 0600 backup file.
+	// Migrate upgrades to SchemaVersion with a 0600 backup file.
 	res, err := store.Migrate(ctx, root, seed, base.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)

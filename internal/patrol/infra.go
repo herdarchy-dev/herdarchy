@@ -31,6 +31,14 @@ func StripANSI(s string) string {
 	return s
 }
 
+const codexHookApprovalFailure = "• Hook failed\n  └ plugin contents changed; hook approval required"
+
+// DetectCodexHookApprovalFailure matches only the documented failure requiring a session restart.
+func DetectCodexHookApprovalFailure(paneText string) bool {
+	plain := strings.ReplaceAll(StripANSI(paneText), "\r\n", "\n")
+	return strings.Contains(plain, codexHookApprovalFailure)
+}
+
 // ClassifySSHError categorizes standard OpenSSH failure text into a stable
 // code, short summary, and generic next action without leaking raw secrets.
 func ClassifySSHError(errText string) (code, summary, nextAction string) {
