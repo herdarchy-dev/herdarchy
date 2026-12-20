@@ -32,19 +32,40 @@ func errorField(t *testing.T, doc map[string]any, key string) string {
 	return s
 }
 
-// A merge approval outside a git checkout must name the real cause, not a HEAD change.
+// A merge approval whose HEAD cannot be resolved must say so, without claiming a cause.
 func TestGateMergeOutsideCheckoutNamesCwd(t *testing.T) {
-	h := gateHarness(t, "")
-	code, doc := h.result("gate", "bash", "--command", "gh pr merge 25 --squash")
-	assertError(t, code, doc, ExitRefused, store.CodeApprovalStaleHead)
-	next := errorField(t, doc, "next_action")
-	for _, want := range []string{"not a git checkout", "--cwd <repo>", "from the repository"} {
-		if !strings.Contains(next, want) {
-			t.Errorf("next_action %q lacks %q", next, want)
-		}
-	}
-	if strings.Contains(next, "HEAD changed") {
-		t.Errorf("next_action %q blames a HEAD change", next)
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		where string
+	}{
+		{"empty dir", nil, "in the current directory"},
+		{"explicit dir", []string{"--cwd", "/some/repo"}, "in /some/repo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := gateHarness(t, "")
+			args := append([]string{"gate", "bash", "--command", "gh pr merge 25 --squash"}, tc.args...)
+			code, doc := h.result(args...)
+			assertError(t, code, doc, ExitRefused, store.CodeApprovalStaleHead)
+			msg := errorField(t, doc, "message")
+			for _, want := range []string{"needs the HEAD of a git checkout", "could not be resolved " + tc.where} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("message %q lacks %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, `""`) || strings.Contains(msg, "not a git checkout") {
+				t.Errorf("message %q is malformed or claims an unchecked cause", msg)
+			}
+			next := errorField(t, doc, "next_action")
+			for _, want := range []string{"Run the command from the repository", "--cwd <repo>"} {
+				if !strings.Contains(next, want) {
+					t.Errorf("next_action %q lacks %q", next, want)
+				}
+			}
+			if strings.Contains(next, "HEAD changed") {
+				t.Errorf("next_action %q blames a HEAD change", next)
+			}
+		})
 	}
 }
 

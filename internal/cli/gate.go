@@ -336,10 +336,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		for _, gop := range gatedOps {
 			headSHA := resolveGitHead(ctx, env.Runner, gop.dir)
 			if headSHA == "" {
+				where := "the current directory"
+				if gop.dir != "" {
+					where = gop.dir
+				}
 				err := &store.Error{
 					Code: store.CodeApprovalStaleHead,
-					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA, but %q is not a git checkout", gop.op, gop.dir),
-					Next: "The directory is not a git checkout, so there is no HEAD to bind the approval to. Pass --cwd <repo> or run the command from the repository.",
+					Err:  fmt.Errorf("%s approval needs the HEAD of a git checkout, but HEAD could not be resolved in %s", gop.op, where),
+					Next: "Run the command from the repository, or pass --cwd <repo>.",
 				}
 				record(false, err.Error())
 				r.failure = storeFailure(err)
