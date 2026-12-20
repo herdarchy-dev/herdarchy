@@ -364,4 +364,26 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t1 🤖 Meta") {
 		t.Fatalf("meta start hook did not rename tab: %v", runner.calls)
 	}
+
+	// Standalone `handoff arrange-meta` moves Meta into tab 1, supports --label override,
+	// and refuses another named role's pane or invalid --label without mutating herdr.
+	runner.calls = nil
+	code, out, errOut = runCLI("w1:p3", "", "handoff", "arrange-meta", "--label", "🤖 Custom", "--json")
+	if code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t1"`) || !strings.Contains(out, `"moved":true`) || !strings.Contains(out, `"label":"🤖 Custom"`) {
+		t.Fatalf("arrange-meta: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t1 🤖 Custom") {
+		t.Fatalf("arrange-meta did not rename tab: %v", runner.calls)
+	}
+
+	runner.calls = nil
+	if code, _, _ := runCLI("w1:p3", "", "handoff", "arrange-meta", "--pane", "w1:p8"); code != ExitRefused {
+		t.Fatalf("arrange-meta on other role's pane exit=%d, want 2", code)
+	}
+	if code, _, _ := runCLI("w1:p3", "", "handoff", "arrange-meta", "--label", "-bad"); code != ExitError {
+		t.Fatalf("arrange-meta with leading '-' label exit=%d, want 1", code)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "pane move") || strings.Contains(strings.Join(runner.calls, "\n"), "tab rename") {
+		t.Fatalf("rejected arrange-meta must not mutate herdr: %v", runner.calls)
+	}
 }

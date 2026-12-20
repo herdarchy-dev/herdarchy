@@ -71,7 +71,8 @@ herdarchy
 │   ├── stage                 Verify replacement pane is live with target kind (state=staged)
 │   ├── commit                Atomically rebind role to replacement pane (refuses unresolved captures; state=committed)
 │   ├── abort                 Cancel a preparing or staged handoff
-│   └── status                Show open (or --all) handoff records
+│   ├── status                Show open (or --all) handoff records
+│   └── arrange-meta          Place Meta alone in the first tab of its workspace and apply its tab label
 │
 └── service                   macOS LaunchAgent for periodic mail sweep + patrol
     ├── install               Install and load LaunchAgent (--every, --remotes, --patrol)
@@ -146,9 +147,10 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — snapshots role state and open asks to a bundle file.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
-- `herdarchy handoff commit --id ID` — atomically rebinds the role to the staged pane (refuses if unresolved `capture_candidates` remain).
+- `herdarchy handoff commit --id ID` — atomically rebinds the role to the staged pane (refuses if unresolved `capture_candidates` remain). When `[handoff]` configures `meta_first_tab = true` or `meta_tab_label`, also arranges Meta alone in its workspace's first tab and renames that tab before recording `roles.tab_id`.
 - `herdarchy handoff abort --id ID` — cancels a `preparing` or `staged` handoff without changing the role.
 - `herdarchy handoff status [--role ROLE] [--all]` — shows open (or all) handoffs.
+- `herdarchy handoff arrange-meta [--pane PANE_ID] [--label LABEL]` — places Meta alone in the first tab of its `herdr` workspace (moving any other panes in that tab to new tabs without closing them), applies the configured or `--label` tab name, and syncs `roles.tab_id`.
 
 ### Background service (`service`)
 
