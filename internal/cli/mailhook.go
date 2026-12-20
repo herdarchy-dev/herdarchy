@@ -18,9 +18,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook
@@ -589,7 +591,7 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
 			return err
 		}
-		brief, err := roleBrief(tx.Snapshot, h.role)
+		brief, err := roleBrief(tx.Snapshot, h.role, env)
 		if err != nil {
 			return err
 		}
@@ -610,7 +612,7 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	var brief string
 	err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
 		var err error
-		brief, err = roleBrief(s, h.role)
+		brief, err = roleBrief(s, h.role, env)
 		if err != nil {
 			return err
 		}
@@ -633,22 +635,55 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 }
 
 const (
-	metaRoleBrief = "Herdarchy meta: orchestrate only. Route user requests to the responsible lead; yourself only report results, ask and record user decisions, and run approved merges. Leave investigation, implementation, tests, evidence and configuration changes to leads and workers. Read the herdarchy skill before acting."
-	leadRoleBrief = "Herdarchy lead: plan, dispatch to workers, review and report; do not implement, test, or edit repository files yourself. Read the herdarchy skill before acting."
+	genericRoleBrief = "Herdarchy: follow your role instructions and the herdarchy skill."
+	maxRoleBriefSize = 2 * 1024
 )
 
-func roleBrief(s *store.Snapshot, role string) (string, error) {
+func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
+	var tier string
 	if role == store.Meta {
-		return metaRoleBrief, nil
+		tier = "meta"
+	} else {
+		rec, ok, err := s.Role(role)
+		if err != nil {
+			return "", err
+		}
+		if (ok && rec.Tier == store.TierLead) || (!ok && role == "lead") {
+			tier = "lead"
+		}
 	}
-	rec, ok, err := s.Role(role)
+	if tier == "" {
+		return "", nil
+	}
+	configDir, err := xdg.ConfigDir(env.Getenv)
 	if err != nil {
-		return "", err
+		return genericRoleBrief, nil
 	}
-	if (ok && rec.Tier == store.TierLead) || (!ok && role == "lead") {
-		return leadRoleBrief, nil
+	cfg, err := config.Load(configDir)
+	if err != nil {
+		return genericRoleBrief, nil
 	}
-	return "", nil
+	path := cfg.Briefs.MetaFile
+	if tier == "lead" {
+		path = cfg.Briefs.LeadFile
+	}
+	if path == "" {
+		return genericRoleBrief, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRoleBriefSize))
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	brief := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+	if brief == "" {
+		return genericRoleBrief, nil
+	}
+	return brief, nil
 }
 
 func appendRoleBrief(context, brief string) string {
