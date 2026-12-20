@@ -88,6 +88,9 @@ func CheckCodexPluginHookTrust(home, codexHome string) []LivenessIssue {
 		}
 	}
 	var issues []LivenessIssue
+	if hashErr != nil {
+		issues = append(issues, LivenessIssue{Kind: KindEnforcerDown, Subject: "codex-hooks", Title: "Codex herdarchy plugin cannot be fingerprinted", Detail: fmt.Sprintf("Codex skips hooks of a plugin it cannot fingerprint: %v.", hashErr)})
+	}
 	if len(stale) > 0 {
 		issues = append(issues, LivenessIssue{
 			Kind:    KindHookTrustStale,

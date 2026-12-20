@@ -15,8 +15,7 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// codexPluginID is "<plugin>@<marketplace>" as Codex names the herdarchy
-// hooks plugin; its cache lives at plugins/cache/<marketplace>/<plugin>.
+// codexPluginID names the hooks plugin; Codex caches it at plugins/cache/<marketplace>/<plugin>.
 const codexPluginID = "herdarchy@herdarchy"
 
 // codexActivePluginRoot returns the installed plugin version directory Codex
@@ -50,10 +49,9 @@ func codexActivePluginRoot(cfgDir string) string {
 	return filepath.Join(base, versions[len(versions)-1])
 }
 
-// codexPluginContentHash reproduces the content fingerprint Codex binds plugin
-// hook approval to (codex-rs/hooks/src/engine/plugin_fingerprint.rs): a
-// depth-first walk in name order hashing each relative path, its kind, and
-// for files the size and bytes.
+// codexPluginContentHash reproduces the fingerprint Codex binds plugin hook
+// approval to (codex-rs/hooks/src/engine/plugin_fingerprint.rs): a name-ordered
+// depth-first walk hashing each relative path, its kind, and file size and bytes.
 func codexPluginContentHash(root string) (string, error) {
 	h := sha256.New()
 	h.Write([]byte("codex-plugin-bundle-v1"))

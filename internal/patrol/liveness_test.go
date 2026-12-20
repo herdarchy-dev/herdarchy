@@ -43,8 +43,8 @@ func codexPluginSource(t *testing.T) string {
 }
 
 // setupCodex installs the repository's Codex plugin into a temporary Codex
-// home and writes a config trusting keys, bound to contentHash when set.
-func setupCodex(t *testing.T, trust func(key string) bool, contentHash string) (codexHome, root string, keys []string) {
+// home and writes a config trusting keys (bound to contentHash) plus preToolUseEntry.
+func setupCodex(t *testing.T, trust func(key string) bool, contentHash, preToolUseEntry string) (codexHome, root string, keys []string) {
 	t.Helper()
 	codexHome = t.TempDir()
 	root = filepath.Join(codexHome, "plugins", "cache", "herdarchy", "herdarchy", "0.1.0")
@@ -65,6 +65,9 @@ func setupCodex(t *testing.T, trust func(key string) bool, contentHash string) (
 		if trust(k) {
 			b += fmt.Sprintf("[hooks.state.%q]\ntrusted_hash = \"sha256:ok\"\ntrusted_content_hash = %q\n", k, contentHash)
 		}
+	}
+	if preToolUseEntry != "" {
+		b += fmt.Sprintf("[hooks.state.%q]\n%s", codexPluginID+":hooks/codex-hooks.json:pre_tool_use:0:0", preToolUseEntry)
 	}
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(b), 0o600); err != nil {
 		t.Fatal(err)
@@ -95,7 +98,7 @@ enabled = false
 	})
 
 	t.Run("enabled but not installed flags enforcer_down", func(t *testing.T) {
-		codexHome, root, _ := setupCodex(t, all, "")
+		codexHome, root, _ := setupCodex(t, all, "", "")
 		if err := os.RemoveAll(filepath.Dir(root)); err != nil {
 			t.Fatal(err)
 		}
@@ -105,24 +108,30 @@ enabled = false
 		}
 	})
 
-	t.Run("untrusted hook named from the hooks file", func(t *testing.T) {
-		codexHome, _, keys := setupCodex(t, func(k string) bool { return !strings.Contains(k, ":pre_tool_use:") }, "")
-		got := CheckCodexPluginHookTrust("", codexHome)
-		if len(got) != 1 || got[0].Kind != KindEnforcerDown ||
-			!strings.Contains(got[0].Title, fmt.Sprintf("1/%d", len(keys))) || !strings.Contains(got[0].Detail, "pre_tool_use") {
-			t.Fatalf("want one issue naming pre_tool_use, got %+v", got)
-		}
-	})
+	for name, entry := range map[string]string{
+		"missing":       "",
+		"empty hash":    "trusted_hash = \"\"\n",
+		"disabled hook": "trusted_hash = \"sha256:ok\"\nenabled = false\n",
+	} {
+		t.Run("untrusted pre_tool_use hook: "+name, func(t *testing.T) {
+			codexHome, _, keys := setupCodex(t, func(k string) bool { return !strings.Contains(k, ":pre_tool_use:") }, "", entry)
+			got := CheckCodexPluginHookTrust("", codexHome)
+			if len(got) != 1 || got[0].Kind != KindEnforcerDown ||
+				!strings.Contains(got[0].Title, fmt.Sprintf("1/%d", len(keys))) || !strings.Contains(got[0].Detail, "pre_tool_use") {
+				t.Fatalf("want one issue naming pre_tool_use, got %+v", got)
+			}
+		})
+	}
 
 	t.Run("matching content hash returns nil", func(t *testing.T) {
-		codexHome, _, _ := setupCodex(t, all, "current")
+		codexHome, _, _ := setupCodex(t, all, "current", "")
 		if got := CheckCodexPluginHookTrust("", codexHome); len(got) != 0 {
 			t.Fatalf("want 0 issues when all trusted, got %+v", got)
 		}
 	})
 
 	t.Run("differing content hash flags stale trust", func(t *testing.T) {
-		codexHome, root, _ := setupCodex(t, all, "current")
+		codexHome, root, _ := setupCodex(t, all, "current", "")
 		if err := os.WriteFile(filepath.Join(root, "added.txt"), []byte("changed\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
