@@ -478,3 +478,24 @@ func TestRunRemoteSSHRejectsInvalidConfig(t *testing.T) {
 		t.Fatalf("err = %v, ssh args = %v; want a config error and no ssh call", err, runner.args)
 	}
 }
+
+func TestInspectRemoteHostReportsInvalidConfig(t *testing.T) {
+	cfgHome := t.TempDir()
+	dir := filepath.Join(cfgHome, "herdarchy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte("[remote]\nconnect_timeout_seconds = 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Getenv: func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return cfgHome
+		}
+		return ""
+	}, Runner: &sshArgvRunner{}}
+	summary, issues := inspectRemoteHost(context.Background(), env, remoteMachine{Label: "box", Target: "box"})
+	if summary.ErrorCode != "config_invalid" || len(issues) != 1 || issues[0].Kind != "config_invalid" {
+		t.Fatalf("summary = %+v, issues = %+v; want config_invalid", summary, issues)
+	}
+}

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -463,6 +464,10 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 	decErr := json.Unmarshal(out, &snap)
 	if err != nil && (decErr != nil || snap.CheckedAt == "") {
 		code, headline, next := patrol.ClassifyRemoteError(err)
+		if errors.Is(err, errRemoteConfig) {
+			code, headline = "config_invalid", "herdarchy config is invalid"
+			next = "Fix herdarchy.toml or private.toml on this host; see the config error on stderr."
+		}
 		summary.OK = false
 		summary.ErrorCode = code
 		summary.Error = headline

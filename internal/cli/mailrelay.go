@@ -76,6 +76,9 @@ type remoteSendJSON struct {
 	Delivered       bool        `json:"delivered"`
 }
 
+// errRemoteConfig marks a herdarchy config error that stopped an ssh call.
+var errRemoteConfig = errors.New("herdarchy config is invalid")
+
 // remoteConnectTimeout is the ssh ConnectTimeout: remote.connect_timeout_seconds
 // from the config. An unreadable or invalid config is an error.
 func remoteConnectTimeout(env Env) (time.Duration, error) {
@@ -83,7 +86,7 @@ func remoteConnectTimeout(env Env) (time.Duration, error) {
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
 		cfg, err := config.Load(dir)
 		if err != nil {
-			return 0, fmt.Errorf("remote connect timeout: %w", err)
+			return 0, fmt.Errorf("%w: %w", errRemoteConfig, err)
 		}
 		secs = cfg.Remote.ConnectTimeoutSeconds
 	}
