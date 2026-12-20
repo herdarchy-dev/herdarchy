@@ -69,6 +69,7 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	if bin == "" {
 		bin = "agy"
 	}
+	bin = resolvePastMiseShim(ctx, bin, opts.BaseEnv)
 	res := DriverResult{Backend: "agy", Model: strings.TrimSpace(cfg.Model)}
 
 	// Optional pre-command (e.g. gateway relay readiness check configured in private.toml).
@@ -356,6 +357,79 @@ func cleanReviewEnv(base []string, overrides map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+func lookupEnvSlice(env []string, key string) string {
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			return v
+		}
+	}
+	return ""
+}
+
+// resolvePastMiseShim unwraps a mise shim (e.g. ~/.local/share/mise/shims/agy)
+// using the caller's real environment before runAgy isolates HOME to a temp dir,
+// where mise shims cannot locate ~/.config/mise or installed tool directories.
+func resolvePastMiseShim(ctx context.Context, bin string, baseEnv []string) string {
+	resolved := bin
+	if !strings.ContainsRune(bin, filepath.Separator) {
+		lp, err := lookPathInEnv(bin, baseEnv)
+		if err != nil {
+			return bin
+		}
+		resolved = lp
+	}
+	shimDir := filepath.Dir(resolved)
+	if filepath.Base(shimDir) != "shims" || filepath.Base(filepath.Dir(shimDir)) != "mise" {
+		return bin
+	}
+	miseBin := ""
+	if home := lookupEnvSlice(baseEnv, "HOME"); home != "" {
+		cand := filepath.Join(home, ".local", "bin", "mise")
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			miseBin = cand
+		}
+	}
+	if miseBin == "" {
+		if lp, err := lookPathInEnv("mise", baseEnv); err == nil {
+			miseBin = lp
+		}
+	}
+	if miseBin == "" {
+		return bin
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, _, err := execWithGroupTimeout(rctx, "", baseEnv, nil, miseBin, "which", filepath.Base(resolved))
+	if err != nil {
+		return bin
+	}
+	realPath := strings.TrimSpace(string(out))
+	if realPath == "" {
+		return bin
+	}
+	if fi, err := os.Stat(realPath); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+		return realPath
+	}
+	return bin
+}
+
+func lookPathInEnv(name string, env []string) (string, error) {
+	pathVal := lookupEnvSlice(env, "PATH")
+	if pathVal == "" {
+		return exec.LookPath(name)
+	}
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" {
+			dir = "."
+		}
+		cand := filepath.Join(dir, name)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("%s not found in PATH", name)
 }
 
 func expandHome(p string, baseEnv []string) string {
