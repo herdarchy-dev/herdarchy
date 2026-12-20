@@ -559,11 +559,6 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // Interrupt left: only a Stop clears it.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
-		if strings.TrimSpace(in.TranscriptPath) != "" {
-			cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, _, _ = sweepTranscriptToStore(cctx, env, h.d, h.role, in.TranscriptPath)
-			cancel()
-		}
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
 	}
 	err := h.write(ctx, env, func(tx *store.Tx) error {

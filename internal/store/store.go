@@ -81,8 +81,6 @@ const (
 	CodeApprovalStaleHead = "approval_stale_head"
 	// CodePolicyRefused: a configured worker or gate policy refused the invocation.
 	CodePolicyRefused = "policy_refused"
-	// CodeCaptureUnresolved: unresolved capture candidates block handoff commit.
-	CodeCaptureUnresolved = "capture_unresolved"
 	// CodeReviewRequired: no valid ACCEPT review exists for the target HEAD.
 	CodeReviewRequired = "review_required"
 	// CodeReviewRejected: the independent reviewer returned REJECT.
