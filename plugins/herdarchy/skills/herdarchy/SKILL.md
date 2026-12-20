@@ -126,7 +126,9 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 # 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
-# 3. Verify the outgoing session is idle, then rebind atomically
+# 3. Confirm the outgoing session is idle yourself (commit does not check it), then rebind.
+#    Commit checks that the staged pane is live, runs the target kind, and is unnamed or
+#    named for the role, then rebinds the role in the store. It does not move herdr agent names.
 herdarchy handoff commit --id <handoff-id>
 
 # Cancel an uncommitted handoff without touching the active role
