@@ -31,6 +31,8 @@ no longer holds.
   past_due  An open message is past its due time: an ask that is not
             answered, or a reply that its recipient has not closed.
             The line shows at once, whatever herdr shows of the role.
+  blocked   The recipient of a shown ask filed a BLOCKED or QUESTION note
+            on it since it was shown. The line shows at once.
   unread    A role that herdr shows idle, done or blocked has unread mail
             that wakes it and is not past due, for 2 passes in a row. One
             line for each role stands for all of it; for meta it says that
@@ -47,7 +49,8 @@ no longer holds.
             an ask that its sender withdrew does not count. With no ask, 15
             minutes after its last turn changed, on the last ask it was
             sent.
-  blocked: BLOCKED/QUESTION note on shown ask; hook_failure: exact Codex hook failure (restart).
+  hook_failure  An idle or done Codex role's pane shows the exact hook-approval
+            failure, in place of silent: restart the session.
 
 Each task message has one status line; an exact hook failure may add a restart line. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -214,6 +217,10 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		return report(env, asJSON, r)
 	}
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	var hookFailed map[string]bool
+	if herdrErr == nil {
+		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
+	}
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
@@ -222,7 +229,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		var lines []sweepLineJSON
 		var err error
 		if herdrErr == nil {
-			lines, err = sweepPass(tx, herdr.RolesOf(agents), agents, herdr.Client{Runner: env.Runner}, ctx, now)
+			lines, err = sweepPass(tx, herdr.RolesOf(agents), hookFailed, now)
 		} else {
 			lines, err = pastDuePass(tx, dir, feedOpts.EffectiveSource(), now)
 		}
@@ -364,8 +371,8 @@ func feedFailure(err error) *failure {
 // sweepPass runs a pass on the agent list roles: it finds every cause,
 // counts the findings and returns the lines of those that have held long
 // enough, in the order of the causes.
-func sweepPass(tx *store.Tx, roles herdr.Roles, agents []herdr.Agent, client herdr.Client, ctx context.Context, now time.Time) ([]sweepLineJSON, error) {
-	found, err := sweepFindings(tx.Snapshot, roles, agents, client, ctx, now)
+func sweepPass(tx *store.Tx, roles herdr.Roles, hookFailed map[string]bool, now time.Time) ([]sweepLineJSON, error) {
+	found, err := sweepFindings(tx.Snapshot, roles, hookFailed, now)
 	if err != nil {
 		return nil, err
 	}
@@ -376,8 +383,8 @@ func sweepPass(tx *store.Tx, roles herdr.Roles, agents []herdr.Agent, client her
 // none, and keeps the lines of the other causes that the feed in dir shows
 // and the store still counts, with their counts, as the last pass that read
 // the list left them. The causes keep their order: a kept gone line takes
-// its message before past_due does, and past_due takes its message before a
-// kept unread or silent line. A feed that cannot be read keeps no line.
+// its message before past_due does, and past_due takes its message before
+// blocked and a kept unread or silent line. A feed that cannot be read keeps no line.
 func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJSON, error) {
 	counts, err := tx.Watching(store.Causes)
 	if err != nil {
@@ -394,6 +401,9 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 		}
 		kept[f.Cause] = append(kept[f.Cause], sweepLineJSON{MessageID: row.MessageID, Cause: row.Cause, Passes: n,
 			Title: row.Title, Detail: row.Detail})
+		if f.Cause == store.CauseGone {
+			taken[f.MessageID] = true
+		}
 	}
 	msgs, err := tx.SweepMessages()
 	if err != nil {
@@ -403,21 +413,13 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	if err := p.userAsk(msgs); err != nil {
 		return nil, err
 	}
-	if err := p.blocked(msgs); err != nil {
-		return nil, err
-	}
-	var goneLines []sweepLineJSON
-	for _, l := range kept[store.CauseGone] {
-		if p.taken[l.MessageID] {
-			continue
-		}
-		p.taken[l.MessageID] = true
-		goneLines = append(goneLines, l)
-	}
 	if err := p.pastDue(msgs); err != nil {
 		return nil, err
 	}
-	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CauseBlocked, store.CausePastDue}, p.found)
+	if err := p.blocked(msgs); err != nil {
+		return nil, err
+	}
+	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CausePastDue, store.CauseBlocked}, p.found)
 	if err != nil {
 		return nil, err
 	}
@@ -432,9 +434,9 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 			pastDueLines = append(pastDueLines, l)
 		}
 	}
-	lines := append(userLines, blockedLines...)
-	lines = append(lines, goneLines...)
+	lines := append(userLines, kept[store.CauseGone]...)
 	lines = append(lines, pastDueLines...)
+	lines = append(lines, blockedLines...)
 	for _, c := range []store.Cause{store.CauseUnread, store.CauseHookFailure, store.CauseSilent} {
 		for _, l := range kept[c] {
 			if c == store.CauseHookFailure || !p.taken[l.MessageID] {
@@ -476,13 +478,13 @@ type sweepFinding struct {
 
 // sweeper applies the sweep rules to one snapshot.
 type sweeper struct {
-	s        *store.Snapshot
-	roles    herdr.Roles
-	agents   []herdr.Agent
-	client   herdr.Client
-	ctx      context.Context
-	now      time.Time
-	outbound map[string]string
+	s     *store.Snapshot
+	roles herdr.Roles
+	// hookFailed holds the roles whose panes, read before the pass, show the
+	// Codex hook-approval failure.
+	hookFailed map[string]bool
+	now        time.Time
+	outbound   map[string]string
 	// taken prevents task-status findings from reusing a message.
 	taken map[string]bool
 	found []sweepFinding
@@ -490,7 +492,7 @@ type sweeper struct {
 
 // sweepFindings returns the findings of a pass at now, in the order of the
 // causes in mailSweepLong, each in the order of its messages or roles.
-func sweepFindings(s *store.Snapshot, roles herdr.Roles, agents []herdr.Agent, client herdr.Client, ctx context.Context, now time.Time) ([]sweepFinding, error) {
+func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]bool, now time.Time) ([]sweepFinding, error) {
 	msgs, err := s.SweepMessages()
 	if err != nil {
 		return nil, err
@@ -499,8 +501,8 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, agents []herdr.Agent, c
 	if err != nil {
 		return nil, err
 	}
-	p := &sweeper{s: s, roles: roles, agents: agents, client: client, ctx: ctx, now: now, outbound: outbound, taken: map[string]bool{}}
-	for _, step := range []func([]store.Message) error{p.userAsk, p.blocked, p.gone, p.pastDue, p.unread, p.silent} {
+	p := &sweeper{s: s, roles: roles, hookFailed: hookFailed, now: now, outbound: outbound, taken: map[string]bool{}}
+	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.blocked, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
 		}
@@ -545,18 +547,23 @@ func (p *sweeper) blocked(msgs []store.Message) error {
 		if p.taken[ask.ID] || p.outbound[ask.ID] != "" || (ask.Kind != store.KindAsk && ask.Kind != store.KindForward) || ask.State != store.StateDelivered {
 			continue
 		}
-		note, err := p.blockedNote(ask)
+		// The latest note from the recipient since the ask was shown whose
+		// verdict is BLOCKED or QUESTION; the line quotes the verdict line.
+		notes, err := p.s.NotesOnShownAsk(ask.ID)
 		if err != nil {
 			return err
 		}
-		if note == nil {
-			continue
+		for j := len(notes) - 1; j >= 0; j-- {
+			v, line := verdictLine(notes[j].Body)
+			if notes[j].From != ask.To || (v != store.VerdictBlocked && v != store.VerdictQuestion) {
+				continue
+			}
+			p.add(ask, store.CauseBlocked, 1,
+				fmt.Sprintf("%s is blocked on %s's ask: %s", ask.To, ask.From, excerpt(line, 200)),
+				fmt.Sprintf("The ask was shown to %s. Its latest qualifying note was sent at %s: %s",
+					ask.To, p.clock(notes[j].SentAt), excerpt(line, 200)))
+			break
 		}
-		first := sweepFirstLine(note.Body)
-		p.add(ask, store.CauseBlocked, 1,
-			fmt.Sprintf("%s is blocked on %s's ask: %s", ask.To, ask.From, excerpt(first, 200)),
-			fmt.Sprintf("The ask was shown to %s. Its latest qualifying note was sent at %s: %s",
-				ask.To, p.clock(note.SentAt), excerpt(first, 200)))
 	}
 	return nil
 }
@@ -564,7 +571,7 @@ func (p *sweeper) blocked(msgs []store.Message) error {
 func (p *sweeper) gone(msgs []store.Message) error {
 	for i := range msgs {
 		m := &msgs[i]
-		if p.taken[m.ID] || p.outbound[m.ID] != "" {
+		if p.outbound[m.ID] != "" {
 			continue
 		}
 		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) ||
@@ -747,43 +754,24 @@ func (p *sweeper) silentWithNoAsk(role string, state herdr.State) error {
 	return nil
 }
 
-func (p *sweeper) blockedNote(ask *store.Message) (*store.Message, error) {
-	notes, err := p.s.NotesOnShownAsk(ask.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i := len(notes) - 1; i >= 0; i-- {
-		first := strings.TrimSpace(sweepFirstLine(notes[i].Body))
-		fields := strings.Fields(first)
-		verdict := ""
-		if len(fields) > 0 {
-			verdict = strings.TrimSuffix(fields[0], ":")
-		}
-		if notes[i].From == ask.To && (verdict == store.VerdictBlocked || verdict == store.VerdictQuestion) {
-			return &notes[i], nil
-		}
-	}
-	return nil, nil
-}
-
-func sweepFirstLine(body string) string {
-	line, _, _ := strings.Cut(body, "\n")
-	return strings.TrimSuffix(line, "\r")
-}
-
-func (p *sweeper) hasHookApprovalFailure(role string) bool {
-	for _, a := range p.agents {
-		if a.Name != role || a.Agent != "codex" || a.PaneID == "" {
+// hookFailures reads the pane of each idle or done Codex role, before the
+// store is locked, and says which show the Codex hook-approval failure.
+func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map[string]bool {
+	roles := herdr.RolesOf(agents)
+	failed := map[string]bool{}
+	for _, a := range agents {
+		st := roles.State(a.Name)
+		if a.Agent != "codex" || a.PaneID == "" || a.Name == store.Meta || store.ValidRole(a.Name) != nil || (st != herdr.Idle && st != herdr.Done) {
 			continue
 		}
-		raw, err := p.client.PaneRead(p.ctx, a.PaneID)
-		return err == nil && patrol.DetectCodexHookApprovalFailure(raw)
+		raw, err := c.PaneRead(ctx, a.PaneID)
+		failed[a.Name] = err == nil && patrol.DetectCodexHookApprovalFailure(raw)
 	}
-	return false
+	return failed
 }
 
 func (p *sweeper) hookFailure(role string, ask *store.Message) bool {
-	if !p.hasHookApprovalFailure(role) {
+	if !p.hookFailed[role] {
 		return false
 	}
 	p.add(ask, store.CauseHookFailure, 1,

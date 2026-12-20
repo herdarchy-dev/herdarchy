@@ -31,12 +31,19 @@ func StripANSI(s string) string {
 	return s
 }
 
-const codexHookApprovalFailure = "• Hook failed\n  └ plugin contents changed; hook approval required"
-
-// DetectCodexHookApprovalFailure matches only the documented failure requiring a session restart.
+// DetectCodexHookApprovalFailure matches only the documented failure requiring
+// a session restart: "• Hook failed" with the line below it
+// "└ plugin contents changed; hook approval required", each trimmed, since
+// visible rows can be padded to the pane width.
 func DetectCodexHookApprovalFailure(paneText string) bool {
-	plain := strings.ReplaceAll(StripANSI(paneText), "\r\n", "\n")
-	return strings.Contains(plain, codexHookApprovalFailure)
+	lines := strings.Split(StripANSI(paneText), "\n")
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i-1]) == "• Hook failed" &&
+			strings.TrimSpace(lines[i]) == "└ plugin contents changed; hook approval required" {
+			return true
+		}
+	}
+	return false
 }
 
 // ClassifySSHError categorizes standard OpenSSH failure text into a stable

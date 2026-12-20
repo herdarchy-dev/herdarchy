@@ -44,7 +44,7 @@ type Watched struct {
 
 // Causes is every cause, in the order in which they take a message: a
 // message has a finding of the first cause that holds for it.
-var Causes = []Cause{CauseUserAsk, CauseBlocked, CauseGone, CausePastDue, CauseUnread, CauseHookFailure, CauseSilent}
+var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseBlocked, CauseUnread, CauseHookFailure, CauseSilent}
 
 // Watch records one sweep pass that decided the causes in decided. Each
 // finding in holding gains a pass, and one that did not hold in the last

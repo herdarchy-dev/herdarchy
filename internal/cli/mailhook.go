@@ -1270,6 +1270,12 @@ var verdicts = []string{store.VerdictDone, store.VerdictBlocked, store.VerdictQu
 // text, or else its first non-empty line, after any Markdown markers. It
 // returns "" when neither line starts with one.
 func verdictOf(text string) string {
+	v, _ := verdictLine(text)
+	return v
+}
+
+// verdictLine is verdictOf that also returns the line the verdict came from.
+func verdictLine(text string) (string, string) {
 	var lines []string
 	for line := range strings.Lines(text) {
 		if line = strings.TrimSpace(line); line != "" {
@@ -1277,7 +1283,7 @@ func verdictOf(text string) string {
 		}
 	}
 	if len(lines) == 0 {
-		return ""
+		return "", ""
 	}
 	for _, line := range []string{lines[len(lines)-1], lines[0]} {
 		word := strings.TrimLeft(line, "*_`#>- \t")
@@ -1288,11 +1294,11 @@ func verdictOf(text string) string {
 			}
 			r, _ := utf8.DecodeRuneInString(rest)
 			if rest == "" || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
-				return v
+				return v, line
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // deliverText renders msgs, oldest first, and says that the turn's last
