@@ -1,8 +1,7 @@
 // Package policy holds the rules for role names, tiers and placement.
 //
 // Every function here is pure: it reads only its arguments and never calls
-// herdr, git or the file system. Callers gather the facts and act on the
-// result.
+// herdr, git or the file system.
 package policy
 
 import (
@@ -53,10 +52,7 @@ func ValidName(name string) error {
 // into '-', and cut to MaxProjectLen.
 func Project(override, originURL, dir string) (string, error) {
 	if override != "" {
-		if len(override) > MaxProjectLen || projectChar.MatchString(override) || strings.Trim(override, "-") == "" {
-			return "", fmt.Errorf("project %q must be 1 to %d characters of [a-z0-9-]", override, MaxProjectLen)
-		}
-		return override, nil
+		return override, validProject(override)
 	}
 	base := ""
 	if origin := strings.TrimRight(strings.TrimSpace(originURL), "/"); origin != "" {
@@ -73,6 +69,14 @@ func Project(override, originURL, dir string) (string, error) {
 		return "", fmt.Errorf("cannot derive a project from origin %q or directory %q: pass --project", originURL, dir)
 	}
 	return slug, nil
+}
+
+// validProject refuses a project that is not a slug of [a-z0-9-].
+func validProject(project string) error {
+	if len(project) > MaxProjectLen || projectChar.MatchString(project) || strings.Trim(project, "-") == "" {
+		return fmt.Errorf("project %q must be 1 to %d characters of [a-z0-9-]", project, MaxProjectLen)
+	}
+	return nil
 }
 
 // LeadName returns "lead-<project>".

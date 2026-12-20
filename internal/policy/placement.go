@@ -21,13 +21,11 @@ const (
 	WorkspacePrimary        Workspace = "primary"
 	WorkspaceLinkedWorktree Workspace = "linked_worktree"
 	WorkspaceParent         Workspace = "parent"
-
-	TabFirstAlone Tab = "first_alone"
-	TabNew        Tab = "new"
-
-	CWDLeadDir  CWD = "lead_dir"
-	CWDWorktree CWD = "worktree"
-	CWDParent   CWD = "parent"
+	TabFirstAlone           Tab       = "first_alone"
+	TabNew                  Tab       = "new"
+	CWDLeadDir              CWD       = "lead_dir"
+	CWDWorktree             CWD       = "worktree"
+	CWDParent               CWD       = "parent"
 )
 
 // Placement is where a new role goes.
@@ -35,7 +33,7 @@ type Placement struct {
 	Workspace Workspace
 	Tab       Tab
 	CWD       CWD
-	// Dir is the lead directory when CWD is CWDLeadDir, and empty otherwise.
+	// Dir is <stateDir>/leads/<project> for CWDLeadDir, and empty otherwise.
 	Dir string
 }
 
@@ -47,10 +45,10 @@ type Placement struct {
 func Place(tier string, implementation bool, stateDir, project string) (Placement, error) {
 	switch {
 	case tier == TierLead:
-		if !filepath.IsAbs(stateDir) || project == "" {
-			return Placement{}, fmt.Errorf("a lead needs an absolute state directory and a project, got %q and %q", stateDir, project)
+		if err := validProject(project); err != nil || !filepath.IsAbs(stateDir) {
+			return Placement{}, fmt.Errorf("a lead needs an absolute state directory and a valid project, got %q and %q", stateDir, project)
 		}
-		return Placement{WorkspacePrimary, TabFirstAlone, CWDLeadDir, LeadDir(stateDir, project)}, nil
+		return Placement{WorkspacePrimary, TabFirstAlone, CWDLeadDir, filepath.Join(stateDir, "leads", project)}, nil
 	case tier == TierWorker && implementation:
 		return Placement{Workspace: WorkspaceLinkedWorktree, Tab: TabFirstAlone, CWD: CWDWorktree}, nil
 	case tier == TierWorker:
@@ -58,10 +56,4 @@ func Place(tier string, implementation bool, stateDir, project string) (Placemen
 	default:
 		return Placement{}, fmt.Errorf("no placement for tier %q: only lead and worker are spawned", tier)
 	}
-}
-
-// LeadDir returns the lead directory of project under stateDir:
-// <stateDir>/leads/<project>.
-func LeadDir(stateDir, project string) string {
-	return filepath.Join(stateDir, "leads", project)
 }

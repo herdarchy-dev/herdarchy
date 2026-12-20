@@ -22,7 +22,8 @@ func TestNames(t *testing.T) {
 		{"lead too long", "", "33 characters; the limit is 32", func() (string, error) { return LeadName(strings.Repeat("a", 28)) }},
 		{"lead bad grammar", "", "does not match", func() (string, error) { return LeadName("Dot.files") }},
 		{"lead no project", "", "project must not be empty", func() (string, error) { return LeadName("") }},
-		{"worker", "worker-luna-t1-policy", "", func() (string, error) { return WorkerName("luna", "t1-policy", engines) }},
+		{"worker", "worker-luna-fix-ci", "", func() (string, error) { return WorkerName("luna", "fix-ci", engines) }},
+		{"worker at limit", "worker-neon-" + strings.Repeat("t", 20), "", func() (string, error) { return WorkerName("neon", strings.Repeat("t", 20), engines) }},
 		{"worker underscore", "worker-opus-fix_ci", "", func() (string, error) { return WorkerName("opus", "fix_ci", engines) }},
 		{"worker too long", "", "33 characters; the limit is 32", func() (string, error) { return WorkerName("neon", strings.Repeat("t", 21), engines) }},
 		{"worker bad grammar", "", "does not match", func() (string, error) { return WorkerName("sol", "Fix.CI", engines) }},
@@ -73,17 +74,18 @@ func TestEngine(t *testing.T) {
 
 func TestProject(t *testing.T) {
 	cases := []struct{ name, override, origin, dir, want, err string }{
-		{"https .git", "", "https://github.com/example/dotfiles.git", "/src/chezmoi", "dotfiles", ""},
-		{"https no suffix", "", "https://github.com/example/dotfiles-private", "/src/chezmoi-private", "dotfiles-private", ""},
+		{"https .git", "", "https://github.com/example/dotfiles.git", "/src/checkout", "dotfiles", ""},
+		{"https no suffix", "", "https://github.com/example/dotfiles-private", "/src/checkout-2", "dotfiles-private", ""},
 		{"scp .git", "", "git@github.com:example/dotfiles.git", "", "dotfiles", ""},
 		{"scp no suffix", "", "git@github.com:example/dotfiles-private", "", "dotfiles-private", ""},
 		{"scp no owner", "", "host:dotfiles.git", "", "dotfiles", ""},
 		{"ssh trailing slash", "", "ssh://git@github.com/example/Dot.Files.git/", "", "dot-files", ""},
-		{"no origin", "", "", "/srv/flexdm", "flexdm", ""},
+		{"no origin", "", "", "/srv/example", "example", ""},
 		{"no origin cleans dir", "", "", "/srv/My_Proj/", "my-proj", ""},
 		{"cut to 27", "", "https://github.com/example/" + strings.Repeat("x", 40), "", strings.Repeat("x", 27), ""},
-		{"override wins", "kitada-experiments-mac", "https://github.com/example/kitada-experiments", "/x", "kitada-experiments-mac", ""},
-		{"bad override", "Flex.DM", "", "/srv/flexdm", "", "must be 1 to 27 characters of [a-z0-9-]"},
+		{"override wins", "example-repo-2", "https://github.com/example/example-repo", "/x", "example-repo-2", ""},
+		{"override at 27", strings.Repeat("a", 27), "", "", strings.Repeat("a", 27), ""},
+		{"bad override", "Ex.Ample", "", "/srv/example", "", "must be 1 to 27 characters of [a-z0-9-]"},
 		{"long override", strings.Repeat("a", 28), "", "", "", "must be 1 to 27"},
 		{"nothing", "", "", "", "", "pass --project"},
 		{"root dir", "", "", "/", "", "pass --project"},
@@ -132,7 +134,12 @@ func TestPlace(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Place(TierLead, false, "relative", ""); err == nil {
-		t.Error("lead with a relative state directory and no project: want error")
+	for _, project := range []string{"", "../..", "Dot.Files"} {
+		if _, err := Place(TierLead, false, "/state/herdarchy", project); err == nil {
+			t.Errorf("lead with project %q: want error", project)
+		}
+	}
+	if _, err := Place(TierLead, false, "relative", "dotfiles"); err == nil {
+		t.Error("lead with a relative state directory: want error")
 	}
 }
