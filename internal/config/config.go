@@ -29,13 +29,15 @@ const (
 
 // Config holds every setting.
 type Config struct {
-	Patrol  Patrol  `toml:"patrol"`
-	Notify  Notify  `toml:"notify"`
-	Mail    Mail    `toml:"mail"`
-	Worker  Worker  `toml:"worker"`
-	Lint    Lint    `toml:"lint"`
-	Review  Review  `toml:"review"`
-	Handoff Handoff `toml:"handoff"`
+	Patrol    Patrol           `toml:"patrol"`
+	Notify    Notify           `toml:"notify"`
+	Mail      Mail             `toml:"mail"`
+	Worker    Worker           `toml:"worker"`
+	Spawn     map[string]Spawn `toml:"spawn"`
+	Hierarchy Hierarchy        `toml:"hierarchy"`
+	Lint      Lint             `toml:"lint"`
+	Review    Review           `toml:"review"`
+	Handoff   Handoff          `toml:"handoff"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -97,6 +99,16 @@ type Worker struct {
 	DiffBudget            int    `toml:"diff_budget"`
 }
 
+// Spawn contains extra launch arguments for one agent kind.
+type Spawn struct {
+	ExtraArgs []string `toml:"extra_args"`
+}
+
+// Hierarchy selects whether hook registration is advisory or enforced.
+type Hierarchy struct {
+	Mode string `toml:"mode"`
+}
+
 // Lint configures outbound text and diff checks run by `herdarchy gate`.
 type Lint struct {
 	DenylistFile string `toml:"denylist_file"`
@@ -144,6 +156,7 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
+		Hierarchy: Hierarchy{Mode: "warn"},
 		Review: Review{
 			DefaultBackend: "agy",
 			TimeoutSeconds: 300,
@@ -276,6 +289,11 @@ func readProtected(path string) ([]byte, error) {
 }
 
 func (c Config) validate() error {
+	switch c.Hierarchy.Mode {
+	case "warn", "enforce":
+	default:
+		return fmt.Errorf("hierarchy.mode must be warn or enforce, got %q", c.Hierarchy.Mode)
+	}
 	p := c.Patrol
 	for _, name := range p.Leads {
 		if strings.TrimSpace(name) == "" {

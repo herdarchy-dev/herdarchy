@@ -168,6 +168,21 @@ func (t *Tx) RecordEnforcerEvent(ev EnforcerEvent) (EnforcerEvent, error) {
 	return ev, nil
 }
 
+// RecordEnforcerEventOnce records a matching event only if it is not already present.
+func (t *Tx) RecordEnforcerEventOnce(ev EnforcerEvent) (bool, error) {
+	var exists bool
+	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM enforcer_events WHERE enforcer = ? AND role = ? AND session_id = ? AND detail = ?)`,
+		ev.Enforcer, ev.Role, ev.SessionID, ev.Detail).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+	_, err = t.RecordEnforcerEvent(ev)
+	return err == nil, err
+}
+
 // EnforcerSeenRoles returns the set of roles that have recorded at least one
 // enforcer event (any time, or since cutoff when !cutoff.IsZero()).
 func (s *Snapshot) EnforcerSeenRoles(cutoff time.Time) (map[string]time.Time, error) {

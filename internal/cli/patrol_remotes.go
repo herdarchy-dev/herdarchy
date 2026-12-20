@@ -74,7 +74,7 @@ func normalizeAgentState(raw string) herdr.State {
 	}
 }
 
-func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string) localPatrolSnapshot {
+func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles bool) localPatrolSnapshot {
 	now := env.Now().UTC()
 	snap := localPatrolSnapshot{
 		CheckedAt: now.Format(patrol.DueLayout),
@@ -82,12 +82,13 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	}
 
 	var patrolCfg config.Patrol
+	var roleCfg config.Config
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
 		cfg, cerr := config.Load(dir)
 		if cerr != nil {
 			fmt.Fprintf(env.Stderr, "herdarchy patrol: config load warning: %v\n", cerr)
 		} else {
-			patrolCfg = cfg.Patrol
+			patrolCfg, roleCfg = cfg.Patrol, cfg
 		}
 	}
 
@@ -190,12 +191,14 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		openAsks := map[string]int{}
 		activeKids := map[string]int{}
 		lastActivity := map[string]time.Time{}
+		var allRoles []store.RoleRecord
 		var activeRoles []store.RoleRecord
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			roles, err := s.Roles()
 			if err != nil {
 				return err
 			}
+			allRoles = roles
 			for _, r := range roles {
 				if r.State == store.RoleActive || r.State == store.RoleCollected {
 					trackedKnown[r.Role] = true
@@ -221,6 +224,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
+			if auditRoles {
+				snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, agents, allRoles, roleCfg)...)
+			}
 			for _, li := range patrol.CheckLiveRoleEnforcers(agents, tracked, seen, now) {
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,
@@ -297,7 +303,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 }
 
 func runPatrolLocalSnapshot(ctx context.Context, env Env) int {
-	snap := collectLocalPatrolSnapshot(ctx, env, "local")
+	snap := collectLocalPatrolSnapshot(ctx, env, "local", false)
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return fail(env, ExitError, err)
@@ -324,7 +330,7 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	}
 
 	// 1. Inspect local host first.
-	localSnap := collectLocalPatrolSnapshot(ctx, env, "local")
+	localSnap := collectLocalPatrolSnapshot(ctx, env, "local", true)
 	localHost := remotePatrolHostSummary{
 		Machine:    "local",
 		OK:         localSnap.Error == "",
