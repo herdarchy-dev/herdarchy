@@ -406,12 +406,13 @@ func (c Client) shellAvailable(ctx context.Context, paneID string) (bool, error)
 	return true, nil
 }
 
-// TabClose closes a herdr tab.
+// TabClose closes a herdr tab. herdr rejects a `--` separator here; safeArg
+// refuses an ID that starts with `-`, which is what `--` would have guarded.
 func (c Client) TabClose(ctx context.Context, tabID string) error {
 	if err := safeArg("tab", tabID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", "--", tabID); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", tabID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: tab close %s: %v", ErrUnavailable, ErrNotFound, tabID, err)
 		}
@@ -425,7 +426,7 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", "--", workspaceID); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: workspace close %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}

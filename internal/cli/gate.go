@@ -275,6 +275,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 
+	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
+	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
+
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
 	if cf != nil {
@@ -284,18 +287,20 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
-		if reHerdrAgentStart.MatchString(cmdText) {
+		if refuses(reHerdrAgentStart) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
-		if reGitWorktreeAdd.MatchString(cmdText) {
+		if refuses(reGitWorktreeAdd) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'."}
+				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'.\n" +
+					"To compare with origin/main, read it in place: 'git diff origin/main...HEAD' or 'git show origin/main:<path>'.\n" +
+					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
 		}
 	}
@@ -318,11 +323,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		dir string
 	}
 	var gatedOps []gatedOp
-	if reGHPRMerge.MatchString(cmdText) {
+	if refuses(reGHPRMerge) {
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
-		gatedOps = append(gatedOps, gatedOp{op: "apply", dir: extractChezmoiSourceDir(cmdText, cwd)})
+		gatedOps = append(gatedOps, gatedOp{
+			op:  "apply",
+			dir: extractChezmoiSourceDir(cmdText, cwd, cfg.Gate.ChezmoiSources, env.Getenv("HOME")),
+		})
 	}
 	if len(gatedOps) > 0 {
 		d, f := loadDeployment(env)
@@ -334,9 +342,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		for _, gop := range gatedOps {
 			headSHA := resolveGitHead(ctx, env.Runner, gop.dir)
 			if headSHA == "" {
+				where := "the current directory"
+				if gop.dir != "" {
+					where = gop.dir
+				}
 				err := &store.Error{
 					Code: store.CodeApprovalStaleHead,
-					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA", gop.op),
+					Err:  fmt.Errorf("%s approval needs the HEAD of a git checkout, but HEAD could not be resolved in %s", gop.op, where),
+					Next: "Run the command from the repository, or pass --cwd <repo>.",
 				}
 				record(false, err.Error())
 				r.failure = storeFailure(err)
@@ -530,20 +543,35 @@ func extractGitDir(cmdText, subcmd, cwd string) string {
 	return cwd
 }
 
-func extractChezmoiSourceDir(cmdText, cwd string) string {
+func extractChezmoiSourceDir(cmdText, cwd string, sources map[string]string, home string) string {
 	if m := reChezmoiSourceDir.FindStringSubmatch(cmdText); len(m) >= 4 {
-		dir := m[1]
-		if dir == "" {
-			dir = m[2]
+		source := m[1]
+		if source == "" {
+			source = m[2]
 		}
-		if dir == "" {
-			dir = m[3]
+		if source == "" {
+			source = m[3]
 		}
-		if dir != "" {
-			if cwd != "" && !filepath.IsAbs(dir) {
-				return filepath.Join(cwd, dir)
+		if source != "" {
+			if !strings.ContainsAny(source, `/\\`) {
+				if dir, ok := sources[source]; ok {
+					if home != "" {
+						if dir == "~" {
+							dir = home
+						} else if strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+							dir = filepath.Join(home, dir[2:])
+						}
+					}
+					if cwd != "" && !filepath.IsAbs(dir) {
+						return filepath.Join(cwd, dir)
+					}
+					return dir
+				}
 			}
-			return dir
+			if cwd != "" && !filepath.IsAbs(source) {
+				return filepath.Join(cwd, source)
+			}
+			return source
 		}
 	}
 	return cwd
@@ -590,6 +618,9 @@ func formatLintSummary(findings []lint.Finding) string {
 }
 
 func extractMatchHeadCommit(cmd string) string {
+	if sha, ok := matchHeadArg(cmd); ok {
+		return sha
+	}
 	m := reMatchHeadCommit.FindStringSubmatch(cmd)
 	if len(m) < 4 {
 		return ""
