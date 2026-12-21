@@ -11,6 +11,9 @@ import (
 )
 
 const spawnLaunchConfig = soloConfig + `
+[naming.engines]
+"example-model" = "example"
+
 [worker]
 default_model = "example-model"
 
@@ -66,7 +69,7 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 
 	// agy: pre_command first, then the tab with env, then the agent with
 	// extra_args before AGENT_ARGS and the policy default after them.
-	code, doc := spawnResult(h, "w-agy", "--kind", "agy", "--", "--verbose")
+	code, doc := spawnResult(h, "worker-example-agy", "--kind", "agy", "--task", "agy", "--", "--verbose")
 	if code != ExitOK {
 		t.Fatalf("agy spawn: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
 	}
@@ -79,8 +82,8 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 	}
 	want := []string{
 		"/path/to/launcher --ensure-only",
-		"herdr tab create --no-focus --workspace w1 --cwd /work --label w-agy --env EXAMPLE_A=1 --env EXAMPLE_B=2",
-		"herdr agent start w-agy --kind agy --pane w1:p2 --timeout 60000 -- --settings /path/to/settings.json --verbose --model example-model",
+		"herdr tab create --no-focus --workspace w1 --cwd /work --label worker-example-agy --env EXAMPLE_A=1 --env EXAMPLE_B=2",
+		"herdr agent start worker-example-agy --kind agy --pane w1:p2 --timeout 60000 -- --settings /path/to/settings.json --verbose --model example-model",
 	}
 	if !slices.Equal(order, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
@@ -89,7 +92,7 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 	// A failing pre_command creates no pane and exits 75.
 	failPre = true
 	mark := len(h.commands())
-	code, doc = spawnResult(h, "w-agy2", "--kind", "agy")
+	code, doc = spawnResult(h, "worker-example-agy2", "--kind", "agy", "--task", "agy2")
 	assertError(t, code, doc, ExitTempFail, "spawn_pre_command_failed")
 	for _, c := range h.commands()[mark:] {
 		if strings.HasPrefix(c, "herdr tab") || strings.HasPrefix(c, "herdr worktree") || strings.HasPrefix(c, "herdr agent start") {
@@ -100,19 +103,19 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 
 	// claude: --remote-control is followed by a flag, never a value it
 	// could take; a leading AGENT_ARGS value is refused.
-	code, doc = spawnResult(h, "w-claude", "--kind", "claude", "--", "--name", "x")
+	code, doc = spawnResult(h, "worker-example-claude", "--kind", "claude", "--task", "claude", "--", "--name", "x")
 	if code != ExitOK {
 		t.Fatalf("claude spawn: exit=%d doc=%v", code, doc)
 	}
 	if got := lastAgentStart(h); !strings.HasSuffix(got, "-- --remote-control --name x --model example-model") {
 		t.Fatalf("claude agent start = %q", got)
 	}
-	code, doc = spawnResult(h, "w-claude2", "--kind", "claude", "--", "hello")
+	code, doc = spawnResult(h, "worker-example-claude2", "--kind", "claude", "--task", "claude2", "--", "hello")
 	assertError(t, code, doc, ExitError, "invalid_invocation")
 
 	// No [spawn.codex]: no pre_command, no env, args unchanged.
 	mark = len(h.commands())
-	if code, doc = spawnResult(h, "w-codex", "--kind", "codex"); code != ExitOK {
+	if code, doc = spawnResult(h, "worker-example-codex", "--kind", "codex", "--task", "codex"); code != ExitOK {
 		t.Fatalf("codex spawn: exit=%d doc=%v", code, doc)
 	}
 	for _, c := range h.commands()[mark:] {
@@ -130,13 +133,13 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 func TestWorkerSpawnImplementationGetsKindEnv(t *testing.T) {
 	failPre := false
 	h := spawnLaunchHarness(t, spawnLaunchConfig, &failPre)
-	code, doc := spawnResult(h, "w-impl", "--kind", "agy", "--implementation", "--repo", "/repo", "--branch", "feat/x")
+	code, doc := spawnResult(h, "worker-example-impl", "--kind", "agy", "--task", "impl", "--implementation", "--repo", "/repo", "--branch", "feat/x")
 	if code != ExitOK {
 		t.Fatalf("spawn: exit=%d doc=%v", code, doc)
 	}
 	cmds := h.commands()
 	for _, want := range []string{
-		"herdr tab create --no-focus --workspace w99 --cwd /wt/x --label w-impl --env EXAMPLE_A=1 --env EXAMPLE_B=2",
+		"herdr tab create --no-focus --workspace w99 --cwd /wt/x --label worker-example-impl --env EXAMPLE_A=1 --env EXAMPLE_B=2",
 		"herdr tab close w99:t1",
 	} {
 		if !slices.Contains(cmds, want) {

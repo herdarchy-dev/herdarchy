@@ -26,6 +26,8 @@ func TestWorkerSpawnPolicyInjectionAndRefusal(t *testing.T) {
 default_model = "claude-opus-4-7"
 default_effort = "xhigh"
 default_permission_mode = "acceptEdits"
+[naming.engines]
+"claude-*" = "opus"
 `)
 	h.init("solo")
 
@@ -59,7 +61,7 @@ default_permission_mode = "acceptEdits"
 	}
 
 	// 2. Spawning without explicit flags auto-injects model, effort, and permission mode.
-	code, doc = h.result("worker", "spawn", "w-good", "--kind", "claude")
+	code, doc = h.result("worker", "spawn", "worker-opus-good", "--kind", "claude", "--task", "good")
 	if code != ExitOK || doc["outcome"] != "ok" {
 		t.Fatalf("worker spawn failed: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
 	}
@@ -81,7 +83,7 @@ default_permission_mode = "acceptEdits"
 	}
 
 	// 4. --allow-policy-override permits explicit model override.
-	code = h.run("worker", "spawn", "w-override", "--kind", "claude", "--allow-policy-override", "--json", "--", "--model", "claude-sonnet-4-6")
+	code = h.run("worker", "spawn", "worker-opus-override", "--kind", "claude", "--task", "override", "--allow-policy-override", "--json", "--", "--model", "claude-sonnet-4-6")
 	if err := json.Unmarshal(h.stdout.Bytes(), &doc); err != nil {
 		t.Fatalf("decode override result: %v (%s)", err, h.stdout.String())
 	}

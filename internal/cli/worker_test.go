@@ -112,7 +112,23 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 }
 
 // runWorkerCLI runs herdarchy as the agent in paneID against runner.
+// It adapts legacy fixture labels to generated worker names.
 func runWorkerCLI(ctx context.Context, rep *replay, runner command.Runner, paneID string, args ...string) (int, string, string) {
+	rep.config(soloConfig + "\n[naming.engines]\n\"*\" = \"sol\"\n")
+	if len(args) > 2 && args[0] == "worker" {
+		switch args[1] {
+		case "spawn":
+			if args[2] != "w-bad" && (strings.HasPrefix(args[2], "w-") || args[2] == "rogue") && !slices.Contains(args, "--as") {
+				task := strings.TrimPrefix(args[2], "w-")
+				args[2] = "worker-sol-" + task
+				args = append(args, "--task", task, "--engine", "sol")
+			}
+		case "collect":
+			if strings.HasPrefix(args[2], "w-") {
+				args[2] = "worker-sol-" + strings.TrimPrefix(args[2], "w-")
+			}
+		}
+	}
 	var out, errOut bytes.Buffer
 	env := Env{
 		Stdout: &out,
@@ -277,7 +293,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &spawnResp); err != nil {
 		t.Fatalf("decode spawn: %v (%s)", err, out)
 	}
-	if spawnResp.Data.Role.Role != "w-impl" || spawnResp.Data.Role.ParentRole != "meta" ||
+	if spawnResp.Data.Role.Role != "worker-sol-impl" || spawnResp.Data.Role.ParentRole != "meta" ||
 		spawnResp.Data.Role.Tier != "worker" || spawnResp.Data.Role.WorktreePath != wtDir ||
 		spawnResp.Data.InitialID == "" {
 		t.Fatalf("unexpected spawn data: %+v", spawnResp.Data)
@@ -286,7 +302,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	// Now w-impl is live in herdr.
 	runner.agents = fmt.Sprintf(`{"result":{"agents":[
 		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"},
-		{"name":"w-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"}
+		{"name":"worker-sol-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"}
 	]}}`, wtDir)
 
 	// 3. D-1 Option A: w-impl (a worker) cannot spawn a child!
@@ -295,18 +311,18 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	}
 
 	// 4. Meta spawns a non-implementation sub-lead (tab in parent workspace).
-	if code, _, errOut := runCLI("w1:p1", "worker", "spawn", "lead-sub", "--kind", "claude", "--as", "lead"); code != ExitOK {
+	if code, _, errOut := runCLI("w1:p1", "worker", "spawn", "lead-demo", "--kind", "claude", "--as", "lead", "--project", "demo"); code != ExitOK {
 		t.Fatalf("spawn lead-sub exit=%d, stderr=%s", code, errOut)
 	}
 	runner.agents = fmt.Sprintf(`{"result":{"agents":[
 		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"},
-		{"name":"w-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"},
-		{"name":"lead-sub","agent":"claude","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/work","agent_status":"idle"}
+		{"name":"worker-sol-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"},
+		{"name":"lead-demo","agent":"claude","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/work","agent_status":"idle"}
 	]}}`, wtDir)
 
 	// 5. --remove-worktree on a non-worktree tab role is refused and never touches parent workspace!
 	runner.calls = nil
-	if code, _, _ := runCLI("w1:p1", "worker", "collect", "lead-sub", "--remove-worktree"); code != ExitError {
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "lead-demo", "--remove-worktree"); code != ExitError {
 		t.Fatalf("collect tab role with --remove-worktree exit=%d, want 1", code)
 	}
 	for _, c := range runner.calls {
@@ -334,7 +350,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 		t.Fatalf("unexpected worker list --json: %s (err=%v)", out, err)
 	}
 	code, out, errOut = runCLI("w1:p1", "worker", "list", "--tree")
-	if code != ExitOK || !strings.Contains(out, "meta") || !strings.Contains(out, "w-impl") || !strings.Contains(out, "lead-sub") {
+	if code != ExitOK || !strings.Contains(out, "meta") || !strings.Contains(out, "worker-sol-impl") || !strings.Contains(out, "lead-demo") {
 		t.Fatalf("worker list --tree exit=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -387,7 +403,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	// cleanup --apply --force now removes w-impl's worktree cleanly.
 	runner.calls = nil
 	code, out, errOut = runCLI("w1:p1", "cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "[high] applied w-impl") {
+	if code != ExitOK || !strings.Contains(out, "[high] applied worker-sol-impl") {
 		t.Fatalf("cleanup --apply --force exit=%d out=%q err=%q", code, out, errOut)
 	}
 	foundRemove := false
@@ -619,7 +635,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	// Cleanup recovers even if herdr reports tab_not_found.
 	runner.tabNotFound = true
 	code, out, errOut = runCLI("cleanup", "--apply")
-	if code != ExitOK || !strings.Contains(out, "applied w-keep") {
+	if code != ExitOK || !strings.Contains(out, "applied worker-sol-keep") {
 		t.Fatalf("cleanup tab_not_found: code=%d out=%s err=%s", code, out, errOut)
 	}
 	runner.tabNotFound = false
@@ -654,7 +670,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	runner.worktreeNotFound = true
 	runner.calls = nil
 	code, out, errOut = runCLI("cleanup", "--apply")
-	if code != ExitOK || !strings.Contains(out, "applied w-wt2") {
+	if code != ExitOK || !strings.Contains(out, "applied worker-sol-wt2") {
 		t.Fatalf("cleanup workspace_not_found existing dir: code=%d out=%s err=%s", code, out, errOut)
 	}
 	foundGitFallback := false
@@ -750,7 +766,7 @@ func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
 	// cleanup --apply --force keeps the dirty leftover and reports it as kept.
 	runner.calls = nil
 	code, out, errOut := runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "kept") || !strings.Contains(out, "w-dirty") {
+	if code != ExitOK || !strings.Contains(out, "kept") || !strings.Contains(out, "worker-sol-dirty") {
 		t.Fatalf("cleanup --apply --force on dirty: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if removed() {
@@ -761,7 +777,7 @@ func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
 	runner.dirtyByPath[wtDir] = false
 	runner.calls = nil
 	code, out, errOut = runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "applied w-dirty") {
+	if code != ExitOK || !strings.Contains(out, "applied worker-sol-dirty") {
 		t.Fatalf("cleanup --apply --force on clean: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if !slices.ContainsFunc(runner.calls, func(c []string) bool {
