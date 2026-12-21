@@ -926,6 +926,10 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 }
 
 func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+	return arrangeRoleTab(ctx, runner, paneID, currentTabID, workspaceID, enforceFirstTab, label)
+}
+
+func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
 	res := arrangeMetaResult{
 		PaneID:      paneID,
 		TabID:       currentTabID,

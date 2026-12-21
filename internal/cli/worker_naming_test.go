@@ -37,6 +37,14 @@ func namingHarness(t *testing.T, parent, mode string) *harness {
 		switch strings.Join(args[:2], " ") {
 		case "agent list":
 			return parentJSON, nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w1","worktree":{"repo_root":"/tmp/repo","is_linked_worktree":false}}]}}`), nil
+		case "workspace create":
+			return []byte(`{"result":{"workspace":{"workspace_id":"w1"},"tab":{"tab_id":"w1:t1"},"root_pane":{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1"}}}`), nil
+		case "tab list":
+			return []byte(`{"result":{"tabs":[{"tab_id":"w1:t1","workspace_id":"w1","number":1,"pane_count":1}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w1:p9","tab_id":"w1:t1","workspace_id":"w1"}]}}`), nil
 		case "tab create":
 			return []byte(`{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}`), nil
 		case "pane process-info":
@@ -85,7 +93,7 @@ func TestWorkerSpawnAppliesHierarchyMode(t *testing.T) {
 	}{
 		{"meta implementation worker", store.Meta, "enforce", []string{"--kind", "codex", "--task", "tidy-docs", "--implementation", "--repo", "/tmp/repo", "--branch", "feature", "--", "-m", "model-test"}, true},
 		{"warn implementation worker", store.Meta, "warn", []string{"--kind", "codex", "--task", "tidy-docs", "--implementation", "--repo", "/tmp/repo", "--branch", "feature", "--", "-m", "model-test"}, false},
-		{"lead child lead", "lead-sample", "enforce", []string{"--as", "lead", "--project", "child-project", "--kind", "codex"}, true},
+		{"lead child lead", "lead-sample", "enforce", []string{"--as", "lead", "--repo", "/tmp/repo", "--project", "child-project", "--kind", "codex"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := namingHarness(t, tc.parent, tc.mode)
@@ -126,8 +134,8 @@ func TestWorkerSpawnGeneratesLeadProjectName(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--as", "lead", "--kind", "codex"}, "lead-sample-project"},
-		{[]string{"--as", "lead", "--project", "custom-project", "--kind", "codex"}, "lead-custom-project"},
+		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--kind", "codex"}, "lead-sample-project"},
+		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--project", "custom-project", "--kind", "codex"}, "lead-custom-project"},
 	} {
 		if got := spawnRole(t, namingHarness(t, store.Meta, "warn"), tc.args...); got != tc.want {
 			t.Fatalf("lead role=%q, want %q", got, tc.want)

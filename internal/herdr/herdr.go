@@ -337,6 +337,25 @@ func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string, e
 	return parseCreateResp("tab create", out)
 }
 
+// WorkspaceCreate creates a shell-only workspace at cwd without focusing it.
+func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (PaneRef, error) {
+	if err := safeArg("cwd", cwd); err != nil {
+		return PaneRef{}, err
+	}
+	args := []string{"workspace", "create", "--no-focus", "--cwd", cwd}
+	if label != "" {
+		if err := safeArg("label", label); err != nil {
+			return PaneRef{}, err
+		}
+		args = append(args, "--label", label)
+	}
+	out, err := c.Runner.Run(ctx, "herdr", args...)
+	if err != nil {
+		return PaneRef{}, fmt.Errorf("%w: workspace create: %v", ErrUnavailable, err)
+	}
+	return parseCreateResp("workspace create", out)
+}
+
 // WorktreeCreate creates and opens a Git worktree-backed workspace.
 func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, label string) (PaneRef, error) {
 	if err := safeArg("repo", repoPath); err != nil {
