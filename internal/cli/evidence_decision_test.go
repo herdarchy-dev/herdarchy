@@ -43,24 +43,28 @@ func TestEvidenceExecTimeout(t *testing.T) {
 			Getenv: getenv,
 			// A short runner limit proves the evidence deadline takes precedence
 			// over the shared limit used by herdr-bound commands.
-			Runner: command.Exec{Timeout: 30 * time.Millisecond},
+			Runner: command.Exec{Timeout: 50 * time.Millisecond},
 			Now:    func() time.Time { return clock },
 		})
 		return code, stdout.String() + stderr.String()
 	}
 
-	code, output := run("evidence", "run", "--timeout", "200ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.06; printf ok")
+	code, output := run("evidence", "run", "--timeout", "10s", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.2; printf ok")
 	if code != ExitOK || !strings.Contains(output, `"status":"pass"`) {
 		t.Fatalf("command exceeding the Runner limit should pass under --timeout: exit=%d output=%s", code, output)
 	}
 
-	code, output = run("evidence", "deploy", "--targets", "local", "--timeout", "200ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.06; printf ok")
+	code, output = run("evidence", "deploy", "--targets", "local", "--timeout", "10s", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 0.2; printf ok")
 	if code != ExitOK || !strings.Contains(output, `"status":"pass"`) {
 		t.Fatalf("deployment command exceeding the Runner limit should pass under --timeout: exit=%d output=%s", code, output)
 	}
 
-	code, output = run("evidence", "run", "--timeout", "80ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 1")
-	if code != ExitRefused || !strings.Contains(output, "timed out after 80ms") {
+	started := time.Now()
+	code, output = run("evidence", "run", "--timeout", "100ms", "--role", "timeout-test", "--head", "deadbeef", "--json", "--", "sh", "-c", "sleep 10")
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("expired evidence command returned after %v, want it killed at the timeout", elapsed)
+	}
+	if code != ExitRefused || !strings.Contains(output, "timed out after 100ms") {
 		t.Fatalf("expired evidence command should report its timeout: exit=%d output=%s", code, output)
 	}
 	code, output = run("evidence", "list", "--role", "timeout-test", "--json")
@@ -77,7 +81,7 @@ func TestEvidenceExecTimeout(t *testing.T) {
 	}
 	foundTimeout := false
 	for _, ev := range listed.Data.Evidence {
-		if ev.Kind == store.EvidenceRun && ev.Status == store.EvidenceFail && strings.Contains(ev.Summary, "timed out") && strings.Contains(ev.Summary, "80ms") {
+		if ev.Kind == store.EvidenceRun && ev.Status == store.EvidenceFail && strings.Contains(ev.Summary, "timed out") && strings.Contains(ev.Summary, "100ms") {
 			foundTimeout = true
 		}
 	}
@@ -104,6 +108,7 @@ func TestEvidenceExecTimeout(t *testing.T) {
 }
 
 func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -275,6 +280,7 @@ func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 }
 
 func TestImplementationRoleDoneBlockedWithoutFreshEvidence(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	wtDir := filepath.Join(home, "worktrees", "w-impl")

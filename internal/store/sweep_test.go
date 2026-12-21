@@ -36,6 +36,7 @@ type watched struct {
 }
 
 func TestWatchCountsPassesInARow(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "build the parser"), ask("meta", "w2", "build the lexer"))
 	a, b := msgs[0].ID, msgs[1].ID
@@ -73,6 +74,7 @@ func TestWatchCountsPassesInARow(t *testing.T) {
 }
 
 func TestWatchRefusesAFindingListedTwice(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "build the parser"))[0].ID
 	f := store.Finding{MessageID: a, Cause: store.CauseGone}
@@ -92,6 +94,7 @@ func TestWatchRefusesAFindingListedTwice(t *testing.T) {
 // A pass that could not decide a cause, such as one with no herdr list,
 // leaves the counts of that cause as they are.
 func TestWatchLeavesTheCausesItDidNotDecide(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "build the parser"), ask("meta", "w2", "build the lexer"))
 	a, b := msgs[0].ID, msgs[1].ID
@@ -141,6 +144,7 @@ func TestWatchLeavesTheCausesItDidNotDecide(t *testing.T) {
 }
 
 func TestMailWatchSchemaRejects(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "build the parser"))[0].ID
 	insert := func(id, cause, passes string) string {
@@ -180,6 +184,7 @@ func snapshot(t *testing.T, root string, fn func(s *store.Snapshot) error) {
 }
 
 func TestSweepMessages(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a1 := ask("meta", "w1", "unread ask")
 	a2 := ask("meta", "w2", "shown ask")
@@ -220,6 +225,7 @@ func TestSweepMessages(t *testing.T) {
 }
 
 func TestShown(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "the task"))[0]
 	show := func(now time.Time) {
@@ -281,6 +287,7 @@ func TestShown(t *testing.T) {
 // ShownSince counts an ask that the role holds and was shown after its own
 // message was first sent, whenever the ask was sent, and nothing else.
 func TestShownSince(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "the docs"), ask("meta", "w1", "the tests"))
 	docs, tests := &msgs[0], &msgs[1]
@@ -340,6 +347,7 @@ func TestShownSince(t *testing.T) {
 }
 
 func TestLastAskAndLastNote(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	last := func(role string) (askBody, noteBody string) {
 		snapshot(t, root, func(s *store.Snapshot) error {
@@ -369,6 +377,7 @@ func TestLastAskAndLastNote(t *testing.T) {
 }
 
 func TestTurnChange(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	check := func(want *time.Time, wantIdle bool) {
 		t.Helper()

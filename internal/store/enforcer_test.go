@@ -20,6 +20,7 @@ func evalTempDir(t *testing.T) string {
 }
 
 func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}
@@ -173,6 +174,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 }
 
 func TestPatrolSendGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}
@@ -215,6 +217,7 @@ func TestPatrolSendGuards(t *testing.T) {
 }
 
 func TestEnforcerEventsRecordAndQuery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}

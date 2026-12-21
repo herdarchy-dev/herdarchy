@@ -164,7 +164,7 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 		if len(c) >= 3 && c[1] == "agent" && c[2] == "start" {
 			t.Fatalf("agent start ran in a busy shell: %v", runner.calls)
 		}
-		closed = closed || slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"})
+		closed = closed || slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"})
 	}
 	if !closed {
 		t.Fatalf("expected the new tab closed, calls=%v", runner.calls)
@@ -175,6 +175,7 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 // before it opens a tab, so it starts no agent that then has no ask. A due
 // time at the cap spawns the worker with its ask.
 func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	runner := &workerFlowRunner{
 		wtDir:  t.TempDir(),
@@ -202,6 +203,7 @@ func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
 }
 
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-impl")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
@@ -392,7 +394,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	}
 	rolledBackTab := false
 	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"}) {
+		if slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"}) {
 			rolledBackTab = true
 		}
 	}
@@ -433,6 +435,7 @@ func (r *adoptTestRunner) Run(_ context.Context, name string, args ...string) ([
 }
 
 func TestWorkerAdoptCLI(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	runner := &adoptTestRunner{
 		agents: `{"result":{"agents":[
@@ -546,6 +549,7 @@ func TestWorkerAdoptCLI(t *testing.T) {
 }
 
 func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-clean")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
@@ -573,7 +577,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	}
 	foundTabClose := false
 	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "tab", "close", "--", "w1:t9"}) {
+		if slices.Equal(c, []string{"herdr", "tab", "close", "w1:t9"}) {
 			foundTabClose = true
 		}
 	}

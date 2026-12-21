@@ -279,6 +279,9 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 	if err := c.TabClose(context.Background(), "--all"); err == nil {
 		t.Fatal("expected TabClose to reject leading '-' tabID")
 	}
+	if err := c.WorkspaceClose(context.Background(), "--all"); err == nil {
+		t.Fatal("expected WorkspaceClose to reject leading '-' workspaceID")
+	}
 	if len(fake.Calls()) != 0 {
 		t.Fatalf("unsafe calls reached runner: %+v", fake.Calls())
 	}
@@ -290,10 +293,10 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 		t.Fatalf("WorkspaceClose: %v", err)
 	}
 	calls := fake.Calls()
-	if !slices.Equal(calls[0].Args, []string{"tab", "close", "--", "w1:t2"}) {
+	if !slices.Equal(calls[0].Args, []string{"tab", "close", "w1:t2"}) {
 		t.Fatalf("TabClose args = %v", calls[0].Args)
 	}
-	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "--", "w2"}) {
+	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "w2"}) {
 		t.Fatalf("WorkspaceClose args = %v", calls[1].Args)
 	}
 }
@@ -417,6 +420,14 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	if len(calls) != 5 {
 		t.Fatalf("calls = %v, want 5", calls)
 	}
+	// Argument order accepted by herdr 0.9.5: pane ID first, --split required with --tab.
+	if calls[3] != "herdr pane move w1:p2 --tab w1:t1 --split right --no-focus" ||
+		calls[4] != "herdr pane move w1:p9 --new-tab --no-focus" {
+		t.Fatalf("pane move argv = %q, %q", calls[3], calls[4])
+	}
+	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", ""); err == nil {
+		t.Fatal("expected PaneMoveToTab to require a split")
+	}
 }
 
 func TestAgentRename(t *testing.T) {
@@ -433,6 +444,16 @@ func TestAgentRename(t *testing.T) {
 	}
 	if err := (Client{Runner: fake}).AgentRename(context.Background(), "w1:p2", "-bad"); err == nil {
 		t.Fatal("expected AgentRename to reject leading '-' name")
+	}
+	if err := (Client{Runner: fake}).AgentClearName(context.Background(), "w1:p2"); err != nil {
+		t.Fatalf("AgentClearName: %v", err)
+	}
+	calls = fake.Calls()
+	if last := calls[len(calls)-1]; !slices.Equal(last.Args, []string{"agent", "rename", "w1:p2", "--clear"}) {
+		t.Fatalf("clear call = %+v", last)
+	}
+	if err := (Client{Runner: fake}).AgentClearName(context.Background(), "-bad"); err == nil {
+		t.Fatal("expected AgentClearName to reject leading '-' target")
 	}
 }
 
