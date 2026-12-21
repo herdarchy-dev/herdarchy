@@ -93,6 +93,7 @@ var storeNext = map[string]string{
 	store.CodeUnenrolled:         reportStore,
 	store.CodeEnrollmentMismatch: reportStore,
 	store.CodeSchemaUnsupported:  "Stop and report this to the user. Do not move the store files or run store init.",
+	store.CodeSchemaTooNew:       "Stop and report this to the user. Do not move the store files or run store init.",
 	store.CodeCorrupt:            reportStore,
 	store.CodeBusy:               "Retry when the store is no longer locked.",
 	store.CodeUnsafePath: "Make the state root a directory owned by you with mode 0700 " +
@@ -105,7 +106,8 @@ var storeNext = map[string]string{
 	store.CodeMailDue: "Give an ask a --due time in the future (at most 4h ahead), " +
 		"as +DURATION such as +30m or an RFC 3339 time.",
 	store.CodeMailRe: "Give --re the ID of an ask or a reply to your role " +
-		"that is not answered or closed yet.",
+		"that is not answered or closed yet. To continue after it is answered or closed, " +
+		"send a new ask with 'herdarchy mail send --to <role> --ask ...'.",
 	store.CodeMailClose:          "Close only an open ask that your role sent, or an open reply or note sent to it.",
 	store.CodeMailTask:           "Use a task ID of 1 to 128 characters with no whitespace or control characters.",
 	store.CodeHierarchyRefused:   "Only meta or an active lead may spawn children; workers cannot spawn sub-agents.",
