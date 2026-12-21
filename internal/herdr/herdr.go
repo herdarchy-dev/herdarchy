@@ -725,3 +725,17 @@ func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
 	}
 	return nil
 }
+
+// PaneMoveToWorkspace moves paneID into a new background tab in workspaceID without changing focus.
+func (c Client) PaneMoveToWorkspace(ctx context.Context, paneID, workspaceID string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if err := safeArg("workspace", workspaceID); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--workspace", workspaceID, "--new-tab", "--no-focus"); err != nil {
+		return fmt.Errorf("%w: pane move %s -> workspace %s: %v", ErrUnavailable, paneID, workspaceID, err)
+	}
+	return nil
+}

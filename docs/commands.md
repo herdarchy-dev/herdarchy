@@ -58,6 +58,7 @@ herdarchy
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   └── list                  List recorded independent reviews
 ├── role                      Query and manage tracked roles
+│   ├── move                  Move a tracked role to another workspace and/or update its parent
 │   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
 │   ├── tab-title             Update the owning Herdr tab label from hook stdin or --herdr-event [internal]
 │   └── title                 Print the role name and current open ask or forward for a pane (--pane, --json)
@@ -170,6 +171,7 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
+- `herdarchy role move ROLE [--workspace WS_ID] [--parent ROLE] [--json]` — moves a live tracked role pane to another `herdr` workspace (`--new-tab --no-focus`), verifies the post-move `workspace_id`/`tab_id`, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role rename OLD NEW` — atomically renames a live idle/done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
 - `herdarchy role tab-title [--herdr-event]` — internal hook/event entry point that updates the owning Herdr tab label for tracked (`meta`, `lead`, `worker`) and untracked sessions with per-session locked caching and manual-rename protection.
 - `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the open ask or forward most recently shown to that role. If no open message has been shown, it uses the oldest open ask or forward. `--json` includes the role's `tier` (`meta`, `lead`, or `worker`). `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.

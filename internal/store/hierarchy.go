@@ -591,3 +591,57 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 	saved, _, err := tx.Role(rec.Role)
 	return saved, err
 }
+
+// ValidateRoleParent checks tier, active-parent, and cycle rules for reparenting roleName.
+func (s *Snapshot) ValidateRoleParent(roleName, parentRole string) error {
+	rec, ok, err := s.Role(roleName)
+	if err != nil {
+		return err
+	}
+	if !ok || rec.State != RoleActive {
+		return newError(CodeRoleNotFound, "active role %q not found", roleName)
+	}
+	if rec.Tier == TierMeta || rec.Role == Meta || strings.TrimSpace(parentRole) == "" {
+		return newError(CodeHierarchyRefused, "cannot set parent %q on role %q (%s)", parentRole, rec.Role, rec.Tier)
+	}
+	if err := s.validateParentAndNoCycle(parentRole, rec.Role); err != nil {
+		return err
+	}
+	parent, ok, err := s.Role(parentRole)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return newError(CodeHierarchyRefused, "active parent role %q not found", parentRole)
+	}
+	if rec.Tier == TierLead && parent.Tier != TierMeta {
+		return newError(CodeHierarchyRefused, "lead role %q must have parent %q, got %q (%s)", rec.Role, Meta, parent.Role, parent.Tier)
+	}
+	return nil
+}
+
+// MoveRole atomically updates an active role's pane/workspace/tab placement and/or parent_role.
+func (tx *Tx) MoveRole(roleName, paneID, workspaceID, tabID, parentRole string) (RoleRecord, error) {
+	if parentRole != "" {
+		if err := tx.ValidateRoleParent(roleName, parentRole); err != nil {
+			return RoleRecord{}, err
+		}
+	}
+	var sets []string
+	var args []any
+	if workspaceID != "" {
+		sets, args = append(sets, "pane_id = ?", "workspace_id = ?", "tab_id = ?"), append(args, paneID, workspaceID, tabID)
+	}
+	if parentRole != "" {
+		sets, args = append(sets, "parent_role = ?"), append(args, parentRole)
+	}
+	res, err := tx.tx.ExecContext(tx.ctx, `UPDATE roles SET `+strings.Join(append(sets, "updated_at = ?"), ", ")+` WHERE role = ? AND state = 'active'`, append(args, Stamp(tx.now), roleName)...)
+	if err != nil {
+		return RoleRecord{}, classify(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return RoleRecord{}, newError(CodeRoleNotFound, "active role %q not found", roleName)
+	}
+	updated, _, err := tx.Role(roleName)
+	return updated, err
+}
