@@ -14,6 +14,7 @@ import (
 
 type roleTitleOutput struct {
 	Role  string `json:"role"`
+	Tier  string `json:"tier"`
 	Title string `json:"title"`
 	AskID string `json:"ask_id"`
 }
@@ -45,7 +46,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 			title := roleTitle(data.Role, data.AskBody)
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(roleTitleOutput{
-					Role: data.Role, Title: title, AskID: data.AskID,
+					Role: data.Role, Tier: data.Tier, Title: title, AskID: data.AskID,
 				})
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), title)
@@ -53,7 +54,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&pane, "pane", pane, "pane ID (defaults to HERDR_PANE_ID)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "write role, title, and ask ID as JSON")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write role, tier, title, and ask ID as JSON")
 	return cmd
 }
 

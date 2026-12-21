@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// RoleTitle is the role and the open ask or forward most recently shown to it.
+// RoleTitle is the role identity and the open ask or forward most recently shown to it.
 type RoleTitle struct {
 	Role    string
+	Tier    string
 	AskBody string
 	AskID   string
 }
@@ -39,11 +40,11 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			FROM goose_db_version
 			WHERE is_applied = 1
 		), matching_role AS (
-			SELECT role FROM roles
+			SELECT role, tier FROM roles
 			WHERE pane_id = ? AND state = 'active'
 			ORDER BY role LIMIT 1
 		)
-		SELECT r.role, COALESCE(m.body, ''), COALESCE(m.message_id, '')
+		SELECT r.role, r.tier, COALESCE(m.body, ''), COALESCE(m.message_id, '')
 		FROM schema_version v
 		JOIN matching_role r ON 1 = 1
 		LEFT JOIN messages m ON m.seq = (
@@ -56,7 +57,7 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			LIMIT 1
 		)
 		WHERE v.version = ?`, pane, SchemaVersion).
-		Scan(&title.Role, &title.AskBody, &title.AskID)
+		Scan(&title.Role, &title.Tier, &title.AskBody, &title.AskID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTitle{}, false, nil
 	}
