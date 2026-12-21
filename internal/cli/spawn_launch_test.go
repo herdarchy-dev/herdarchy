@@ -137,7 +137,7 @@ func TestWorkerSpawnImplementationGetsKindEnv(t *testing.T) {
 	cmds := h.commands()
 	for _, want := range []string{
 		"herdr tab create --no-focus --workspace w99 --cwd /wt/x --label w-impl --env EXAMPLE_A=1 --env EXAMPLE_B=2",
-		"herdr tab close -- w99:t1",
+		"herdr tab close w99:t1",
 	} {
 		if !slices.Contains(cmds, want) {
 			t.Fatalf("missing %q in %v", want, cmds)
