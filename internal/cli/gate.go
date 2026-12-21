@@ -230,25 +230,31 @@ func reportGateBash(env Env, host string, asJSON bool, r reply) int {
 }
 
 var (
-	reHerdrAgentStart      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
-	reHerdrTabCreate       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+tab\s+create\b`)
-	reHerdrWorkspaceCreate = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+workspace\s+create\b`)
-	reHerdrAgentRename     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+rename\b`)
-	reGitWorktreeAdd       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
-	reGHPRMerge            = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
-	reGHPRMergeCommand     = regexp.MustCompile(`\bgh\s+pr\s+merge\b`)
-	reGHPRCreate           = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
-	reChezmoiApply         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
-	reOutboundWrite        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
-	reGitDashC             = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
-	reChezmoiSourceDir     = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reHookBypassNoVer      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
-	reHookBypassCfgPath    = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
-	reHookBypassEnvU       = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
-	reMatchHeadCommit      = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reGHPRMergeNumber      = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\s+["']?([0-9]+)["']?(?:\s|$)`)
-	reGHPRMergeRepo        = regexp.MustCompile(`(?:--repo|-R)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
-	reCmdSplit             = regexp.MustCompile(`&&|\|\||[;\n|]`)
+	reHerdrAgentStart       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
+	reHerdrTabCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+tab\s+create\b`)
+	reHerdrTabRename        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+tab\s+(?:rename|set-title)\b`)
+	reHerdrWorkspaceCreate  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+workspace\s+create\b`)
+	reHerdrAgentRename      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+rename\b`)
+	reGitWorktreeAdd        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
+	reGHPRMerge             = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
+	reGHPRMergeCommand      = regexp.MustCompile(`\bgh\s+pr\s+merge\b`)
+	reGHPRCreate            = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
+	reGHPrIssueWrite        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?gh\s+(?:(?:--repo|-R|--hostname)(?:\s+\S+|=\S+)\s+)*(?:pr|issue)\s+(?:(?:--repo|-R|--hostname)(?:\s+\S+|=\S+)\s+)*(?:create|edit|comment)\b`)
+	reChezmoiApply          = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
+	reOutboundWrite         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
+	reGitDashC              = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
+	reChezmoiSourceDir      = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reLineContinuation      = regexp.MustCompile(`\\(?:\r\n|\r|\n)`)
+	reHookBypassNoVer       = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
+	reHookBypassNoVerPrefix = regexp.MustCompile(`\bgit\b[^\n;|&]*?[\s'"]--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?(?:$|[\s'"=;|&)}` + "`" + `])`)
+	reHookBypassCfgPath     = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
+	reHookBypassHookCfg     = regexp.MustCompile(`(?i)\bgit\b[^\n;|&]*(?:(?:(?:-c[ \t]*|--config-env(?:=|[ \t]+))["']?(?:core\.hooksPath|hook\.[^\s"'=]+))|\bconfig\b[^\n;|&]*(?:\bhook\.[^\s"'=]+|[\s'"](?:--ed(?:i(?:t)?)?|-e|edit)(?:$|[\s'";|&)}` + "`" + `])))`)
+	reHookBypassSkipEnv     = regexp.MustCompile(`(?:^|[\s;|&({` + "`" + `'"])(?:PREK_SKIP\+?=|(?:export|declare|typeset)\b[^\n;|&]*\sSKIP(?:$|[\s+=;|&)}` + "`" + `'"])|SKIP\+?=\S*[^\n;|&]*\b(?:git|prek|pre-commit)\b|GIT_CONFIG(?:_[A-Z0-9_]+)?\+?=)`)
+	reHookBypassEnvU        = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
+	reMatchHeadCommit       = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reGHPRMergeNumber       = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\s+["']?([0-9]+)["']?(?:\s|$)`)
+	reGHPRMergeRepo         = regexp.MustCompile(`(?:--repo|-R)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
+	reCmdSplit              = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
 
 func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride, host string, asJSON bool) int {
@@ -329,6 +335,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
 		}
+		if refuses(reHerdrTabRename) {
+			msg := "manual 'herdr tab rename' or 'herdr tab set-title' is refused; managed tab title hooks handle tab labels"
+			record(false, msg)
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+				next: "Let the tab title hook update the tab label instead of renaming it manually."}
+			return finish()
+		}
 		if strings.EqualFold(strings.TrimSpace(cfg.Hierarchy.Mode), policy.ModeEnforce) {
 			if refuses(reHerdrTabCreate) {
 				msg := "direct 'herdr tab create' is refused when [hierarchy] mode = enforce; create tabs through 'herdarchy worker spawn' so placement and naming policies are enforced"
@@ -354,9 +367,16 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 	}
 
-	// 1b. Refuse git hook bypasses (--no-verify, -n/-anm, core.hooksPath override, GIT_CONFIG_GLOBAL, HUSKY=0, env -u/unset of agent vars).
-	if reHookBypassNoVer.MatchString(cmdText) || (reHookBypassCfgPath.MatchString(cmdText) && !hooksPathReadOnly(commandStr)) || reHookBypassEnvU.MatchString(cmdText) {
-		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / GIT_CONFIG_GLOBAL / HUSKY=0 / agent-env unset) is refused"
+	// 1b. Refuse git hook bypasses (--no-verify/prefix, -n/-anm, core.hooksPath or hook.* overrides, git config --edit, GIT_CONFIG_*, SKIP/PREK_SKIP, HUSKY=0, env -u/unset of agent vars).
+	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
+	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !liftsRefusal(cmdText, re) }
+	if reHookBypassNoVer.MatchString(normCmd) ||
+		refusesNorm(reHookBypassNoVerPrefix) ||
+		(reHookBypassCfgPath.MatchString(normCmd) && !hooksPathReadOnly(commandStr)) ||
+		refusesNorm(reHookBypassHookCfg) ||
+		refusesNorm(reHookBypassSkipEnv) ||
+		reHookBypassEnvU.MatchString(normCmd) {
+		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / hook.* / git config --edit / GIT_CONFIG_* / SKIP / PREK_SKIP / HUSKY=0 / agent-env unset) is refused"
 		record(false, msg)
 		r.failure = &failure{
 			code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
@@ -588,6 +608,24 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				record(false, msg)
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 					next: "Fix the outbound text or remove denylisted terms before creating/editing the PR or commit."}
+				return finish()
+			}
+		}
+	}
+	if refuses(reGHPrIssueWrite) {
+		for _, body := range extractInlineGHBodyValues(cmdText) {
+			if strings.Contains(body, `\n`) {
+				msg := "inline --body/-b containing literal '\\n' is refused; write Markdown to a file and pass --body-file"
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Write the Markdown text to a temp file and pass --body-file."}
+				return finish()
+			}
+			if strings.Contains(body, "/Users/") || strings.Contains(body, "/home/") {
+				msg := "inline --body/-b containing local absolute paths (/Users/ or /home/) is refused; use repository-relative paths"
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Replace local absolute paths with repository-relative paths."}
 				return finish()
 			}
 		}
@@ -854,6 +892,17 @@ var (
 	reBodyOnlyDouble = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
 	reBodyOnlySingle = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)'([^']*)'`)
 )
+
+func extractInlineGHBodyValues(cmd string) []string {
+	var vals []string
+	for _, m := range reBodyOnlyDouble.FindAllStringSubmatch(cmd, -1) {
+		vals = append(vals, strings.ReplaceAll(m[1], `\"`, `"`))
+	}
+	for _, m := range reBodyOnlySingle.FindAllStringSubmatch(cmd, -1) {
+		vals = append(vals, m[1])
+	}
+	return vals
+}
 
 func extractPRBodyOnly(cmd, cwd string) (string, bool, error) {
 	if m := reBodyFile.FindStringSubmatch(cmd); len(m) >= 4 {
