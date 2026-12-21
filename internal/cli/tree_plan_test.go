@@ -105,3 +105,66 @@ func TestTreePlanDetectsDedicatedLinkedWorkspaceLabelMismatch(t *testing.T) {
 		t.Fatalf("tree plan should tolerate workspace list failure: exit=%d doc=%v", code, doc)
 	}
 }
+
+func TestTreePlanDetectsLeadPlacementDrift(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	storetest.Exec(t, h.storeRoot(),
+		`INSERT INTO roles(role,tier,machine,workspace_id,state,created_at,updated_at) VALUES('meta','meta','local','w-meta','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,repo_root,state,created_at,updated_at) VALUES('lead-drifted',NULL,'lead','local','w-meta:p2','w-meta','/tmp/repo-a','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,repo_root,state,created_at,updated_at) VALUES('lead-clean','meta','lead','local','w-b:p1','w-b','/tmp/repo-b','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('lead-coresident','meta','lead','local','w-meta:p3','w-meta','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"idle"},
+				{"name":"lead-drifted","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","agent_status":"idle"},
+				{"name":"lead-clean","agent":"codex","pane_id":"w-b:p1","workspace_id":"w-b","agent_status":"idle"},
+				{"name":"lead-coresident","agent":"codex","pane_id":"w-meta:p3","workspace_id":"w-meta","agent_status":"idle"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[
+				{"workspace_id":"w-meta","label":"meta"},
+				{"workspace_id":"w-a","label":"repo-a","worktree":{"checkout_path":"/tmp/repo-a","repo_root":"/tmp/repo-a","is_linked_worktree":false}},
+				{"workspace_id":"w-b","label":"repo-b","worktree":{"checkout_path":"/tmp/repo-b","repo_root":"/tmp/repo-b","is_linked_worktree":false}},
+				{"workspace_id":"w-shell","label":"empty-shell"}
+			]}}`), nil
+		}
+		return nil, nil
+	}
+	code, doc := h.result("tree", "plan", "--json")
+	if code != ExitOK {
+		t.Fatalf("tree plan exit=%d doc=%v", code, doc)
+	}
+	raw, _ := json.Marshal(doc["data"])
+	var payload struct {
+		Agents []treePlanRow `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]treePlanRow{}
+	for _, row := range payload.Agents {
+		byName[row.CurrentName] = row
+	}
+	drifted := byName["lead-drifted"]
+	if got := strings.Join(drifted.PlacementDrift, ","); got != "meta_coresident,missing_parent,repo_workspace_mismatch" {
+		t.Fatalf("lead-drifted reasons = %q, want all 3", got)
+	}
+	wantCmd := "herdarchy role move 'lead-drifted' --workspace 'w-a' --parent meta"
+	if drifted.FixCommand != wantCmd {
+		t.Fatalf("lead-drifted fix = %q, want %q", drifted.FixCommand, wantCmd)
+	}
+	if co := byName["lead-coresident"]; strings.Join(co.PlacementDrift, ",") != "meta_coresident" || co.FixCommand != "herdarchy role move 'lead-coresident' --workspace <ws-id>" {
+		t.Fatalf("lead-coresident = %+v", co)
+	}
+	if clean := byName["lead-clean"]; len(clean.PlacementDrift) != 0 || clean.FixCommand != "" {
+		t.Fatalf("lead-clean should have no drift: %+v", clean)
+	}
+	if _, hasShell := byName["w-shell"]; hasShell {
+		t.Fatalf("empty shell workspace must not appear in tree plan: %+v", payload.Agents)
+	}
+}

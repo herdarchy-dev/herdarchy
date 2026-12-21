@@ -108,3 +108,70 @@ func TestEnforceHookRejectsUnregisteredNamedAgentOnce(t *testing.T) {
 		t.Fatalf("fault events = %v", got)
 	}
 }
+
+func TestPatrolDetectsLeadPlacementDrift(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"working"},
+				{"name":"lead-drifted","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","tab_id":"t2","agent_status":"working"},
+				{"name":"lead-clean","agent":"codex","pane_id":"w-b:p1","workspace_id":"w-b","tab_id":"t1","agent_status":"working"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[
+				{"workspace_id":"w-meta","label":"meta"},
+				{"workspace_id":"w-a","label":"repo-a","worktree":{"checkout_path":"/tmp/repo-a","repo_root":"/tmp/repo-a","is_linked_worktree":false}},
+				{"workspace_id":"w-b","label":"repo-b","worktree":{"checkout_path":"/tmp/repo-b","repo_root":"/tmp/repo-b","is_linked_worktree":false}},
+				{"workspace_id":"w-shell","label":"empty-shell"}
+			]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "lead-drifted", Tier: store.TierLead, Machine: "local", PaneID: "w-meta:p2", TabID: "t2", WorkspaceID: "w-meta", RepoRoot: "/tmp/repo-a", AgentKind: "codex"},
+			{Role: "lead-clean", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-b:p1", TabID: "t1", WorkspaceID: "w-b", RepoRoot: "/tmp/repo-b", AgentKind: "codex"},
+		} {
+			if _, err := tx.RegisterRole(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.run("patrol", "--local-only", "--dry-run", "--json") != ExitOK {
+		t.Fatalf("patrol: %s", h.stderr.String())
+	}
+	var report remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	var found []patrolIssue
+	for _, iss := range report.Issues {
+		if iss.Kind == "misplaced" {
+			found = append(found, iss)
+		}
+		if strings.Contains(iss.Subject, "w-shell") || strings.Contains(iss.Detail, "w-shell") {
+			t.Fatalf("empty shell workspace must not trigger patrol issue: %+v", iss)
+		}
+	}
+	if len(found) != 1 || found[0].Subject != "lead-drifted" {
+		t.Fatalf("expected 1 misplaced issue for lead-drifted, got %+v", report.Issues)
+	}
+	for _, want := range []string{"meta_coresident", "missing_parent", "repo_workspace_mismatch", "herdarchy role move 'lead-drifted' --workspace 'w-a' --parent meta"} {
+		if !strings.Contains(found[0].Detail, want) {
+			t.Fatalf("detail %q missing %q", found[0].Detail, want)
+		}
+	}
+}

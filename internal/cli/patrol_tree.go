@@ -17,6 +17,9 @@ type launchValues struct{ engine, model, effort string }
 
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
 	issues, tracked, live := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}
+	workspaces, _ := client.WorkspaceList(ctx)
+	metaWS := activeMetaWorkspace(agents, roles)
+	mainWSByRepo := repoMainWorkspaces(workspaces)
 	for _, a := range agents {
 		if a.Name != "" {
 			live[a.Name] = a
@@ -40,8 +43,18 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 		if !roleNameMatchesRule(r.Role, r.Tier) {
 			issues = append(issues, roleQuestion(machine, a, "misnamed", "The role name does not match its tier. Rename it, relaunch it, or keep it?"))
 		}
-		if rolePlacementDrift(r, a) {
-			issues = append(issues, roleQuestion(machine, a, "misplaced", "The live pane location differs from its recorded placement. Rename, relaunch, or keep it?"))
+		locDrift := rolePlacementDrift(r, a)
+		leadDrift := detectLeadPlacementDrift(r, a, metaWS, mainWSByRepo)
+		if locDrift || len(leadDrift.Reasons) > 0 {
+			var parts []string
+			if locDrift {
+				parts = append(parts, "The live pane location differs from its recorded placement.")
+			}
+			if len(leadDrift.Reasons) > 0 {
+				parts = append(parts, fmt.Sprintf("Lead placement drift (%s): run `%s`.", strings.Join(leadDrift.Reasons, ", "), leadDrift.FixCommand))
+			}
+			parts = append(parts, "Rename, relaunch, or keep it?")
+			issues = append(issues, roleQuestion(machine, a, "misplaced", strings.Join(parts, " ")))
 		}
 		model, effort := roleLaunchPolicy(cfg, r)
 		if model == "" && effort == "" {
