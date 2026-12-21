@@ -232,6 +232,7 @@ var (
 	reHerdrAgentStart   = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
 	reGitWorktreeAdd    = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
 	reGHPRMerge         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
+	reGHPRMergeCommand  = regexp.MustCompile(`\bgh\s+pr\s+merge\b`)
 	reGHPRCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
 	reChezmoiApply      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
 	reOutboundWrite     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
@@ -398,6 +399,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
 			if gop.op == "merge" {
+				var reviewBranches []string
 				for _, seg := range reCmdSplit.Split(cmdText, -1) {
 					if !reGHPRMerge.MatchString(seg) {
 						continue
@@ -423,14 +425,36 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						}
 						return finish()
 					}
+					branchOverride := ""
+					if prRef := extractGHPRMergeRef(seg); prRef != "" {
+						if meta, err := fetchPRHeadMetadata(ctx, env.Runner, gop.dir, prRef); err == nil {
+							if meta.HeadRefOid != headSHA {
+								msg := fmt.Sprintf("gh pr merge refused: PR headRefOid %q does not match current HEAD %s", meta.HeadRefOid, headSHA)
+								record(false, msg)
+								r.failure = &failure{
+									code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+									message: msg,
+									next:    "Check out the exact PR head commit before merging.",
+								}
+								return finish()
+							}
+							branchOverride = meta.HeadRefName
+						}
+					}
+					reviewBranches = append(reviewBranches, branchOverride)
+				}
+				if len(reviewBranches) == 0 {
+					reviewBranches = []string{""}
 				}
 				// Verify latest ACCEPT independent review (or range-diff carry-over) for HEAD.
 				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
 				if commonDir != "" {
-					if _, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, gop.dir, "", "", headSHA); revFail != nil {
-						record(false, revFail.message)
-						r.failure = revFail
-						return finish()
+					for _, branchOverride := range reviewBranches {
+						if _, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, gop.dir, branchOverride, "", headSHA); revFail != nil {
+							record(false, revFail.message)
+							r.failure = revFail
+							return finish()
+						}
 					}
 				} else {
 					var revOK bool
@@ -556,6 +580,28 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return err
 	}
 	return finish()
+}
+
+func extractGHPRMergeRef(segment string) string {
+	command := reGHPRMergeCommand.FindStringIndex(segment)
+	if command == nil {
+		return ""
+	}
+	args := strings.Fields(segment[command[1]:])
+	valueFlags := map[string]bool{
+		"--body": true, "--body-file": true, "--match-head-commit": true,
+		"--repo": true, "--subject": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := strings.Trim(args[i], `"'`)
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+		if valueFlags[strings.SplitN(arg, "=", 2)[0]] && !strings.Contains(arg, "=") {
+			i++
+		}
+	}
+	return ""
 }
 
 func loadGateConfig(env Env) (config.Config, *failure) {
