@@ -25,6 +25,7 @@ func realTempDir(t *testing.T) string {
 }
 
 func TestReviewsRecordRejectSupersedesAcceptAndList(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := filepath.Join(realTempDir(t), "state")
 	seed := store.Seed{Target: "local", MachineID: "local"}
@@ -104,6 +105,7 @@ func TestReviewsRecordRejectSupersedesAcceptAndList(t *testing.T) {
 }
 
 func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := filepath.Join(realTempDir(t), "state")
 	seed := store.Seed{Target: "local", MachineID: "local"}

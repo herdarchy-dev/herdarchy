@@ -50,6 +50,7 @@ func runHostHook(t *testing.T, r *replay, role, host, step string, input any) (i
 }
 
 func TestCodexHooksAndModelRequest(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Build the Codex adapter.")["id"].(string)
@@ -151,6 +152,7 @@ func TestCodexHooksAndModelRequest(t *testing.T) {
 }
 
 func TestAntigravityHooksLifecycleAndTranscript(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Implement Agy hooks.")["id"].(string)
@@ -279,6 +281,7 @@ func TestAntigravityHooksLifecycleAndTranscript(t *testing.T) {
 }
 
 func TestAntigravityCutoffTurnRequeuesAndTranscriptResets(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Task A.")["id"].(string)
@@ -337,6 +340,7 @@ func TestAntigravityCutoffTurnRequeuesAndTranscriptResets(t *testing.T) {
 }
 
 func TestAntigravityMetaStopCheck4(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("meta", "idle")
 	r.set("lead", "idle")
@@ -385,6 +389,7 @@ func TestAntigravityMetaStopCheck4(t *testing.T) {
 }
 
 func TestCodexModelRequestDedupScopedBySession(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Work.")
@@ -404,6 +409,7 @@ func TestCodexModelRequestDedupScopedBySession(t *testing.T) {
 }
 
 func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
