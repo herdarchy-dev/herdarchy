@@ -10,6 +10,7 @@ import (
 )
 
 func TestCrossHostRelayRoundTripAndIdempotency(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -189,6 +190,7 @@ func TestCrossHostRelayRoundTripAndIdempotency(t *testing.T) {
 }
 
 func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -277,6 +279,7 @@ func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
 // Mail meta sends back on mail it pulled from a remote machine is queued for
 // relay to the sender, however it is filed; mail that stays here is not.
 func TestMailBackOnPulledMailIsQueuedForRelay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -348,6 +351,7 @@ func TestMailBackOnPulledMailIsQueuedForRelay(t *testing.T) {
 // and relays it again: once its due time is within MaxAskDue, it is stored
 // with that due time.
 func TestRelayedAskOverTheDueCapIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
