@@ -16,7 +16,6 @@ import (
 )
 
 func TestEvidenceExecTimeout(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
