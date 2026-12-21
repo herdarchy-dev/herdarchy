@@ -87,6 +87,7 @@ queue_command = "/usr/local/bin/example-queue"
 		Review:    Default().Review,
 		Remote:    Default().Remote,
 	}
+	want.Hierarchy = Default().Hierarchy
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
 	}

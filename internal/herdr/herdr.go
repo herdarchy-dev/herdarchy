@@ -38,6 +38,11 @@ type Agent struct {
 	AgentSession  *AgentSession     `json:"agent_session,omitempty"`
 }
 
+// Process is one foreground process from `herdr pane process-info`.
+type Process struct {
+	Argv []string `json:"argv"`
+}
+
 // Workspace is one entry of `herdr workspace list`.
 type Workspace struct {
 	WorkspaceID string `json:"workspace_id"`
@@ -160,6 +165,28 @@ func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
 		return "", fmt.Errorf("%w: pane read %s: %v", ErrUnavailable, paneID, err)
 	}
 	return string(out), nil
+}
+
+// PaneProcessInfo returns foreground process arguments for paneID.
+func (c Client) PaneProcessInfo(ctx context.Context, paneID string) ([]Process, error) {
+	if err := safeArg("pane", paneID); err != nil {
+		return nil, err
+	}
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "process-info", "--pane", paneID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	var resp struct {
+		Result struct {
+			Info struct {
+				Processes []Process `json:"foreground_processes"`
+			} `json:"process_info"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	return resp.Result.Info.Processes, nil
 }
 
 // AgentPrompt submits text to target via `herdr agent prompt`.

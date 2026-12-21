@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -38,6 +39,27 @@ func newMailHarness(t *testing.T) *harness {
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{
+			Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: metaPane, TabID: "w1:t1", AgentKind: "claude",
+		}); err != nil {
+			return err
+		}
+		for _, role := range []store.RoleRecord{
+			{Role: "w1", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: workerPane, TabID: "w1:t2", AgentKind: "claude"},
+			{Role: "lead", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: leadPane, TabID: "w1:t3", AgentKind: "claude"},
+		} {
+			if _, err := tx.RegisterRole(role); err != nil {
+				return err
+			}
+			if _, err := tx.CollectRole(role.Role, true, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	h.answer(mailAgents, nil)
 	return h
 }

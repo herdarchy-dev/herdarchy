@@ -290,6 +290,7 @@ type hook struct {
 	role   string
 	paneID string
 	host   string
+	warn   string
 }
 
 // errNoHook means the hook has nothing to do.
@@ -357,17 +358,59 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		if err := store.ValidRole(a.Name); err != nil {
 			return hook{}, storeFailure(err)
 		}
-		return hook{d: d, role: a.Name, paneID: a.PaneID}, nil
+		return registeredHook(ctx, env, d, a, sessionID)
 	}
 	if sessionID != "" {
 		if matched, ok := matchAgentBySession(ctx, d, agents, sessionID); ok {
 			if err := store.ValidRole(matched.Name); err != nil {
 				return hook{}, storeFailure(err)
 			}
-			return hook{d: d, role: matched.Name, paneID: matched.PaneID}, nil
+			return registeredHook(ctx, env, d, matched, sessionID)
 		}
 	}
 	return hook{}, errNoHook
+}
+
+func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, sessionID string) (hook, error) {
+	registered := false
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		_, found, err := s.Role(a.Name)
+		registered = found
+		return err
+	}); err != nil {
+		// Let the hook handler own transient store faults. In particular,
+		// `wait` retries a busy store and restarts itself for a newer schema.
+		if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
+			return hook{d: d, role: a.Name, paneID: a.PaneID}, nil
+		}
+		return hook{}, storeFailure(err)
+	}
+	h := hook{d: d, role: a.Name, paneID: a.PaneID}
+	if registered || a.Name == store.Meta {
+		return h, nil
+	}
+	message := fmt.Sprintf("named agent %q is not registered as a role", a.Name)
+	if d.cfg.Hierarchy.Mode != "enforce" {
+		h.warn = "herdarchy: " + message
+		return h, nil
+	}
+	newFault := false
+	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var err error
+		newFault, err = tx.RecordEnforcerEventOnce(store.EnforcerEvent{
+			Enforcer: "mail_hook_registration", Host: a.Agent, Role: a.Name,
+			SessionID: sessionID, Decision: "error", Detail: "unregistered named agent",
+		})
+		return err
+	})
+	if err != nil {
+		return hook{}, storeFailure(err)
+	}
+	if !newFault {
+		return hook{}, errNoHook
+	}
+	return hook{}, &failure{code: "unregistered_role", scope: "hierarchy", exit: ExitError,
+		message: message, next: "Ask meta to adopt this named agent before using mail or spawn."}
 }
 
 func matchAgentBySession(ctx context.Context, d deployment, agents []herdr.Agent, sessionID string) (herdr.Agent, bool) {
@@ -457,6 +500,9 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		case in.SessionID == "":
 			err = errNoSession
 		default:
+			if h.warn != "" {
+				fmt.Fprintln(env.Stderr, h.warn)
+			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
 		}

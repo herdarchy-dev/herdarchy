@@ -1,0 +1,151 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/herdarchy-dev/herdarchy/internal/config"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+)
+
+type launchValues struct{ engine, model, effort string }
+
+func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
+	issues, tracked, live := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}
+	for _, a := range agents {
+		if a.Name != "" {
+			live[a.Name] = a
+		}
+	}
+	for _, r := range roles {
+		if r.State == store.RoleActive || r.State == store.RoleCollected {
+			tracked[r.Role] = true
+		}
+	}
+	for _, a := range agents {
+		if a.Name != "" && a.Name != store.Meta && !tracked[a.Name] {
+			issues = append(issues, roleQuestion(machine, a, "unregistered", "This named agent has no role record. Adopt it, relaunch through Herdarchy, or keep it outside the role tree?"))
+		}
+	}
+	for _, r := range roles {
+		a, ok := live[r.Role]
+		if r.State != store.RoleActive || r.Role == store.Meta || !ok {
+			continue
+		}
+		if !roleNameMatchesRule(r.Role, r.Tier) {
+			issues = append(issues, roleQuestion(machine, a, "misnamed", "The role name does not match its tier. Rename it, relaunch it, or keep it?"))
+		}
+		if rolePlacementDrift(r, a) {
+			issues = append(issues, roleQuestion(machine, a, "misplaced", "The live pane location differs from its recorded placement. Rename, relaunch, or keep it?"))
+		}
+		model, effort := roleLaunchPolicy(cfg, r)
+		if model == "" && effort == "" {
+			continue
+		}
+		actual := launchValues{"unknown", "unknown", "unknown"}
+		if a.PaneID != "" {
+			if processes, err := client.PaneProcessInfo(ctx, a.PaneID); err == nil {
+				actual = readLaunchValues(processes)
+			}
+		}
+		if model != "" && actual.model != model || effort != "" && actual.effort != effort {
+			detail := fmt.Sprintf("argv: engine=%s model=%s effort=%s; policy: model=%s effort=%s. Rename, relaunch, or keep it?", patrol.Printable(actual.engine), patrol.Printable(actual.model), patrol.Printable(actual.effort), patrol.Printable(cmp.Or(model, "unknown")), patrol.Printable(cmp.Or(effort, "unknown")))
+			issues = append(issues, roleQuestion(machine, a, "launch_drift", detail))
+		}
+	}
+	return issues
+}
+
+func roleQuestion(machine string, a herdr.Agent, kind, detail string) patrolIssue {
+	subject := patrol.Printable(a.Name)
+	return patrolIssue{Machine: machine, Kind: kind, Subject: subject, PaneID: patrol.Printable(a.PaneID), Title: fmt.Sprintf("Rename, relaunch, or keep %s? [%s]", subject, kind), Detail: detail}
+}
+
+// roleNameMatchesRule keeps the hierarchy name rule local until the shared policy package exists.
+func roleNameMatchesRule(name, tier string) bool {
+	switch tier {
+	case store.TierLead:
+		return strings.HasPrefix(name, "lead-") && validNamePart(strings.TrimPrefix(name, "lead-"))
+	case store.TierWorker:
+		parts := strings.SplitN(name, "-", 3)
+		return len(parts) == 3 && parts[0] == "worker" && validNamePart(parts[1]) && validNamePart(parts[2])
+	default:
+		return false
+	}
+}
+
+func validNamePart(s string) bool {
+	return s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == "" && !strings.HasPrefix(s, "-") && !strings.HasSuffix(s, "-")
+}
+
+func rolePlacementDrift(r store.RoleRecord, a herdr.Agent) bool {
+	return r.WorkspaceID != "" && a.WorkspaceID != "" && r.WorkspaceID != a.WorkspaceID ||
+		r.TabID != "" && a.TabID != "" && r.TabID != a.TabID ||
+		r.PaneID != "" && a.PaneID != "" && r.PaneID != a.PaneID ||
+		r.WorktreePath != "" && a.CWD != "" && filepath.Clean(r.WorktreePath) != filepath.Clean(a.CWD)
+}
+
+func roleLaunchPolicy(cfg config.Config, r store.RoleRecord) (string, string) {
+	if r.Tier == store.TierWorker {
+		return strings.TrimSpace(cfg.Worker.DefaultModel), strings.TrimSpace(cfg.Worker.DefaultEffort)
+	}
+	p := cfg.Spawn.For(r.AgentKind).ExtraArgs
+	return optionValue(p, "--model", "-m"), effortValue(p)
+}
+
+func readLaunchValues(processes []herdr.Process) launchValues {
+	for _, p := range processes {
+		if engine := argvEngine(p.Argv); engine != "" {
+			return launchValues{engine, cmp.Or(optionValue(p.Argv, "--model", "-m"), "unknown"), cmp.Or(effortValue(p.Argv), "unknown")}
+		}
+	}
+	return launchValues{"unknown", "unknown", "unknown"}
+}
+
+func argvEngine(argv []string) string {
+	for _, arg := range argv[:min(2, len(argv))] {
+		name := strings.TrimSuffix(filepath.Base(arg), ".js")
+		if strings.Contains("|claude|codex|agy|", "|"+name+"|") {
+			return name
+		}
+	}
+	return ""
+}
+
+func optionValue(argv []string, options ...string) string {
+	for i, arg := range argv {
+		for _, option := range options {
+			if arg == option && i+1 < len(argv) {
+				return argv[i+1]
+			}
+			if value, ok := strings.CutPrefix(arg, option+"="); ok {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func effortValue(argv []string) string {
+	if value := optionValue(argv, "--effort", "--reasoning-effort", "--reasoning_effort"); value != "" {
+		return value
+	}
+	for i, arg := range argv {
+		if arg == "-c" || arg == "--config" {
+			if i+1 < len(argv) {
+				arg = argv[i+1]
+			}
+		} else if strings.HasPrefix(arg, "-c=") {
+			arg = strings.TrimPrefix(arg, "-c=")
+		}
+		if value, ok := strings.CutPrefix(arg, "model_reasoning_effort="); ok {
+			return value
+		}
+	}
+	return ""
+}
