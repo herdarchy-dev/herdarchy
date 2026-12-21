@@ -11,6 +11,7 @@ import (
 )
 
 func TestEvidenceRecordFreshAndStaleHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}
@@ -125,6 +126,7 @@ func TestEvidenceRecordFreshAndStaleHead(t *testing.T) {
 }
 
 func TestDecisionDuplicateSupersedeMergeEvidenceAndStrictHeadApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}
@@ -333,6 +335,7 @@ func TestDecisionDuplicateSupersedeMergeEvidenceAndStrictHeadApproval(t *testing
 }
 
 func TestCheckApprovalByOperation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := evalTempDir(t)
 	seed := store.Seed{Target: "mac", MachineID: "m1"}
