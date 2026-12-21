@@ -368,15 +368,32 @@ func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
 	addApproval := func(t *testing.T, h *harness, key, repoRef, head, prompt string) {
 		t.Helper()
 		if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-			_, err := tx.RecordDecision(store.DecisionRecord{
-				DecisionKey: key,
-				Kind:        store.DecisionApproval,
-				RepoRef:     repoRef,
-				Operation:   "merge",
-				HeadSHA:     head,
-				Prompt:      prompt,
-				Answer:      "approved",
-			})
+			if _, err := tx.RecordEvidence(store.EvidenceRecord{
+				Role: store.Meta, Kind: store.EvidencePR, Target: "https://github.com/acme/widgets/pull/25",
+				HeadSHA: head, Status: store.EvidencePass, Summary: "green",
+			}); err != nil {
+				return err
+			}
+			if _, err := tx.RecordReview(store.ReviewRecord{
+				GitCommonDir: "/repo/.git",
+				HeadSHA:      head,
+				Backend:      "test",
+				Verdict:      store.VerdictAccept,
+			}); err != nil {
+				return err
+			}
+			if _, err := tx.AskDecision(store.DecisionRecord{
+				DecisionKey:  key,
+				Kind:         store.DecisionApproval,
+				RepoRef:      repoRef,
+				Operation:    "merge",
+				HeadSHA:      head,
+				Prompt:       prompt,
+				GitCommonDir: "/repo/.git",
+			}); err != nil {
+				return err
+			}
+			_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: key, Answer: "approved"})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -407,13 +424,14 @@ func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
 
 	t.Run("direct record without an ask is refused", func(t *testing.T) {
 		h := newMergeHarness(t)
-		addApproval(t, h, expectedKey, "acme/widgets#25", currentHead, "")
-		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		code, doc := h.result("decision", "record", "--key", expectedKey, "--repo", "acme/widgets#25", "--operation", "merge", "--head", currentHead, "approved")
 		assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 		message := doc["error"].(map[string]any)["message"].(string)
 		if !strings.Contains(message, expectedKey) || !strings.Contains(message, "ask") {
 			t.Fatalf("message = %q, want missing ask for %s", message, expectedKey)
 		}
+		code, doc = h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 	})
 
 	t.Run("the exact key keeps the HEAD mismatch refusal", func(t *testing.T) {
