@@ -140,6 +140,8 @@ func newWorkerCollectCmd(env Env) *cobra.Command {
 
 type workerAdoptOpts struct {
 	name      string
+	rename    string
+	project   string
 	paneID    string
 	tier      string
 	tierSet   bool
@@ -154,7 +156,7 @@ type workerAdoptOpts struct {
 func newWorkerAdoptCmd(env Env) *cobra.Command {
 	var o workerAdoptOpts
 	cmd := &cobra.Command{
-		Use:   "adopt NAME [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE]",
+		Use:   "adopt NAME [--rename NEW] [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE]",
 		Short: "Register an already-running herdr agent (such as a manually started orchestrator) into the store",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -168,6 +170,8 @@ func newWorkerAdoptCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.tier, "as", "", "hierarchy tier: meta, lead, or worker (defaults to meta for meta, worker when --parent is set, else lead)")
 	cmd.Flags().StringVar(&o.parent, "parent", "", "parent role name (required for --as worker; optional for --as lead)")
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind override when herdr does not report it: claude, codex, or agy")
+	cmd.Flags().StringVar(&o.rename, "rename", "", "rename the adopted role to NEW")
+	cmd.Flags().StringVar(&o.project, "project", "", "project name recorded for the role")
 	cmd.Flags().StringVar(&o.repo, "repo", "", "optional Git repository root for worktree-backed roles")
 	cmd.Flags().StringVar(&o.worktree, "worktree", "", "optional linked Git worktree checkout path")
 	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
@@ -178,6 +182,20 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 	r := reply{command: "worker adopt", outcome: OutcomeError}
 	if err := store.ValidRole(o.name); err != nil {
 		r.failure = storeFailure(err)
+		return report(env, o.asJSON, r)
+	}
+	newRole := o.name
+	if o.rename != "" {
+		newRole = o.rename
+	}
+	if err := validAdoptName(newRole); err != nil {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitRefused,
+			message: err.Error(), next: "Use a role name matching herdr's lowercase name grammar."}
+		return report(env, o.asJSON, r)
+	}
+	if o.rename != "" && newRole == o.name {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "--rename must differ from the current role name", next: "Omit --rename or pass a different destination name."}
 		return report(env, o.asJSON, r)
 	}
 	tier := strings.TrimSpace(o.tier)
@@ -272,6 +290,18 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 				next:    "Choose a distinct role name or adopt the existing named pane instead."}
 			return report(env, o.asJSON, r)
 		}
+		if o.rename != "" && a.Name == newRole && a.PaneID != target.PaneID {
+			r.failure = &failure{code: store.CodeHierarchyRefused, scope: "orchestration", exit: ExitRefused,
+				message: fmt.Sprintf("another live herdr pane (%s) is already named %q", a.PaneID, newRole),
+				next:    "Choose a distinct destination role name."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	if o.rename != "" && target.Status != "idle" && target.Status != "done" {
+		r.failure = &failure{code: "rename_busy", scope: "orchestration", exit: ExitTempFail,
+			message: fmt.Sprintf("pane %s is %s; rename requires an idle or done agent", target.PaneID, target.Status),
+			next:    "Wait until the agent is idle or done, then retry the adopt."}
+		return report(env, o.asJSON, r)
 	}
 
 	detected := strings.TrimSpace(target.Agent)
@@ -334,9 +364,25 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 			WorkspaceID:  target.WorkspaceID,
 			WorktreePath: wtAbs,
 			RepoRoot:     repoAbs,
+			Project:      o.project,
 			AgentKind:    kind,
 		}
-		return s.CanAdopt(adoptRec)
+		if err := s.CanAdopt(adoptRec); err != nil {
+			return err
+		}
+		if o.rename != "" {
+			if _, ok, err := s.Role(newRole); err != nil {
+				return err
+			} else if ok && newRole != o.name {
+				return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q already exists", newRole)}
+			}
+			if _, open, err := s.OpenHandoffForRole(o.name); err != nil {
+				return err
+			} else if open {
+				return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("role %q has an open handoff", o.name)}
+			}
+		}
+		return nil
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, o.asJSON, r)
@@ -361,6 +407,31 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		r.failure = storeFailure(err)
 		return report(env, o.asJSON, r)
 	}
+	if o.rename != "" {
+		err := renameHerdrWithRollback(ctx, client, target.PaneID, o.name, newRole, func() error {
+			return store.RenameRole(ctx, d.root, d.seed(), env.Now(), o.name, newRole)
+		})
+		if err != nil {
+			r.failure = &failure{code: "role_rename_failed", scope: "orchestration", exit: ExitTempFail,
+				message: err.Error(), next: "Retry after herdr and the role store are available."}
+			return report(env, o.asJSON, r)
+		}
+		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			var ok bool
+			var err error
+			saved, ok, err = s.Role(newRole)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("renamed role %q is missing", newRole)
+			}
+			return nil
+		}); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, o.asJSON, r)
+		}
+	}
 
 	syncAdoptedTabTitle(ctx, client, d.root, saved)
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
@@ -372,6 +443,34 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		return err
 	}
 	return report(env, o.asJSON, r)
+}
+
+// renameHerdrWithRollback changes a live name before applying the matching store
+// rename. If the store update fails, it restores the prior herdr name. The role
+// rename command can reuse this boundary around store.RenameRole.
+func renameHerdrWithRollback(ctx context.Context, client herdr.Client, paneID, oldName, newName string, updateStore func() error) error {
+	if err := client.AgentRename(ctx, paneID, newName); err != nil {
+		return err
+	}
+	if err := updateStore(); err != nil {
+		if rollbackErr := client.AgentRename(ctx, paneID, oldName); rollbackErr != nil {
+			return fmt.Errorf("store role rename failed: %w; herdr rollback failed: %v", err, rollbackErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func validAdoptName(name string) error {
+	if len(name) < 1 || len(name) > 32 || name[0] < 'a' || name[0] > 'z' {
+		return fmt.Errorf("role name %q must start with a lowercase letter and be at most 32 characters", name)
+	}
+	for _, c := range name[1:] {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return fmt.Errorf("role name %q contains a character outside herdr's lowercase name grammar", name)
+		}
+	}
+	return nil
 }
 
 type workerSpawnJSON struct {

@@ -140,6 +140,7 @@ func newRoot(env Env) *cobra.Command {
 		newPatrolCmd(env),
 		newStoreCmd(env),
 		newStatusCmd(env),
+		newTreeCmd(env),
 		newMailCmd(env),
 		newServiceCmd(env),
 		newWorkerCmd(env),
