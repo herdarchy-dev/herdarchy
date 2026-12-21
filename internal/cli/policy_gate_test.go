@@ -14,6 +14,7 @@ import (
 )
 
 func TestWorkerSpawnPolicyInjectionAndRefusal(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -126,6 +127,7 @@ default_permission_mode = "acceptEdits"
 }
 
 func TestGateBashAndTextEnforcers(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	denyFile := filepath.Join(home, "private-deny.txt")
@@ -145,6 +147,9 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "rev-parse HEAD") {
 				return []byte(currentHead + "\n"), nil
+			}
+			if strings.Contains(joined, "remote get-url origin") {
+				return []byte("https://github.com/acme/widgets.git\n"), nil
 			}
 			if strings.Contains(joined, "diff --numstat") {
 				return []byte(diffNumstat), nil
@@ -182,7 +187,7 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	code, doc = h.result("gate", "bash", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
 	assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
 
-	code, _ = h.result("decision", "record", "--key", "pr-25:merge", "--operation", "merge", "--head", currentHead, "approved")
+	code, _ = h.result("decision", "record", "--key", "acme/widgets:pr-25:merge", "--repo", "acme/widgets#25", "--operation", "merge", "--prompt", "Approve merge of PR #25?", "--head", currentHead, "approved")
 	if code != ExitOK {
 		t.Fatalf("decision record failed: %d", code)
 	}
@@ -304,7 +309,161 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 	assertError(t, code, doc, ExitError, "config_invalid")
 }
 
+func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
+	t.Parallel()
+	const currentHead = "aaaa111122223333"
+	const expectedKey = "acme/widgets:pr-25:merge"
+
+	newMergeHarness := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t)
+		home := filepath.Dir(h.configHome)
+		h.env = map[string]string{"HOME": home}
+		h.config(soloConfig)
+		h.init("solo")
+		h.runner.Handle = func(name string, args []string) ([]byte, error) {
+			if name != "git" {
+				return nil, nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "rev-parse HEAD"):
+				return []byte(currentHead + "\n"), nil
+			case strings.Contains(joined, "--git-common-dir"):
+				return []byte("/repo/.git\n"), nil
+			case strings.Contains(joined, "remote get-url origin"):
+				return []byte("https://github.com/acme/widgets.git\n"), nil
+			default:
+				return nil, nil
+			}
+		}
+		if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+			_, err := tx.RecordReview(store.ReviewRecord{
+				GitCommonDir: "/repo/.git",
+				HeadSHA:      currentHead,
+				Backend:      "test",
+				Verdict:      store.VerdictAccept,
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+
+	addApproval := func(t *testing.T, h *harness, key, repoRef, head, prompt string) {
+		t.Helper()
+		if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+			_, err := tx.RecordDecision(store.DecisionRecord{
+				DecisionKey: key,
+				Kind:        store.DecisionApproval,
+				RepoRef:     repoRef,
+				Operation:   "merge",
+				HeadSHA:     head,
+				Prompt:      prompt,
+				Answer:      "approved",
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("approval for another PR does not match", func(t *testing.T) {
+		h := newMergeHarness(t)
+		addApproval(t, h, "acme/widgets:pr-24:merge", "acme/widgets#24", currentHead, "Approve PR 24?")
+		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
+		message := doc["error"].(map[string]any)["message"].(string)
+		if !strings.Contains(message, "no approval for this PR") || !strings.Contains(message, expectedKey) || strings.Contains(message, "HEAD") {
+			t.Fatalf("message = %q, want missing approval for %s without a HEAD mismatch", message, expectedKey)
+		}
+	})
+
+	t.Run("approval for another repo does not match explicit repo", func(t *testing.T) {
+		h := newMergeHarness(t)
+		addApproval(t, h, "acme/widgets:pr-25:merge", "acme/widgets#25", currentHead, "Approve PR 25?")
+		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --repo acme/other --squash --match-head-commit "+currentHead)
+		assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
+		message := doc["error"].(map[string]any)["message"].(string)
+		if !strings.Contains(message, "no approval for this PR") || !strings.Contains(message, "acme/other:pr-25:merge") || strings.Contains(message, "HEAD") {
+			t.Fatalf("message = %q, want missing approval for the command's repo and PR without a HEAD mismatch", message)
+		}
+	})
+
+	t.Run("direct record without an ask is refused", func(t *testing.T) {
+		h := newMergeHarness(t)
+		addApproval(t, h, expectedKey, "acme/widgets#25", currentHead, "")
+		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		assertError(t, code, doc, ExitRefused, store.CodeApprovalRequired)
+		message := doc["error"].(map[string]any)["message"].(string)
+		if !strings.Contains(message, expectedKey) || !strings.Contains(message, "ask") {
+			t.Fatalf("message = %q, want missing ask for %s", message, expectedKey)
+		}
+	})
+
+	t.Run("the exact key keeps the HEAD mismatch refusal", func(t *testing.T) {
+		h := newMergeHarness(t)
+		addApproval(t, h, expectedKey, "acme/widgets#25", "bbbb444455556666", "Approve PR 25?")
+		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		assertError(t, code, doc, ExitRefused, store.CodeApprovalStaleHead)
+		message := doc["error"].(map[string]any)["message"].(string)
+		if !strings.Contains(message, expectedKey) || !strings.Contains(message, "was granted for HEAD") {
+			t.Fatalf("message = %q, want HEAD mismatch for the exact key %s", message, expectedKey)
+		}
+	})
+
+	t.Run("the exact key and HEAD pass", func(t *testing.T) {
+		h := newMergeHarness(t)
+		addApproval(t, h, expectedKey, "acme/widgets#25", currentHead, "Approve PR 25?")
+		code, doc := h.result("gate", "bash", "--cwd", "/repo", "--command", "gh pr merge 25 --squash --match-head-commit "+currentHead)
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("expected exact approval to pass, got exit=%d doc=%v", code, doc)
+		}
+	})
+
+	t.Run("leading cd uses that directory origin for the PR key", func(t *testing.T) {
+		const effectiveDir = "/fixture/checkout"
+		const rawCwd = "/fixture/workspace"
+		h := newMergeHarness(t)
+		addApproval(t, h, expectedKey, "acme/widgets#25", currentHead, "Approve PR 25?")
+		var headDir, remoteDir string
+		h.runner.Handle = func(name string, args []string) ([]byte, error) {
+			if name != "git" {
+				return nil, nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "rev-parse HEAD"):
+				if strings.Contains(joined, effectiveDir) {
+					headDir = effectiveDir
+				}
+				return []byte(currentHead + "\n"), nil
+			case strings.Contains(joined, "--git-common-dir"):
+				return []byte("/repo/.git\n"), nil
+			case strings.Contains(joined, "remote get-url origin"):
+				if strings.Contains(joined, effectiveDir) {
+					remoteDir = effectiveDir
+					return []byte("https://github.com/acme/widgets.git\n"), nil
+				}
+				return []byte("https://github.com/acme/other.git\n"), nil
+			default:
+				return nil, nil
+			}
+		}
+		command := "cd " + effectiveDir + " && gh pr merge 25 --squash --match-head-commit=" + currentHead
+		code, doc := h.result("gate", "bash", "--cwd", rawCwd, "--command", command)
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("expected approval from effective directory origin to pass, got exit=%d doc=%v", code, doc)
+		}
+		if headDir != effectiveDir || remoteDir != effectiveDir {
+			t.Fatalf("merge used HEAD directory %q and origin directory %q, want %q for both", headDir, remoteDir, effectiveDir)
+		}
+	})
+}
+
 func TestGateBashHostAdapters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
