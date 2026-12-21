@@ -225,6 +225,9 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	var feedErr error
 	var wrote bool
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		if _, err := tx.ClearExpiredPauses(now); err != nil {
+			return err
+		}
 		var lines []sweepLineJSON
 		var err error
 		if herdrErr == nil {
@@ -483,6 +486,7 @@ type sweeper struct {
 	hookFailed map[string]bool
 	now        time.Time
 	outbound   map[string]string
+	paused     map[string]bool
 	// taken prevents task-status findings from reusing a message.
 	taken map[string]bool
 	found []sweepFinding
@@ -499,7 +503,17 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]b
 	if err != nil {
 		return nil, err
 	}
-	p := &sweeper{s: s, roles: roles, hookFailed: hookFailed, now: now, outbound: outbound, taken: map[string]bool{}}
+	rolesRec, err := s.Roles()
+	if err != nil {
+		return nil, err
+	}
+	paused := map[string]bool{}
+	for _, r := range rolesRec {
+		if r.State == store.RoleActive && r.IsPausedAt(now) {
+			paused[r.Role] = true
+		}
+	}
+	p := &sweeper{s: s, roles: roles, hookFailed: hookFailed, now: now, outbound: outbound, paused: paused, taken: map[string]bool{}}
 	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.blocked, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
@@ -607,7 +621,7 @@ func (p *sweeper) unread(msgs []store.Message) error {
 	}
 	for _, role := range order {
 		state := p.roles.State(role)
-		if !state.Waiting() {
+		if !state.Waiting() || p.paused[role] {
 			continue
 		}
 		// The line is about the message unread the longest. A message put
@@ -681,7 +695,7 @@ func (p *sweeper) silent(msgs []store.Message) error {
 	slices.Sort(names)
 	for _, role := range names {
 		state := p.roles.State(role)
-		if role == store.Meta || store.ValidRole(role) != nil || !state.Waiting() {
+		if role == store.Meta || store.ValidRole(role) != nil || !state.Waiting() || p.paused[role] {
 			continue
 		}
 		wait, err := waits(role)

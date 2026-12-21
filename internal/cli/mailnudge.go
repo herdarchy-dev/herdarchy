@@ -78,7 +78,7 @@ func nudgeWaiting(
 			if err != nil {
 				return err
 			}
-			if !ok || rec.State != store.RoleActive {
+			if !ok || rec.State != store.RoleActive || rec.IsPausedAt(now) {
 				continue
 			}
 			rt, err := s.Turn(a.Name)
