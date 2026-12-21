@@ -216,6 +216,7 @@ func TestServiceRejectsNonDarwinAndBadFlags(t *testing.T) {
 }
 
 func TestRenderLaunchAgentPlistEscapesXML(t *testing.T) {
+	t.Parallel()
 	raw, err := renderLaunchAgentPlist(
 		"dev.herdarchy.mail-sweep",
 		"/Users/a&b/<bin>/herdarchy",

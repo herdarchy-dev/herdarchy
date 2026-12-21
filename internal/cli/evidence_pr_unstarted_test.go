@@ -16,6 +16,7 @@ const (
 )
 
 func TestEvidencePRAcceptsNeverStartedCheckOnlyWithLocalSignoff(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -38,6 +39,7 @@ func TestEvidencePRAcceptsNeverStartedCheckOnlyWithLocalSignoff(t *testing.T) {
 }
 
 func TestEvidencePRRefusesNeverStartedCheckWithoutSuccessfulSignoff(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		rollupRow string
@@ -61,6 +63,7 @@ func TestEvidencePRRefusesNeverStartedCheckWithoutSuccessfulSignoff(t *testing.T
 }
 
 func TestEvidencePRNeverStartedSettingOffKeepsFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -79,6 +82,7 @@ func TestEvidencePRNeverStartedSettingOffKeepsFailure(t *testing.T) {
 }
 
 func TestEvidencePRStartedFailedCheckRemainsFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -92,6 +96,7 @@ func TestEvidencePRStartedFailedCheckRemainsFailure(t *testing.T) {
 }
 
 func TestEvidencePRJobsAPIErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
