@@ -554,7 +554,7 @@ func callerName(ctx context.Context, env Env) (name, missing string, agents []he
 	if pane == "" {
 		return "", "HERDR_PANE_ID is not set", nil, nil
 	}
-	agents, err = herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	agents, err = newHerdrClient(env).AgentList(ctx)
 	if err != nil {
 		return "", "", nil, err
 	}

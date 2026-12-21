@@ -165,3 +165,66 @@ func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 		})
 	}
 }
+
+func TestRoleTabTitleRespectsHerdrBinPath(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bins []string
+	runner := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		bins = append(bins, name)
+		switch args[0] + " " + args[1] {
+		case "pane current":
+			return []byte(`{"result":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working","agent_session":{"value":"sess-bin"}}}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working","agent_session":{"value":"sess-bin"}}]}}`), nil
+		case "tab get":
+			return []byte(`{"result":{"tab":{"tab_id":"w1:t2","workspace_id":"w1","label":"zsh"}}}`), nil
+		case "tab rename":
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected herdr call")
+		}
+	}}
+	envMap := map[string]string{
+		"HOME":           home,
+		"XDG_CACHE_HOME": filepath.Join(home, ".cache"),
+		"XDG_STATE_HOME": filepath.Join(home, ".local", "state"),
+		"HERDR_ENV":      "1",
+		"HERDR_BIN_PATH": "/opt/custom/herdr",
+	}
+	raw, _ := json.Marshal(map[string]any{"hook_event_name": "UserPromptSubmit", "session_id": "sess-bin", "prompt": "Run checks"})
+	env := Env{
+		Stdin:  bytes.NewReader(raw),
+		Stdout: &bytes.Buffer{},
+		Stderr: &bytes.Buffer{},
+		Getenv: func(k string) string { return envMap[k] },
+		Runner: runner,
+		Now:    time.Now,
+	}
+	if code := Run(context.Background(), []string{"role", "tab-title"}, env); code != ExitOK {
+		t.Fatalf("hook exit=%d", code)
+	}
+	if len(bins) == 0 {
+		t.Fatal("expected herdr calls")
+	}
+	for _, b := range bins {
+		if b != "/opt/custom/herdr" {
+			t.Fatalf("hook invoked %q, want /opt/custom/herdr (all=%v)", b, bins)
+		}
+	}
+	bins = nil
+	if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK {
+		t.Fatalf("event exit=%d", code)
+	}
+	if len(bins) == 0 {
+		t.Fatal("expected herdr event calls")
+	}
+	for _, b := range bins {
+		if b != "/opt/custom/herdr" {
+			t.Fatalf("event invoked %q, want /opt/custom/herdr (all=%v)", b, bins)
+		}
+	}
+}

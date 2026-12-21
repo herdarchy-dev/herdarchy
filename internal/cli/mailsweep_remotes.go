@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 )
 
@@ -45,7 +46,7 @@ func shellQuote(s string) string {
 }
 
 func listRemoteMachinesStrict(ctx context.Context, env Env) ([]remoteMachine, error) {
-	out, err := env.Runner.Run(ctx, "herdr", "machine", "list", "--json")
+	out, err := env.Runner.Run(ctx, herdr.Binary(env.Getenv), "machine", "list", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("herdr machine list failed: %w", err)
 	}

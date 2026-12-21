@@ -12,7 +12,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 )
+
+func newHerdrClient(env Env) herdr.Client {
+	return herdr.Client{Runner: env.Runner, Bin: herdr.Binary(env.Getenv)}
+}
 
 // Exit codes.
 const (

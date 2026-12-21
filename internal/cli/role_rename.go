@@ -37,7 +37,7 @@ func runRoleRename(ctx context.Context, env Env, old, new string, asJSON bool) i
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr can list agents."}

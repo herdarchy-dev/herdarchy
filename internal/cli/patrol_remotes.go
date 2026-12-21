@@ -93,7 +93,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		}
 	}
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		snap.Error = patrol.Printable(err.Error())
@@ -615,7 +615,7 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 		return 0
 	}
 	if len(sent) > 0 {
-		client := herdr.Client{Runner: env.Runner}
+		client := newHerdrClient(env)
 		if agents, aerr := client.AgentList(ctx); aerr == nil {
 			nudgeWaiting(ctx, env, d.root, agents, map[string]bool{store.Meta: true})
 		}

@@ -575,3 +575,40 @@ func TestPaneCurrentAndTabGet(t *testing.T) {
 		t.Fatalf("missing tab error = %v, want ErrUnavailable", err)
 	}
 }
+
+func TestBinaryAndClientBin(t *testing.T) {
+	cases := map[string]string{
+		"":                    "herdr",
+		"   ":                 "herdr",
+		"/opt/custom/herdr":   "/opt/custom/herdr",
+		" /opt/custom/herdr ": "/opt/custom/herdr",
+		"-bad":                "herdr",
+		"/opt/bad\nherdr":     "herdr",
+	}
+	for raw, want := range cases {
+		got := Binary(func(k string) string {
+			if k == "HERDR_BIN_PATH" {
+				return raw
+			}
+			return ""
+		})
+		if got != want {
+			t.Errorf("Binary(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	if got := Binary(nil); got != "herdr" {
+		t.Errorf("Binary(nil) = %q, want herdr", got)
+	}
+
+	var gotName string
+	fake := &commandtest.Fake{Handle: func(name string, _ []string) ([]byte, error) {
+		gotName = name
+		return []byte(`{"result":{"agents":[]}}`), nil
+	}}
+	if _, err := (Client{Runner: fake, Bin: "/opt/custom/herdr"}).AgentList(context.Background()); err != nil {
+		t.Fatalf("AgentList with custom Bin: %v", err)
+	}
+	if gotName != "/opt/custom/herdr" {
+		t.Fatalf("executed binary = %q, want /opt/custom/herdr", gotName)
+	}
+}

@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
-	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -129,7 +128,7 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 		return fail(storeFailure(policyErr))
 	}
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr agent list answers."})
@@ -385,7 +384,7 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		return report(env, asJSON, r)
 	}
 
-	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+	if agents, err := (newHerdrClient(env)).AgentList(ctx); err == nil {
 		for _, a := range agents {
 			if a.Name == role && a.PaneID != "" {
 				fromPane = a.PaneID
@@ -490,7 +489,7 @@ func runHandoffStage(ctx context.Context, env Env, id, paneID string, asJSON boo
 		return report(env, asJSON, r)
 	}
 
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	agents, err := (newHerdrClient(env)).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
@@ -580,7 +579,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			next:    "End your turn; the incoming agent (after it reads the bundle) or the parent runs 'herdarchy handoff commit --id " + id + "'."}
 		return report(env, asJSON, r)
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	agents, err := (newHerdrClient(env)).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
@@ -629,7 +628,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 
 	// The role is the herdr agent name: move it from the outgoing pane to the
 	// staged one before the store rebind, and put it back if anything fails.
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	clearFrom := outgoing != nil && outgoing.Name == current.Role
 	nameTo := target.Name != current.Role
 	undoNames := func(toNamed bool) string {
@@ -669,7 +668,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 
 	finalTabID := target.TabID
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
-		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
+		arr, arrErr := arrangeMetaTab(ctx, newHerdrClient(env), target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
 			finalTabID = arr.TabID
 		}
@@ -848,7 +847,7 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 		return report(env, asJSON, r)
 	}
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -896,7 +895,7 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 		agentKind = stored.AgentKind
 	}
 
-	res, err := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+	res, err := arrangeMetaTab(ctx, newHerdrClient(env), target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
 	if err != nil {
 		if res.Moved && res.TabID != "" {
 			_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
@@ -925,11 +924,11 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 	return report(env, asJSON, r)
 }
 
-func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
-	return arrangeRoleTab(ctx, runner, paneID, currentTabID, workspaceID, enforceFirstTab, label)
+func arrangeMetaTab(ctx context.Context, client herdr.Client, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+	return arrangeRoleTab(ctx, client, paneID, currentTabID, workspaceID, enforceFirstTab, label)
 }
 
-func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+func arrangeRoleTab(ctx context.Context, client herdr.Client, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
 	res := arrangeMetaResult{
 		PaneID:      paneID,
 		TabID:       currentTabID,
@@ -939,10 +938,9 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 	if !enforceFirstTab && trimmedLabel == "" {
 		return res, nil
 	}
-	if runner == nil {
+	if client.Runner == nil {
 		return res, fmt.Errorf("herdr runner unavailable")
 	}
-	client := herdr.Client{Runner: runner}
 	if enforceFirstTab {
 		tabs, err := client.TabList(ctx, workspaceID)
 		if err != nil {
@@ -1016,7 +1014,7 @@ func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
 	}
 	mctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(mctx)
+	agents, err := (newHerdrClient(env)).AgentList(mctx)
 	if err != nil {
 		return
 	}
@@ -1030,7 +1028,7 @@ func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
 	if target == nil {
 		return
 	}
-	res, err := arrangeMetaTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, h.d.cfg.Handoff.MetaFirstTab, h.d.cfg.Handoff.MetaTabLabel)
+	res, err := arrangeMetaTab(mctx, newHerdrClient(env), target.PaneID, target.TabID, target.WorkspaceID, h.d.cfg.Handoff.MetaFirstTab, h.d.cfg.Handoff.MetaTabLabel)
 	if (err != nil && !res.Moved) || res.TabID == "" {
 		return
 	}

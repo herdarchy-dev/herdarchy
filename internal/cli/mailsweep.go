@@ -215,10 +215,10 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		r.failure = feedFailure(dirErr)
 		return report(env, asJSON, r)
 	}
-	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	agents, herdrErr := newHerdrClient(env).AgentList(ctx)
 	var hookFailed map[string]bool
 	if herdrErr == nil {
-		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
+		hookFailed = hookFailures(ctx, newHerdrClient(env), agents)
 	}
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}

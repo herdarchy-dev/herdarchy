@@ -82,7 +82,7 @@ func runTabTitleHook(ctx context.Context, env Env) {
 		if payload.HookEventName == "PostToolUse" && state.Event == "Stop" {
 			return nil
 		}
-		client := herdr.Client{Runner: env.Runner}
+		client := newHerdrClient(env)
 		pane, err := client.PaneCurrent(ctx)
 		if err != nil || pane.AgentSession == nil || pane.AgentSession.Value != payload.SessionID {
 			return nil
@@ -119,7 +119,7 @@ func runTabTitleHook(ctx context.Context, env Env) {
 }
 
 func runTabTitleHerdrEvent(ctx context.Context, env Env) {
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	panes, err := client.PaneList(ctx, "")
 	if err != nil {
 		return

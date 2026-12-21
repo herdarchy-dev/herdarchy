@@ -79,7 +79,7 @@ func nudgeWaiting(
 	if err != nil || len(ready) == 0 {
 		return
 	}
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	for _, a := range ready {
 		pane, err := client.PaneRead(ctx, a.PaneID)
 		if err != nil || !herdr.EmptyInput(a.Agent, pane) {

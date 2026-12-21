@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -68,7 +67,7 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	agents, err := (newHerdrClient(env)).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr can list agents."}
 		return report(env, asJSON, r)

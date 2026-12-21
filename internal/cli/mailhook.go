@@ -344,7 +344,7 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		}
 		return hook{}, f
 	}
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	agents, err := newHerdrClient(env).AgentList(ctx)
 	if err != nil {
 		return hook{}, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
 			next: "Retry when 'herdr agent list' answers."}
@@ -1746,7 +1746,7 @@ var (
 func (w *waiter) follow(ctx context.Context, env Env) {
 	ctx, cancel := context.WithTimeout(ctx, followTimeout)
 	defer cancel()
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	agents, err := newHerdrClient(env).AgentList(ctx)
 	if err != nil {
 		return
 	}

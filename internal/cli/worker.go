@@ -240,7 +240,7 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		return report(env, o.asJSON, r)
 	}
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -919,7 +919,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	slices.Sort(paneEnv)
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	var ref herdr.PaneRef
 	var leadTabID string
 	leadArrangeAttempted := false
@@ -1019,7 +1019,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	if isLead {
 		leadArrangeAttempted = true
-		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, ref.PaneID, ref.TabID, ref.WorkspaceID, true, "")
+		arranged, arrangeErr := arrangeRoleTab(ctx, newHerdrClient(env), ref.PaneID, ref.TabID, ref.WorkspaceID, true, "")
 		if arrangeErr != nil {
 			cleanupOnFail()
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -1171,7 +1171,7 @@ func runWorkerList(ctx context.Context, env Env, tree, all, asJSON bool) int {
 	}
 
 	liveRoles := herdr.Roles{}
-	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+	if agents, err := (newHerdrClient(env)).AgentList(ctx); err == nil {
 		liveRoles = herdr.RolesOf(agents)
 	}
 
@@ -1378,7 +1378,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 
 	// Step 2: execute requested herdr teardown using the freshly updated record,
 	// then mark closed only when no unremoved worktree remains on disk.
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	shouldMarkClosed := false
 	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
 		if err := removeWorktreeWithFallback(ctx, env, client, updated); err != nil {

@@ -184,7 +184,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		return nil, 0, storeFailure(err)
 	}
 
-	client := herdr.Client{Runner: env.Runner}
+	client := newHerdrClient(env)
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		return nil, 0, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,

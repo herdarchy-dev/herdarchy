@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
@@ -120,15 +121,49 @@ func (r Roles) State(role string) State {
 	return Gone
 }
 
-// Client calls the herdr binary on PATH through a Runner.
+// Binary returns the herdr executable name or path from HERDR_BIN_PATH when
+// set and valid (non-empty, not starting with '-', and free of control chars),
+// falling back to "herdr".
+func Binary(getenv func(string) string) string {
+	if getenv == nil {
+		return "herdr"
+	}
+	v := strings.TrimSpace(getenv("HERDR_BIN_PATH"))
+	if v == "" || strings.HasPrefix(v, "-") {
+		return "herdr"
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return "herdr"
+		}
+	}
+	return v
+}
+
+// Client calls the herdr binary through a Runner. When Bin is empty, "herdr"
+// is resolved on PATH.
 type Client struct {
 	Runner command.Runner
+	Bin    string
+}
+
+func (c Client) bin() string {
+	v := strings.TrimSpace(c.Bin)
+	if v == "" || strings.HasPrefix(v, "-") {
+		return "herdr"
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return "herdr"
+		}
+	}
+	return v
 }
 
 // AgentList returns the agents of the current herdr server.
 // Every failure wraps ErrUnavailable.
 func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
-	out, err := c.Runner.Run(ctx, "herdr", "agent", "list")
+	out, err := c.Runner.Run(ctx, c.bin(), "agent", "list")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
@@ -149,7 +184,7 @@ func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
 // WorkspaceList returns the workspaces of the current herdr server.
 // Every failure wraps ErrUnavailable.
 func (c Client) WorkspaceList(ctx context.Context) ([]Workspace, error) {
-	out, err := c.Runner.Run(ctx, "herdr", "workspace", "list")
+	out, err := c.Runner.Run(ctx, c.bin(), "workspace", "list")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
@@ -170,7 +205,7 @@ func (c Client) WorkspaceList(ctx context.Context) ([]Workspace, error) {
 // PaneRead returns the raw visible text (including ANSI sequences) of paneID.
 // Every failure wraps ErrUnavailable.
 func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
-	out, err := c.Runner.Run(ctx, "herdr", "pane", "read", "--source", "visible", "--raw", paneID)
+	out, err := c.Runner.Run(ctx, c.bin(), "pane", "read", "--source", "visible", "--raw", paneID)
 	if err != nil {
 		return "", fmt.Errorf("%w: pane read %s: %v", ErrUnavailable, paneID, err)
 	}
@@ -182,7 +217,7 @@ func (c Client) PaneProcessInfo(ctx context.Context, paneID string) ([]Process, 
 	if err := safeArg("pane", paneID); err != nil {
 		return nil, err
 	}
-	out, err := c.Runner.Run(ctx, "herdr", "pane", "process-info", "--pane", paneID)
+	out, err := c.Runner.Run(ctx, c.bin(), "pane", "process-info", "--pane", paneID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
 	}
@@ -202,7 +237,7 @@ func (c Client) PaneProcessInfo(ctx context.Context, paneID string) ([]Process, 
 // AgentPrompt submits text to target via `herdr agent prompt`.
 // Every failure wraps ErrUnavailable.
 func (c Client) AgentPrompt(ctx context.Context, target, text string) error {
-	if _, err := c.Runner.Run(ctx, "herdr", "agent", "prompt", target, text); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "agent", "prompt", target, text); err != nil {
 		return fmt.Errorf("%w: agent prompt %s: %v", ErrUnavailable, target, err)
 	}
 	return nil
@@ -216,7 +251,7 @@ func (c Client) AgentRename(ctx context.Context, target, name string) error {
 	if err := safeArg("name", name); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, name); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "agent", "rename", target, name); err != nil {
 		return fmt.Errorf("%w: agent rename %s -> %s: %v", ErrUnavailable, target, name, err)
 	}
 	return nil
@@ -227,7 +262,7 @@ func (c Client) AgentClearName(ctx context.Context, target string) error {
 	if err := safeArg("target", target); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, "--clear"); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "agent", "rename", target, "--clear"); err != nil {
 		return fmt.Errorf("%w: agent rename %s --clear: %v", ErrUnavailable, target, err)
 	}
 	return nil
@@ -330,7 +365,7 @@ func (c Client) TabCreate(ctx context.Context, workspaceID, cwd, label string, e
 		}
 		args = append(args, "--env", kv)
 	}
-	out, err := c.Runner.Run(ctx, "herdr", args...)
+	out, err := c.Runner.Run(ctx, c.bin(), args...)
 	if err != nil {
 		return PaneRef{}, fmt.Errorf("%w: tab create: %v", ErrUnavailable, err)
 	}
@@ -349,7 +384,7 @@ func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (PaneRef
 		}
 		args = append(args, "--label", label)
 	}
-	out, err := c.Runner.Run(ctx, "herdr", args...)
+	out, err := c.Runner.Run(ctx, c.bin(), args...)
 	if err != nil {
 		return PaneRef{}, fmt.Errorf("%w: workspace create: %v", ErrUnavailable, err)
 	}
@@ -377,7 +412,7 @@ func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, labe
 		}
 		args = append(args, "--label", label)
 	}
-	out, err := c.Runner.Run(ctx, "herdr", args...)
+	out, err := c.Runner.Run(ctx, c.bin(), args...)
 	if err != nil {
 		return PaneRef{}, fmt.Errorf("%w: worktree create: %v", ErrUnavailable, err)
 	}
@@ -403,7 +438,7 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 		args = append(args, "--")
 		args = append(args, extraArgs...)
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), args...); err != nil {
 		if errorCode(err) == "agent_pane_busy" {
 			return fmt.Errorf("%w: %w: agent start %s: %v", ErrUnavailable, ErrPaneBusy, name, err)
 		}
@@ -474,7 +509,7 @@ func (c Client) WaitShellAvailable(ctx context.Context, paneID string, interval 
 // `herdr pane process-info` answer: the foreground process group is the
 // shell's and holds no other process.
 func (c Client) shellAvailable(ctx context.Context, paneID string) (bool, error) {
-	out, err := c.Runner.Run(ctx, "herdr", "pane", "process-info", "--pane", paneID)
+	out, err := c.Runner.Run(ctx, c.bin(), "pane", "process-info", "--pane", paneID)
 	if err != nil {
 		return false, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
 	}
@@ -513,7 +548,7 @@ func (c Client) TabClose(ctx context.Context, tabID string) error {
 	if err := safeArg("tab", tabID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "tab", "close", tabID); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "tab", "close", tabID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: tab close %s: %v", ErrUnavailable, ErrNotFound, tabID, err)
 		}
@@ -527,7 +562,7 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "close", workspaceID); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "workspace", "close", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: workspace close %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}
@@ -542,7 +577,7 @@ func (c Client) WorktreeRemove(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "worktree", "remove", "--workspace", workspaceID); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "worktree", "remove", "--workspace", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: worktree remove %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}
@@ -574,7 +609,7 @@ type Pane struct {
 
 // PaneCurrent returns the calling pane from `herdr pane current --current`.
 func (c Client) PaneCurrent(ctx context.Context) (Pane, error) {
-	out, err := c.Runner.Run(ctx, "herdr", "pane", "current", "--current")
+	out, err := c.Runner.Run(ctx, c.bin(), "pane", "current", "--current")
 	if err != nil {
 		return Pane{}, fmt.Errorf("%w: pane current: %v", ErrUnavailable, err)
 	}
@@ -597,7 +632,7 @@ func (c Client) TabGet(ctx context.Context, tabID string) (Tab, error) {
 	if err := safeArg("tab", tabID); err != nil {
 		return Tab{}, err
 	}
-	out, err := c.Runner.Run(ctx, "herdr", "tab", "get", tabID)
+	out, err := c.Runner.Run(ctx, c.bin(), "tab", "get", tabID)
 	if err != nil {
 		return Tab{}, fmt.Errorf("%w: tab get %s: %v", ErrUnavailable, tabID, err)
 	}
@@ -624,7 +659,7 @@ func (c Client) TabList(ctx context.Context, workspaceID string) ([]Tab, error) 
 		}
 		args = append(args, "--workspace", workspaceID)
 	}
-	out, err := c.Runner.Run(ctx, "herdr", args...)
+	out, err := c.Runner.Run(ctx, c.bin(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: tab list: %v", ErrUnavailable, err)
 	}
@@ -651,7 +686,7 @@ func (c Client) PaneList(ctx context.Context, workspaceID string) ([]Pane, error
 		}
 		args = append(args, "--workspace", workspaceID)
 	}
-	out, err := c.Runner.Run(ctx, "herdr", args...)
+	out, err := c.Runner.Run(ctx, c.bin(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: pane list: %v", ErrUnavailable, err)
 	}
@@ -677,7 +712,7 @@ func (c Client) TabRename(ctx context.Context, tabID, label string) error {
 	if err := safeArg("label", label); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "tab", "rename", tabID, label); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "tab", "rename", tabID, label); err != nil {
 		return fmt.Errorf("%w: tab rename %s: %v", ErrUnavailable, tabID, err)
 	}
 	return nil
@@ -691,7 +726,7 @@ func (c Client) WorkspaceRename(ctx context.Context, workspaceID, label string) 
 	if err := safeArg("label", label); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "rename", workspaceID, label); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "workspace", "rename", workspaceID, label); err != nil {
 		return fmt.Errorf("%w: workspace rename %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil
@@ -709,7 +744,7 @@ func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) 
 	if split != "right" && split != "down" {
 		return fmt.Errorf("unsafe split %q", split)
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--tab", tabID, "--split", split, "--no-focus"); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "pane", "move", paneID, "--tab", tabID, "--split", split, "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s -> tab %s: %v", ErrUnavailable, paneID, tabID, err)
 	}
 	return nil
@@ -720,7 +755,7 @@ func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--new-tab", "--no-focus"); err != nil {
+	if _, err := c.Runner.Run(ctx, c.bin(), "pane", "move", paneID, "--new-tab", "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s --new-tab: %v", ErrUnavailable, paneID, err)
 	}
 	return nil
