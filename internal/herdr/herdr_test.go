@@ -279,6 +279,9 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 	if err := c.TabClose(context.Background(), "--all"); err == nil {
 		t.Fatal("expected TabClose to reject leading '-' tabID")
 	}
+	if err := c.WorkspaceClose(context.Background(), "--all"); err == nil {
+		t.Fatal("expected WorkspaceClose to reject leading '-' workspaceID")
+	}
 	if len(fake.Calls()) != 0 {
 		t.Fatalf("unsafe calls reached runner: %+v", fake.Calls())
 	}
@@ -290,10 +293,10 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 		t.Fatalf("WorkspaceClose: %v", err)
 	}
 	calls := fake.Calls()
-	if !slices.Equal(calls[0].Args, []string{"tab", "close", "--", "w1:t2"}) {
+	if !slices.Equal(calls[0].Args, []string{"tab", "close", "w1:t2"}) {
 		t.Fatalf("TabClose args = %v", calls[0].Args)
 	}
-	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "--", "w2"}) {
+	if !slices.Equal(calls[1].Args, []string{"workspace", "close", "w2"}) {
 		t.Fatalf("WorkspaceClose args = %v", calls[1].Args)
 	}
 }

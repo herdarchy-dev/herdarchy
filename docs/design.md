@@ -65,7 +65,7 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | Mail between roles, and each role's agent session and turn | Herdarchy's SQLite store |
 | Active patrol findings for human visibility | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`) |
 
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints) and older stores are refused as `schema_unsupported` rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints); older stores are refused as `schema_unsupported`, and newer stores as `schema_too_new`, rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
 ## Patrol
 
@@ -91,6 +91,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 | 2 | Gate refused: not approved, SHA mismatch, unsafe deletion | Fix the cause, then run again |
 | 3 | Stopped at a dialog: untrusted repository, unreviewed hooks | Ask a human or the parent |
 | 75 | Temporarily unavailable: input busy, machine unreachable | Check state, then retry |
+| 76 | Mail waiter must restart after its executable or store schema changes | Let the Claude hook wake the session and start a fresh waiter |
 
 `herdarchy mail hook wait` exits 2 for another reason: on that code, Claude Code wakes the session that runs the hook.
 
@@ -105,7 +106,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see [mail.md](mail.md)):
 
 - **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
-- **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short empty-input-guarded nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) while message bodies still travel strictly through `--host codex` / `--host agy` hooks.
+- **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short nudge that makes room for the Stop-hook mail and tells the agent to carry it out normally, using tools as needed. The nudge is sent only when the input is empty; message bodies still travel strictly through `--host codex` / `--host agy` hooks.
 - **Cross-machine messaging (decided: SSH relay)**: zero remote daemons (compatible with systemd-less Docker containers). `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` pulls replies/asks addressed to `meta` back to Mac idempotently.
 
 ### D-3: Command set (decided: A)
