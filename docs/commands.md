@@ -13,7 +13,7 @@ herdarchy
 │   └── migrate               Back up and upgrade an existing store to the current schema version
 ├── status                    Show store ID, machine ID, local availability, and --enforcers (docs/store.md)
 ├── role                      Query a tracked role
-│   └── title                 Print the role name and oldest open ask for a pane (--pane, --json)
+│   └── title                 Print the role name and current open ask or forward for a pane (--pane, --json)
 │
 ├── worker                    Manage the Meta -> Lead -> Worker hierarchy
 │   ├── spawn                 Spawn a Worker or sub-Lead (tab or --implementation worktree)
@@ -90,7 +90,7 @@ See [store.md](store.md) for configuration (`private.toml`) and standalone / mul
 - `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v11) for the target named in `deployment.local_target`.
 - `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to Schema v11.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
-- `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the oldest open ask title for a pane. `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.
+- `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the open ask or forward most recently shown to that role. If no open message has been shown, it uses the oldest open ask or forward. `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.
 
 ### Hierarchy & lifecycle (`worker`, `cleanup`)
 

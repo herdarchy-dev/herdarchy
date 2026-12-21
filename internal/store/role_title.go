@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// RoleTitle is the role and oldest open ask addressed to a pane's role.
+// RoleTitle is the role and the open ask or forward most recently shown to it.
 type RoleTitle struct {
 	Role    string
 	AskBody string
@@ -47,11 +47,13 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 		FROM schema_version v
 		JOIN matching_role r ON 1 = 1
 		LEFT JOIN messages m ON m.seq = (
-			SELECT seq FROM messages
-			WHERE recipient = r.role
-			  AND state IN ('sent', 'delivered')
-			  AND kind IN ('ask', 'forward')
-			ORDER BY seq LIMIT 1
+			SELECT m2.seq FROM messages m2
+			LEFT JOIN verdict_requests vr ON vr.message_id = m2.message_id
+			WHERE m2.recipient = r.role
+			  AND m2.state IN ('sent', 'delivered')
+			  AND m2.kind IN ('ask', 'forward')
+			ORDER BY (vr.at IS NULL), vr.at DESC, m2.seq
+			LIMIT 1
 		)
 		WHERE v.version = ?`, pane, SchemaVersion).
 		Scan(&title.Role, &title.AskBody, &title.AskID)
