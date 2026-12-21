@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 const (
@@ -501,6 +502,27 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 	env, _, errOut := makeEnv("p-meta")
 	if code := Run(context.Background(), []string{"store", "init", "--target", "mac"}, env); code != ExitOK {
 		t.Fatalf("store init: %d %s", code, errOut.String())
+	}
+	if err := store.Write(context.Background(), filepath.Join(home, ".local", "state", "herdarchy"), store.Seed{Target: "mac", MachineID: "local"}, now, func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "p-meta", AgentKind: "claude"}); err != nil {
+			return err
+		}
+		for _, w := range []struct{ name, pane, kind string }{
+			{"w-claude", "p-claude", "claude"},
+			{"w-codex-empty", "p-codex-empty", "codex"},
+			{"w-codex-working", "p-codex-working", "codex"},
+			{"w-codex-typed", "p-codex-typed", "codex"},
+			{"w-codex-blocked", "p-codex-blocked", "codex"},
+			{"w-agy-empty", "p-agy-empty", "agy"},
+			{"w-agy-typed", "p-agy-typed", "agy"},
+		} {
+			if _, err := tx.AdoptRole(store.RoleRecord{Role: w.name, ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: w.pane, AgentKind: w.kind}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Send asks to every worker.

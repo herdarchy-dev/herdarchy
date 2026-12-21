@@ -624,7 +624,7 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 	if len(sent) > 0 {
 		client := herdr.Client{Runner: env.Runner}
 		if agents, aerr := client.AgentList(ctx); aerr == nil {
-			nudgeWaiting(ctx, env, d.root, agents, map[string]bool{store.Meta: true})
+			nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{store.Meta: true})
 		}
 	}
 	return len(sent)

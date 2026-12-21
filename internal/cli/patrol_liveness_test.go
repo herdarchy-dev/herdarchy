@@ -21,6 +21,12 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 	h.env = map[string]string{"HOME": home}
 	h.config(soloConfig)
 	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", AgentKind: "codex"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	feedsDir := filepath.Join(home, ".local", "state", "inbox", "feeds")
 	if err := os.MkdirAll(feedsDir, 0o700); err != nil {

@@ -467,7 +467,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 
 	if !dup && msg.Wakes && msg.To != store.User {
 		if agents, aerr := (herdr.Client{Runner: env.Runner}).AgentList(ctx); aerr == nil {
-			nudgeWaiting(ctx, env, d.root, agents, map[string]bool{msg.To: true})
+			nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{msg.To: true})
 		}
 	}
 
@@ -695,7 +695,7 @@ func syncMachines(ctx context.Context, env Env, d deployment, machines []remoteM
 
 	if len(wakeTargets) > 0 {
 		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
-			nudgeWaiting(ctx, env, d.root, agents, wakeTargets)
+			nudgeWaiting(ctx, env, d.root, d.seed(), agents, wakeTargets)
 		}
 	}
 	return results

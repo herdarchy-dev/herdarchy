@@ -811,6 +811,8 @@ type RoleTurn struct {
 	// Background says that the last turn ended with background work of the
 	// session still running. Claude Code wakes the session when it ends.
 	Background bool
+	// ChangedAt is the RFC3339Nano UTC timestamp when SetTurn last updated the row.
+	ChangedAt string
 }
 
 // SetTurn records rt for role.
@@ -849,11 +851,11 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT session, turn, ask, prompt_id, stops, filed,
 			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
-			user_spoke, user_answer_blocked, background
+			user_spoke, user_answer_blocked, background, changed_at
 		FROM role_turns WHERE role = ?`, role).
 		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
 			&rt.WakeAfterEvent, &rt.APIError, &rt.Interrupted, &rt.Rearm, &rt.StartEvent, &turnID,
-			&rt.UserSpoke, &rt.UserAnswerBlocked, &rt.Background)
+			&rt.UserSpoke, &rt.UserAnswerBlocked, &rt.Background, &rt.ChangedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}

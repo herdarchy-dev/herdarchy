@@ -634,7 +634,12 @@ func TestTurn(t *testing.T) {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
 		}
-		if got := turn("w1"); got != rt {
+		got := turn("w1")
+		if got.ChangedAt == "" {
+			t.Fatalf("Turn ChangedAt empty: %+v", got)
+		}
+		got.ChangedAt = ""
+		if got != rt {
 			t.Fatalf("Turn = %+v, want %+v", got, rt)
 		}
 	}
