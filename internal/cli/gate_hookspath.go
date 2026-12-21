@@ -40,7 +40,7 @@ func hooksPathReadOnly(cmd string) bool {
 		return false
 	}
 	words = words[2:]
-	reads, list := 0, false
+	reads, list, getRegexp := 0, false, false
 	if len(words) > 0 && (words[0] == "get" || words[0] == "list") {
 		reads++
 		list = words[0] == "list"
@@ -52,9 +52,12 @@ func hooksPathReadOnly(cmd string) bool {
 		case hooksPathReadForms[w]:
 			reads++
 			list = list || w == "--list" || w == "-l"
+			getRegexp = getRegexp || w == "--get-regexp"
 		case reHooksPathKey.MatchString(w):
 			// The key or pattern word: it must be last, and a list takes none.
-			return i == len(words)-1 && !list && reads <= 1
+			// Require a dotted key (unless --get-regexp) so bare subcommands
+			// such as `edit`, `set`, or `unset` never pass.
+			return i == len(words)-1 && !list && reads <= 1 && (strings.Contains(w, ".") || getRegexp)
 		default:
 			return false
 		}
