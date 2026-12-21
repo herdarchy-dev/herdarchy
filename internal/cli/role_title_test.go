@@ -13,6 +13,7 @@ import (
 
 type roleTitleJSON struct {
 	Role  string `json:"role"`
+	Tier  string `json:"tier"`
 	Title string `json:"title"`
 	AskID string `json:"ask_id"`
 }
@@ -59,7 +60,7 @@ func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("decode JSON %q: %v", h.stdout.String(), err)
 	}
-	if got != (roleTitleJSON{Role: "worker", Title: strings.TrimSuffix(want, "\n"), AskID: "oldest"}) {
+	if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: strings.TrimSuffix(want, "\n"), AskID: "oldest"}) {
 		t.Fatalf("JSON = %#v", got)
 	}
 	after, err := os.ReadFile(path)
@@ -69,6 +70,49 @@ func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
 	if string(after) != string(before) {
 		t.Fatal("store file changed after role title query")
 	}
+}
+
+func TestRoleTitleJSONIncludesEachTierAndPlainOutputStaysTitleOnly(t *testing.T) {
+	h := newHarness(t)
+	root := h.storeRoot()
+	storetest.Init(t, root, store.Seed{Target: "solo", MachineID: "machine"})
+	storetest.Exec(t, root,
+		`INSERT INTO roles (role, parent_role, tier, machine, pane_id, state, created_at, updated_at)
+		 VALUES ('meta', NULL, 'meta', 'local', 'pane-meta', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO roles (role, parent_role, tier, machine, pane_id, state, created_at, updated_at)
+		 VALUES ('lead', 'meta', 'lead', 'local', 'pane-lead', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO roles (role, parent_role, tier, machine, pane_id, state, created_at, updated_at)
+		 VALUES ('worker', 'meta', 'worker', 'local', 'pane-worker', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+	)
+	for _, tt := range []struct {
+		role string
+		tier string
+		pane string
+	}{
+		{role: "meta", tier: "meta", pane: "pane-meta"},
+		{role: "lead", tier: "lead", pane: "pane-lead"},
+		{role: "worker", tier: "worker", pane: "pane-worker"},
+	} {
+		t.Run(tt.tier, func(t *testing.T) {
+			h.env = map[string]string{"HERDR_PANE_ID": tt.pane}
+			if code := h.run("role", "title", "--json"); code != ExitOK {
+				t.Fatalf("json exit = %d, stderr %q", code, h.stderr.String())
+			}
+			var got roleTitleJSON
+			if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+				t.Fatalf("decode JSON %q: %v", h.stdout.String(), err)
+			}
+			if got != (roleTitleJSON{Role: tt.role, Tier: tt.tier, Title: tt.role}) {
+				t.Fatalf("JSON = %#v, want role/tier/title %q/%q/%q", got, tt.role, tt.tier, tt.role)
+			}
+			if code := h.run("role", "title"); code != ExitOK || h.stdout.String() != tt.role+"\n" {
+				t.Fatalf("plain exit = %d, stdout %q, stderr %q", code, h.stdout.String(), h.stderr.String())
+			}
+		})
+	}
+
+	h.env = map[string]string{"HERDR_PANE_ID": "pane-unregistered"}
+	assertRoleTitleEmpty(t, h)
 }
 
 func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
@@ -142,7 +186,7 @@ func TestRoleTitleFollowsMostRecentlyShownOpenMessage(t *testing.T) {
 			if tt.wantBody != "" {
 				wantTitle += ": " + tt.wantBody
 			}
-			if got != (roleTitleJSON{Role: "worker", Title: wantTitle, AskID: tt.wantID}) {
+			if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: wantTitle, AskID: tt.wantID}) {
 				t.Fatalf("JSON = %#v, want role/title/id %q/%q/%q", got, "worker", wantTitle, tt.wantID)
 			}
 		})
