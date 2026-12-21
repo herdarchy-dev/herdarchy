@@ -68,6 +68,8 @@ herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
+├── tree                      Inspect live agents and planned fixes
+│   └── plan                  Compare live agents with tracked roles and print proposed fixes
 └── worker                    Manage the Meta -> Lead -> Worker hierarchy
     ├── adopt                 Register an already-running herdr agent into the local store
     ├── collect               Collect a finished role and close its tab or clean worktree (--keep-open, --close, --remove-worktree)
@@ -155,7 +157,9 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 - `herdarchy service status [--label LABEL]` — reports whether the LaunchAgent is installed and loaded.
 - `herdarchy service uninstall [--label LABEL]` — unloads and removes the LaunchAgent.
 
-### Status & store
+### Status, store & tree
+
+- `herdarchy tree plan [--json]` — compares live `herdr` agents with tracked roles and prints proposed adopt or rename commands.
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
