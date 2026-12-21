@@ -38,6 +38,12 @@ type Agent struct {
 	AgentSession  *AgentSession     `json:"agent_session,omitempty"`
 }
 
+// Workspace is one entry of `herdr workspace list`.
+type Workspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	Label       string `json:"label"`
+}
+
 // SupportsNudge reports whether agentCLI is a host without asyncRewake that
 // Herdarchy wakes with an empty-input-guarded nudge when idle.
 // Claude Code uses asyncRewake and is never nudged.
@@ -125,6 +131,27 @@ func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
 	return *resp.Result.Agents, nil
 }
 
+// WorkspaceList returns the workspaces of the current herdr server.
+// Every failure wraps ErrUnavailable.
+func (c Client) WorkspaceList(ctx context.Context) ([]Workspace, error) {
+	out, err := c.Runner.Run(ctx, "herdr", "workspace", "list")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	var resp struct {
+		Result *struct {
+			Workspaces *[]Workspace `json:"workspaces"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("%w: workspace list: %v", ErrUnavailable, err)
+	}
+	if resp.Result == nil || resp.Result.Workspaces == nil {
+		return nil, fmt.Errorf("%w: workspace list: no result.workspaces in the output", ErrUnavailable)
+	}
+	return *resp.Result.Workspaces, nil
+}
+
 // PaneRead returns the raw visible text (including ANSI sequences) of paneID.
 // Every failure wraps ErrUnavailable.
 func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
@@ -154,6 +181,17 @@ func (c Client) AgentRename(ctx context.Context, target, name string) error {
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, name); err != nil {
 		return fmt.Errorf("%w: agent rename %s -> %s: %v", ErrUnavailable, target, name, err)
+	}
+	return nil
+}
+
+// AgentClearName removes the agent name of target via `herdr agent rename <target> --clear`.
+func (c Client) AgentClearName(ctx context.Context, target string) error {
+	if err := safeArg("target", target); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "agent", "rename", target, "--clear"); err != nil {
+		return fmt.Errorf("%w: agent rename %s --clear: %v", ErrUnavailable, target, err)
 	}
 	return nil
 }
@@ -435,16 +473,13 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// WorktreeRemove removes a herdr Git worktree workspace.
-func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bool) error {
+// WorktreeRemove removes a herdr Git worktree workspace. It never passes
+// --force, so herdr refuses a worktree with modified or untracked files.
+func (c Client) WorktreeRemove(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	args := []string{"worktree", "remove", "--workspace", workspaceID}
-	if force {
-		args = append(args, "--force")
-	}
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "worktree", "remove", "--workspace", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: worktree remove %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}
@@ -539,7 +574,8 @@ func (c Client) TabRename(ctx context.Context, tabID, label string) error {
 	return nil
 }
 
-// PaneMoveToTab moves paneID into tabID (with optional split direction) without changing focus.
+// PaneMoveToTab moves paneID into tabID, split right or down, without changing focus.
+// herdr requires the pane ID first and --split with --tab.
 func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
@@ -547,15 +583,10 @@ func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) 
 	if err := safeArg("tab", tabID); err != nil {
 		return err
 	}
-	args := []string{"pane", "move", "--no-focus", "--tab", tabID}
-	if split != "" {
-		if split != "right" && split != "down" {
-			return fmt.Errorf("unsafe split %q", split)
-		}
-		args = append(args, "--split", split)
+	if split != "right" && split != "down" {
+		return fmt.Errorf("unsafe split %q", split)
 	}
-	args = append(args, paneID)
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--tab", tabID, "--split", split, "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s -> tab %s: %v", ErrUnavailable, paneID, tabID, err)
 	}
 	return nil
@@ -566,7 +597,7 @@ func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", "--no-focus", "--new-tab", paneID); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--new-tab", "--no-focus"); err != nil {
 		return fmt.Errorf("%w: pane move %s --new-tab: %v", ErrUnavailable, paneID, err)
 	}
 	return nil

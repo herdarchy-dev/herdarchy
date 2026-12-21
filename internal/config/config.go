@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
 
@@ -37,6 +39,9 @@ type Config struct {
 	Gate    Gate    `toml:"gate"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
+	// Naming and Hierarchy feed internal/policy.
+	Naming    Naming    `toml:"naming"`
+	Hierarchy Hierarchy `toml:"hierarchy"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
@@ -94,6 +99,19 @@ type Handoff struct {
 	MetaTabLabel string `toml:"meta_tab_label"`
 }
 
+// Naming configures generated role names.
+type Naming struct {
+	// Engines maps a model name or path.Match glob to the engine name used
+	// in worker names, such as "model-c-*" = "gamma".
+	Engines map[string]string `toml:"engines"`
+}
+
+// Hierarchy configures how strictly the tier rules are enforced.
+type Hierarchy struct {
+	// Mode is "warn" (the default) or "enforce".
+	Mode string `toml:"mode"`
+}
+
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
 // and an added-line budget checked by `herdarchy gate pre-push`.
 type Worker struct {
@@ -126,6 +144,9 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
+	// NoWaiterAfter is how long mail that wakes a role may stay unread
+	// with no live waiter for the role's session before patrol reports it.
+	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -143,6 +164,7 @@ func Default() Config {
 		Patrol: Patrol{
 			DueToken:      "due",
 			ConfirmPasses: 2,
+			NoWaiterAfter: 10 * time.Minute,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -150,6 +172,7 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
+		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
 		Review: Review{
 			DefaultBackend: "agy",
 			TimeoutSeconds: 300,
@@ -299,6 +322,9 @@ func (c Config) validate() error {
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
 	}
+	if p.NoWaiterAfter <= 0 {
+		return fmt.Errorf("patrol.no_waiter_after must be positive, got %s", p.NoWaiterAfter)
+	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
 	}
@@ -328,6 +354,12 @@ func (c Config) validate() error {
 				return fmt.Errorf("handoff.meta_tab_label contains control character")
 			}
 		}
+	}
+	if err := policy.ValidEngines(c.Naming.Engines); err != nil {
+		return err
+	}
+	if err := policy.ValidMode(c.Hierarchy.Mode); err != nil {
+		return err
 	}
 	return c.validateDeployment()
 }

@@ -602,7 +602,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 	got := h.rows(`SELECT sender, recipient, kind, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"w1|lead|note|1|" + a["id"].(string) + "|w1 stopped on an API error: rate_limit\n" +
 		"Details: 429 Too Many Requests\nLast message: API Error: Rate limit reached\n" +
-		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back."}
+		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -647,7 +647,7 @@ func TestInterruptIsAQuietNoteOnTheHeldAsk(t *testing.T) {
 	}
 	got := h.rows(`SELECT recipient, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"lead|0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back."}
+		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -673,7 +673,7 @@ func TestAnInterruptDoesNotCancelTheVerdictRequest(t *testing.T) {
 	got := h.rows(`SELECT wakes, re, body FROM messages WHERE recipient = 'meta' ORDER BY seq`)
 	want := []string{
 		"0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-			"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back.",
+			"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back.",
 		"0|" + a["id"].(string) + "|I looked into it.",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1658,6 +1658,7 @@ func TestLongMailGoesToAFile(t *testing.T) {
 }
 
 func TestVerdictOf(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":                               "",
 		"DONE":                           "DONE",
