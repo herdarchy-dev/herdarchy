@@ -14,6 +14,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
+const mergeGateApprovalKey = "example-org/example-repo:pr-7:merge"
+
 type mergeGateFixture struct {
 	h         *harness
 	repo      string
@@ -61,7 +63,6 @@ func newMergeGateFixture(t *testing.T) *mergeGateFixture {
 	writeAndCommit("docs.txt", "unrelated\n", "advance base")
 	runRealGit(t, repo, "checkout", "feature/pr-head")
 	runRealGit(t, repo, "rebase", "main")
-	runRealGit(t, repo, "branch", "-m", "merge-7")
 	head := runRealGit(t, repo, "rev-parse", "HEAD")
 	commonDir := runRealGit(t, repo, "rev-parse", "--git-common-dir")
 	base := runRealGit(t, repo, "merge-base", "main", "HEAD")
@@ -105,14 +106,30 @@ func (f *mergeGateFixture) addReview(t *testing.T, branch, base, head string) {
 
 func (f *mergeGateFixture) addMergeApproval(t *testing.T) {
 	t.Helper()
-	code, doc := f.h.result("decision", "record", "--key", "example-merge", "--operation", "merge", "--head", f.head, "approved")
+	if err := store.Write(context.Background(), filepath.Join(f.h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, f.h.now(), func(tx *store.Tx) error {
+		_, err := tx.RecordEvidence(store.EvidenceRecord{
+			Role: store.Meta, Kind: store.EvidencePR,
+			Target:  "https://github.com/example-org/example-repo/pull/7",
+			HeadSHA: f.head, Status: store.EvidencePass, Summary: "all PR checks passed",
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed passing PR evidence: %v", err)
+	}
+	code, doc := f.h.result("decision", "ask", "--key", mergeGateApprovalKey, "--kind", "approval", "--repo", "example-org/example-repo#7", "--operation", "merge", "--head", f.head, "--cwd", f.repo, "Approve merge of PR #7?")
+	if code != ExitOK {
+		t.Fatalf("ask for merge approval: exit=%d doc=%v", code, doc)
+	}
+	code, doc = f.h.result("decision", "record", "--key", mergeGateApprovalKey, "--head", f.head, "approved")
 	if code != ExitOK {
 		t.Fatalf("record merge approval: exit=%d doc=%v", code, doc)
 	}
+	// The gate must use the PR's head branch from GitHub, not this local branch.
+	runRealGit(t, f.repo, "branch", "-m", "merge-7")
 }
 
 func (f *mergeGateFixture) runGate() (int, map[string]any) {
-	return f.h.result("gate", "bash", "--cwd", f.repo, "--approval-key", "example-merge", "--command",
+	return f.h.result("gate", "bash", "--cwd", f.repo, "--approval-key", mergeGateApprovalKey, "--command",
 		fmt.Sprintf("gh pr merge 7 --squash --match-head-commit %s", f.head))
 }
 
