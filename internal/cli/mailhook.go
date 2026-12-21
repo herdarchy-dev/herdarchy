@@ -1443,8 +1443,10 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
-// parent process changed, or another session of the role started. While
-// herdr does not answer, it asks again every poll, and reports that fault
+// parent process changed, or another session of the role started. Every
+// followEvery polls it asks herdr for the pane name and follows a rename,
+// as waiter.follow describes. While herdr does not answer at its start,
+// it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
 // with exit 1; later ones are waited out and reported with exit 1 if they
 // still hold at limit.
@@ -1513,7 +1515,8 @@ func runWaitWithExecutable(
 	}
 	defer releaseWaiter()
 	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
-	for first := true; ; first = false {
+	for poll := 0; ; poll++ {
+		first := poll == 0
 		if parentPID() != parent {
 			return ExitOK
 		}
@@ -1521,7 +1524,13 @@ func runWaitWithExecutable(
 		if err != nil || executableChanged(startedExecutable, currentExecutable) {
 			return restartWaiter(env, releaseWaiter)
 		}
-		woke, err := w.once(ctx, env, false)
+		if !first && poll%followEvery == 0 {
+			w.follow(ctx, env)
+		}
+		var woke bool
+		if !w.unnamed {
+			woke, err = w.once(ctx, env, false)
+		}
 		if isStoreCode(err, store.CodeSchemaTooNew) {
 			return restartWaiter(env, releaseWaiter)
 		}
@@ -1537,7 +1546,7 @@ func runWaitWithExecutable(
 		case <-ctx.Done():
 			return ExitOK
 		case <-deadline.C:
-			if parentPID() != parent {
+			if parentPID() != parent || w.unnamed {
 				return ExitOK
 			}
 			woke, err := w.once(ctx, env, true)
@@ -1587,6 +1596,96 @@ type waiter struct {
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
+	// unnamed: herdr last listed the pane with no role name.
+	unnamed bool
+}
+
+// followEvery is how many polls apart wait asks herdr for its pane's name,
+// and followTimeout bounds each ask.
+var (
+	followEvery   = 5
+	followTimeout = 3 * time.Second
+)
+
+// follow asks herdr for the agent name of the waiter's pane, so that the
+// waiter waits on the role that the pane has now. A pane that herdr no
+// longer lists under its ID, as after a move to another workspace, is
+// found again by its session, as resolveHook does; if that fails too, the
+// waiter keeps the last name. A pane listed with no role name sets
+// unnamed, which wakes nobody. While herdr does not answer, or the store
+// fails, the waiter keeps the last name.
+//
+// When the name changes, the new role's turn record names this session
+// from then on, with the marks of the old record, so that an Interrupt or
+// an API error still holds. It does not move while a turn of this session
+// is recorded as running, since that turn's hooks record the new name. A
+// record of another session, idle or not, is taken over: herdr keeps names
+// unique among live agents, so that session has died or been renamed. As
+// at any hook of a new session, the asks shown to it go back to unread.
+func (w *waiter) follow(ctx context.Context, env Env) {
+	ctx, cancel := context.WithTimeout(ctx, followTimeout)
+	defer cancel()
+	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	if err != nil {
+		return
+	}
+	pane, listed := herdr.Agent{}, false
+	for _, a := range agents {
+		if a.PaneID == w.h.paneID {
+			pane, listed = a, true
+			break
+		}
+	}
+	if !listed {
+		if pane, listed = matchAgentBySession(ctx, w.h.d, agents, w.session); !listed {
+			return
+		}
+		w.h.paneID = pane.PaneID
+	}
+	name := pane.Name
+	w.unnamed = name == "" || store.ValidRole(name) != nil
+	if w.unnamed || name == w.h.role {
+		return
+	}
+	next := w.h
+	next.role = name
+	var moved bool
+	err = next.write(ctx, env, func(tx *store.Tx) error {
+		moved = false
+		rt, err := tx.Turn(name)
+		if err != nil {
+			return err
+		}
+		if rt.Session != w.session {
+			old, err := tx.Turn(w.h.role)
+			if err != nil {
+				return err
+			}
+			if old.Session == w.session && old.Turn != store.TurnIdle {
+				return nil
+			}
+			if _, err := enterSession(tx, next, w.session, false, "hook:wait"); err != nil {
+				return err
+			}
+			if old.Session == w.session {
+				err := tx.SetTurn(name, store.RoleTurn{
+					Session:        w.session,
+					Turn:           store.TurnIdle,
+					WakeAfterEvent: old.WakeAfterEvent,
+					APIError:       old.APIError,
+					Interrupted:    old.Interrupted,
+				})
+				if err != nil {
+					return err
+				}
+			}
+		}
+		moved = true
+		return nil
+	})
+	if err == nil && moved {
+		w.h, w.seen = next, true
+	}
 }
 
 // startGrace is how long a waiter that SessionStart started waits for its
