@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -75,7 +76,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked)
+	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked, false)
 	if cf != nil {
 		r.failure = cf
 		return report(env, asJSON, r)
@@ -128,25 +129,30 @@ func autoCleanupSafeQuiet(ctx context.Context, env Env) {
 	if f != nil {
 		return
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, true, false, false)
+	items, failures, cf := executeCleanup(ctx, env, d, true, false, false, true)
 	if cf != nil {
 		if env.Stderr != nil {
 			fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup skipped: %s\n", cf.message)
 		}
 		return
 	}
-	applied := 0
+	applied, kept := 0, 0
 	for _, it := range items {
 		if it.Applied {
 			applied++
+		} else if it.Action == "keep_worktree" {
+			kept++
+			if env.Stderr != nil {
+				fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup kept %s: %s\n", it.Role, it.Reason)
+			}
 		}
 	}
-	if env.Stderr != nil && (applied > 0 || failures > 0) {
-		fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup applied=%d failed=%d\n", applied, failures)
+	if env.Stderr != nil && (applied > 0 || failures > 0 || kept > 0) {
+		fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup applied=%d kept=%d failed=%d\n", applied, kept, failures)
 	}
 }
 
-func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked bool) ([]cleanupItem, int, *failure) {
+func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked, autoCleanup bool) ([]cleanupItem, int, *failure) {
 	var roles []store.RoleRecord
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
@@ -186,11 +192,26 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			next:    "Retry when 'herdr agent list' answers."}
 	}
 	live := herdr.RolesOf(agents)
+	liveAgents := make(map[string]herdr.Agent, len(agents))
+	for _, agent := range agents {
+		if agent.Name != "" {
+			liveAgents[agent.Name] = agent
+		}
+	}
 
 	items := make([]cleanupItem, 0)
 	failures := 0
+	guard := &autoCleanupGuard{env: env, repos: map[string]*autoCleanupRepo{}}
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
+		if autoCleanup && it.Action == "remove_worktree" {
+			if safe, reason := guard.canRemove(ctx, rl); !safe {
+				it.Risk = RiskHigh
+				it.Action = "keep_worktree"
+				it.Reason = "auto-cleanup retained implementation worktree: " + reason
+				return
+			}
+		}
 		var actionErr error
 		switch it.Action {
 		case "remove_worktree":
@@ -246,8 +267,26 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		hasWorktree := rl.WorktreePath != "" && rl.WorkspaceID != ""
 		reasons := highRiskReasons(openAsks[rl.Role], activeKids[rl.Role], dirty)
 
-		isFinishedLeftover := rl.State == store.RoleActive &&
-			isLeftoverTrackedRole(state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+		agent := liveAgents[rl.Role]
+		agentKind := rl.AgentKind
+		if agent.Agent == "agy" {
+			agentKind = "agy"
+		}
+		paneID := agent.PaneID
+		if paneID == "" {
+			paneID = rl.PaneID
+		}
+		isLeftover, keepReason := classifyLeftoverTrackedRole(ctx, client, agentKind, paneID,
+			state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
+		isFinishedLeftover := rl.State == store.RoleActive && isLeftover
+		if keepReason != "" {
+			// Keep the tracked state too: the collected-role path below would
+			// otherwise close the pane before its background work can resume.
+			items = append(items, cleanupItem{
+				Role: rl.Role, Risk: RiskLow, Action: "keep_tab", Reason: keepReason,
+			})
+			continue
+		}
 
 		switch {
 		case isFinishedLeftover:
@@ -444,4 +483,27 @@ func isLeftoverTrackedRole(state herdr.State, openAsks, activeKids int, lastActi
 	default:
 		return false
 	}
+}
+
+// classifyLeftoverTrackedRole applies the shared leftover eligibility rule and
+// protects agy panes whose visible screen shows a timer or cannot be read.
+func classifyLeftoverTrackedRole(ctx context.Context, client herdr.Client, agentKind, paneID string,
+	state herdr.State, openAsks, activeKids int, lastActive, now time.Time) (bool, string) {
+	if !isLeftoverTrackedRole(state, openAsks, activeKids, lastActive, now) {
+		return false, ""
+	}
+	if agentKind != "agy" {
+		return true, ""
+	}
+	if paneID == "" {
+		return false, "kept because the agy pane screen could not be read: missing pane ID"
+	}
+	text, err := client.PaneRead(ctx, paneID)
+	if err != nil {
+		return false, "kept because the agy pane screen could not be read: " + err.Error()
+	}
+	if strings.Contains(strings.ToLower(patrol.StripANSI(text)), "timer running") {
+		return false, "kept because the agy screen shows timer running"
+	}
+	return true, ""
 }

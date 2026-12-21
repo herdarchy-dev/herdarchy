@@ -26,6 +26,7 @@ func runRealGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestReviewCLIAndPrePushGateEndToEnd(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	repo := filepath.Join(home, "repo")

@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
 
@@ -34,13 +35,22 @@ type Config struct {
 	Mail    Mail    `toml:"mail"`
 	Worker  Worker  `toml:"worker"`
 	Lint    Lint    `toml:"lint"`
+	Gate    Gate    `toml:"gate"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
+	// Naming and Hierarchy feed internal/policy.
+	Naming    Naming    `toml:"naming"`
+	Hierarchy Hierarchy `toml:"hierarchy"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Gate configures pre-action checks that depend on local command wrappers.
+type Gate struct {
+	ChezmoiSources map[string]string `toml:"chezmoi_sources"`
 }
 
 // Review configures `herdarchy review` and `herdarchy gate pre-push`.
@@ -86,6 +96,19 @@ type Handoff struct {
 	MetaFirstTab bool `toml:"meta_first_tab"`
 	// MetaTabLabel, when non-empty, renames Meta's tab to this label.
 	MetaTabLabel string `toml:"meta_tab_label"`
+}
+
+// Naming configures generated role names.
+type Naming struct {
+	// Engines maps a model name or path.Match glob to the engine name used
+	// in worker names, such as "model-c-*" = "gamma".
+	Engines map[string]string `toml:"engines"`
+}
+
+// Hierarchy configures how strictly the tier rules are enforced.
+type Hierarchy struct {
+	// Mode is "warn" (the default) or "enforce".
+	Mode string `toml:"mode"`
 }
 
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
@@ -144,6 +167,7 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
+		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
 		Review: Review{
 			DefaultBackend: "agy",
 			TimeoutSeconds: 300,
@@ -276,6 +300,11 @@ func readProtected(path string) ([]byte, error) {
 }
 
 func (c Config) validate() error {
+	for name, dir := range c.Gate.ChezmoiSources {
+		if strings.TrimSpace(dir) == "" {
+			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
+		}
+	}
 	p := c.Patrol
 	for _, name := range p.Leads {
 		if strings.TrimSpace(name) == "" {
@@ -317,6 +346,12 @@ func (c Config) validate() error {
 				return fmt.Errorf("handoff.meta_tab_label contains control character")
 			}
 		}
+	}
+	if err := policy.ValidEngines(c.Naming.Engines); err != nil {
+		return err
+	}
+	if err := policy.ValidMode(c.Hierarchy.Mode); err != nil {
+		return err
 	}
 	return c.validateDeployment()
 }
