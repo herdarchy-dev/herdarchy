@@ -25,30 +25,54 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 		return false, "repository or worktree path is missing"
 	}
 	run := func(name string, args ...string) (string, error) { return g.run(ctx, name, args...) }
-	branch, err := run("git", "-C", role.WorktreePath, "symbolic-ref", "--quiet", "--short", "HEAD")
-	head, err2 := run("git", "-C", role.WorktreePath, "rev-parse", "HEAD")
-	if err != nil || err2 != nil || branch == "" || head == "" {
-		return false, "cannot determine the worktree branch or commit"
+	branch, branchErr := run("git", "-C", role.WorktreePath, "symbolic-ref", "--quiet", "--short", "HEAD")
+	head, headErr := run("git", "-C", role.WorktreePath, "rev-parse", "HEAD")
+	if headErr != nil || head == "" {
+		return false, "cannot determine the worktree commit"
+	}
+	if branchErr != nil {
+		branch = ""
 	}
 	repo, err := g.repo(ctx, role.RepoRoot)
 	if err != nil {
 		return false, "cannot verify GitHub repository or default branch"
 	}
-	prs := func(state, fields, jq string) (string, error) {
-		return run("gh", "pr", "list", "--repo", repo.slug, "--head", branch, "--state", state, "--limit", "100", "--json", fields, "--jq", jq)
+	prs := func(extra ...string) (string, error) {
+		args := append([]string{"pr", "list", "--repo", repo.slug}, extra...)
+		return run("gh", args...)
 	}
-	open, err := prs("open", "number", "length")
+	if branch != "" {
+		open, err := prs("--head", branch, "--state", "open", "--limit", "100", "--json", "number", "--jq", "length")
+		if err != nil {
+			return false, "cannot verify open pull requests"
+		}
+		if open != "0" {
+			return false, "branch has an open pull request"
+		}
+		merged, err := prs("--head", branch, "--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt", "--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
+		if err != nil {
+			return false, "cannot verify merged pull requests"
+		}
+		if merged == "true" {
+			return true, "branch head was merged"
+		}
+	}
+	// Detached HEADs and reused local branches (whose name differs from the PR
+	// head branch) cannot be matched via --head. Match exact headRefOid across
+	// open and merged PRs (covers squash merges too) before falling back to
+	// default-branch ancestry.
+	openByHead, err := prs("--state", "open", "--limit", "100", "--json", "headRefOid", "--jq", fmt.Sprintf(`any(.[]; .headRefOid == %q)`, head))
 	if err != nil {
 		return false, "cannot verify open pull requests"
 	}
-	if open != "0" {
-		return false, "branch has an open pull request"
+	if openByHead == "true" {
+		return false, "commit has an open pull request"
 	}
-	merged, err := prs("merged", "headRefOid,mergedAt", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
+	mergedByHead, err := prs("--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt", "--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
 	if err != nil {
 		return false, "cannot verify merged pull requests"
 	}
-	if merged == "true" {
+	if mergedByHead == "true" {
 		return true, "branch head was merged"
 	}
 	if !repo.fetched {
