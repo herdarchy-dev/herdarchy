@@ -462,9 +462,13 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	}
 	var sent store.Message
 	var taskStatus string
+	var cleared []string
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		taskStatus = ""
 		var err error
+		if cleared, err = tx.ClearExpiredPauses(now); err != nil {
+			return err
+		}
+		taskStatus = ""
 		if a.re != "" {
 			orig, err := tx.Message(a.re)
 			if err != nil {
@@ -498,10 +502,16 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return report(env, asJSON, r)
 	}
 	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
-	if sent.Wakes && sent.To != store.User {
+	if (sent.Wakes && sent.To != store.User) || len(cleared) > 0 {
 		var targets map[string]bool
-		if a.re == "" {
-			targets = map[string]bool{sent.To: true}
+		if a.re == "" || !sent.Wakes {
+			targets = map[string]bool{}
+			if sent.Wakes && sent.To != store.User {
+				targets[sent.To] = true
+			}
+			for _, role := range cleared {
+				targets[role] = true
+			}
 		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}

@@ -31,7 +31,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 13
+const SchemaVersion = 14
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second

@@ -35,8 +35,19 @@ type RoleRecord struct {
 	Project      string `json:"project,omitempty"`
 	AgentKind    string `json:"agent_kind,omitempty"`
 	State        string `json:"state"`
+	PausedUntil  string `json:"paused_until,omitempty"`
+	PauseReason  string `json:"pause_reason,omitempty"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+}
+
+// IsPausedAt reports whether r has a valid future pause deadline at now.
+func (r RoleRecord) IsPausedAt(now time.Time) bool {
+	if r.PausedUntil == "" {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339Nano, r.PausedUntil)
+	return err == nil && now.Before(until)
 }
 
 func validAgentKind(kind string) bool {
@@ -199,6 +210,7 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 			project = excluded.project,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
+			paused_until = NULL, pause_reason = '',
 			created_at = excluded.created_at,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
@@ -216,15 +228,15 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 // Role returns the tracked RoleRecord for name, or ok=false if absent.
 func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 	var r RoleRecord
-	var parent sql.NullString
+	var parent, pausedUntil sql.NullString
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at
 		 FROM roles WHERE role = ?`,
 		name,
 	).Scan(
 		&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
+		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleRecord{}, false, nil
@@ -232,7 +244,7 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 	if err != nil {
 		return RoleRecord{}, false, classify(err)
 	}
-	r.ParentRole = parent.String
+	r.ParentRole, r.PausedUntil = parent.String, pausedUntil.String
 	return r, true, nil
 }
 
@@ -240,7 +252,7 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 func (s *Snapshot) Roles() ([]RoleRecord, error) {
 	rows, err := s.tx.QueryContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at
 		 FROM roles ORDER BY created_at, role`,
 	)
 	if err != nil {
@@ -250,20 +262,33 @@ func (s *Snapshot) Roles() ([]RoleRecord, error) {
 	var out []RoleRecord
 	for rows.Next() {
 		var r RoleRecord
-		var parent sql.NullString
+		var parent, pausedUntil sql.NullString
 		if err := rows.Scan(
 			&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
+			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, classify(err)
 		}
-		r.ParentRole = parent.String
+		r.ParentRole, r.PausedUntil = parent.String, pausedUntil.String
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, classify(err)
 	}
 	return out, nil
+}
+
+// RoleByPane returns the active tracked role currently assigned to paneID.
+func (s *Snapshot) RoleByPane(paneID string) (RoleRecord, bool, error) {
+	var name string
+	err := s.tx.QueryRowContext(s.ctx, `SELECT role FROM roles WHERE state = ? AND pane_id = ? ORDER BY updated_at DESC LIMIT 1`, RoleActive, paneID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RoleRecord{}, false, nil
+	}
+	if err != nil {
+		return RoleRecord{}, false, classify(err)
+	}
+	return s.Role(name)
 }
 
 // ActiveChildren returns active child role names of parent.
@@ -359,13 +384,12 @@ func (tx *Tx) CollectRole(name string, markClosed, force bool) (RoleRecord, erro
 	}
 	ts := tx.now.UTC().Format(time.RFC3339Nano)
 	if _, err := tx.tx.ExecContext(tx.ctx,
-		`UPDATE roles SET state = ?, updated_at = ? WHERE role = ?`,
+		`UPDATE roles SET state = ?, paused_until = NULL, pause_reason = '', updated_at = ? WHERE role = ?`,
 		nextState, ts, name,
 	); err != nil {
 		return RoleRecord{}, classify(err)
 	}
-	rec.State = nextState
-	rec.UpdatedAt = ts
+	rec.State, rec.PausedUntil, rec.PauseReason, rec.UpdatedAt = nextState, "", "", ts
 	return rec, nil
 }
 
@@ -580,6 +604,8 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			project = excluded.project,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
+			paused_until = CASE WHEN roles.state <> 'active' OR roles.pane_id <> excluded.pane_id THEN NULL ELSE roles.paused_until END,
+			pause_reason = CASE WHEN roles.state <> 'active' OR roles.pane_id <> excluded.pane_id THEN '' ELSE roles.pause_reason END,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
@@ -644,4 +670,63 @@ func (tx *Tx) MoveRole(roleName, paneID, workspaceID, tabID, parentRole string) 
 	}
 	updated, _, err := tx.Role(roleName)
 	return updated, err
+}
+
+// PauseRole sets a UTC RFC3339Nano pause deadline and optional reason on an active role.
+func (tx *Tx) PauseRole(role string, until time.Time, reason string) (RoleRecord, error) {
+	rec, ok, err := tx.Role(role)
+	if err != nil {
+		return RoleRecord{}, err
+	}
+	if !ok || rec.State != RoleActive {
+		return RoleRecord{}, newError(CodeRoleNotFound, "active role %q not found", role)
+	}
+	if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE roles SET paused_until = ?, pause_reason = ?, updated_at = ? WHERE role = ?`, Stamp(until), strings.TrimSpace(reason), Stamp(tx.now), role); err != nil {
+		return RoleRecord{}, classify(err)
+	}
+	saved, _, err := tx.Role(role)
+	return saved, err
+}
+
+// ResumeRole clears paused_until and pause_reason on an active role.
+func (tx *Tx) ResumeRole(role string) error {
+	rec, ok, err := tx.Role(role)
+	if err != nil {
+		return err
+	}
+	if !ok || rec.State != RoleActive {
+		return newError(CodeRoleNotFound, "active role %q not found", role)
+	}
+	_, err = tx.tx.ExecContext(tx.ctx, `UPDATE roles SET paused_until = NULL, pause_reason = '', updated_at = ? WHERE role = ?`, Stamp(tx.now), role)
+	return classify(err)
+}
+
+// ClearExpiredPauses clears expired pause windows on active roles and returns the cleared role names.
+func (tx *Tx) ClearExpiredPauses(now time.Time) ([]string, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT role, paused_until FROM roles WHERE state = ? AND paused_until IS NOT NULL`, RoleActive)
+	if err != nil {
+		return nil, classify(err)
+	}
+	var expired []string
+	for rows.Next() {
+		var role, stamp string
+		if err := rows.Scan(&role, &stamp); err != nil {
+			rows.Close()
+			return nil, classify(err)
+		}
+		if until, perr := time.Parse(time.RFC3339Nano, stamp); perr == nil && !now.Before(until) {
+			expired = append(expired, role)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, classify(err)
+	}
+	ts := Stamp(now)
+	for _, role := range expired {
+		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE roles SET paused_until = NULL, pause_reason = '', updated_at = ? WHERE role = ?`, ts, role); err != nil {
+			return nil, classify(err)
+		}
+	}
+	return expired, nil
 }
