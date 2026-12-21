@@ -168,7 +168,7 @@ func TestBuildPacketAndRangeDiff(t *testing.T) {
 	runGit(t, repo, "config", "commit.gpgsign", "false")
 	os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644)
 	runGit(t, repo, "add", "app.go")
-	runGit(t, repo, "commit", "--no-verify", "-m", "initial commit")
+	runGit(t, repo, "commit", "-m", "initial commit")
 	baseSHA := runGit(t, repo, "rev-parse", "HEAD")
 
 	// Branch feat/demo with code + lockfile + binary file.
@@ -177,7 +177,7 @@ func TestBuildPacketAndRangeDiff(t *testing.T) {
 	os.WriteFile(filepath.Join(repo, "go.sum"), []byte("example.com/mod v1.0.0 h1:abc\n"), 0o644)
 	os.WriteFile(filepath.Join(repo, "blob.bin"), []byte{0x00, 0x01, 0x02, 0xff}, 0o644)
 	runGit(t, repo, "add", ".")
-	runGit(t, repo, "commit", "--no-verify", "-m", "add hello helper")
+	runGit(t, repo, "commit", "-m", "add hello helper")
 	head1 := runGit(t, repo, "rev-parse", "HEAD")
 
 	runner := command.Exec{}
@@ -220,7 +220,7 @@ func TestBuildPacketAndRangeDiff(t *testing.T) {
 	runGit(t, repo, "checkout", "main")
 	os.WriteFile(filepath.Join(repo, "README.md"), []byte("# readme\n"), 0o644)
 	runGit(t, repo, "add", "README.md")
-	runGit(t, repo, "commit", "--no-verify", "-m", "docs")
+	runGit(t, repo, "commit", "-m", "docs")
 	newBase := runGit(t, repo, "rev-parse", "HEAD")
 
 	runGit(t, repo, "checkout", "feat/demo")
@@ -235,12 +235,138 @@ func TestBuildPacketAndRangeDiff(t *testing.T) {
 	// Modify commit on feat/demo -> range-diff MUST refuse!
 	os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc Hello() string { return \"changed\" }\n"), 0o644)
 	runGit(t, repo, "add", "app.go")
-	runGit(t, repo, "commit", "--no-verify", "--amend", "--no-edit")
+	runGit(t, repo, "commit", "--amend", "--no-edit")
 	head3 := runGit(t, repo, "rev-parse", "HEAD")
 
 	ok, err = VerifyRangeDiffUnchanged(context.Background(), runner, repo, baseSHA, head1, newBase, head3)
 	if err != nil || ok {
 		t.Fatalf("expected modified rebase range-diff to fail closed, got ok=%v err=%v", ok, err)
+	}
+}
+
+func initReviewPacketRepo(t *testing.T) string {
+	t.Helper()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "config", "user.name", "Test")
+	runGit(t, repo, "config", "user.email", "test@example.invalid")
+	runGit(t, repo, "config", "commit.gpgsign", "false")
+	runGit(t, repo, "config", "core.excludesFile", "/dev/null")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "--all")
+	runGit(t, repo, "commit", "-m", "initial commit")
+	runGit(t, repo, "checkout", "-b", "feat/generated")
+	return repo
+}
+
+func writeReviewPacketFile(t *testing.T, repo, name string, data []byte) {
+	t.Helper()
+	file := filepath.Join(repo, name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitReviewPacketFiles(t *testing.T, repo string) {
+	t.Helper()
+	runGit(t, repo, "add", "--all")
+	runGit(t, repo, "commit", "-m", "add generated build output")
+}
+
+func TestBuildPacketUsesHeadLinguistGeneratedAttributes(t *testing.T) {
+	repo := initReviewPacketRepo(t)
+	writeReviewPacketFile(t, repo, ".gitattributes", []byte("*.bundle linguist-generated=true\n*.artifact linguist-generated\n*.unset -linguist-generated\n*.false linguist-generated=false\n"))
+	writeReviewPacketFile(t, repo, "out/generated.bundle", []byte("generated true payload\n"))
+	writeReviewPacketFile(t, repo, "out/generated.artifact", []byte("generated set payload\n"))
+	writeReviewPacketFile(t, repo, "out/explicit.unset", []byte("explicit unset payload\n"))
+	writeReviewPacketFile(t, repo, "out/explicit.false", []byte("explicit false payload\n"))
+	commitReviewPacketFiles(t, repo)
+
+	pkt, err := BuildPacket(context.Background(), command.Exec{}, PacketInput{
+		RepoDir: repo, BaseRef: "main", Criteria: "Review the source change",
+	})
+	if err != nil {
+		t.Fatalf("BuildPacket: %v", err)
+	}
+	changed := make(map[string]ChangedFile, len(pkt.ChangedFiles))
+	for _, file := range pkt.ChangedFiles {
+		changed[file.Path] = file
+	}
+	for _, name := range []string{"out/generated.bundle", "out/generated.artifact"} {
+		file, ok := changed[name]
+		if !ok || !file.DiffExcluded {
+			t.Errorf("expected %s to remain listed and have its diff excluded, got %+v (present=%v)", name, file, ok)
+		}
+		if strings.Contains(pkt.DiffText, name) || strings.Contains(pkt.DiffText, strings.TrimPrefix(name, "out/")) {
+			t.Errorf("expected generated diff for %s to be omitted", name)
+		}
+	}
+	for _, name := range []string{"out/explicit.unset", "out/explicit.false"} {
+		file, ok := changed[name]
+		if !ok || file.DiffExcluded {
+			t.Errorf("expected %s to remain included, got %+v (present=%v)", name, file, ok)
+		}
+		if !strings.Contains(pkt.DiffText, name) {
+			t.Errorf("expected diff for %s to remain in packet", name)
+		}
+	}
+}
+
+func TestBuildPacketIgnoresUncommittedLinguistGeneratedAttributes(t *testing.T) {
+	repo := initReviewPacketRepo(t)
+	writeReviewPacketFile(t, repo, "out/app.mjs", []byte("working tree attribute must not hide this diff\n"))
+	commitReviewPacketFiles(t, repo)
+	writeReviewPacketFile(t, repo, ".gitattributes", []byte("out/app.mjs linguist-generated=true\n"))
+
+	pkt, err := BuildPacket(context.Background(), command.Exec{}, PacketInput{
+		RepoDir: repo, BaseRef: "main", Criteria: "Review the source change",
+	})
+	if err != nil {
+		t.Fatalf("BuildPacket: %v", err)
+	}
+	if len(pkt.ChangedFiles) != 1 || pkt.ChangedFiles[0].Path != "out/app.mjs" || pkt.ChangedFiles[0].DiffExcluded {
+		t.Fatalf("expected committed file to remain listed and included based on HEAD attributes, got %+v", pkt.ChangedFiles)
+	}
+	if !strings.Contains(pkt.DiffText, "working tree attribute must not hide this diff") {
+		t.Fatal("expected generated-looking file diff to remain in packet")
+	}
+}
+
+func TestBuildPacketGeneratedDiffFitsPacketSizeLimit(t *testing.T) {
+	repo := initReviewPacketRepo(t)
+	writeReviewPacketFile(t, repo, ".gitattributes", []byte("out/bundle.mjs linguist-generated=true\n"))
+	writeReviewPacketFile(t, repo, "out/bundle.mjs", []byte(strings.Repeat("generated payload ", 10*1024)+"\n"))
+	commitReviewPacketFiles(t, repo)
+
+	pkt, err := BuildPacket(context.Background(), command.Exec{}, PacketInput{
+		RepoDir: repo, BaseRef: "main", Criteria: "Review the source change",
+	})
+	if err != nil {
+		t.Fatalf("BuildPacket should fit after generated hunks are omitted: %v", err)
+	}
+	if pkt.ByteSize > DefaultMaxPacketBytes {
+		t.Fatalf("packet size %d exceeds limit %d", pkt.ByteSize, DefaultMaxPacketBytes)
+	}
+	var generatedListed bool
+	for _, file := range pkt.ChangedFiles {
+		if file.Path == "out/bundle.mjs" && file.DiffExcluded {
+			generatedListed = true
+		}
+	}
+	if !generatedListed {
+		t.Fatalf("expected generated file listed as diff-excluded, got %+v", pkt.ChangedFiles)
 	}
 }
 
@@ -262,7 +388,7 @@ func TestBuildPacketCriterionTwoDependsOnRepositoryVisibility(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newPacketTestRepo(t)
+			repo := newVisibilityPacketTestRepo(t)
 			if tc.remoteURL != "" {
 				runGit(t, repo, "remote", "add", "origin", tc.remoteURL)
 			}
@@ -289,7 +415,7 @@ func TestBuildPacketCriterionTwoDependsOnRepositoryVisibility(t *testing.T) {
 	}
 }
 
-func newPacketTestRepo(t *testing.T) string {
+func newVisibilityPacketTestRepo(t *testing.T) string {
 	t.Helper()
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

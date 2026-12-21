@@ -421,7 +421,7 @@ func TestStatusRefusals(t *testing.T) {
 			h.config(labConfig)
 			h.init("lab")
 			storetest.RecordNewerSchema(h.t, h.storeRoot())
-		}, ExitError, "schema_unsupported"},
+		}, ExitError, "schema_too_new"},
 		"unsafe root": {func(h *harness) {
 			h.config(labConfig)
 			h.init("lab")

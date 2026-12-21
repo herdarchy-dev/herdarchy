@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -196,19 +197,20 @@ func runEvidenceExec(
 }
 
 func newEvidencePRCmd(env Env) *cobra.Command {
-	var repo, taskID, role string
+	var repo, taskID, role, neverStartedSignoffContext string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "pr PR [--repo OWNER/REPO] [--task ID] [--role ROLE]",
+		Use:   "pr PR [--repo OWNER/REPO] [--task ID] [--role ROLE] [--never-started-signoff-context NAME]",
 		Short: "Verify a pull request's live GitHub checks and bind evidence to its HEAD SHA",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runEvidencePR(cmd.Context(), env, args[0], repo, taskID, role, asJSON))
+			return done(runEvidencePR(cmd.Context(), env, args[0], repo, taskID, role, neverStartedSignoffContext, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "GitHub repository in OWNER/REPO format")
 	cmd.Flags().StringVar(&taskID, "task", "", "task ID to bind this evidence to")
 	cmd.Flags().StringVar(&role, "role", "", "role recording the evidence (auto-detected if omitted)")
+	cmd.Flags().StringVar(&neverStartedSignoffContext, "never-started-signoff-context", "", "status context required to accept a never-started failed Actions check (disabled when empty)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
@@ -227,12 +229,20 @@ type ghStatusCheckRow struct {
 	TypeName   string `json:"__typename"`
 	Name       string `json:"name"`
 	Context    string `json:"context"`
+	DetailsURL string `json:"detailsUrl"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	State      string `json:"state"`
 }
 
-func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRole string, asJSON bool) int {
+type ghActionJob struct {
+	ID       int64              `json:"id"`
+	HeadSHA  string             `json:"head_sha"`
+	RunnerID *int64             `json:"runner_id"`
+	Steps    *[]json.RawMessage `json:"steps"`
+}
+
+func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRole, neverStartedSignoffContext string, asJSON bool) int {
 	r := reply{command: "evidence pr", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -268,7 +278,18 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		return report(env, asJSON, r)
 	}
 
-	var problems []string
+	var problems, acceptedNeverStarted []string
+	var actionJobResponses []json.RawMessage
+	signoffSuccess := false
+	if neverStartedSignoffContext != "" {
+		for _, chk := range view.StatusCheckRollup {
+			if (strings.EqualFold(chk.TypeName, "StatusContext") || (chk.Conclusion == "" && chk.State != "")) &&
+				chk.Context == neverStartedSignoffContext && strings.EqualFold(chk.State, "SUCCESS") {
+				signoffSuccess = true
+				break
+			}
+		}
+	}
 	if strings.EqualFold(view.State, "CLOSED") {
 		problems = append(problems, "PR is CLOSED")
 	}
@@ -303,6 +324,28 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		switch strings.ToUpper(chk.Conclusion) {
 		case "SUCCESS", "NEUTRAL", "SKIPPED":
 		default:
+			if strings.EqualFold(chk.Conclusion, "FAILURE") && neverStartedSignoffContext != "" {
+				jobResponse, neverStarted, reason := verifyNeverStartedCheck(ctx, env, view, chk)
+				if len(jobResponse) > 0 {
+					actionJobResponses = append(actionJobResponses, jobResponse)
+				}
+				if neverStarted {
+					if signoffSuccess {
+						acceptedNeverStarted = append(acceptedNeverStarted, fmt.Sprintf(
+							"%s (Actions jobs API reported runner_id=0 and no steps; %s=SUCCESS at head %s)",
+							label, neverStartedSignoffContext, shortSHA(view.HeadRefOID),
+						))
+						continue
+					}
+					reason = fmt.Sprintf("job never started, but %s is not SUCCESS at head %s", neverStartedSignoffContext, shortSHA(view.HeadRefOID))
+				}
+				if reason != "" {
+					problems = append(problems, fmt.Sprintf("%s=%s (%s)", label, chk.Conclusion, reason))
+				} else {
+					problems = append(problems, fmt.Sprintf("%s=%s", label, chk.Conclusion))
+				}
+				continue
+			}
 			problems = append(problems, fmt.Sprintf("%s=%s", label, chk.Conclusion))
 		}
 	}
@@ -313,11 +356,19 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		status = store.EvidenceFail
 		summary = fmt.Sprintf("PR #%d checks not green: %s", view.Number, strings.Join(problems, ", "))
 	}
+	if len(acceptedNeverStarted) > 0 {
+		summary += "; accepted as never started: " + strings.Join(acceptedNeverStarted, "; ")
+	}
 	target := view.URL
 	if target == "" {
 		target = prRef
 	}
-	sum := sha256.Sum256(raw)
+	hashInput := append([]byte(nil), raw...)
+	for _, jobResponse := range actionJobResponses {
+		hashInput = append(hashInput, '\n')
+		hashInput = append(hashInput, jobResponse...)
+	}
+	sum := sha256.Sum256(hashInput)
 	outputHash := "sha256:" + hex.EncodeToString(sum[:])
 
 	var rec store.EvidenceRecord
@@ -368,6 +419,74 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		return err
 	}
 	return report(env, asJSON, r)
+}
+
+func verifyNeverStartedCheck(ctx context.Context, env Env, view ghPRView, chk ghStatusCheckRow) (json.RawMessage, bool, string) {
+	ownerRepo, _, err := repositoryFromPRURL(view.URL)
+	if err != nil {
+		return nil, false, "cannot identify the PR repository"
+	}
+	jobID, err := actionJobIDFromDetailsURL(chk.DetailsURL, view.URL)
+	if err != nil {
+		return nil, false, "cannot identify an Actions job from the check URL"
+	}
+	endpoint := fmt.Sprintf("repos/%s/actions/jobs/%d", ownerRepo, jobID)
+	raw, runErr := env.Runner.Run(ctx, "gh", "api", endpoint)
+	if runErr != nil {
+		return nil, false, "could not verify never-started status through the Actions jobs API"
+	}
+	var job ghActionJob
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return nil, false, "Actions jobs API response could not be read"
+	}
+	if job.ID != jobID || job.HeadSHA == "" || job.HeadSHA != view.HeadRefOID || job.RunnerID == nil || job.Steps == nil {
+		return json.RawMessage(raw), false, "Actions jobs API did not provide matching job, head, runner, and steps data"
+	}
+	if *job.RunnerID != 0 || len(*job.Steps) != 0 {
+		return json.RawMessage(raw), false, "Actions jobs API shows the job started or has steps"
+	}
+	return json.RawMessage(raw), true, ""
+}
+
+func repositoryFromPRURL(rawURL string) (ownerRepo, host string, err error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "", "", fmt.Errorf("invalid PR URL")
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i := 0; i+3 < len(parts); i++ {
+		if parts[i+2] == "pull" && parts[i] != "" && parts[i+1] != "" {
+			return parts[i] + "/" + parts[i+1], u.Host, nil
+		}
+	}
+	return "", "", fmt.Errorf("PR URL has no repository path")
+}
+
+func actionJobIDFromDetailsURL(detailsURL, prURL string) (int64, error) {
+	pr, err := url.Parse(prURL)
+	if err != nil || pr.Host == "" {
+		return 0, fmt.Errorf("invalid PR URL")
+	}
+	details, err := url.Parse(detailsURL)
+	if err != nil || details.Host == "" || !strings.EqualFold(details.Host, pr.Host) {
+		return 0, fmt.Errorf("invalid check details URL")
+	}
+	ownerRepo, _, err := repositoryFromPRURL(prURL)
+	if err != nil {
+		return 0, err
+	}
+	repoParts := strings.Split(ownerRepo, "/")
+	parts := strings.Split(strings.Trim(details.Path, "/"), "/")
+	for i := 0; i+6 < len(parts); i++ {
+		if parts[i] == repoParts[0] && parts[i+1] == repoParts[1] && parts[i+2] == "actions" &&
+			parts[i+3] == "runs" && parts[i+4] != "" && parts[i+5] == "job" && i+6 == len(parts)-1 {
+			jobID, parseErr := strconv.ParseInt(parts[i+6], 10, 64)
+			if parseErr == nil && jobID > 0 {
+				return jobID, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("check details URL is not a repository Actions job URL")
 }
 
 func newEvidenceRenderCmd(env Env) *cobra.Command {

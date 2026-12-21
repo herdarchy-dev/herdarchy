@@ -417,6 +417,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		{"meta", "claude", "p-meta", "idle", ""},
 		{"w-claude", "claude", "p-claude", "idle", testCodexIdlePane},
 		{"w-codex-empty", "codex", "p-codex-empty", "idle", testCodexIdlePane},
+		{"w-codex-working", "codex", "p-codex-working", "working", testCodexIdlePane},
 		{"w-codex-typed", "codex", "p-codex-typed", "done", testCodexTypedPane},
 		{"w-codex-blocked", "codex", "p-codex-blocked", "blocked", testCodexIdlePane},
 		{"w-agy-empty", "agy", "p-agy-empty", "done", testAgyIdlePane},
@@ -498,7 +499,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 
 	// Send asks to every worker.
 	for _, target := range []string{
-		"w-claude", "w-codex-empty", "w-codex-typed",
+		"w-claude", "w-codex-empty", "w-codex-working", "w-codex-typed",
 		"w-codex-blocked", "w-agy-empty", "w-agy-typed",
 	} {
 		env, _, errOut = makeEnv("p-meta")
@@ -514,7 +515,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("mail send to user: %d %s", code, errOut.String())
 	}
 
-	// Only w-codex-empty and w-agy-empty should be nudged; Claude and reserved "user" are NEVER pane-read!
+	// Only empty, non-working Codex and Agy panes should be nudged; Claude and reserved "user" are NEVER pane-read!
 	wantPrompts := []string{
 		"p-codex-empty:" + nudgeText,
 		"p-agy-empty:" + nudgeText,
@@ -528,7 +529,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		}
 	}
 
-	// Reset and run mail sweep: still nudges only empty Codex & Agy, never Claude, reserved "user", or typed/blocked panes.
+	// Reset and run mail sweep: still nudges only empty, non-working Codex & Agy panes, never Claude, reserved "user", or typed/blocked panes.
 	prompts, reads = nil, nil
 	env, _, errOut = makeEnv("")
 	if code := Run(context.Background(), []string{"mail", "sweep"}, env); code != ExitOK {
