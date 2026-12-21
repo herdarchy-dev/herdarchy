@@ -16,4 +16,10 @@ func TestNudgeTextExplainsMailHandling(t *testing.T) {
 	if !strings.Contains(nudgeText, "carry it out normally") || !strings.Contains(nudgeText, "using tools as needed") {
 		t.Fatalf("nudge text does not say to carry out the mail normally: %q", nudgeText)
 	}
+	if !strings.HasPrefix(nudgeText, "📥 Herdarchy:") {
+		t.Fatalf("nudge text missing leading inbox prefix: %q", nudgeText)
+	}
+	if isUserPrompt(nudgeText) {
+		t.Fatalf("isUserPrompt treated nudgeText as human input: %q", nudgeText)
+	}
 }
