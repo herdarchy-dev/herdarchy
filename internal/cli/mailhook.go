@@ -1620,7 +1620,7 @@ func lockWaiter(path string) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err := flockRetry(f); err != nil {
 			f.Close()
 			if errors.Is(err, syscall.EWOULDBLOCK) {
 				return nil, nil
@@ -1644,4 +1644,18 @@ func lockWaiter(path string) (func(), error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("%s keeps changing", path)
+}
+
+// flockRetry tries the waiter lock of f a few times: patrol's probe holds
+// it for an instant, and a waiter that starts then must not take the probe
+// for a live waiter.
+func flockRetry(f *os.File) error {
+	var err error
+	for range 3 {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }

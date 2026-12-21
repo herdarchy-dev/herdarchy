@@ -285,6 +285,7 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints the fixed restart nudge and exits 76. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
 
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
+- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as [patrol.md](patrol.md#no-waiter) describes.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
