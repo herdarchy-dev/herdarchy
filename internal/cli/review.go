@@ -172,15 +172,17 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	})
 
 	pkt, err := review.BuildPacket(ctx, env.Runner, review.PacketInput{
-		RepoDir:        fl.cwd,
-		BaseRef:        baseRef,
-		PRRef:          prRef,
-		PRBody:         prBody,
-		Criteria:       criteria,
-		CriteriaSource: criteriaSource,
-		Evidence:       headEvidence,
-		PriorFindings:  priorFindings,
-		MaxPacketBytes: d.cfg.Review.MaxPacketBytes,
+		RepoDir:          fl.cwd,
+		BaseRef:          baseRef,
+		PRRef:            prRef,
+		PRBody:           prBody,
+		Criteria:         criteria,
+		CriteriaSource:   criteriaSource,
+		PublicRepoRules:  d.cfg.Review.PublicRepoRules,
+		PrivateRepoRules: d.cfg.Review.PrivateRepoRules,
+		Evidence:         headEvidence,
+		PriorFindings:    priorFindings,
+		MaxPacketBytes:   d.cfg.Review.MaxPacketBytes,
 	})
 	if err != nil {
 		r.failure = &failure{

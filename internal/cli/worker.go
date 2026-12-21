@@ -561,7 +561,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	if shellReady, err := startAgent(ctx, client, o, ref.PaneID); err != nil {
+	if shellReady, err := startAgent(ctx, client, o.name, o.kind, ref.PaneID, o.timeout, o.extraArgs); err != nil {
 		cleanupOnFail()
 		f := &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
@@ -651,15 +651,15 @@ var shellPollInterval = 200 * time.Millisecond
 // refuses a busy pane before it writes input, so a start that loses a race
 // with a startup command is retried while the shell wait lasts. shellReady
 // is false when the shell never became available.
-func startAgent(ctx context.Context, client herdr.Client, o workerSpawnOpts, paneID string) (shellReady bool, err error) {
-	shellCtx, cancel := context.WithTimeout(ctx, o.timeout)
+func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, extraArgs []string) (shellReady bool, err error) {
+	shellCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
 		if err := client.WaitShellAvailable(shellCtx, paneID, shellPollInterval); err != nil {
 			return false, err
 		}
-		startCtx, cancelStart := context.WithTimeout(ctx, o.timeout+10*time.Second)
-		err := client.AgentStart(startCtx, o.name, o.kind, paneID, int(o.timeout.Milliseconds()), o.extraArgs)
+		startCtx, cancelStart := context.WithTimeout(ctx, timeout+10*time.Second)
+		err := client.AgentStart(startCtx, name, kind, paneID, int(timeout.Milliseconds()), extraArgs)
 		cancelStart()
 		if !errors.Is(err, herdr.ErrPaneBusy) {
 			return true, err
