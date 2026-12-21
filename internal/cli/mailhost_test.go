@@ -50,6 +50,7 @@ func runHostHook(t *testing.T, r *replay, role, host, step string, input any) (i
 }
 
 func TestCodexHooksAndModelRequest(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Build the Codex adapter.")["id"].(string)
@@ -151,6 +152,7 @@ func TestCodexHooksAndModelRequest(t *testing.T) {
 }
 
 func TestAntigravityHooksLifecycleAndTranscript(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Implement Agy hooks.")["id"].(string)
@@ -279,6 +281,7 @@ func TestAntigravityHooksLifecycleAndTranscript(t *testing.T) {
 }
 
 func TestAntigravityCutoffTurnRequeuesAndTranscriptResets(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	askID := r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Task A.")["id"].(string)
@@ -337,6 +340,7 @@ func TestAntigravityCutoffTurnRequeuesAndTranscriptResets(t *testing.T) {
 }
 
 func TestAntigravityMetaStopCheck4(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("meta", "idle")
 	r.set("lead", "idle")
@@ -385,6 +389,7 @@ func TestAntigravityMetaStopCheck4(t *testing.T) {
 }
 
 func TestCodexModelRequestDedupScopedBySession(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	r.send(leadPane, "--to", "w1", "--ask", "--due", "+30m", "Work.")
@@ -404,6 +409,7 @@ func TestCodexModelRequestDedupScopedBySession(t *testing.T) {
 }
 
 func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -417,6 +423,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		{"meta", "claude", "p-meta", "idle", ""},
 		{"w-claude", "claude", "p-claude", "idle", testCodexIdlePane},
 		{"w-codex-empty", "codex", "p-codex-empty", "idle", testCodexIdlePane},
+		{"w-codex-working", "codex", "p-codex-working", "working", testCodexIdlePane},
 		{"w-codex-typed", "codex", "p-codex-typed", "done", testCodexTypedPane},
 		{"w-codex-blocked", "codex", "p-codex-blocked", "blocked", testCodexIdlePane},
 		{"w-agy-empty", "agy", "p-agy-empty", "done", testAgyIdlePane},
@@ -498,7 +505,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 
 	// Send asks to every worker.
 	for _, target := range []string{
-		"w-claude", "w-codex-empty", "w-codex-typed",
+		"w-claude", "w-codex-empty", "w-codex-working", "w-codex-typed",
 		"w-codex-blocked", "w-agy-empty", "w-agy-typed",
 	} {
 		env, _, errOut = makeEnv("p-meta")
@@ -514,7 +521,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		t.Fatalf("mail send to user: %d %s", code, errOut.String())
 	}
 
-	// Only w-codex-empty and w-agy-empty should be nudged; Claude and reserved "user" are NEVER pane-read!
+	// Only empty, non-working Codex and Agy panes should be nudged; Claude and reserved "user" are NEVER pane-read!
 	wantPrompts := []string{
 		"p-codex-empty:" + nudgeText,
 		"p-agy-empty:" + nudgeText,
@@ -528,7 +535,7 @@ func TestGuardedNudgeOnSendAndSweep(t *testing.T) {
 		}
 	}
 
-	// Reset and run mail sweep: still nudges only empty Codex & Agy, never Claude, reserved "user", or typed/blocked panes.
+	// Reset and run mail sweep: still nudges only empty, non-working Codex & Agy panes, never Claude, reserved "user", or typed/blocked panes.
 	prompts, reads = nil, nil
 	env, _, errOut = makeEnv("")
 	if code := Run(context.Background(), []string{"mail", "sweep"}, env); code != ExitOK {

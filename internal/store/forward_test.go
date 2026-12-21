@@ -10,6 +10,7 @@ import (
 )
 
 func TestForwardAndRelayChain(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	// Foreign key integrity check after migration 00005.
 	if rows := storetest.Rows(t, root, `PRAGMA foreign_key_check`); len(rows) != 0 {
@@ -154,6 +155,7 @@ func TestForwardAndRelayChain(t *testing.T) {
 }
 
 func TestCloseUserAskLeavesNoUnreadMail(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	var uAsk, closeNote store.Message
 	if err := write(root, mailClock, func(tx *store.Tx) error {

@@ -61,6 +61,7 @@ func (h *harness) rows(query string, args ...any) []string {
 }
 
 func TestMailSendAsk(t *testing.T) {
+	t.Parallel()
 	h := newMailHarness(t)
 	data := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Build", "the", "thing.")
 	id, _ := data["id"].(string)
@@ -85,6 +86,7 @@ func TestMailSendAsk(t *testing.T) {
 }
 
 func TestMailSendNoteFromStandardInput(t *testing.T) {
+	t.Parallel()
 	h := newMailHarness(t)
 	h.env = map[string]string{"HERDR_PANE_ID": workerPane}
 	h.stdin = "\nA note\nover two lines.\n\n"
@@ -101,6 +103,7 @@ func TestMailSendNoteFromStandardInput(t *testing.T) {
 }
 
 func TestMailSendDue(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		due  string
 		exit int
@@ -118,6 +121,7 @@ func TestMailSendDue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.due, func(t *testing.T) {
+			t.Parallel()
 			h := newMailHarness(t)
 			h.env = map[string]string{"HERDR_PANE_ID": metaPane}
 			code, doc := h.result("mail", "send", "--to", "w1", "--ask", "--due", tc.due, "x")
@@ -133,6 +137,7 @@ func TestMailSendDue(t *testing.T) {
 }
 
 func TestMailSendRefusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		pane  string
 		args  []string
@@ -153,6 +158,7 @@ func TestMailSendRefusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := newMailHarness(t)
 			h.answer(mailAgents, tc.fail)
 			if tc.pane != "" {
@@ -169,6 +175,7 @@ func TestMailSendRefusals(t *testing.T) {
 }
 
 func TestMailSendStoreFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("no store", func(t *testing.T) {
 		h := newHarness(t)
 		h.config(soloConfig)
@@ -187,6 +194,7 @@ func TestMailSendStoreFailures(t *testing.T) {
 }
 
 func TestMailSendBadArguments(t *testing.T) {
+	t.Parallel()
 	cases := [][]string{
 		{"--to", "w1", "x"},
 		{"--to", "w1", "--ask", "--note", "--due", "+1h", "x"},
@@ -205,6 +213,7 @@ func TestMailSendBadArguments(t *testing.T) {
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			h.env = map[string]string{"HERDR_PANE_ID": metaPane}
 			code, doc := h.result(append([]string{"mail", "send"}, args...)...)
@@ -288,6 +297,7 @@ func TestMailSendRe(t *testing.T) {
 // read-write: closing it so would remove the -wal and -shm files that a
 // reader left.
 func TestARefusedWriteLeavesAnOlderStore(t *testing.T) {
+	t.Parallel()
 	h := newMailHarness(t)
 	storetest.Exec(t, h.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion))
 	code, doc := h.result("status")
@@ -318,6 +328,7 @@ func TestARefusedWriteLeavesAnOlderStore(t *testing.T) {
 // A store of an older schema, such as one made by a build without mail, is
 // not migrated, and the next action leaves the store as it is.
 func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -331,6 +342,7 @@ func TestAnOlderStoreIsReplacedNotMigrated(t *testing.T) {
 }
 
 func TestMailClose(t *testing.T) {
+	t.Parallel()
 	h := newMailHarness(t)
 	first := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Write the docs")["id"].(string)
 	second := h.send(metaPane, "--to", "w1", "--ask", "--due", "+30m", "Then the tests")["id"].(string)
