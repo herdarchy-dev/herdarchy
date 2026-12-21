@@ -43,10 +43,20 @@ type Process struct {
 	Argv []string `json:"argv"`
 }
 
+// WorkspaceWorktree describes the Git worktree attached to a Herdr workspace.
+type WorkspaceWorktree struct {
+	CheckoutPath     string `json:"checkout_path"`
+	IsLinkedWorktree bool   `json:"is_linked_worktree"`
+	RepoKey          string `json:"repo_key"`
+	RepoName         string `json:"repo_name"`
+	RepoRoot         string `json:"repo_root"`
+}
+
 // Workspace is one entry of `herdr workspace list`.
 type Workspace struct {
-	WorkspaceID string `json:"workspace_id"`
-	Label       string `json:"label"`
+	WorkspaceID string             `json:"workspace_id"`
+	Label       string             `json:"label"`
+	Worktree    *WorkspaceWorktree `json:"worktree,omitempty"`
 }
 
 // SupportsNudge reports whether agentCLI is a host without asyncRewake that
@@ -604,6 +614,20 @@ func (c Client) TabRename(ctx context.Context, tabID, label string) error {
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", "tab", "rename", tabID, label); err != nil {
 		return fmt.Errorf("%w: tab rename %s: %v", ErrUnavailable, tabID, err)
+	}
+	return nil
+}
+
+// WorkspaceRename sets the label of workspaceID via `herdr workspace rename`.
+func (c Client) WorkspaceRename(ctx context.Context, workspaceID, label string) error {
+	if err := safeArg("workspace", workspaceID); err != nil {
+		return err
+	}
+	if err := safeArg("label", label); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "workspace", "rename", workspaceID, label); err != nil {
+		return fmt.Errorf("%w: workspace rename %s: %v", ErrUnavailable, workspaceID, err)
 	}
 	return nil
 }
