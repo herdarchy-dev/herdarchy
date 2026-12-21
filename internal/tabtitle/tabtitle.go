@@ -21,6 +21,7 @@ var (
 	reANSI            = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 	reGenericTabLabel = regexp.MustCompile(`^tab(?:[\s\-_#]*[0-9]+)?$`)
 	reHostPathTitle   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:`)
+	reAbsPathTitle    = regexp.MustCompile(`^/(?:[^/\s]+/)+`)
 )
 
 var genericTabLabels = map[string]bool{
@@ -110,7 +111,7 @@ func UsefulTerminalTitle(value string) string {
 }
 
 func looksLikeShellPathOrCommand(s string) bool {
-	return strings.HasPrefix(s, "/") ||
+	return reAbsPathTitle.MatchString(s) ||
 		strings.HasPrefix(s, "~/") ||
 		strings.HasPrefix(s, "./") ||
 		strings.HasPrefix(s, "../") ||

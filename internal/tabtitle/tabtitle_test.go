@@ -47,6 +47,7 @@ func TestCleanTextAndUsefulTerminalTitle(t *testing.T) {
 		"zsh",
 		"codex",
 		"/usr/local/bin/tool",
+		"/tmp/work/",
 		"~/work/project",
 		"./scripts/run.sh",
 		"../parent",
@@ -59,6 +60,9 @@ func TestCleanTextAndUsefulTerminalTitle(t *testing.T) {
 	}
 	if got := UsefulTerminalTitle("Inspect cache miss"); got != "Inspect cache miss" {
 		t.Fatalf("UsefulTerminalTitle valid = %q", got)
+	}
+	if got := UsefulTerminalTitle("/review PR #10"); got != "/review PR #10" {
+		t.Fatalf("UsefulTerminalTitle slash command = %q, want %q", got, "/review PR #10")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 func TestIsGenericTabLabel(t *testing.T) {
@@ -45,8 +46,8 @@ func TestIsGenericTabLabel(t *testing.T) {
 		{"my worker", false},
 	}
 	for _, tt := range tests {
-		if got := isGenericTabLabel(tt.label); got != tt.want {
-			t.Errorf("isGenericTabLabel(%q) = %v, want %v", tt.label, got, tt.want)
+		if got := tabtitle.IsGenericTabLabel(tt.label); got != tt.want {
+			t.Errorf("tabtitle.IsGenericTabLabel(%q) = %v, want %v", tt.label, got, tt.want)
 		}
 	}
 }
