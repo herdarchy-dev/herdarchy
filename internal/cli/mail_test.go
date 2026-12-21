@@ -52,6 +52,9 @@ func newMailHarness(t *testing.T) *harness {
 			if _, err := tx.RegisterRole(role); err != nil {
 				return err
 			}
+			if _, err := tx.CollectRole(role.Role, true, true); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
