@@ -234,6 +234,7 @@ var (
 	reHerdrTabCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+tab\s+create\b`)
 	reHerdrTabRename        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+tab\s+(?:rename|set-title)\b`)
 	reHerdrWorkspaceCreate  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+workspace\s+create\b`)
+	reHerdrWorkspaceRename  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+workspace\s+rename\b`)
 	reHerdrAgentRename      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+rename\b`)
 	reGitWorktreeAdd        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
 	reGHPRMerge             = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
@@ -359,6 +360,15 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				record(false, msg)
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 					next: "Use 'herdarchy worker spawn' to open a managed workspace."}
+				return finish()
+			}
+			if refuses(reHerdrWorkspaceRename) {
+				msg := "direct 'herdr workspace rename' is refused when [hierarchy] mode = enforce; rename roles through 'herdarchy role rename' or open worktrees through 'herdarchy worker spawn' so workspace labels stay in sync with tracked role names"
+				record(false, msg)
+				r.failure = &failure{
+					code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy role rename OLD NEW' to rename a role and its dedicated workspace, or 'herdarchy worker spawn' to create a managed worktree workspace.",
+				}
 				return finish()
 			}
 			if refuses(reHerdrAgentRename) {
