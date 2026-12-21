@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
@@ -74,4 +77,83 @@ func roleTitle(role, body string) string {
 		ask = string(runes[:39]) + "…"
 	}
 	return role + ": " + ask
+}
+
+var reGenericTabLabel = regexp.MustCompile(`^tab(?:[\s\-_#]*[0-9]+)?$`)
+
+var genericTabLabels = map[string]bool{
+	// Shells
+	"sh": true, "bash": true, "zsh": true, "fish": true,
+	"dash": true, "ksh": true, "csh": true, "tcsh": true,
+	"nu": true, "nushell": true, "pwsh": true, "powershell": true,
+	// Terminal/tab defaults
+	"shell": true, "terminal": true, "term": true, "tmux": true,
+	"default": true, "untitled": true,
+	// Coding agent tool defaults
+	"claude": true, "claude code": true, "codex": true, "openai codex": true,
+	"agy": true, "antigravity": true, "gemini": true, "gemini cli": true,
+	"pi": true, "cursor": true, "aider": true,
+}
+
+func isGenericTabLabel(label string) bool {
+	s := strings.TrimSpace(label)
+	if s == "" {
+		return true
+	}
+	allDigits := true
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	lower := strings.ToLower(s)
+	if reGenericTabLabel.MatchString(lower) {
+		return true
+	}
+	return genericTabLabels[strings.TrimPrefix(lower, "-")]
+}
+
+func adoptedTabTitle(ctx context.Context, root string, rec store.RoleRecord) string {
+	title := roleTitle(rec.Role, "")
+	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
+		title = roleTitle(data.Role, data.AskBody)
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, title)
+	return strings.TrimSpace(cleaned)
+}
+
+func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, rec store.RoleRecord) {
+	if rec.TabID == "" {
+		return
+	}
+	tabs, err := client.TabList(ctx, rec.WorkspaceID)
+	if err != nil {
+		return
+	}
+	var current string
+	found := false
+	for _, tab := range tabs {
+		if tab.TabID == rec.TabID {
+			current = tab.Label
+			found = true
+			break
+		}
+	}
+	if !found || !isGenericTabLabel(current) {
+		return
+	}
+	want := adoptedTabTitle(ctx, root, rec)
+	if want == "" || want == current {
+		return
+	}
+	_ = client.TabRename(ctx, rec.TabID, want)
 }

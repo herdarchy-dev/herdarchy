@@ -342,6 +342,8 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		return report(env, o.asJSON, r)
 	}
 
+	syncAdoptedTabTitle(ctx, client, d.root, saved)
+
 	r.outcome, r.data = OutcomeOK, saved
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "adopted %s (%s, %s) on pane %s tab %s\n",
