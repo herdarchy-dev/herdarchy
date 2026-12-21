@@ -575,7 +575,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			tab, err = client.TabCreate(ctx, ref.WorkspaceID, ref.WorktreePath, o.name, paneEnv)
 			if err != nil {
 				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				_ = client.WorktreeRemove(cctx, ref.WorkspaceID, true)
+				_ = client.WorktreeRemove(cctx, ref.WorkspaceID)
 				cancel()
 			} else {
 				_ = client.TabClose(ctx, ref.TabID)
