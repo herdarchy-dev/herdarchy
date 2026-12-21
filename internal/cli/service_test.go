@@ -150,7 +150,6 @@ func TestServiceInstallStatusUninstallMacOS(t *testing.T) {
 }
 
 func TestServiceInstallSkipsLoadWithoutGUISession(t *testing.T) {
-	t.Parallel()
 	home := realTempDir(t)
 	stubServiceGlobals(t, "darwin", 502, "/opt/herdarchy")
 	runner := &serviceTestRunner{
@@ -182,7 +181,6 @@ func TestServiceInstallSkipsLoadWithoutGUISession(t *testing.T) {
 }
 
 func TestServiceRejectsNonDarwinAndBadFlags(t *testing.T) {
-	t.Parallel()
 	home := realTempDir(t)
 	stubServiceGlobals(t, "linux", 1000, "/usr/bin/herdarchy")
 	var stdout, stderr bytes.Buffer
