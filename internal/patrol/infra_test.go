@@ -91,3 +91,18 @@ func TestClassifyRemoteError(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectCodexHookApprovalFailure(t *testing.T) {
+	padded := "• Hook failed" + strings.Repeat(" ", 60) + "\r\n  └ plugin contents changed; hook approval required" + strings.Repeat(" ", 40) + "\n"
+	for text, want := range map[string]bool{
+		"• Hook failed\n  └ plugin contents changed; hook approval required": true,
+		padded: true,
+		"\x1b[31m• Hook failed\x1b[0m\n  └ plugin contents changed; hook approval required": true,
+		"• Hook failed\n\n  └ plugin contents changed; hook approval required":              false,
+		"• Hook failed\n  └ some other reason":                                              false,
+	} {
+		if got := DetectCodexHookApprovalFailure(text); got != want {
+			t.Errorf("DetectCodexHookApprovalFailure(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

@@ -44,6 +44,7 @@ func (r *remoteSweepRunner) Run(_ context.Context, name string, args ...string) 
 }
 
 func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	home := r.home()
 	feedsDir := filepath.Join(home, ".local", "state", "inbox", "feeds")
@@ -195,6 +196,7 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 }
 
 func TestMailSweepRemotesRejectsConflictingFlags(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	for _, args := range [][]string{
 		{"mail", "sweep", "--remotes", "--print-feed"},

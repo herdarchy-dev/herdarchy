@@ -78,6 +78,7 @@ func bodies(msgs []store.Message) []string {
 }
 
 func TestWriteCommitsAndRollsBack(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	send(t, root, note("meta", "w1", "kept", false))
 	errAbort := errors.New("abort")
@@ -99,6 +100,7 @@ func TestWriteCommitsAndRollsBack(t *testing.T) {
 }
 
 func TestWriteRefusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		setup func(t *testing.T, root string)
 		code  string
@@ -107,7 +109,7 @@ func TestWriteRefusals(t *testing.T) {
 		"newer schema": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
 			storetest.RecordNewerSchema(t, root)
-		}, store.CodeSchemaUnsupported},
+		}, store.CodeSchemaTooNew},
 		"other enrollment": {func(t *testing.T, root string) {
 			s := seed()
 			s.MachineID = "other"
@@ -128,6 +130,7 @@ func TestWriteRefusals(t *testing.T) {
 }
 
 func TestWriteWaitsForASecondWriter(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	holding, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error)
@@ -161,6 +164,7 @@ func TestWriteWaitsForASecondWriter(t *testing.T) {
 }
 
 func TestSendValidation(t *testing.T) {
+	t.Parallel()
 	past := mailClock.Add(-time.Minute)
 	atMax := mailClock.Add(store.MaxAskDue)
 	overMax := mailClock.Add(store.MaxAskDue + time.Second)
@@ -222,6 +226,7 @@ func TestSendValidation(t *testing.T) {
 }
 
 func TestDeliverReturnsUnreadMailOldestFirst(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root,
 		ask("meta", "w1", "first"),
@@ -250,6 +255,7 @@ func TestDeliverReturnsUnreadMailOldestFirst(t *testing.T) {
 }
 
 func TestWakingAndNextAsk(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	check := func(role string, wantWaking bool, wantNext string) {
 		t.Helper()
@@ -314,6 +320,7 @@ func TestWakingAndNextAsk(t *testing.T) {
 // Waking with an event counts only the mail that became unread after it:
 // sent after it, or put back as unread after it.
 func TestWakingAfterAnEvent(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	waking := func(after int64) bool {
 		t.Helper()
@@ -369,6 +376,7 @@ func TestWakingAfterAnEvent(t *testing.T) {
 }
 
 func TestFileTurnEnd(t *testing.T) {
+	t.Parallel()
 	due := mailClock.Add(store.FiledDue)
 	cases := map[string]struct {
 		verdict string
@@ -457,6 +465,7 @@ func TestFileTurnEnd(t *testing.T) {
 // The rule is about text with no verdict: a BLOCKED that is filed as a
 // note stays quiet.
 func TestFileTurnEndAfterAVerdictRequest(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		verdict string
 		// filedAsk: the ask was itself filed on BLOCKED or QUESTION.
@@ -520,6 +529,7 @@ func TestFileTurnEndAfterAVerdictRequest(t *testing.T) {
 }
 
 func TestShowAndReturnAsk(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "the task"))
 	a := &msgs[0]
@@ -564,6 +574,7 @@ func TestShowAndReturnAsk(t *testing.T) {
 }
 
 func TestRequestVerdictOnce(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "first"), ask("meta", "w1", "second"))
 	request := func(id string) bool {
@@ -584,6 +595,7 @@ func TestRequestVerdictOnce(t *testing.T) {
 }
 
 func TestTurn(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "the task"))[0]
 	turn := func(role string) store.RoleTurn {
@@ -649,6 +661,7 @@ func TestTurn(t *testing.T) {
 }
 
 func TestDeliverNotesLeavesAsksUnread(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	a := send(t, root, ask("meta", "w1", "the task"))[0]
 	send(t, root, note("lead", "w1", "a note", false))
@@ -671,6 +684,7 @@ func TestDeliverNotesLeavesAsksUnread(t *testing.T) {
 }
 
 func TestParentOf(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	parent := func(role string) string {
 		t.Helper()
@@ -713,6 +727,7 @@ func TestParentOf(t *testing.T) {
 }
 
 func TestMailSchemaRejects(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	msgs := send(t, root, ask("meta", "w1", "the task"), note("meta", "w1", "a note", false), note("meta", "w1", "another", false))
 	a, n, n2 := msgs[0].ID, msgs[1].ID, msgs[2].ID
@@ -790,6 +805,7 @@ func TestMailSchemaRejects(t *testing.T) {
 }
 
 func TestSendOn(t *testing.T) {
+	t.Parallel()
 	due := mailClock.Add(store.FiledDue)
 	type sentOn struct {
 		to, kind string
@@ -909,6 +925,7 @@ func TestSendOn(t *testing.T) {
 }
 
 func TestClose(t *testing.T) {
+	t.Parallel()
 	type closed struct {
 		// to and wakes describe the note with the reason; events are the
 		// states of the closed message in the order the events record them.

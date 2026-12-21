@@ -143,6 +143,7 @@ func splitShellArgs(s string) []string {
 }
 
 func TestCrossHostMailRelayEndToEnd(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
 	pair := &relayEnvPair{
 		mac:    newReplay(t, clock, clock),
@@ -329,6 +330,7 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 // Mail that goes back on mail meta pulled from a remote machine is relayed
 // to its sender there, and retried like an ask sent with --machine.
 func TestAnswersToPulledMailGoBackToTheRemoteSender(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
 	pair := &relayEnvPair{
 		mac:          newReplay(t, clock, clock),
