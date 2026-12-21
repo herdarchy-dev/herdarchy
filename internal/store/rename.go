@@ -7,9 +7,12 @@ import (
 	"time"
 )
 
-// RenameRole moves the live store records of old to new. The applying row
-// is durable before the data transaction so a failed move can be recorded.
-func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old, new string) error {
+// RenameRole moves the live store records of old to new. If supplied,
+// beforeApply runs after the applying row is durable and before the move.
+func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old, new string, beforeApply ...func() error) error {
+	if len(beforeApply) > 1 {
+		return fmt.Errorf("RenameRole accepts at most one beforeApply callback")
+	}
 	if err := ValidRole(old); err != nil {
 		return err
 	}
@@ -45,6 +48,23 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 	if err != nil {
 		return err
 	}
+	markAborted := func(cause error) error {
+		abortCtx, cancel := context.WithTimeout(context.Background(), BusyTimeout)
+		defer cancel()
+		abortErr := Write(abortCtx, root, seed, now, func(tx *Tx) error {
+			_, e := tx.tx.ExecContext(tx.ctx, `UPDATE role_renames SET state='aborted',updated_at=? WHERE old_role=? AND new_role=? AND state='applying'`, Stamp(now), old, new)
+			return classify(e)
+		})
+		if abortErr != nil {
+			return fmt.Errorf("rename failed: %w; recording abort failed: %v", cause, abortErr)
+		}
+		return cause
+	}
+	if len(beforeApply) == 1 && beforeApply[0] != nil {
+		if err := beforeApply[0](); err != nil {
+			return markAborted(err)
+		}
+	}
 	err = Write(ctx, root, seed, now, func(tx *Tx) error {
 		if _, err := tx.tx.ExecContext(tx.ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
 			return err
@@ -78,16 +98,7 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 	if err == nil {
 		return nil
 	}
-	abortCtx, cancel := context.WithTimeout(context.Background(), BusyTimeout)
-	defer cancel()
-	abortErr := Write(abortCtx, root, seed, now, func(tx *Tx) error {
-		_, e := tx.tx.ExecContext(tx.ctx, `UPDATE role_renames SET state='aborted',updated_at=? WHERE old_role=? AND new_role=? AND state='applying'`, Stamp(now), old, new)
-		return classify(e)
-	})
-	if abortErr != nil {
-		return fmt.Errorf("rename failed: %w; recording abort failed: %v", err, abortErr)
-	}
-	return err
+	return markAborted(err)
 }
 
 func (t *Tx) resolveRoleAlias(role string) (string, bool, error) {
