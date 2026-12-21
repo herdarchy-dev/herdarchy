@@ -93,7 +93,7 @@ func TestSchemaVersionIsTheLastMigration(t *testing.T) {
 func TestInitCreatesAnOwnerOnlyStore(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(storetest.Root(t), "nested")
-	id := storetest.Init(t, root, seed())
+	id := storetest.InitReal(t, root, seed())
 	if _, err := uuid.Parse(id.StoreID); err != nil {
 		t.Fatalf("store ID %q: %v", id.StoreID, err)
 	}
@@ -136,7 +136,7 @@ func assertOnlyDatabase(t *testing.T, root string) {
 func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 	t.Parallel()
 	root := storetest.Root(t)
-	storetest.Init(t, root, seed())
+	storetest.InitReal(t, root, seed())
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: filepath.Join(root, store.FileName)}).EscapedPath()+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -151,11 +151,30 @@ func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 	}
 }
 
+func TestInitForTestCopiesMigratedTemplateAndSeeds(t *testing.T) {
+	t.Parallel()
+	root := storetest.Root(t)
+	storetest.Init(t, root, seed())
+	assertOnlyDatabase(t, root)
+	if got := files(t, root); !reflect.DeepEqual(got, map[string]fs.FileMode{store.FileName: 0o600}) {
+		t.Fatalf("fixture files = %v, want only the owner-only database and no sidecars", got)
+	}
+	if got := storetest.Rows(t, root, `SELECT
+		(SELECT count(*) FROM store), (SELECT count(*) FROM targets),
+		(SELECT count(*) FROM enrollment), (SELECT count(*) FROM peer_routes),
+		(SELECT count(*) FROM peer_route_kinds)`); !reflect.DeepEqual(got, []string{"1|1|1|1|1"}) {
+		t.Fatalf("seeded rows = %v, want one store, target, enrollment, route, and route kind", got)
+	}
+	if got := storetest.Rows(t, root, `SELECT version_id FROM goose_db_version WHERE is_applied = 1 ORDER BY version_id DESC LIMIT 1`); !reflect.DeepEqual(got, []string{strconv.FormatInt(store.SchemaVersion, 10)}) {
+		t.Fatalf("schema version = %v, want current version %d", got, store.SchemaVersion)
+	}
+}
+
 func TestInitRetry(t *testing.T) {
 	t.Parallel()
 	root := storetest.Root(t)
-	first := storetest.Init(t, root, seed())
-	again := storetest.Init(t, root, seed())
+	first := storetest.InitReal(t, root, seed())
+	again := storetest.InitReal(t, root, seed())
 	if again.StoreID != first.StoreID {
 		t.Fatalf("retry returned %s, want %s", again.StoreID, first.StoreID)
 	}
@@ -227,7 +246,7 @@ func TestConcurrentInitCreatesOneStore(t *testing.T) {
 func staleWAL(t *testing.T) []byte {
 	t.Helper()
 	root := storetest.Root(t)
-	storetest.Init(t, root, seed())
+	storetest.InitReal(t, root, seed())
 	path := filepath.Join(root, store.FileName)
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?_pragma=wal_autocheckpoint(0)")
 	if err != nil {
@@ -317,7 +336,7 @@ func TestInitReplacesAnInterruptedInitialization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	storetest.Init(t, root, seed())
+	storetest.InitReal(t, root, seed())
 	assertOnlyDatabase(t, root)
 }
 

@@ -30,8 +30,39 @@ func Root(t *testing.T) string {
 	return filepath.Join(dir, "state")
 }
 
-// Init initializes a store in root with seed.
+// Init initializes a store fixture in root with seed.
 func Init(t *testing.T, root string, seed store.Seed) store.Identity {
+	t.Helper()
+	id, err := InitWithTemplate(context.Background(), root, seed, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("store.InitForTest: %v", err)
+	}
+	return id
+}
+
+// InitWithTemplate initializes a store fixture using the cached migrated
+// empty database template.
+func InitWithTemplate(ctx context.Context, root string, seed store.Seed, now time.Time) (store.Identity, error) {
+	created := false
+	if _, err := os.Lstat(filepath.Join(root, store.FileName)); os.IsNotExist(err) {
+		created = true
+	}
+	id, err := store.InitForTest(ctx, root, seed, now)
+	if err != nil {
+		return store.Identity{}, err
+	}
+	if created {
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if err := os.Remove(filepath.Join(root, store.FileName+suffix)); err != nil && !os.IsNotExist(err) {
+				return store.Identity{}, err
+			}
+		}
+	}
+	return id, nil
+}
+
+// InitReal initializes a store through store.Init, including its migrations.
+func InitReal(t *testing.T, root string, seed store.Seed) store.Identity {
 	t.Helper()
 	id, err := store.Init(context.Background(), root, seed, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	if err != nil {

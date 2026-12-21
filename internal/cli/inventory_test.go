@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -51,8 +52,37 @@ func (h *harness) result(args ...string) (int, map[string]any) {
 	return code, doc
 }
 
-// init runs store init for target and returns the store ID.
+// init prepares an initialized store fixture from the migrated test template.
 func (h *harness) init(target string) string {
+	h.t.Helper()
+	values := map[string]string{
+		"XDG_CONFIG_HOME": h.configHome,
+		"XDG_STATE_HOME":  h.stateHome,
+		"HOME":            "/nonexistent",
+	}
+	for key, value := range h.env {
+		values[key] = value
+	}
+	d, f := loadDeployment(Env{
+		Getenv: func(key string) string { return values[key] },
+		Runner: h.runner,
+		Now:    h.now,
+	})
+	if f != nil {
+		h.t.Fatalf("load deployment for fixture: %s", f.message)
+	}
+	if target != d.local.Target {
+		h.t.Fatalf("fixture target %q, want local target %q", target, d.local.Target)
+	}
+	id, err := storetest.InitWithTemplate(context.Background(), d.root, d.seed(), h.now())
+	if err != nil {
+		h.t.Fatalf("store fixture init: %v", err)
+	}
+	return id.StoreID
+}
+
+// initReal runs store init for target and returns the store ID.
+func (h *harness) initReal(target string) string {
 	h.t.Helper()
 	code, doc := h.result("store", "init", "--target", target)
 	if code != ExitOK || doc["outcome"] != "ok" {
@@ -91,8 +121,8 @@ func TestStoreInit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
-	id := h.init("lab")
-	if again := h.init("lab"); again != id {
+	id := h.initReal("lab")
+	if again := h.initReal("lab"); again != id {
 		t.Fatalf("second init returned %s, want %s", again, id)
 	}
 	code := h.run("store", "init", "--target", "lab")
@@ -114,7 +144,7 @@ func TestStoreInitUsesTheTargetStateRoot(t *testing.T) {
 	h := newHarness(t)
 	root := filepath.Join(filepath.Dir(h.stateHome), "explicit", "root")
 	h.config(soloConfig + "state_root = \"" + root + "\"\n")
-	h.init("solo")
+	h.initReal("solo")
 	if _, err := os.Stat(filepath.Join(root, store.FileName)); err != nil {
 		t.Fatalf("store not in state_root: %v", err)
 	}
@@ -270,7 +300,7 @@ func TestOwnerAccessNextAction(t *testing.T) {
 			h.config(soloConfig)
 			h.init("solo")
 			for _, suffix := range []string{"-wal", "-shm"} {
-				if err := os.Remove(filepath.Join(h.storeRoot(), "state.sqlite3"+suffix)); err != nil {
+				if err := os.Remove(filepath.Join(h.storeRoot(), "state.sqlite3"+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					t.Fatal(err)
 				}
 			}
