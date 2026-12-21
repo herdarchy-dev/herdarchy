@@ -100,7 +100,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
 		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
 		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
-		"bad glob":                       {"[naming.engines]\n\"gpt-[\" = \"luna\"\n", "is not a valid model pattern"},
+		"bad glob":                       {"[naming.engines]\n\"model-[\" = \"alpha\"\n", "is not a valid model pattern"},
 		"bad engine":                     {"[naming.engines]\nopus = \"Opus-5\"\n", "must match [a-z][a-z0-9]*"},
 		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
@@ -121,12 +121,12 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 func TestLoadNamingAndHierarchy(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, PublicFile, "[hierarchy]\nmode = \"enforce\"\n")
-	writeFile(t, dir, PrivateFile, "[naming.engines]\n\"gpt-6.2-sol\" = \"sol\"\n\"gemini-4-neon-*\" = \"neon\"\n")
+	writeFile(t, dir, PrivateFile, "[naming.engines]\n\"model-b-2.0\" = \"beta\"\n\"model-c-*\" = \"gamma\"\n")
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := map[string]string{"gpt-6.2-sol": "sol", "gemini-4-neon-*": "neon"}
+	want := map[string]string{"model-b-2.0": "beta", "model-c-*": "gamma"}
 	if cfg.Hierarchy.Mode != "enforce" || !reflect.DeepEqual(cfg.Naming.Engines, want) {
 		t.Fatalf("hierarchy = %+v, naming = %+v", cfg.Hierarchy, cfg.Naming)
 	}

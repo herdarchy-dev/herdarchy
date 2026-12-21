@@ -101,7 +101,7 @@ type Handoff struct {
 // Naming configures generated role names.
 type Naming struct {
 	// Engines maps a model name or path.Match glob to the engine name used
-	// in worker names, such as "gemini-4-neon-*" = "neon".
+	// in worker names, such as "model-c-*" = "gamma".
 	Engines map[string]string `toml:"engines"`
 }
 

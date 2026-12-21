@@ -103,7 +103,7 @@ func WorkerName(engine, task string, engines map[string]string) (string, error) 
 }
 
 // Engine returns the engine name for model from engines, whose keys are
-// exact model names or path.Match globs such as "gemini-4-neon-*". It
+// exact model names or path.Match globs such as "model-c-*". It
 // refuses a model that matches no pattern, or patterns that disagree.
 func Engine(model string, engines map[string]string) (string, error) {
 	found := ""

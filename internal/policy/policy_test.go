@@ -6,10 +6,10 @@ import (
 )
 
 var engines = map[string]string{
-	"gpt-6-luna":      "luna",
-	"gpt-6.2-sol":     "sol",
-	"gemini-4-neon-*": "neon",
-	"opus":            "opus",
+	"model-a-1":   "alpha",
+	"model-b-2.0": "beta",
+	"model-c-*":   "gamma",
+	"opus":        "opus",
 }
 
 func TestNames(t *testing.T) {
@@ -17,19 +17,19 @@ func TestNames(t *testing.T) {
 		name, want, err string
 		build           func() (string, error)
 	}{
-		{"lead", "lead-dotfiles", "", func() (string, error) { return LeadName("dotfiles") }},
+		{"lead", "lead-garden", "", func() (string, error) { return LeadName("garden") }},
 		{"lead at limit", "lead-" + strings.Repeat("a", 27), "", func() (string, error) { return LeadName(strings.Repeat("a", 27)) }},
 		{"lead too long", "", "33 characters; the limit is 32", func() (string, error) { return LeadName(strings.Repeat("a", 28)) }},
 		{"lead bad grammar", "", "does not match", func() (string, error) { return LeadName("Dot.files") }},
 		{"lead no project", "", "project must not be empty", func() (string, error) { return LeadName("") }},
-		{"worker", "worker-luna-fix-ci", "", func() (string, error) { return WorkerName("luna", "fix-ci", engines) }},
-		{"worker at limit", "worker-neon-" + strings.Repeat("t", 20), "", func() (string, error) { return WorkerName("neon", strings.Repeat("t", 20), engines) }},
+		{"worker", "worker-alpha-fix-ci", "", func() (string, error) { return WorkerName("alpha", "fix-ci", engines) }},
+		{"worker at limit", "worker-gamma-" + strings.Repeat("t", 19), "", func() (string, error) { return WorkerName("gamma", strings.Repeat("t", 19), engines) }},
 		{"worker underscore", "worker-opus-fix_ci", "", func() (string, error) { return WorkerName("opus", "fix_ci", engines) }},
-		{"worker too long", "", "33 characters; the limit is 32", func() (string, error) { return WorkerName("neon", strings.Repeat("t", 21), engines) }},
-		{"worker bad grammar", "", "does not match", func() (string, error) { return WorkerName("sol", "Fix.CI", engines) }},
-		{"worker unknown engine", "", `engine "haiku" is not in [naming.engines]; known: luna, neon, opus, sol`, func() (string, error) { return WorkerName("haiku", "task", engines) }},
+		{"worker too long", "", "33 characters; the limit is 32", func() (string, error) { return WorkerName("beta", strings.Repeat("t", 21), engines) }},
+		{"worker bad grammar", "", "does not match", func() (string, error) { return WorkerName("beta", "Fix.CI", engines) }},
+		{"worker unknown engine", "", `engine "haiku" is not in [naming.engines]; known: alpha, beta, gamma, opus`, func() (string, error) { return WorkerName("haiku", "task", engines) }},
 		{"worker no engines", "", "is not in [naming.engines]", func() (string, error) { return WorkerName("opus", "task", nil) }},
-		{"worker no task", "", "task must not be empty", func() (string, error) { return WorkerName("sol", "", engines) }},
+		{"worker no task", "", "task must not be empty", func() (string, error) { return WorkerName("beta", "", engines) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,9 +49,9 @@ func TestNames(t *testing.T) {
 
 func TestEngine(t *testing.T) {
 	cases := []struct{ model, want, err string }{
-		{"gpt-6-luna", "luna", ""},
-		{"gpt-6.2-sol", "sol", ""},
-		{"gemini-4-neon-low", "neon", ""},
+		{"model-a-1", "alpha", ""},
+		{"model-b-2.0", "beta", ""},
+		{"model-c-low", "gamma", ""},
 		{"opus", "opus", ""},
 		{"claude-opus-5-5", "", "matches no pattern in [naming.engines]: pass --engine"},
 		{"", "", "matches no pattern"},
@@ -66,19 +66,19 @@ func TestEngine(t *testing.T) {
 			t.Errorf("Engine(%q) = %q, %v; want %q", tc.model, got, err, tc.want)
 		}
 	}
-	clash := map[string]string{"gpt-*": "luna", "gpt-6*": "sol"}
-	if _, err := Engine("gpt-6", clash); err == nil || !strings.Contains(err.Error(), "matches patterns for engines") {
+	clash := map[string]string{"model-*": "alpha", "model-a*": "beta"}
+	if _, err := Engine("model-a-1", clash); err == nil || !strings.Contains(err.Error(), "matches patterns for engines") {
 		t.Errorf("Engine with clashing patterns: err = %v", err)
 	}
 }
 
 func TestProject(t *testing.T) {
 	cases := []struct{ name, override, origin, dir, want, err string }{
-		{"https .git", "", "https://github.com/example/dotfiles.git", "/src/checkout", "dotfiles", ""},
-		{"https no suffix", "", "https://github.com/example/dotfiles-private", "/src/checkout-2", "dotfiles-private", ""},
-		{"scp .git", "", "git@github.com:example/dotfiles.git", "", "dotfiles", ""},
-		{"scp no suffix", "", "git@github.com:example/dotfiles-private", "", "dotfiles-private", ""},
-		{"scp no owner", "", "host:dotfiles.git", "", "dotfiles", ""},
+		{"https .git", "", "https://github.com/example/garden.git", "/src/checkout", "garden", ""},
+		{"https no suffix", "", "https://github.com/example/garden-private", "/src/checkout-2", "garden-private", ""},
+		{"scp .git", "", "git@github.com:example/garden.git", "", "garden", ""},
+		{"scp no suffix", "", "git@github.com:example/garden-private", "", "garden-private", ""},
+		{"scp no owner", "", "host:garden.git", "", "garden", ""},
 		{"ssh trailing slash", "", "ssh://git@github.com/example/Dot.Files.git/", "", "dot-files", ""},
 		{"no origin", "", "", "/srv/example", "example", ""},
 		{"no origin cleans dir", "", "", "/srv/My_Proj/", "my-proj", ""},
@@ -114,7 +114,7 @@ func TestPlace(t *testing.T) {
 		want           Placement
 		err            string
 	}{
-		{"lead", TierLead, false, Placement{WorkspacePrimary, TabFirstAlone, CWDLeadDir, "/state/herdarchy/leads/dotfiles"}, ""},
+		{"lead", TierLead, false, Placement{WorkspacePrimary, TabFirstAlone, CWDLeadDir, "/state/herdarchy/leads/garden"}, ""},
 		{"implementation worker", TierWorker, true, Placement{WorkspaceLinkedWorktree, TabFirstAlone, CWDWorktree, ""}, ""},
 		{"research worker", TierWorker, false, Placement{WorkspaceParent, TabNew, CWDParent, ""}, ""},
 		{"meta", TierMeta, false, Placement{}, `no placement for tier "meta"`},
@@ -122,7 +122,7 @@ func TestPlace(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := Place(tc.tier, tc.implementation, "/state/herdarchy", "dotfiles")
+			got, err := Place(tc.tier, tc.implementation, "/state/herdarchy", "garden")
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("got %+v, err %v; want error containing %q", got, err, tc.err)
@@ -139,7 +139,7 @@ func TestPlace(t *testing.T) {
 			t.Errorf("lead with project %q: want error", project)
 		}
 	}
-	if _, err := Place(TierLead, false, "relative", "dotfiles"); err == nil {
+	if _, err := Place(TierLead, false, "relative", "garden"); err == nil {
 		t.Error("lead with a relative state directory: want error")
 	}
 }
