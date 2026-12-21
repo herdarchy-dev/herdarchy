@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -12,6 +11,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
@@ -23,7 +23,7 @@ type roleTitleOutput struct {
 }
 
 func newRoleCmd(env Env) *cobra.Command {
-	return newParent("role", "Query and manage tracked roles", newRoleRenameCmd(env), newRoleTitleCmd(env))
+	return newParent("role", "Query and manage tracked roles", newRoleRenameCmd(env), newRoleTabTitleCmd(env), newRoleTitleCmd(env))
 }
 
 func newRoleTitleCmd(env Env) *cobra.Command {
@@ -79,44 +79,6 @@ func roleTitle(role, body string) string {
 	return role + ": " + ask
 }
 
-var reGenericTabLabel = regexp.MustCompile(`^tab(?:[\s\-_#]*[0-9]+)?$`)
-
-var genericTabLabels = map[string]bool{
-	// Shells
-	"sh": true, "bash": true, "zsh": true, "fish": true,
-	"dash": true, "ksh": true, "csh": true, "tcsh": true,
-	"nu": true, "nushell": true, "pwsh": true, "powershell": true,
-	// Terminal/tab defaults
-	"shell": true, "terminal": true, "term": true, "tmux": true,
-	"default": true, "untitled": true,
-	// Coding agent tool defaults
-	"claude": true, "claude code": true, "codex": true, "openai codex": true,
-	"agy": true, "antigravity": true, "gemini": true, "gemini cli": true,
-	"pi": true, "cursor": true, "aider": true,
-}
-
-func isGenericTabLabel(label string) bool {
-	s := strings.TrimSpace(label)
-	if s == "" {
-		return true
-	}
-	allDigits := true
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits {
-		return true
-	}
-	lower := strings.ToLower(s)
-	if reGenericTabLabel.MatchString(lower) {
-		return true
-	}
-	return genericTabLabels[strings.TrimPrefix(lower, "-")]
-}
-
 func adoptedTabTitle(ctx context.Context, root string, rec store.RoleRecord) string {
 	title := roleTitle(rec.Role, "")
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
@@ -148,7 +110,7 @@ func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, 
 			break
 		}
 	}
-	if !found || !isGenericTabLabel(current) {
+	if !found || !tabtitle.IsGenericTabLabel(current) {
 		return
 	}
 	want := adoptedTabTitle(ctx, root, rec)

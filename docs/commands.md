@@ -59,6 +59,7 @@ herdarchy
 │   └── list                  List recorded independent reviews
 ├── role                      Query and manage tracked roles
 │   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
+│   ├── tab-title             Update the owning Herdr tab label from hook stdin or --herdr-event [internal]
 │   └── title                 Print the role name and current open ask or forward for a pane (--pane, --json)
 ├── service                   macOS LaunchAgent for periodic mail sweep + patrol
 │   ├── install               Install and load LaunchAgent (--every, --remotes, --patrol, --auto-cleanup)
@@ -164,6 +165,7 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
 - `herdarchy role rename OLD NEW` — atomically renames a live idle/done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
+- `herdarchy role tab-title [--herdr-event]` — internal hook/event entry point that updates the owning Herdr tab label for tracked (`meta`, `lead`, `worker`) and untracked sessions with per-session locked caching and manual-rename protection.
 - `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the open ask or forward most recently shown to that role. If no open message has been shown, it uses the oldest open ask or forward. `--json` includes the role's `tier` (`meta`, `lead`, or `worker`). `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 - `herdarchy store init --target TARGET` — creates the local SQLite store (Schema v11) for the target named in `deployment.local_target`.
