@@ -14,6 +14,7 @@ import (
 )
 
 func TestWorkerSpawnPolicyInjectionAndRefusal(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -126,6 +127,7 @@ default_permission_mode = "acceptEdits"
 }
 
 func TestGateBashAndTextEnforcers(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	denyFile := filepath.Join(home, "private-deny.txt")
@@ -308,6 +310,7 @@ func TestGateBashAndTextEnforcers(t *testing.T) {
 }
 
 func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
+	t.Parallel()
 	const currentHead = "aaaa111122223333"
 	const expectedKey = "acme/widgets:pr-25:merge"
 
@@ -460,6 +463,7 @@ func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
 }
 
 func TestGateBashHostAdapters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}

@@ -16,6 +16,7 @@ import (
 )
 
 func TestEvidenceExecTimeout(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -104,6 +105,7 @@ func TestEvidenceExecTimeout(t *testing.T) {
 }
 
 func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -275,6 +277,7 @@ func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 }
 
 func TestImplementationRoleDoneBlockedWithoutFreshEvidence(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	wtDir := filepath.Join(home, "worktrees", "w-impl")

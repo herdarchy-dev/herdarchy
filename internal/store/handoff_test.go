@@ -9,6 +9,7 @@ import (
 )
 
 func TestHandoffStateMachine(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

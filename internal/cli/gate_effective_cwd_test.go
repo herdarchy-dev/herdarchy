@@ -9,6 +9,7 @@ import (
 )
 
 func TestGateAgyMergeUsesToolArgumentCwd(t *testing.T) {
+	t.Parallel()
 	const command = "gh pr merge 7 --squash --match-head-commit " + parseGateHead
 	tests := []struct {
 		name  string
@@ -28,6 +29,7 @@ func TestGateAgyMergeUsesToolArgumentCwd(t *testing.T) {
 }
 
 func TestGateAgyMergeLeadingCdUsesLiteralDirectory(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		cd   string
@@ -47,6 +49,7 @@ func TestGateAgyMergeLeadingCdUsesLiteralDirectory(t *testing.T) {
 }
 
 func TestGateAgyMergeRefusedCdFormsKeepPayloadCwd(t *testing.T) {
+	t.Parallel()
 	const payloadCwd = "/workspace/top-level"
 	merge := "gh pr merge 7 --squash --match-head-commit " + parseGateHead
 	tests := []struct {

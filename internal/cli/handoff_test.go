@@ -24,6 +24,7 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 }
 
 func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	if err := os.MkdirAll(rep.home(), 0o755); err != nil {
 		t.Fatal(err)
@@ -232,6 +233,7 @@ func (r *metaLayoutTestRunner) Run(_ context.Context, name string, args ...strin
 }
 
 func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	privPath := filepath.Join(rep.configHome, "herdarchy", "private.toml")
 	rawPriv, err := os.ReadFile(privPath)

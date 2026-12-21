@@ -31,6 +31,7 @@ func seedRoleTitleStore(t *testing.T, h *harness, pane string) string {
 }
 
 func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := seedRoleTitleStore(t, h, "pane-1")
 	long := strings.Repeat("a", 50)
@@ -72,6 +73,7 @@ func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
 }
 
 func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedRoleTitleStore(t, h, "pane-1")
 	h.env = map[string]string{"HERDR_PANE_ID": "pane-1"}
@@ -81,6 +83,7 @@ func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
 }
 
 func TestRoleTitleFollowsMostRecentlyShownOpenMessage(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		messages []roleTitleMessage
@@ -177,6 +180,7 @@ func insertRoleTitleMessage(t *testing.T, h *harness, message roleTitleMessage) 
 }
 
 func TestRoleTitleEmptyForUnknownPaneMissingStoreAndNewerSchema(t *testing.T) {
+	t.Parallel()
 	t.Run("empty pane", func(t *testing.T) {
 		h := newHarness(t)
 		seedRoleTitleStore(t, h, "pane-1")
