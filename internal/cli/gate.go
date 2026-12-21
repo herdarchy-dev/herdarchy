@@ -275,6 +275,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 
+	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
+	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
+
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
 	if cf != nil {
@@ -284,14 +287,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
-		if reHerdrAgentStart.MatchString(cmdText) {
+		if refuses(reHerdrAgentStart) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
-		if reGitWorktreeAdd.MatchString(cmdText) {
+		if refuses(reGitWorktreeAdd) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
@@ -320,7 +323,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		dir string
 	}
 	var gatedOps []gatedOp
-	if reGHPRMerge.MatchString(cmdText) {
+	if refuses(reGHPRMerge) {
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
@@ -615,6 +618,9 @@ func formatLintSummary(findings []lint.Finding) string {
 }
 
 func extractMatchHeadCommit(cmd string) string {
+	if sha, ok := matchHeadArg(cmd); ok {
+		return sha
+	}
 	m := reMatchHeadCommit.FindStringSubmatch(cmd)
 	if len(m) < 4 {
 		return ""
