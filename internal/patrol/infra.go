@@ -1,22 +1,27 @@
 package patrol
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"strings"
 )
 
 // Generic OpenSSH error and agent API/quota stop classification codes.
 const (
-	InfraSSHCertExpired  = "ssh_cert_expired"
-	InfraSSHAuthFailed   = "ssh_auth_failed"
-	InfraSSHTimeout      = "ssh_timeout"
-	InfraSSHUnreachable  = "ssh_unreachable"
-	InfraSSHError        = "ssh_error"
-	InfraAPIRateLimit    = "api_rate_limit"
-	InfraAPIQuotaLimit   = "api_quota_limit"
-	InfraAPIAuthExpired  = "api_auth_expired"
-	InfraAPIReconnecting = "api_reconnecting"
-	InfraAPIError        = "api_error"
+	InfraSSHCertExpired = "ssh_cert_expired"
+	InfraSSHAuthFailed  = "ssh_auth_failed"
+	InfraSSHTimeout     = "ssh_timeout"
+	// InfraRemoteCommandTimeout is a local deadline that expired after ssh
+	// had connected, so the remote command was slow.
+	InfraRemoteCommandTimeout = "remote_command_timeout"
+	InfraSSHUnreachable       = "ssh_unreachable"
+	InfraSSHError             = "ssh_error"
+	InfraAPIRateLimit         = "api_rate_limit"
+	InfraAPIQuotaLimit        = "api_quota_limit"
+	InfraAPIAuthExpired       = "api_auth_expired"
+	InfraAPIReconnecting      = "api_reconnecting"
+	InfraAPIError             = "api_error"
 )
 
 var (
@@ -29,6 +34,18 @@ func StripANSI(s string) string {
 	s = ansiOSCRe.ReplaceAllString(s, "")
 	s = ansiCSIRe.ReplaceAllString(s, "")
 	return s
+}
+
+// ClassifyRemoteError classifies the error of an ssh call. A local context
+// deadline is decided on the error value, not its text: ssh connected and the
+// remote command was slow. Any other error goes through ClassifySSHError, so
+// ssh's own stderr is never mistaken for a local deadline.
+func ClassifyRemoteError(err error) (code, summary, nextAction string) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return InfraRemoteCommandTimeout, "remote command timed out",
+			"The remote host answered but the command was slow. Check the load on the host and retry."
+	}
+	return ClassifySSHError(err.Error())
 }
 
 // DetectCodexHookApprovalFailure matches "• Hook failed" followed by "└ plugin
@@ -62,7 +79,8 @@ func ClassifySSHError(errText string) (code, summary, nextAction string) {
 			"Check SSH keys, agent forwarding, or certificate validity."
 	case strings.Contains(lower, "connection timed out") ||
 		strings.Contains(lower, "operation timed out") ||
-		strings.Contains(lower, "deadline exceeded"):
+		strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "connection to ") && strings.Contains(lower, " port ") && strings.Contains(lower, "timed out"):
 		return InfraSSHTimeout, "SSH connection timed out",
 			"Check network or VPN connectivity and host reachability."
 	case strings.Contains(lower, "could not resolve hostname") ||

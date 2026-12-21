@@ -124,7 +124,7 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		}
 		wantOpts := []string{
 			"-o", "BatchMode=yes",
-			"-o", "ConnectTimeout=5",
+			"-o", "ConnectTimeout=15",
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ControlPersist=no",

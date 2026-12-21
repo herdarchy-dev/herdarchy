@@ -12,7 +12,8 @@ Patrol reports actionable symptoms across local and remote hosts:
 | ------------------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ssh_cert_expired`                         | Remote host          | SSH certificate expired or invalid (`certificate expired`, `cert expired`, `invalid certificate`)                                                                                                                                                                                                                                 |
 | `ssh_auth_failed`                          | Remote host          | SSH permission/key failure                                                                                                                                                                                                                                                                                                        |
-| `ssh_timeout`                              | Remote host          | SSH connection timed out                                                                                                                                                                                                                                                                                                          |
+| `ssh_timeout`                              | Remote host          | SSH connection timed out (`Connection timed out`, `Connection to ... port N timed out`)                                                                                                                                                                                                                                           |
+| `remote_command_timeout`                   | Remote host          | The local deadline (the connect timeout plus 15 seconds) expired: the host answered and the command was slow                                                                                                                                                                                                                      |
 | `ssh_unreachable`                          | Remote host          | Host/VPN/network unreachable                                                                                                                                                                                                                                                                                                      |
 | `ssh_error`                                | Remote host          | Other unclassified SSH transport error                                                                                                                                                                                                                                                                                            |
 | `machine_list_failed` / `invalid_snapshot` | Coordinator / remote | Failed to list remote machines or parse a remote `--local-snapshot` payload                                                                                                                                                                                                                                                       |
@@ -75,7 +76,12 @@ leads = []                # optional agent names to check for due_passed / stall
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
 no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
+
+[remote]
+connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH
 ```
+
+Each SSH call has a deadline of `connect_timeout_seconds` plus 15 seconds for the remote command. Raise `connect_timeout_seconds` when the local machine is heavily loaded or the host is reached through a slow `ProxyCommand`.
 
 ## Run a pass
 

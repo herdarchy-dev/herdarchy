@@ -39,6 +39,7 @@ type Config struct {
 	Gate    Gate    `toml:"gate"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
+	Remote  Remote  `toml:"remote"`
 	// Naming and Hierarchy feed internal/policy.
 	Naming    Naming    `toml:"naming"`
 	Hierarchy Hierarchy `toml:"hierarchy"`
@@ -209,6 +210,15 @@ type Patrol struct {
 	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
 }
 
+// Remote configures the SSH calls that patrol, mail sweep and mail sync make
+// to remote hosts.
+type Remote struct {
+	// ConnectTimeoutSeconds is passed to ssh as ConnectTimeout. Each call's
+	// command budget is added to it, so a connect failure always ends before
+	// the call's own deadline.
+	ConnectTimeoutSeconds int `toml:"connect_timeout_seconds"`
+}
+
 // Notify configures where patrol findings are delivered.
 type Notify struct {
 	// Title is the title of the herdr notification.
@@ -231,6 +241,9 @@ func Default() Config {
 		},
 		Worker: Worker{
 			DiffBudget: 400,
+		},
+		Remote: Remote{
+			ConnectTimeoutSeconds: 15,
 		},
 		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
 		Review: Review{
@@ -389,6 +402,9 @@ func (c Config) validate() error {
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
+	}
+	if c.Remote.ConnectTimeoutSeconds < 1 {
+		return fmt.Errorf("remote.connect_timeout_seconds must be at least 1, got %d", c.Remote.ConnectTimeoutSeconds)
 	}
 	if c.Worker.DiffBudget < 0 {
 		return fmt.Errorf("worker.diff_budget must be >= 0, got %d", c.Worker.DiffBudget)

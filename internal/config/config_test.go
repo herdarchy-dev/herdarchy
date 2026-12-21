@@ -85,6 +85,7 @@ queue_command = "/usr/local/bin/example-queue"
 		Worker:    Worker{DiffBudget: 400},
 		Hierarchy: Hierarchy{Mode: "warn"},
 		Review:    Default().Review,
+		Remote:    Default().Remote,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -110,6 +111,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
+		"zero connect":                   {"[remote]\nconnect_timeout_seconds = 0\n", "remote.connect_timeout_seconds"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
