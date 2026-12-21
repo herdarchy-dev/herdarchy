@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 type workerFlowRunner struct {
@@ -462,6 +464,107 @@ func (r *adoptTestRunner) Run(_ context.Context, name string, args ...string) ([
 		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	return nil, errors.New("unexpected command: " + line)
+}
+
+func TestWorkerAdoptRenameMovesStoreAndHerdrName(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &adoptTestRunner{agents: `{"result":{"agents":[
+		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+		{"name":"old-lead","agent":"claude","pane_id":"w2:p1","tab_id":"w2:t1","agent_status":"idle"}
+	]}}`}
+	var out, errOut bytes.Buffer
+	env := Env{
+		Stdout: &out, Stderr: &errOut,
+		Getenv: func(k string) string {
+			switch k {
+			case "HOME":
+				return rep.home()
+			case "XDG_CONFIG_HOME":
+				return rep.configHome
+			case "XDG_STATE_HOME":
+				return rep.stateHome
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC) },
+	}
+	code := Run(context.Background(), []string{"worker", "adopt", "old-lead", "--rename", "lead-demo", "--project", "demo", "--json"}, env)
+	if code != ExitOK {
+		t.Fatalf("adopt --rename: code=%d out=%s err=%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), `"role":"lead-demo"`) || !strings.Contains(out.String(), `"project":"demo"`) {
+		t.Fatalf("renamed role and project missing from response: %s", out.String())
+	}
+	if !slices.Contains(runner.calls, "herdr agent rename w2:p1 lead-demo") {
+		t.Fatalf("herdr was not renamed to destination role: calls=%v", runner.calls)
+	}
+	if err := store.Read(context.Background(), filepath.Join(rep.stateHome, "herdarchy"), func(s *store.Snapshot) error {
+		if _, ok, err := s.Role("old-lead"); err != nil {
+			return err
+		} else if ok {
+			t.Fatal("old role remains in store")
+		}
+		role, ok, err := s.Role("lead-demo")
+		if err != nil {
+			return err
+		}
+		if !ok || role.Project != "demo" {
+			t.Fatalf("renamed role = %+v, exists=%v", role, ok)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read renamed store role: %v", err)
+	}
+}
+
+func TestWorkerAdoptRenameRollsHerdrBackWhenStoreRenameFails(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	root := filepath.Join(rep.stateHome, "herdarchy")
+	storetest.Exec(t, root, `CREATE TRIGGER reject_role_rename BEFORE UPDATE OF role ON roles WHEN NEW.role='lead-demo' BEGIN SELECT RAISE(ABORT,'fixture rejection'); END`)
+	runner := &adoptTestRunner{agents: `{"result":{"agents":[
+		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+		{"name":"old-lead","agent":"claude","pane_id":"w2:p1","tab_id":"w2:t1","agent_status":"idle"}
+	]}}`}
+	var out, errOut bytes.Buffer
+	env := Env{
+		Stdout: &out, Stderr: &errOut,
+		Getenv: func(k string) string {
+			switch k {
+			case "HOME":
+				return rep.home()
+			case "XDG_CONFIG_HOME":
+				return rep.configHome
+			case "XDG_STATE_HOME":
+				return rep.stateHome
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC) },
+	}
+	code := Run(context.Background(), []string{"worker", "adopt", "old-lead", "--rename", "lead-demo", "--as", "lead"}, env)
+	if code != ExitTempFail || !strings.Contains(errOut.String(), "fixture rejection") {
+		t.Fatalf("failed store rename: code=%d err=%s", code, errOut.String())
+	}
+	if !slices.Contains(runner.calls, "herdr agent rename w2:p1 lead-demo") || !slices.Contains(runner.calls, "herdr agent rename w2:p1 old-lead") {
+		t.Fatalf("herdr rename and rollback calls missing: %v", runner.calls)
+	}
+	if err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
+		if _, ok, err := s.Role("old-lead"); err != nil {
+			return err
+		} else if !ok {
+			t.Fatal("original role disappeared after rollback")
+		}
+		if _, ok, err := s.Role("lead-demo"); err != nil {
+			return err
+		} else if ok {
+			t.Fatal("destination role remains after rollback")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read after rollback: %v", err)
+	}
 }
 
 func TestWorkerAdoptCLI(t *testing.T) {
