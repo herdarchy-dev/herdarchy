@@ -21,6 +21,8 @@ const (
 	ExitError = 1
 	// ExitTempFail: a dependency is unavailable for now; run again later.
 	ExitTempFail = 75
+	// ExitWaitRestart: a mail waiter must restart after its executable or store schema changes.
+	ExitWaitRestart = 76
 )
 
 // Env is everything Run takes from the process.
@@ -137,6 +139,7 @@ func newRoot(env Env) *cobra.Command {
 		newDecisionCmd(env),
 		newReviewCmd(env),
 		newGateCmd(env),
+		newRoleCmd(env),
 	)
 	return root
 }

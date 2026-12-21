@@ -223,9 +223,10 @@ func (t *Tx) StageHandoff(handoffID, toPaneID string) (HandoffRecord, error) {
 	return rec, nil
 }
 
-// CommitHandoff atomically rebinds the role to the staged pane, clears any stale
-// in-flight turn tracking for the role, and marks the handoff committed.
-func (t *Tx) CommitHandoff(handoffID, toTabID, toWorkspaceID string) (HandoffRecord, error) {
+// CommitHandoff atomically rebinds the role to the staged pane, clears the
+// role's turn tracking of every session but keepSession (the incoming pane's
+// session; "" clears all), and marks the handoff committed.
+func (t *Tx) CommitHandoff(handoffID, toTabID, toWorkspaceID, keepSession string) (HandoffRecord, error) {
 	rec, ok, err := t.Handoff(handoffID)
 	if err != nil {
 		return HandoffRecord{}, err
@@ -243,8 +244,8 @@ func (t *Tx) CommitHandoff(handoffID, toTabID, toWorkspaceID string) (HandoffRec
 	if err := t.RebindRolePane(rec.Role, rec.ToPaneID, toTabID, toWorkspaceID, rec.TargetKind); err != nil {
 		return HandoffRecord{}, err
 	}
-	// Clear any leftover turn tracking from the outgoing pane so the incoming pane starts clean.
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM role_turns WHERE role = ?`, rec.Role); err != nil {
+	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM role_turns WHERE role = ? AND (? = '' OR session <> ?)`,
+		rec.Role, keepSession, keepSession); err != nil {
 		return HandoffRecord{}, classify(err)
 	}
 	ts := Stamp(t.now)

@@ -31,6 +31,19 @@ func StripANSI(s string) string {
 	return s
 }
 
+// DetectCodexHookApprovalFailure matches "• Hook failed" followed by "└ plugin
+// contents changed; hook approval required", each trimmed (rows can be padded).
+func DetectCodexHookApprovalFailure(paneText string) bool {
+	lines := strings.Split(StripANSI(paneText), "\n")
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i-1]) == "• Hook failed" &&
+			strings.TrimSpace(lines[i]) == "└ plugin contents changed; hook approval required" {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifySSHError categorizes standard OpenSSH failure text into a stable
 // code, short summary, and generic next action without leaking raw secrets.
 func ClassifySSHError(errText string) (code, summary, nextAction string) {
@@ -87,6 +100,9 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			continue
 		}
 		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "tip:") || strings.HasPrefix(lower, "hint:") {
+			continue
+		}
 		switch {
 		case strings.Contains(lower, "login reached its time limit") ||
 			strings.Contains(lower, "run /login") ||
@@ -97,14 +113,20 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			strings.Contains(lower, "oauth token expired"):
 			return InfraAPIAuthExpired, trimSnippet(line, 120), true
 		case strings.Contains(lower, "spend_limit_exceeded") ||
-			strings.Contains(lower, "usage limit") ||
+			(strings.Contains(lower, "usage limit") &&
+				(strings.Contains(lower, "error") || strings.Contains(lower, "exceeded") ||
+					strings.Contains(lower, "hit your") || strings.Contains(lower, "reached your") ||
+					strings.Contains(lower, "exhausted"))) ||
 			strings.Contains(lower, "quota exceeded") ||
 			strings.Contains(lower, "insufficient_quota") ||
 			strings.Contains(lower, "credit balance is too low") ||
+			((strings.Contains(lower, "budget guard") || strings.Contains(lower, "budget-guard")) &&
+				(strings.Contains(lower, "refus") || strings.Contains(lower, "reject"))) ||
 			(strings.Contains(lower, "hit your") && strings.Contains(lower, "limit")):
 			return InfraAPIQuotaLimit, trimSnippet(line, 120), true
 		case strings.Contains(lower, "too many requests") ||
-			strings.Contains(lower, "rate limit") ||
+			(strings.Contains(lower, "rate limit") &&
+				(strings.Contains(lower, "error") || strings.Contains(lower, "exceeded"))) ||
 			strings.Contains(lower, "rate_limit") ||
 			strings.Contains(lower, "status 429") ||
 			strings.Contains(lower, "http 429") ||

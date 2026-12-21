@@ -27,6 +27,7 @@ func TestClassifySSHError(t *testing.T) {
 }
 
 func TestDetectQuotaOrAPIStop(t *testing.T) {
+	usageTip := "Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets."
 	oldScrollback := "API Error: spend_limit_exceeded\n" + strings.Repeat("normal output line\n", 30)
 	trailingBlanks := "Error: HTTP 429 Too Many Requests\n" + strings.Repeat("\n", 40)
 	multibyte := "Error: rate limit — " + strings.Repeat("日本語テスト", 30) + "\n"
@@ -39,7 +40,12 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 	}{
 		{"clean idle prompt", "All tests passed.\n> \n", "", false},
 		{"fresh cleared session context 0% used", "Context 0% used\n> \n", "", false},
+		{"codex usage tip alone", usageTip, "", false},
+		{"codex usage tip after finished turn", "Finished turn.\n\n" + usageTip, "", false},
+		{"usage hint", "Hint: check your account usage limit with /usage.", "", false},
+		{"usage limit mentioned in prose", "The /usage command shows account usage limit resets.", "", false},
 		{"quota hit banner with ansi", "done\n\x1b[31mYou've hit your usage limit. Try again at 3pm.\x1b[0m\n", InfraAPIQuotaLimit, true},
+		{"budget guard refusal", "Budget guard refused request.\n", InfraAPIQuotaLimit, true},
 		{"spend limit", "API Error: spend_limit_exceeded\n", InfraAPIQuotaLimit, true},
 		{"rate limit 429", "Error: HTTP 429 Too Many Requests\n", InfraAPIRateLimit, true},
 		{"reconnecting stall", "Reconnecting... attempt 4/5\n", InfraAPIReconnecting, true},
@@ -65,5 +71,20 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
+	}
+}
+
+func TestDetectCodexHookApprovalFailure(t *testing.T) {
+	padded := "• Hook failed" + strings.Repeat(" ", 60) + "\r\n  └ plugin contents changed; hook approval required" + strings.Repeat(" ", 40) + "\n"
+	for text, want := range map[string]bool{
+		"• Hook failed\n  └ plugin contents changed; hook approval required": true,
+		padded: true,
+		"\x1b[31m• Hook failed\x1b[0m\n  └ plugin contents changed; hook approval required": true,
+		"• Hook failed\n\n  └ plugin contents changed; hook approval required":              false,
+		"• Hook failed\n  └ some other reason":                                              false,
+	} {
+		if got := DetectCodexHookApprovalFailure(text); got != want {
+			t.Errorf("DetectCodexHookApprovalFailure(%q) = %v, want %v", text, got, want)
+		}
 	}
 }

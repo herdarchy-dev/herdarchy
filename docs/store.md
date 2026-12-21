@@ -167,7 +167,8 @@ The `mail` commands give the store and config errors below with the same exit st
 | `store_missing` | no state root, or no store in it |
 | `store_unenrolled` | the store has no local enrollment |
 | `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
-| `schema_unsupported` | the store's schema version is not the one this build supports |
+| `schema_unsupported` | the store has no schema version record or has an older schema |
+| `schema_too_new` | the store schema is newer than this build supports |
 | `store_corrupt` | the store cannot be read as a valid store |
 | `store_busy` | the store stayed locked longer than the command waits, or it was interrupted |
 | `store_unsafe_path` | an unsafe path, files of a removed store, or a store out of WAL mode |
@@ -199,7 +200,7 @@ For these codes the `next_action` tells an agent to stop and report the error to
 
 - `store_missing`. Run `store init` only when the user confirms that the machine has no store yet. With another `HOME`, `XDG_STATE_HOME` or `state_root`, a new store would hide the one in use.
 - `store_unenrolled`, `store_enrollment_mismatch` and `store_corrupt`. Do not change `private.toml` or the state root.
-- `schema_unsupported`. Do not move the store files or run `store init`. An older store is not migrated.
+- `schema_unsupported`, `schema_too_new`. Do not move the store files or run `store init`. An older store is not migrated, and a newer store needs a build that supports it.
 
 ### `store_corrupt`
 
@@ -272,4 +273,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
-The schema has a version, 10 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
+The schema has a version, 12 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.

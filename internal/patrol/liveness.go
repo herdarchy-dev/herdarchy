@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,17 +28,13 @@ const (
 	RoleLivenessGrace = 5 * time.Minute
 )
 
-var expectedCodexPluginHookKeys = []string{
-	"herdarchy@herdarchy:hooks/codex-hooks.json:session_start:0:0",
-	"herdarchy@herdarchy:hooks/codex-hooks.json:user_prompt_submit:0:0",
-	"herdarchy@herdarchy:hooks/codex-hooks.json:stop:0:0",
-	"herdarchy@herdarchy:hooks/codex-hooks.json:interrupt:0:0",
-	"herdarchy@herdarchy:hooks/codex-hooks.json:post_model_request:0:0",
-}
+// KindHookTrustStale reports Codex plugin hook approval for since-changed contents.
+const KindHookTrustStale = "hook_trust_stale"
 
 // CheckCodexPluginHookTrust inspects $CODEX_HOME/config.toml (or ~/.codex/config.toml)
 // when the herdarchy@herdarchy Codex plugin is enabled, and flags any missing or
 // empty trusted_hash entries so untrusted Codex plugin hooks never fail silently.
+// It also flags approvals bound to plugin contents that have changed since.
 func CheckCodexPluginHookTrust(home, codexHome string) []LivenessIssue {
 	cfgDir := codexHome
 	if cfgDir == "" && home != "" {
@@ -59,42 +54,61 @@ func CheckCodexPluginHookTrust(home, codexHome string) []LivenessIssue {
 		} `toml:"plugins"`
 		Hooks struct {
 			State map[string]struct {
-				Enabled     *bool  `toml:"enabled"`
-				TrustedHash string `toml:"trusted_hash"`
+				Enabled            *bool  `toml:"enabled"`
+				TrustedHash        string `toml:"trusted_hash"`
+				TrustedContentHash string `toml:"trusted_content_hash"`
 			} `toml:"state"`
 		} `toml:"hooks"`
 	}
 	if _, err := toml.Decode(string(raw), &doc); err != nil {
 		return nil
 	}
-	plugin, ok := doc.Plugins["herdarchy@herdarchy"]
+	plugin, ok := doc.Plugins[codexPluginID]
 	if !ok || !plugin.Enabled {
 		return nil
 	}
-	var missing []string
-	for _, key := range expectedCodexPluginHookKeys {
+	root := codexActivePluginRoot(cfgDir)
+	keys, err := codexPluginHookKeys(root)
+	if err != nil {
+		return []LivenessIssue{{Kind: KindEnforcerDown, Subject: "codex-hooks", Title: "Codex herdarchy plugin hooks unreadable",
+			Detail: fmt.Sprintf("Cannot read the installed herdarchy plugin hooks under %s: %v.", cfgDir, err)}}
+	}
+	current, hashErr := codexPluginContentHash(root)
+	var missing, stale []string
+	for _, key := range keys {
+		ev := strings.Split(key, ":")[2]
 		st, found := doc.Hooks.State[key]
 		disabled := st.Enabled != nil && !*st.Enabled
 		if !found || disabled || strings.TrimSpace(st.TrustedHash) == "" {
-			// Extract short event name for readable detail.
-			parts := strings.Split(key, ":")
-			ev := key
-			if len(parts) >= 3 {
-				ev = parts[2]
-			}
 			missing = append(missing, ev)
+			continue
+		}
+		if hashErr == nil && st.TrustedContentHash != "" && st.TrustedContentHash != current {
+			stale = append(stale, ev)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
+	var issues []LivenessIssue
+	if hashErr != nil {
+		issues = append(issues, LivenessIssue{Kind: KindEnforcerDown, Subject: "codex-hooks", Title: "Codex herdarchy plugin cannot be fingerprinted", Detail: fmt.Sprintf("Codex skips hooks of a plugin it cannot fingerprint: %v.", hashErr)})
 	}
-	slices.Sort(missing)
-	return []LivenessIssue{{
+	if len(stale) > 0 {
+		issues = append(issues, LivenessIssue{
+			Kind:    KindHookTrustStale,
+			Subject: "codex-hooks",
+			Title:   fmt.Sprintf("Codex herdarchy plugin hook approval is stale (%d/%d)", len(stale), len(keys)),
+			Detail: fmt.Sprintf("The plugin at %s changed after its hooks were approved (%s); its hooks fail with \"plugin contents changed\". "+
+				"Re-approve them, then restart every running Codex session: re-approving alone does not fix a running session.", root, strings.Join(stale, ", ")),
+		})
+	}
+	if len(missing) == 0 {
+		return issues
+	}
+	return append(issues, LivenessIssue{
 		Kind:    KindEnforcerDown,
 		Subject: "codex-hooks",
-		Title:   fmt.Sprintf("Codex herdarchy plugin hooks untrusted (%d/%d)", len(missing), len(expectedCodexPluginHookKeys)),
+		Title:   fmt.Sprintf("Codex herdarchy plugin hooks untrusted (%d/%d)", len(missing), len(keys)),
 		Detail:  fmt.Sprintf("Untrusted or unapproved plugin hooks in %s: %s. Open Codex once to approve them (or update [hooks.state]).", cfgPath, strings.Join(missing, ", ")),
-	}}
+	})
 }
 
 // TrackedRoleLiveness is the minimal active role metadata needed for R3 checks.
