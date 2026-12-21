@@ -88,7 +88,10 @@ var excludedExactNames = map[string]bool{
 // IsExcludedDiffPath reports whether a changed file's diff hunks should be
 // omitted from the packet body (lockfiles and generated artifacts). The file
 // still appears in ChangedFiles so the reviewer sees that it changed.
-func IsExcludedDiffPath(relPath string) bool {
+func IsExcludedDiffPath(relPath string, linguistGenerated map[string]bool) bool {
+	if linguistGenerated[relPath] {
+		return true
+	}
 	base := strings.ToLower(path.Base(relPath))
 	if excludedExactNames[base] {
 		return true
@@ -208,9 +211,17 @@ func BuildPacket(ctx context.Context, runner command.Runner, in PacketInput) (Pa
 	}
 
 	statusByPath := parseNameStatus(string(statusOut))
-	changed, binaries, excluded := parseNumstat(string(numstatOut), statusByPath)
+	changed, binaries := parseNumstat(string(numstatOut), statusByPath)
 	if len(changed) == 0 {
 		return Packet{}, fmt.Errorf("no committed changes between base %s and HEAD %s", shortSHA(baseSHA), shortSHA(headSHA))
+	}
+	linguistGenerated := readLinguistGeneratedPaths(ctx, runner, in.RepoDir, headSHA, changed)
+	var excluded []string
+	for i := range changed {
+		if !changed[i].Binary && IsExcludedDiffPath(changed[i].Path, linguistGenerated) {
+			changed[i].DiffExcluded = true
+			excluded = append(excluded, changed[i].Path)
+		}
 	}
 
 	// Commit log with full author/committer/message metadata so commit-message leaks are inspected.
@@ -399,10 +410,29 @@ func parseNameStatus(out string) map[string]string {
 	return m
 }
 
-func parseNumstat(out string, statusByPath map[string]string) ([]ChangedFile, []string, []string) {
+func readLinguistGeneratedPaths(ctx context.Context, runner command.Runner, repoDir, headSHA string, changed []ChangedFile) map[string]bool {
+	generated := make(map[string]bool)
+	args := gitArgs(repoDir, "check-attr", "--source", headSHA, "-z", "linguist-generated", "--")
+	for _, cf := range changed {
+		args = append(args, cf.Path)
+	}
+	out, err := runner.Run(ctx, "git", args...)
+	if err != nil {
+		// Attribute lookup is best-effort: retain the diff when Git cannot read it.
+		return generated
+	}
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+2 < len(fields); i += 3 {
+		if fields[i+1] == "linguist-generated" && (fields[i+2] == "set" || fields[i+2] == "true") {
+			generated[fields[i]] = true
+		}
+	}
+	return generated
+}
+
+func parseNumstat(out string, statusByPath map[string]string) ([]ChangedFile, []string) {
 	var changed []ChangedFile
 	var binaries []string
-	var excluded []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -428,14 +458,10 @@ func parseNumstat(out string, statusByPath map[string]string) ([]ChangedFile, []
 		} else {
 			fmt.Sscanf(addStr, "%d", &cf.Added)
 			fmt.Sscanf(delStr, "%d", &cf.Deleted)
-			if IsExcludedDiffPath(relPath) {
-				cf.DiffExcluded = true
-				excluded = append(excluded, relPath)
-			}
 		}
 		changed = append(changed, cf)
 	}
-	return changed, binaries, excluded
+	return changed, binaries
 }
 
 func normalizeRenamePath(p string) string {
