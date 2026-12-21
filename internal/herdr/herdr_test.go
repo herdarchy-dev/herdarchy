@@ -468,10 +468,10 @@ func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
 	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorkspaceClose(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorkspaceClose workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1", false); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1", false); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1"); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove other = %v, want ErrUnavailable only", err)
 	}
 }
