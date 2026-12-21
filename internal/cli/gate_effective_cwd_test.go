@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/herdarchy-dev/herdarchy/internal/review"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 func TestGateAgyMergeUsesToolArgumentCwd(t *testing.T) {
@@ -44,6 +49,125 @@ func TestGateAgyMergeLeadingCdUsesLiteralDirectory(t *testing.T) {
 			command := "cd " + tt.cd + " && gh pr merge 7 --squash --match-head-commit " + parseGateHead
 			payload := agyCwdPayload(t, "toolCall", command, "")
 			assertAgyMergeHeadDir(t, payload, tt.want)
+		})
+	}
+	t.Run("multi-step leading cd", func(t *testing.T) {
+		command := "cd /repo && git status && gh pr merge 7 --squash --match-head-commit " + parseGateHead
+		payload := agyCwdPayload(t, "toolCall", command, "")
+		assertAgyMergeHeadDir(t, payload, "/repo")
+	})
+}
+
+func TestGateAgyPRCreateLeadingCdUsesEffectiveDirectory(t *testing.T) {
+	t.Parallel()
+	const payloadCwd = "/workspace/top-level"
+	const targetDir = "/repo"
+	bodyPath := filepath.Join(t.TempDir(), "pr-body.md")
+	bodyText := "Add gate check for hierarchy mode.\n"
+	if err := os.WriteFile(bodyPath, []byte(bodyText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	newCreateHarness := func(t *testing.T) (*harness, *[]string) {
+		t.Helper()
+		h := newHarness(t)
+		h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+		h.config(soloConfig + "\n[review]\npublic_repo_rules = [\"github.com/acme/*\"]\n")
+		h.init("solo")
+		if err := store.Write(context.Background(), filepath.Join(h.stateHome, "herdarchy"), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+			_, err := tx.RecordReview(store.ReviewRecord{
+				GitCommonDir: filepath.Join(targetDir, ".git"),
+				HeadSHA:      parseGateHead,
+				Backend:      "agy",
+				Verdict:      store.VerdictAccept,
+				PRBodyHash:   review.HashText(bodyText),
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var dirs []string
+		h.runner.Handle = func(name string, args []string) ([]byte, error) {
+			if name != "git" {
+				return nil, errors.New("unexpected command: " + name)
+			}
+			dir := ""
+			if len(args) >= 2 && args[0] == "-C" {
+				dir = args[1]
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "remote get-url origin"):
+				dirs = append(dirs, dir)
+				return []byte("https://github.com/acme/widgets.git\n"), nil
+			case strings.HasSuffix(joined, "rev-parse HEAD"):
+				if dir != targetDir {
+					return nil, errors.New("not a git repository: " + dir)
+				}
+				return []byte(parseGateHead + "\n"), nil
+			case strings.Contains(joined, "--git-common-dir"):
+				if dir != targetDir {
+					return nil, errors.New("not a git repository: " + dir)
+				}
+				return []byte(filepath.Join(targetDir, ".git") + "\n"), nil
+			default:
+				return nil, errors.New("unexpected git command: " + joined)
+			}
+		}
+		return h, &dirs
+	}
+
+	for _, tc := range []struct {
+		name    string
+		cmd     string
+		wantDir string
+		wantOK  bool
+	}{
+		{
+			name:    "single leading cd",
+			cmd:     "cd " + targetDir + " && gh pr create --body-file " + bodyPath,
+			wantDir: targetDir,
+			wantOK:  true,
+		},
+		{
+			name:    "multi-step leading cd",
+			cmd:     "cd " + targetDir + " && git push && gh pr create --body-file " + bodyPath,
+			wantDir: targetDir,
+			wantOK:  true,
+		},
+		{
+			name:    "multiple cd keeps payload cwd",
+			cmd:     "cd " + targetDir + " && cd /other && gh pr create --body-file " + bodyPath,
+			wantDir: payloadCwd,
+			wantOK:  false,
+		},
+		{
+			name:    "cd after command keeps payload cwd",
+			cmd:     "echo hi && cd " + targetDir + " && gh pr create --body-file " + bodyPath,
+			wantDir: payloadCwd,
+			wantOK:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, dirs := newCreateHarness(t)
+			h.stdin = agyCwdPayload(t, "toolCall", tc.cmd, "")
+			if code := h.run("gate", "bash", "--host", hostAgy); code != ExitOK {
+				t.Fatalf("agy gate exit=%d stdout=%q stderr=%q", code, h.stdout.String(), h.stderr.String())
+			}
+			var resp map[string]string
+			if err := json.Unmarshal(h.stdout.Bytes(), &resp); err != nil {
+				t.Fatalf("decode agy response: %v (%q)", err, h.stdout.String())
+			}
+			wantDecision := "deny"
+			if tc.wantOK {
+				wantDecision = "allow"
+			}
+			if resp["decision"] != wantDecision {
+				t.Fatalf("decision=%q, want %q (resp=%+v)", resp["decision"], wantDecision, resp)
+			}
+			if len(*dirs) == 0 || (*dirs)[0] != filepath.Clean(tc.wantDir) {
+				t.Fatalf("origin lookup dirs=%v, want %q", *dirs, filepath.Clean(tc.wantDir))
+			}
 		})
 	}
 }
