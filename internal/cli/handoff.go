@@ -161,7 +161,7 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 		cwd = outgoing.CWD
 	}
 
-	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role)
+	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, nil)
 	if err != nil {
 		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Check that herdr is running and the workspace is available."})
 	}
