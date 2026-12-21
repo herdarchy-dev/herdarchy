@@ -782,6 +782,9 @@ type RoleTurn struct {
 	// UserAnswerBlocked records that Stop check 4 already blocked once in
 	// Meta's current turn.
 	UserAnswerBlocked bool
+	// Background says that the last turn ended with background work of the
+	// session still running. Claude Code wakes the session when it ends.
+	Background bool
 }
 
 // SetTurn records rt for role.
@@ -790,8 +793,8 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 		INSERT INTO role_turns (
 			role, session, turn, ask, prompt_id, stops, filed,
 			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
-			user_spoke, user_answer_blocked, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			user_spoke, user_answer_blocked, background, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
 			prompt_id = excluded.prompt_id, stops = excluded.stops, filed = excluded.filed,
@@ -799,10 +802,10 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 			interrupted = excluded.interrupted, rearm = excluded.rearm,
 			start_event = excluded.start_event, turn_id = excluded.turn_id,
 			user_spoke = excluded.user_spoke, user_answer_blocked = excluded.user_answer_blocked,
-			changed_at = excluded.changed_at`,
+			background = excluded.background, changed_at = excluded.changed_at`,
 		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops,
 		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.Interrupted, rt.Rearm, rt.StartEvent,
-		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, Stamp(t.now))
+		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, rt.Background, Stamp(t.now))
 	return err
 }
 
@@ -820,11 +823,11 @@ func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT session, turn, ask, prompt_id, stops, filed,
 			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
-			user_spoke, user_answer_blocked
+			user_spoke, user_answer_blocked, background
 		FROM role_turns WHERE role = ?`, role).
 		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
 			&rt.WakeAfterEvent, &rt.APIError, &rt.Interrupted, &rt.Rearm, &rt.StartEvent, &turnID,
-			&rt.UserSpoke, &rt.UserAnswerBlocked)
+			&rt.UserSpoke, &rt.UserAnswerBlocked, &rt.Background)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
