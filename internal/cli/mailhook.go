@@ -373,6 +373,11 @@ func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, s
 		registered = found
 		return err
 	}); err != nil {
+		// Let the hook handler own transient store faults. In particular,
+		// `wait` retries a busy store and restarts itself for a newer schema.
+		if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
+			return hook{d: d, role: a.Name, paneID: a.PaneID}, nil
+		}
 		return hook{}, storeFailure(err)
 	}
 	h := hook{d: d, role: a.Name, paneID: a.PaneID}

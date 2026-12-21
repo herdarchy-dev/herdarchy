@@ -66,7 +66,7 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 		return nil, errors.New("unexpected command: " + name)
 	}
 
-	// Pass 1: notifies meta for w-1 blocked, gpu-down unreachable, and codex-hooks enforcer_down.
+	// Pass 1: also notifies meta that w-1 is not registered as a role.
 	code := h.run("patrol", "--remotes", "--every", "2m", "--json")
 	if code != ExitOK {
 		t.Fatalf("pass 1 exit=%d stderr=%s", code, h.stderr.String())
@@ -75,8 +75,8 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
 		t.Fatalf("decode report: %v", err)
 	}
-	if rep.MetaNotified != 3 {
-		t.Fatalf("pass 1 MetaNotified=%d, want 3 (issues=%+v)", rep.MetaNotified, rep.Issues)
+	if rep.MetaNotified != 4 {
+		t.Fatalf("pass 1 MetaNotified=%d, want 4 (issues=%+v)", rep.MetaNotified, rep.Issues)
 	}
 	if len(nudged) == 0 {
 		t.Fatalf("expected Codex meta pane w1:p1 to be nudged on new patrol notice")
