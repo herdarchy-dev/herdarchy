@@ -78,9 +78,10 @@ queue_command = "/usr/local/bin/example-queue"
 			DueToken:      "due",
 			ConfirmPasses: 3,
 		},
-		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
-		Worker: Worker{DiffBudget: 400},
-		Review: Default().Review,
+		Notify:    Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
+		Worker:    Worker{DiffBudget: 400},
+		Hierarchy: Hierarchy{Mode: "warn"},
+		Review:    Default().Review,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -97,6 +98,10 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
+		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
+		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
+		"bad glob":                       {"[naming.engines]\n\"model-[\" = \"alpha\"\n", "is not a valid model pattern"},
+		"bad engine":                     {"[naming.engines]\nopus = \"Opus-5\"\n", "must match [a-z][a-z0-9]*"},
 		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
@@ -110,5 +115,19 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadNamingAndHierarchy(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PublicFile, "[hierarchy]\nmode = \"enforce\"\n")
+	writeFile(t, dir, PrivateFile, "[naming.engines]\n\"model-b-2.0\" = \"beta\"\n\"model-c-*\" = \"gamma\"\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := map[string]string{"model-b-2.0": "beta", "model-c-*": "gamma"}
+	if cfg.Hierarchy.Mode != "enforce" || !reflect.DeepEqual(cfg.Naming.Engines, want) {
+		t.Fatalf("hierarchy = %+v, naming = %+v", cfg.Hierarchy, cfg.Naming)
 	}
 }
