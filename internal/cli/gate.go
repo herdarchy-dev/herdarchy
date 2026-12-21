@@ -889,8 +889,9 @@ func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cm
 }
 
 var (
-	reBodyOnlyDouble = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
-	reBodyOnlySingle = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)'([^']*)'`)
+	reBodyOnlyDouble   = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)"((?:[^"\\]|\\.)*)"`)
+	reBodyOnlySingle   = regexp.MustCompile(`(?:--body|-b)(?:\s+|=)'([^']*)'`)
+	reBodyOnlyUnquoted = regexp.MustCompile(`(?:^|[\s;|&])(?:--body|-b)(?:\s+|=)([^\s"'&|;]+)`)
 )
 
 func extractInlineGHBodyValues(cmd string) []string {
@@ -899,6 +900,9 @@ func extractInlineGHBodyValues(cmd string) []string {
 		vals = append(vals, strings.ReplaceAll(m[1], `\"`, `"`))
 	}
 	for _, m := range reBodyOnlySingle.FindAllStringSubmatch(cmd, -1) {
+		vals = append(vals, m[1])
+	}
+	for _, m := range reBodyOnlyUnquoted.FindAllStringSubmatch(cmd, -1) {
 		vals = append(vals, m[1])
 	}
 	return vals

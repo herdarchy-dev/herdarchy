@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -56,14 +57,34 @@ func TestGateBashConsolidatedRules(t *testing.T) {
 			`gh issue create --title "Demo" -b 'line1\nline2'`,
 			`gh pr comment 12 --body "see /Users/alice/work/main.go"`,
 			`/usr/local/bin/gh issue comment 12 --body "see /home/bob/work/main.go"`,
+			`gh pr comment 12 --body /Users/alice/work/main.go`,
+			`gh issue create --title Demo -b /home/bob/work/main.go`,
+			`gh pr --repo owner/repo comment 12 --body /Users/alice/work/main.go`,
+			`gh --repo owner/repo pr comment 12 --body /Users/alice/work/main.go`,
+			`gh issue -R owner/repo create --body=/home/bob/work/main.go`,
+			`gh -R owner/repo pr comment 12 --body /Users/alice/work/main.go`,
+			`gh pr -R owner/repo comment 12 --body /Users/alice/work/main.go`,
+			`gh pr --hostname example.test comment 12 --body /Users/alice/work/main.go`,
+			`echo ready; gh pr comment 12 --body /Users/alice/work/main.go`,
+			`echo ready && gh pr comment 12 --body /Users/alice/work/main.go`,
+			`echo ready | gh pr comment 12 --body /Users/alice/work/main.go`,
+			"echo ready\ngh pr comment 12 --body /Users/alice/work/main.go",
+			`gh pr --repo=owner/repo comment 12 --body /Users/alice/work/main.go`,
+			`gh pr edit 12 -b=/Users/alice/work/main.go`,
 		}
 		for _, cmd := range refused {
 			code, doc := h.result("gate", "bash", "--command", cmd)
 			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 		}
+		bodyFile := filepath.Join(t.TempDir(), "comment.md")
+		if err := os.WriteFile(bodyFile, []byte("Updated cmd/app/main.go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		allowed := []string{
 			`gh pr edit 12 --body "Short single-line summary"`,
 			`gh issue comment 12 --body "Updated cmd/app/main.go"`,
+			`gh pr comment 12 --body cmd/app/main.go`,
+			`gh pr comment 12 --body-file ` + bodyFile,
 		}
 		for _, cmd := range allowed {
 			code, doc := h.result("gate", "bash", "--command", cmd)
