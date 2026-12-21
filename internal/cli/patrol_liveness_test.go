@@ -656,3 +656,60 @@ func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
 		t.Fatalf("merged PR: canRemove=%v, reason=%q", safe, reason)
 	}
 }
+
+func TestAutoCleanupGuardHandlesDetachedAndReusedBranch(t *testing.T) {
+	t.Parallel()
+	newGuard := func(symbolicErr error, openByBranch, mergedByBranch, openByHead, mergedByHead string, ancErr error) *autoCleanupGuard {
+		runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
+			if name == "git" {
+				switch args[2] {
+				case "symbolic-ref":
+					if symbolicErr != nil {
+						return nil, symbolicErr
+					}
+					return []byte("resolve-reused"), nil
+				case "rev-parse":
+					return []byte("deadbeef1234"), nil
+				case "config":
+					return []byte("https://github.com/example/project.git"), nil
+				case "fetch":
+					return nil, nil
+				case "merge-base":
+					return nil, ancErr
+				}
+			}
+			if args[0] == "repo" {
+				return []byte("main"), nil
+			}
+			if args[4] == "--head" {
+				if args[7] == "open" {
+					return []byte(openByBranch), nil
+				}
+				return []byte(mergedByBranch), nil
+			}
+			if args[5] == "open" {
+				return []byte(openByHead), nil
+			}
+			return []byte(mergedByHead), nil
+		}}
+		return &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
+	}
+	role := store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"}
+
+	// Reused local branch whose commit was squash-merged under another PR branch name.
+	if safe, reason := newGuard(nil, "0", "false", "false", "true", errors.New("not ancestor")).canRemove(context.Background(), role); !safe || reason != "branch head was merged" {
+		t.Fatalf("reused squash-merged branch: canRemove=%v reason=%q", safe, reason)
+	}
+	// Detached HEAD whose commit matches a merged PR.
+	if safe, reason := newGuard(errors.New("detached"), "", "", "false", "true", errors.New("not ancestor")).canRemove(context.Background(), role); !safe || reason != "branch head was merged" {
+		t.Fatalf("detached merged head: canRemove=%v reason=%q", safe, reason)
+	}
+	// Detached HEAD that has an open PR must be retained.
+	if safe, reason := newGuard(errors.New("detached"), "", "", "true", "false", nil).canRemove(context.Background(), role); safe || reason != "commit has an open pull request" {
+		t.Fatalf("detached open PR: canRemove=%v reason=%q", safe, reason)
+	}
+	// Detached HEAD that is an ancestor of origin/main is removable.
+	if safe, reason := newGuard(errors.New("detached"), "", "", "false", "false", nil).canRemove(context.Background(), role); !safe || reason != "branch head is on the default branch" {
+		t.Fatalf("detached ancestor: canRemove=%v reason=%q", safe, reason)
+	}
+}
