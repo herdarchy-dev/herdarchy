@@ -138,6 +138,27 @@ Settings and state follow XDG; herdr is the source of truth for terminal state; 
 
 - **A (decided)**: standalone CLI with no herdr plugin. `wait` hooks and a scheduled LaunchAgent (`herdarchy service install --every 2m --remotes`).
 
+### D-8: Lead failover (decided: A)
+
+When a Lead stops on a limit it cannot clear by itself (for example a budget or rate limit that lasts hours), a temporary Lead running a different engine kind takes over the role until the limit clears. Agents and commands identify a role by the herdr agent name of the caller's pane, so taking over means moving that name, not only the store binding.
+
+- **A (decided): swap, started and returned manually.** A pilot-light standby, started only when needed.
+  - **Start**: patrol and a configured probe report the stop, its cause, and when it should clear. The user approves each failover once. `failover start` removes the name from the stopped Lead's pane first (the fence), splits that pane, starts the temporary Lead under the role name, and commits a D-4 handoff whose bundle carries open asks, children, and the stopped Lead's screen history. The stopped Lead stays open but unnamed, so it can no longer send mail or spawn as the role.
+  - **Return**: once the probe reports the limit clear on consecutive patrol passes, the temporary Lead writes return notes and the user approves the return. `failover return` hands the notes to the original Lead, moves the name back only after the original Lead replies READY, and closes the pane it created. If the original Lead does not answer, the handoff is aborted and the temporary Lead keeps the role.
+  - Nothing switches automatically in either direction. A failover does not lift the limit for children that use the same blocked provider; the temporary Lead keeps conversation and decisions moving, and does not replace those workers.
+- **B (dropped): a deputy child under the stopped Lead.** The role does not move, so child replies and Meta's asks still go to the stopped Lead. The deputy cannot do the core Lead work of handling mail and children.
+- **C (dropped): an always-on warm standby per Lead.** It has the freshest context, but every Lead on every machine pays for an idle standby and per-turn sync, and switching on a health check alone acts on false positives.
+- **D (dropped): replace the engine in the same pane.** No name move is needed, but stopping the original process loses its running state and part of its context on return, and the two Leads cannot be seen side by side. Restarting the original from its saved conversation is kept inside A as a recovery path for when the original pane has closed.
+
+Precedents:
+
+- Patroni [switchover and failover](https://patroni.github.io/latest/rest_api.html): failover replaces an unhealthy leader; switchover requires a healthy one. Start is a failover, return is a switchover.
+- AWS [Disaster recovery options in the cloud](https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html): pilot light versus warm standby, and caution with automatic failover on health checks.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): a paused holder may act after its lease expires; the resource must check a fencing token.
+- ClusterLabs [Pacemaker Explained: Resources](https://clusterlabs.org/projects/pacemaker/doc/2.1/Pacemaker_Explained/html/resources.html): `requires=fencing` before starting a resource elsewhere, and `resource-stickiness` against moving it back automatically.
+- Google SRE book, [Managing Incidents](https://sre.google/sre-book/managing-incidents/): explicit handover of command, confirmed by the incoming owner.
+- kubernetes/client-go [leaderelection.go](https://github.com/kubernetes/client-go/blob/master/tools/leaderelection/leaderelection.go): leader election alone does not guarantee a single acting leader.
+
 ### D-9: Tiers, names, placement and lead lifetime (decided: A)
 
 **Status: decided, not yet built.** Everything below is the target. Until later changes ship: `worker spawn` takes the name from the caller, refuses spawns by Workers but not Meta starting an implementation Worker or a Lead starting a Lead, and places a Lead like any non-implementation Worker; `cleanup`, `mail sweep --auto-cleanup` and patrol's `leftover_tab` treat a tracked Lead like a Worker ([patrol.md](patrol.md)); the store accepts any name `store.ValidRole` allows; once a deployment is configured, the mail hooks treat any named agent as a role; `gate bash` refuses a direct `herdr agent start` and `git worktree add`, but not `herdr agent rename`, `tab create` or `workspace create`; `internal/policy`, `role rename`, `--engine`, `[naming.engines]` and `[hierarchy]` do not exist yet.

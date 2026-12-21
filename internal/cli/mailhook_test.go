@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -359,6 +360,163 @@ func TestStartAndPromptShowRepliesAndNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSessionStartAddsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Configured meta brief."},
+		{"lead", leadPane, "Configured lead brief."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			writeRoleBrief(t, h, tc.name, tc.brief)
+			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("start: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartUsesRegisteredRoleTier(t *testing.T) {
+	h := newMailHarness(t)
+	writeRoleBrief(t, h, "lead", "Configured lead brief.")
+	h.answer(`{"result":{"type":"agent_list","agents":[
+ {"name":"lead-a","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"idle"}]}}`, nil)
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{
+			Role: "lead-a", ParentRole: store.Meta, Tier: store.TierLead,
+			Machine: "local", PaneID: "w1:p6", State: store.RoleActive,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.hook("w1:p6", "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || r.stderr != "" || r.stdout != "Configured lead brief.\n" {
+		t.Fatalf("registered lead start: %+v, want the tier brief", r)
+	}
+}
+
+func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
+	h := newMailHarness(t)
+	metaBrief := "Configured meta brief."
+	leadBrief := "Configured lead brief."
+	metaPath := filepath.Join(t.TempDir(), "meta-brief.txt")
+	leadPath := filepath.Join(t.TempDir(), "lead-brief.txt")
+	if err := os.WriteFile(metaPath, []byte(metaBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leadPath, []byte(leadBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	privatePath := filepath.Join(h.configHome, "herdarchy", "private.toml")
+	data, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config(string(data) + "\n[briefs]\nmeta_file = " + strconv.Quote(metaPath) + "\nlead_file = " + strconv.Quote(leadPath) + "\n")
+	r := h.start(workerPane)
+	if r.code != ExitOK || r.stderr != "" || r.stdout != "" {
+		t.Fatalf("worker start: %+v, want no role brief", r)
+	}
+}
+
+func TestCompactionRepeatsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Configured meta brief."},
+		{"lead", leadPane, "Configured lead brief."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			writeRoleBrief(t, h, tc.name, tc.brief)
+			h.start(tc.pane)
+			h.prompt(tc.pane)
+			compact := h.turnInput(tc.pane, "session-start", map[string]any{"source": "compact"})
+			r := h.hook(tc.pane, "start", compact)
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("compaction: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartBriefMatchesClaudeAndCodex(t *testing.T) {
+	var outputs []string
+	for _, host := range []string{"claude", "codex"} {
+		h := newMailHarness(t)
+		writeRoleBrief(t, h, "meta", "Configured meta brief.")
+		r := h.hook(metaPane, "start", fixture(t, "session-start", nil), "--host", host)
+		if r.code != ExitOK || r.stderr != "" || r.stdout != "Configured meta brief.\n" {
+			t.Fatalf("%s start: %+v, want configured meta brief", host, r)
+		}
+		outputs = append(outputs, r.stdout)
+	}
+	if outputs[0] != outputs[1] {
+		t.Fatalf("Claude output %q differs from Codex output %q", outputs[0], outputs[1])
+	}
+}
+
+func TestSessionStartUsesGenericBriefWhenUnsetOrUnreadable(t *testing.T) {
+	const genericFallback = "Herdarchy: follow your role instructions and the herdarchy skill."
+	for _, tc := range []struct {
+		name, pane, tier, fallback string
+		unreadable                 bool
+	}{
+		{"meta unset", metaPane, "meta", genericFallback, false},
+		{"lead unset", leadPane, "lead", genericFallback, false},
+		{"meta unreadable", metaPane, "meta", genericFallback, true},
+		{"lead unreadable", leadPane, "lead", genericFallback, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			if tc.unreadable {
+				path := filepath.Join(t.TempDir(), "brief-dir")
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				setRoleBriefPath(t, h, tc.tier, path)
+			}
+			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.fallback+"\n" {
+				t.Fatalf("start: %+v, want generic fallback %q", r, tc.fallback)
+			}
+		})
+	}
+}
+
+func TestSessionStartCapsRoleBriefAtTwoKiB(t *testing.T) {
+	h := newMailHarness(t)
+	brief := strings.Repeat("x", 2049)
+	writeRoleBrief(t, h, "meta", brief)
+	r := h.hook(metaPane, "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || r.stderr != "" || r.stdout != strings.Repeat("x", 2048)+"\n" {
+		t.Fatalf("start: code=%d stderr=%q brief bytes=%d, want 2048-byte cap", r.code, r.stderr, len(strings.TrimSuffix(r.stdout, "\n")))
+	}
+}
+
+func writeRoleBrief(t *testing.T, h *harness, tier, brief string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "brief.txt")
+	if err := os.WriteFile(path, []byte(brief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setRoleBriefPath(t, h, tier, path)
+}
+
+func setRoleBriefPath(t *testing.T, h *harness, tier, path string) {
+	t.Helper()
+	privatePath := filepath.Join(h.configHome, "herdarchy", "private.toml")
+	data, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config(string(data) + "\n[briefs]\n" + tier + "_file = " + strconv.Quote(path) + "\n")
 }
 
 func TestStartRecordsTheSession(t *testing.T) {

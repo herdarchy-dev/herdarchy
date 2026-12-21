@@ -102,6 +102,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
+		"briefs are private":             {"[briefs]\nmeta_file = \"/tmp/meta-brief\"\n", "briefs is accepted only in private.toml"},
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
 		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
 		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
