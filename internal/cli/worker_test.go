@@ -766,7 +766,7 @@ func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
 	// cleanup --apply --force keeps the dirty leftover and reports it as kept.
 	runner.calls = nil
 	code, out, errOut := runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "kept") || !strings.Contains(out, "w-dirty") {
+	if code != ExitOK || !strings.Contains(out, "kept") || !strings.Contains(out, "worker-sol-dirty") {
 		t.Fatalf("cleanup --apply --force on dirty: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if removed() {
@@ -777,7 +777,7 @@ func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
 	runner.dirtyByPath[wtDir] = false
 	runner.calls = nil
 	code, out, errOut = runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "applied w-dirty") {
+	if code != ExitOK || !strings.Contains(out, "applied worker-sol-dirty") {
 		t.Fatalf("cleanup --apply --force on clean: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if !slices.ContainsFunc(runner.calls, func(c []string) bool {
