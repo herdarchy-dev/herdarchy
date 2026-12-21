@@ -101,7 +101,7 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		}
 		for _, it := range items {
 			verb := "planned"
-			if it.Action == "keep_worktree" {
+			if it.Action == "keep" || it.Action == "keep_worktree" {
 				verb = "kept"
 			} else if it.Applied {
 				verb = "applied"
@@ -284,6 +284,16 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			// otherwise close the pane before its background work can resume.
 			items = append(items, cleanupItem{
 				Role: rl.Role, Risk: RiskLow, Action: "keep_tab", Reason: keepReason,
+			})
+			continue
+		}
+
+		// A lead is resident: only an explicit `worker collect` may close it.
+		if rl.Tier == store.TierLead && rl.State == store.RoleActive &&
+			(isFinishedLeftover || state == herdr.Gone) {
+			items = append(items, cleanupItem{
+				Role: rl.Role, Risk: RiskLow, Action: "keep",
+				Reason: "lead (resident)", WorktreePath: rl.WorktreePath,
 			})
 			continue
 		}

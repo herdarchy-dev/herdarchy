@@ -23,7 +23,7 @@ herdarchy
 │   └── waiver                Record an explicit waiver when no runnable target exists
 ├── gate                      Deterministic pre-action command, pre-push, and outbound text enforcers
 │   ├── bash                  Enforce orchestration, hook-bypass, approval, review, and outbound lint rules
-│   ├── pre-push              Unified git pre-push gate (default branch, gitleaks, diff budget, public review)
+│   ├── pre-push              Unified git pre-push gate (default branch, gitleaks, added-line budget, public review)
 │   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
 ├── handoff                   Transactional role handoffs (Meta rotation & Lead engine switching)
 │   ├── abort                 Cancel a preparing or staged handoff
@@ -82,7 +82,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 ### Cleanup (`cleanup`)
 
-- `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (open asks, active children) require `--apply --force`. A dirty worktree is never removed, even with `--force`: the item is reported as `kept` (action `keep_worktree`).
+- `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (open asks, active children) require `--apply --force`. Dirty worktrees are never removed, even with `--force`, and are reported as `kept` (`keep_worktree`). Active `lead` roles are resident: `cleanup` (with or without `--force`) and `mail sweep --auto-cleanup` never close their tabs, remove their worktrees, or mark them closed; they are listed as `keep` with reason `lead (resident)`. Close a lead only with `herdarchy worker collect`.
 
 ### Decision, evidence, and gate (`decision`, `evidence`, `gate`)
 
@@ -90,7 +90,8 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 - `herdarchy evidence run|pr|deploy|render|waiver|list` — records verifiable proof bound to the exact repository HEAD SHA (or an explicit waiver). Implementation roles cannot file `DONE` via the Stop hook, `mail reply`, or `mail send --re` without fresh passing evidence for the current HEAD (fail-closed on unresolved or stale HEAD).
 - `herdarchy evidence list --head SHA` filters by a full commit SHA or by a hex prefix of at least 7 characters, such as the 12-character value that the HEAD column prints. A shorter or non-hex value is refused with exit 2.
 - `herdarchy evidence run` and `herdarchy evidence deploy` accept `--timeout DURATION` for the verification command. The default is `30m`; values must be greater than zero. A timed-out command records failed evidence with the configured timeout in its summary. Other commands that use the shared command runner retain its 40-second limit.
-- `herdarchy gate bash|pre-push|text` — deterministic enforcers: `gate pre-push` enforces default-branch push blocking, gitleaks, diff-line budgets (`[worker].diff_budget`), and public/unknown-visibility repo review checks on agent pushes (passing through human manual pushes); `gate bash [--host claude|codex|agy]` blocks `--no-verify`/`core.hooksPath` bypasses, enforces `--match-head-commit` + approval + `ACCEPT` review on `gh pr merge`, checks reviewed PR-body draft hashes on public `gh pr create`, and lints `gh pr/issue/release` writes and `git commit` (formatting PreToolUse responses per host when `--host` is set); `gate text` lints outbound text and denylists. The pattern checks on the command text decide what `gate bash` refuses; a refusal is lifted only when the whole text parses as one simple command from a short list of commands that never run their input (such as `cat`, `grep`, `echo` or `git commit`) and the matched text sits in a quoted-delimiter heredoc body or a single-quoted argument. `--match-head-commit` is read from the top-level words of the merge command.
+- `herdarchy gate bash|pre-push|text` — deterministic enforcers: `gate pre-push` enforces default-branch push blocking, gitleaks, an added-line budget (`[worker].diff_budget`, overridden by positive `[lint].max_diff_lines`; deletions and binary rows do not count), and public/unknown-visibility repo review checks on agent pushes (passing through human manual pushes). `gate bash [--host claude|codex|agy]` blocks `--no-verify`/`core.hooksPath` bypasses except for an exact read-only `git config` query such as `git config --get core.hooksPath`. Such a query uses only letters, digits and `._=/-` with single spaces, no quotes, redirects, pipes, globs or trailing whitespace; allowed flags are `--local --global --system --worktree --show-origin --show-scope --null -z --type=X --default=X`, followed by at most one read form and at most one key word, which must come last. Other commands naming the key are refused. The gate enforces `--match-head-commit` + approval + `ACCEPT` review on `gh pr merge`, checks reviewed PR-body draft hashes on public `gh pr create`, and lints `gh pr/issue/release` writes and `git commit` (formatting PreToolUse responses per host when `--host` is set); `gate text` lints outbound text and denylists.
+- The pattern checks on the command text decide what `gate bash` refuses; a refusal is lifted only when the whole text parses as one simple command from a short list of commands that never run their input (such as `cat`, `grep`, `echo` or `git commit`) and the matched text sits in a quoted-delimiter heredoc body or a single-quoted argument. `--match-head-commit` is read from the top-level words of the merge command.
 
 For `chezmoi apply` commands that pass a bare source name to a wrapper that takes source names, configure `[gate].chezmoi_sources` in `private.toml`:
 
@@ -131,7 +132,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 - `herdarchy mail receive-relay` — internal entry point for agent hooks and SSH relay transport.
 - `herdarchy mail reply ID BODY|-` — answer an open ask or forward (relays down forwarded chains).
 - `herdarchy mail send` — send `--to ROLE --ask --due T` (at most 4 hours ahead; optional `--task ID`, `--machine LABEL` for SSH relay), `--to ROLE --note`, or `--re ID` to answer an open ask / close an open reply.
-- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON; BLOCKED/QUESTION notes on shown asks get a `blocked` line, and the exact Codex hook approval failure gets a restart finding instead of `silent`. `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`. `--auto-cleanup` runs safe low/medium-risk tracked-role cleanup before patrol, never closing an active lead, and removes a clean implementation worktree only after confirming no open PR and that its HEAD is merged or on the default branch. It reads GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep; a failed GitHub query or default-branch fetch keeps the worktree. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.
+- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — write unhandled mail to Inbox feed JSON; BLOCKED/QUESTION notes on shown asks get a `blocked` line, and the exact Codex hook approval failure gets a restart finding instead of `silent`. `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`. `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR and that its HEAD is merged or on the default branch. It reads GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep; a failed GitHub query or default-branch fetch keeps the worktree. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.
 - `herdarchy mail sync-remotes [--machine LABEL]` — flush pending outbound SSH relays and pull unread `meta`-bound mail from remote machines.
 
 ### Patrol (`patrol`)
@@ -173,6 +174,19 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
   - Enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
+  - Applies the optional `[spawn.claude]`, `[spawn.codex]` and `[spawn.agy]` launch settings for the chosen `--kind` (accepted only in `private.toml`, like `[review]`):
+
+    ```toml
+    [spawn.agy]
+    pre_command = ["/path/to/launcher", "--ensure-only"]  # argv run before the pane is created
+    env = { EXAMPLE_VAR = "value" }                        # set in the new pane's shell
+    extra_args = ["--settings", "/path/to/settings.json"]  # agent args placed before AGENT_ARGS
+
+    [spawn.claude]
+    extra_args = ["--remote-control"]
+    ```
+
+    `pre_command` runs after the policy checks and must succeed; if it fails, no pane is created and spawn exits 75 (`spawn_pre_command_failed`). `env` is passed to `herdr tab create --env`; for `--implementation`, where `herdr worktree create` takes no environment, the agent starts in a new tab of the worktree workspace that has it, and the workspace's first tab is closed. `extra_args` come right after `--` of `herdr agent start`, ahead of AGENT_ARGS, and the `[worker]` policy checks see both: a conflict in `extra_args` is refused with exit 2, as in AGENT_ARGS. When `extra_args` ends with a flag that has no `=value` and AGENT_ARGS starts with a value (for example `--remote-control` then `hello`), spawn refuses, because the flag could take that value as its own; start AGENT_ARGS with a flag or write `--flag=value`.
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now, checked before the tab opens) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
 

@@ -45,7 +45,8 @@ herdarchy worker collect worker-codex-fix-login --remove-worktree
 
 # Audit orphaned roles, worktrees, and leftover tabs (--dry-run is the default)
 herdarchy cleanup --dry-run
-# Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans
+# Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans.
+# Active leads are resident and always kept ("lead (resident)"); close one only with `herdarchy worker collect`.
 herdarchy cleanup --apply
 # Opt in to closing untracked done/idle herdr tabs only after confirming with the user
 herdarchy cleanup --apply --include-untracked
@@ -66,6 +67,7 @@ herdarchy decision record --key owner/repo:pr-42:merge --cwd /path/to/repo "appr
 herdarchy decision check --key owner/repo:pr-42:merge --cwd /path/to/repo
 
 # Pre-action command and outbound text gates
+# `gate pre-push` uses worker.diff_budget (overridden by positive lint.max_diff_lines) and counts additions only; deletions and binary rows do not count.
 herdarchy gate bash --cwd /path/to/repo --approval-key owner/repo:pr-42:merge --command "gh pr merge 42 --squash"
 herdarchy gate text --file /tmp/pr-body.md
 

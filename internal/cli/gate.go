@@ -104,14 +104,14 @@ func newGateBashCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "bash [--command CMD] [--cwd DIR] [--approval-key KEY] [--host claude|codex|agy]",
-		Short: "Enforce orchestration, approval, diff-budget, and outbound lint rules on a shell command",
+		Short: "Enforce orchestration, approval, and outbound lint rules on a shell command",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runGateBash(cmd.Context(), env, commandStr, cwd, approvalKey, denylist, host, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&commandStr, "command", "", "shell command to inspect (if omitted, reads PreToolUse JSON from stdin)")
-	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for git HEAD and diff budget checks")
+	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for git and pull-request checks")
 	cmd.Flags().StringVar(&approvalKey, "approval-key", "", "explicit decision key to verify on approval-gated commands")
 	cmd.Flags().StringVar(&denylist, "denylist", "", "override configured [lint].denylist_file path")
 	cmd.Flags().StringVar(&host, "host", "", "agent host PreToolUse format: claude, codex, or agy")
@@ -327,7 +327,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 
 	// 1b. Refuse git hook bypasses (--no-verify, -n/-anm, core.hooksPath override, GIT_CONFIG_GLOBAL, HUSKY=0, env -u/unset of agent vars).
-	if reHookBypassNoVer.MatchString(cmdText) || reHookBypassCfgPath.MatchString(cmdText) || reHookBypassEnvU.MatchString(cmdText) {
+	if reHookBypassNoVer.MatchString(cmdText) || (reHookBypassCfgPath.MatchString(cmdText) && !hooksPathReadOnly(commandStr)) || reHookBypassEnvU.MatchString(cmdText) {
 		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / GIT_CONFIG_GLOBAL / HUSKY=0 / agent-env unset) is refused"
 		record(false, msg)
 		r.failure = &failure{

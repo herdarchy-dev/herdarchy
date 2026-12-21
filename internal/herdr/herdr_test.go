@@ -286,7 +286,7 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 	if _, err := c.WorktreeCreate(context.Background(), "/repo", "--bad", "", "w1"); err == nil {
 		t.Fatal("expected WorktreeCreate to reject leading '-' branch")
 	}
-	if _, err := c.TabCreate(context.Background(), "-w1", "/work", "w1"); err == nil {
+	if _, err := c.TabCreate(context.Background(), "-w1", "/work", "w1", nil); err == nil {
 		t.Fatal("expected TabCreate to reject leading '-' workspace")
 	}
 	if err := c.AgentStart(context.Background(), "w1\n", "claude", "w1:p1", 1000, nil); err == nil {

@@ -101,6 +101,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
+		"briefs are private":             {"[briefs]\nmeta_file = \"/tmp/meta-brief\"\n", "briefs is accepted only in private.toml"},
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
 		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
 		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
@@ -133,5 +134,62 @@ func TestLoadNamingAndHierarchy(t *testing.T) {
 	want := map[string]string{"model-b-2.0": "beta", "model-c-*": "gamma"}
 	if cfg.Hierarchy.Mode != "enforce" || !reflect.DeepEqual(cfg.Naming.Engines, want) {
 		t.Fatalf("hierarchy = %+v, naming = %+v", cfg.Hierarchy, cfg.Naming)
+	}
+}
+
+func TestSpawnLaunchSettings(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `
+[spawn.agy]
+pre_command = ["/path/to/launcher", "--ensure-only"]
+env = { EXAMPLE_SETTINGS = "/path/to/settings.json" }
+extra_args = ["--settings", "/path/to/settings.json"]
+
+[spawn.claude]
+extra_args = ["--remote-control"]
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := SpawnLaunch{
+		PreCommand: []string{"/path/to/launcher", "--ensure-only"},
+		Env:        map[string]string{"EXAMPLE_SETTINGS": "/path/to/settings.json"},
+		ExtraArgs:  []string{"--settings", "/path/to/settings.json"},
+	}
+	if got := cfg.Spawn.For("agy"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("spawn.agy = %+v, want %+v", got, want)
+	}
+	if got := cfg.Spawn.For("claude").ExtraArgs; !reflect.DeepEqual(got, []string{"--remote-control"}) {
+		t.Fatalf("spawn.claude.extra_args = %v", got)
+	}
+	if got := cfg.Spawn.For("codex"); !reflect.DeepEqual(got, SpawnLaunch{}) {
+		t.Fatalf("spawn.codex = %+v, want empty", got)
+	}
+
+	// Like review, spawn is accepted only in private.toml.
+	pub := t.TempDir()
+	writeFile(t, pub, PublicFile, "[spawn.agy]\nextra_args = [\"--x\"]\n")
+	if _, err := Load(pub); err == nil || !strings.Contains(err.Error(), "spawn is accepted only in "+PrivateFile) {
+		t.Fatalf("public spawn: error = %v", err)
+	}
+
+	cases := map[string]struct{ text, want string }{
+		"unknown kind":   {"[spawn.other]\nextra_args = []\n", "unknown keys: spawn.other"},
+		"unknown key":    {"[spawn.agy]\ncommand = \"agy\"\n", "unknown keys: spawn.agy.command"},
+		"empty program":  {"[spawn.agy]\npre_command = [\"\", \"x\"]\n", "spawn.agy.pre_command"},
+		"env key equals": {"[spawn.codex]\nenv = { \"A=B\" = \"x\" }\n", "spawn.codex.env"},
+		"env key dash":   {"[spawn.codex]\nenv = { \"-A\" = \"x\" }\n", "spawn.codex.env"},
+		"env ctrl value": {"[spawn.codex]\nenv = { A = \"x\\u0007\" }\n", "spawn.codex.env"},
+		"arg ctrl":       {"[spawn.claude]\nextra_args = [\"a\\nb\"]\n", "spawn.claude"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, tc.text)
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
 	}
 }
