@@ -1,7 +1,7 @@
 {
   "name": "herdarchy",
   "version": "0.1.0",
-  "description": "The Antigravity hooks and orchestration skill for Herdarchy multi-agent sessions in herdr panes.",
+  "description": "The Antigravity lifecycle and command gate hooks for Herdarchy multi-agent sessions in herdr panes.",
   "author": {
     "name": "herdarchy-dev",
     "url": "https://github.com/herdarchy-dev"

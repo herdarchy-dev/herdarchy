@@ -67,7 +67,7 @@ func setupCodex(t *testing.T, trust func(key string) bool, contentHash, preToolU
 		}
 	}
 	if preToolUseEntry != "" {
-		b += fmt.Sprintf("[hooks.state.%q]\n%s", codexPluginID+":hooks/codex-hooks.json:pre_tool_use:0:0", preToolUseEntry)
+		b += fmt.Sprintf("[hooks.state.%q]\n%s", codexPluginID+":hooks.json:pre_tool_use:0:0", preToolUseEntry)
 	}
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(b), 0o600); err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ enabled = false
 
 func TestCodexPluginHookKeysFollowHooksFile(t *testing.T) {
 	root := codexPluginSource(t)
-	raw, err := os.ReadFile(filepath.Join(root, "hooks", "codex-hooks.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +165,12 @@ func TestCodexPluginHookKeysFollowHooksFile(t *testing.T) {
 	for event, groups := range file.Hooks {
 		for g, group := range groups {
 			for i := range group.Hooks {
-				want = append(want, fmt.Sprintf("herdarchy@herdarchy:hooks/codex-hooks.json:%s:%d:%d", snakeCase(event), g, i))
+				want = append(want, fmt.Sprintf("herdarchy@herdarchy:hooks.json:%s:%d:%d", snakeCase(event), g, i))
 			}
 		}
 	}
 	slices.Sort(want)
-	if !slices.Equal(keys, want) || !slices.Contains(keys, "herdarchy@herdarchy:hooks/codex-hooks.json:pre_tool_use:0:0") {
+	if !slices.Equal(keys, want) || !slices.Contains(keys, "herdarchy@herdarchy:hooks.json:pre_tool_use:0:0") {
 		t.Fatalf("keys %v diverge from hooks file %v", keys, want)
 	}
 }

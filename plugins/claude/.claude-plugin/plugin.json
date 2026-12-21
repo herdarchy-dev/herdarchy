@@ -1,0 +1,5 @@
+{
+  "name": "herdarchy",
+  "description": "The Claude Code hooks that carry Herdarchy's mail and Bash gate between agents in herdr panes.",
+  "hooks": "./hooks.json"
+}

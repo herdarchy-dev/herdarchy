@@ -1,7 +1,7 @@
 {
   "name": "herdarchy",
   "version": "0.1.0",
-  "description": "The Codex hooks and orchestration skill for Herdarchy multi-agent sessions in herdr panes.",
+  "description": "The Codex lifecycle and Bash gate hooks for Herdarchy multi-agent sessions in herdr panes.",
   "author": {
     "name": "herdarchy-dev",
     "url": "https://github.com/herdarchy-dev"
@@ -15,16 +15,14 @@
     "multi-agent",
     "orchestration"
   ],
-  "skills": "./skills/",
-  "hooks": "./hooks/codex-hooks.json",
+  "hooks": "./hooks.json",
   "interface": {
     "displayName": "Herdarchy",
-    "shortDescription": "Hierarchical multi-agent orchestration for herdr",
-    "longDescription": "Carries Herdarchy mail via Codex lifecycle hooks (SessionStart, UserPromptSubmit, Stop, Interrupt, PostModelRequest) and bundles the herdarchy orchestration skill.",
+    "shortDescription": "Hierarchical multi-agent orchestration hooks for herdr",
+    "longDescription": "Carries Herdarchy mail and Bash gate enforcement via Codex lifecycle hooks (PreToolUse, SessionStart, UserPromptSubmit, Stop, Interrupt, PostModelRequest).",
     "developerName": "herdarchy-dev",
     "category": "Developer Tools",
     "capabilities": [
-      "Instructions",
       "Lifecycle hooks"
     ],
     "websiteURL": "https://github.com/herdarchy-dev/herdarchy"
