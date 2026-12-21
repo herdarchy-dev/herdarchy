@@ -2,8 +2,8 @@
 //
 // Settings come from herdarchy.toml, then private.toml in the same directory.
 // A key set in private.toml replaces the same key from herdarchy.toml.
-// Either file may be missing. The deployment tables (deployment, targets and
-// peer_routes) are accepted only in private.toml.
+// Either file may be missing. Deployment, brief, review and spawn settings
+// are accepted only in private.toml.
 package config
 
 import (
@@ -43,11 +43,18 @@ type Config struct {
 	Naming    Naming    `toml:"naming"`
 	Hierarchy Hierarchy `toml:"hierarchy"`
 	Spawn     Spawn     `toml:"spawn"`
+	Briefs    Briefs    `toml:"briefs"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Briefs configures private file paths for session-start role briefs.
+type Briefs struct {
+	MetaFile string `toml:"meta_file"`
+	LeadFile string `toml:"lead_file"`
 }
 
 // Gate configures pre-action checks that depend on local command wrappers.
@@ -278,7 +285,7 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
 	}
-	for _, key := range []string{"review", "spawn"} {
+	for _, key := range []string{"review", "spawn", "briefs"} {
 		if md.IsDefined(key) {
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}

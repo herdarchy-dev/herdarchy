@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,16 @@ const initSuffix = ".init"
 // complete. Init does not create a store next to SQLite files left by a
 // removed one.
 func Init(ctx context.Context, root string, seed Seed, now time.Time) (Identity, error) {
+	return initStore(ctx, root, seed, now, false)
+}
+
+// InitForTest initializes a fixture by copying a migrated empty database
+// template. Production callers should use Init.
+func InitForTest(ctx context.Context, root string, seed Seed, now time.Time) (Identity, error) {
+	return initStore(ctx, root, seed, now, true)
+}
+
+func initStore(ctx context.Context, root string, seed Seed, now time.Time, useTemplate bool) (Identity, error) {
 	if err := makeRoot(root); err != nil {
 		return Identity{}, err
 	}
@@ -41,7 +52,7 @@ func Init(ctx context.Context, root string, seed Seed, now time.Time) (Identity,
 		if err := refuseLeftovers(root, path); err != nil {
 			return Identity{}, err
 		}
-		if err := create(ctx, root, seed, now); err != nil {
+		if err := create(ctx, root, seed, now, useTemplate); err != nil {
 			return Identity{}, interrupted(ctx, err)
 		}
 	case err != nil:
@@ -105,7 +116,7 @@ func lockRoot(ctx context.Context, root string) (func(), error) {
 // create builds the store in a private file and renames it to FileName.
 // The caller holds the root lock, so a leftover private file is from an
 // interrupted initialization.
-func create(ctx context.Context, root string, seed Seed, now time.Time) (err error) {
+func create(ctx context.Context, root string, seed Seed, now time.Time, useTemplate bool) (err error) {
 	temp := filepath.Join(root, FileName+initSuffix)
 	if err := removeDatabase(temp); err != nil {
 		return err
@@ -114,22 +125,35 @@ func create(ctx context.Context, root string, seed Seed, now time.Time) (err err
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	defer func() {
 		if err != nil {
 			removeDatabase(temp)
 		}
 	}()
+	if useTemplate {
+		data, err := migratedEmptyDatabase()
+		if err != nil {
+			f.Close()
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
 	db, err := sql.Open("sqlite", dsn(temp, false))
 	if err != nil {
 		return err
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db); err != nil {
-		db.Close()
-		return err
+	if !useTemplate {
+		if err := migrate(ctx, db); err != nil {
+			db.Close()
+			return err
+		}
 	}
 	if err := insertSeed(ctx, db, seed, now); err != nil {
 		db.Close()
@@ -151,6 +175,57 @@ func create(ctx context.Context, root string, seed Seed, now time.Time) (err err
 		return err
 	}
 	return syncPath(root)
+}
+
+var emptyDatabaseTemplate struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
+func migratedEmptyDatabase() ([]byte, error) {
+	emptyDatabaseTemplate.once.Do(func() {
+		dir, err := os.MkdirTemp("", "herdarchy-store-template-")
+		if err != nil {
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, FileName)
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		if err := f.Close(); err != nil {
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		db, err := sql.Open("sqlite", dsn(path, false))
+		if err != nil {
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		db.SetMaxOpenConns(1)
+		if err := migrate(context.Background(), db); err != nil {
+			db.Close()
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		if err := db.Close(); err != nil {
+			emptyDatabaseTemplate.err = err
+			return
+		}
+		for _, suffix := range sidecars {
+			if _, err := os.Lstat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
+				emptyDatabaseTemplate.err = newError(CodeCorrupt,
+					"%s%s remains after closing the empty database template", path, suffix)
+				return
+			}
+		}
+		emptyDatabaseTemplate.data, emptyDatabaseTemplate.err = os.ReadFile(path)
+	})
+	return emptyDatabaseTemplate.data, emptyDatabaseTemplate.err
 }
 
 func insertSeed(ctx context.Context, db *sql.DB, seed Seed, now time.Time) error {
