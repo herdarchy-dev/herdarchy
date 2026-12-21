@@ -22,7 +22,14 @@ Herdarchy moves the deterministic parts of that work into one CLI. Its rule is:
 
 The usual hierarchy is User → Meta → Lead → Worker. The User may talk to a Lead directly; a thread started that way stays between the two, and Meta does not copy or take it over.
 
-Non-implementation Workers open as tabs in their parent's workspace. Implementation Workers that open pull requests get their own Git worktree workspace under the repository.
+Who may start whom, where each tier runs and how roles are named are fixed in [D-9](#d-9-tiers-names-placement-and-lead-lifetime-decided-a), which is decided but not yet built. Today an implementation Worker gets its own Git worktree workspace and every other role, a Lead included, opens as a tab in its parent's workspace. The target placement:
+
+| Tier | Target placement (summary) |
+| --- | --- |
+| Meta | First tab of its own workspace, alone, outside any Git checkout |
+| Lead | First tab of its repository's main workspace, alone, in a Lead directory outside the checkout |
+| Implementation Worker | Its own linked Git worktree workspace |
+| Research or review Worker | A new tab in its parent's workspace |
 
 ## Layers (decided)
 
@@ -99,7 +106,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 
 ### D-1: Who may start more agents (decided: A)
 
-- **A (decided)**: the data model is a general parent-child tree (`roles`), and only Meta or an active Lead may spawn children (`worker spawn --as worker|lead`). Workers cannot spawn sub-agents (`hierarchy_refused`, exit 2).
+- **A (decided)**: the data model is a general parent-child tree (`roles`). Meta starts Leads and research or design Workers; a Lead starts Workers; a Worker starts nothing (`hierarchy_refused`, exit 2). Meta does not start implementation Workers and a Lead does not start another Lead. The full rule, its staged enforcement and the current state are in [D-9](#d-9-tiers-names-placement-and-lead-lifetime-decided-a).
 
 ### D-2: Messaging and completion (decided)
 
@@ -111,7 +118,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 ### D-3: Command set (decided: A)
 
-- **A (decided)**: few, atomic commands. `worker spawn` enforces D-1 and workspace placement (`--implementation --repo --branch` creates a dedicated Git worktree workspace; non-implementation opens a tab in the parent workspace), starts the agent, records the hierarchy, and optionally files the initial ask (`--ask` / `--prompt-file`). `worker list --tree` shows the tree; `worker collect` verifies completion and cleanliness.
+- **A (decided)**: few, atomic commands. `worker spawn` refuses spawns by Workers and places the role (`--implementation --repo --branch` creates a dedicated Git worktree workspace; any other role, a Lead included, opens a tab in the parent workspace; D-9 sets the target rules, not yet built), starts the agent, records the hierarchy, and optionally files the initial ask (`--ask` / `--prompt-file`). `worker list --tree` shows the tree; `worker collect` verifies completion and cleanliness.
 
 ### D-4: Handoff (decided: A)
 
@@ -128,3 +135,74 @@ Settings and state follow XDG; herdr is the source of truth for terminal state; 
 ### D-7: How it runs (decided: A)
 
 - **A (decided)**: standalone CLI with no herdr plugin. `wait` hooks and a scheduled LaunchAgent (`herdarchy service install --every 2m --remotes`).
+
+### D-9: Tiers, names, placement and lead lifetime (decided: A)
+
+**Status: decided, not yet built.** Everything below is the target. Until later changes ship: `worker spawn` takes the name from the caller, refuses spawns by Workers but not Meta starting an implementation Worker or a Lead starting a Lead, and places a Lead like any non-implementation Worker; `cleanup`, `mail sweep --auto-cleanup` and patrol's `leftover_tab` treat a tracked Lead like a Worker ([patrol.md](patrol.md)); the store accepts any name `store.ValidRole` allows; once a deployment is configured, the mail hooks treat any named agent as a role; `gate bash` refuses a direct `herdr agent start` and `git worktree add`, but not `herdr agent rename`, `tab create` or `workspace create`; `internal/policy`, `role rename`, `--engine`, `[naming.engines]` and `[hierarchy]` do not exist yet.
+
+The rules for which tier may start which, where each tier runs and what it is called used to live in several places at once: Herdarchy's code, shell guards outside it, and prose. Each layer added the rule it could see from where it stood, so the rules disagreed. A Lead was placed like a non-implementation Worker, cleaned up like one, and refused by a guard written for Workers.
+
+- **A (decided)**: Herdarchy is the single authority. The rules live in one policy package (`internal/policy`); which roles exist lives only in the store; herdr only executes. Herdarchy generates role names instead of taking them from the caller, and every place that starts, adopts, renames, audits or gates a role asks the same policy.
+
+Who may start whom:
+
+| Parent | May start |
+| --- | --- |
+| User | Meta (started by hand, then `worker adopt meta`) |
+| Meta | Leads; research or design Workers (no `--implementation`, in Meta's workspace). Not implementation Workers |
+| Lead | Workers (implementation, research, review). Not Leads |
+| Worker | Nothing |
+
+Placement per tier:
+
+| Tier | Machine | Workspace | Tab | Working directory |
+| --- | --- | --- | --- | --- |
+| Meta | The coordinator | Meta's workspace | First, alone | Meta's state directory, outside any Git checkout |
+| Lead | Where the project is worked on; one Lead per project across all machines | The repository's main workspace (`worktree.repo_root` matches, `is_linked_worktree` is false); created if missing; refused with a request for `--workspace` if there are several | First, alone; other panes move to a new tab and are not closed | `$XDG_STATE_HOME/herdarchy/leads/<project>` (outside Git, mode 0700) |
+| Lead stand-in during a failover | Same as the Lead | Same | Splits the Lead's tab | Same as the Lead, taken from the policy |
+| Implementation Worker | Same as its Lead | Its own linked Git worktree workspace | First | That worktree |
+| Research or review Worker | Same as its parent | The parent's workspace | New tab | The parent's directory; a `--cwd` inside a Git working tree is refused |
+
+A Lead does not run in the main checkout. With its directory outside the repository, the rule "an agent inside a Git working tree runs in a linked worktree" holds with no exception for Leads, and editing the main checkout needs an explicit absolute path. Per-engine deny rules cannot give the same guarantee, because they do not bound writes made through a shell.
+
+Names:
+
+| Tier | Name | How it is formed |
+| --- | --- | --- |
+| Meta | `meta` | Reserved; never changes |
+| Lead | `lead-<project>`, for example `lead-example` | `<project>` is the origin repository name, lowercased, with characters outside `[a-z0-9-]` replaced by `-`, at most 27 characters. Without an origin, the directory name. `--project` overrides it |
+| Worker | `worker-<engine>-<task>`, for example `worker-codex-fix-login` | `<engine>` comes from the model through `[naming.engines]` in configuration; `<task>` is a short name passed with `--task`. At most 32 characters in all |
+
+- Every name fits herdr's grammar `[a-z][a-z0-9_-]{0,31}`. The store uses the same grammar for new names; older names stay readable as history.
+- A Lead name carries no engine, so switching a Lead's engine keeps its name. A Worker name carries its engine, because a Worker never switches engines.
+- If the engine cannot be determined, spawn refuses and asks for `--engine` instead of guessing.
+- Lead names are unique per project across all machines; Worker names are unique per machine, like herdr's.
+
+Lead lifetime: a Lead is long-lived. `cleanup`, `mail sweep --auto-cleanup` and patrol's `leftover_tab` will no longer close it (today they do); only an explicit `worker collect` ends it. An existing agent gets its policy name through `herdarchy role rename`, which changes the herdr name and the store records in one step; renames run with approval for each machine.
+
+Where the policy is enforced:
+
+- `worker spawn`, `worker adopt` and `role rename` check the name, the tier rule, Lead uniqueness and placement before touching herdr, and refuse with exit 2 (`name_policy`, `hierarchy_refused`, `placement_refused`).
+- The mail hooks treat a named agent as a role only if it is registered for that pane.
+- `gate bash` denies an agent's direct `herdr agent start`, `herdr agent rename`, and `tab create` or `workspace create` with a `--cwd` inside a Git working tree, and names the Herdarchy command to use instead.
+- Patrol reports `misnamed`, `misplaced` and `unregistered` agents.
+
+Enforcement is staged through `[hierarchy] mode = "warn" | "enforce"` in `herdarchy.toml`, starting with `warn`. In both modes a newly started role gets its policy name. The mode changes only how existing named agents and Meta starting an implementation Worker are handled: `warn` prints a warning and proceeds, `enforce` refuses. Agents already running are never moved or restarted to fit the rules. Patrol reports them, and they are fixed at their next handoff (a Lead) or collect (a Worker). `enforce` is turned on once every machine reports no misnamed or unregistered roles.
+
+Options not chosen:
+
+- **B: extend the shell guards.** Add tier and name rules to the guard that inspects agents' shell commands. Dropped: most placements are made by Herdarchy itself (spawn, handoff, failover) without passing through a shell command, and the guard would have to ask Herdarchy's store for tiers anyway.
+- **C: a declarative tree file.** Declare each project's machine, repository and engine, and have a command start, rename and move agents to match. Dropped: Workers are short-lived and cannot be declared ahead of time, the file and the store would both claim to be the source of truth, and reconciling by restarting agents breaks running conversations, which the non-goals rule out. Declaring Leads only can be added later.
+- **D: rules in prose.** Write the rules in this document and the skill and rely on agents to follow them. Dropped: that is how the rules drifted apart.
+
+Precedents:
+
+- [Erlang/OTP Supervisor Behaviour](https://www.erlang.org/doc/system/sup_princ.html): the parent declares each child and whether it is a worker or a supervisor, so the tree's shape is set by the parent's code.
+- [Kubernetes Admission Controllers](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/): requests are mutated, then validated, before anything persists; one refusal refuses the whole request.
+- [Open Policy Agent](https://www.openpolicyagent.org/docs/latest/): policy decisions are separated from enforcement points that query them.
+- [Kubernetes Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/): `enforce`, `audit` and `warn` modes allow staged rollout.
+- [Kubernetes Assigning Pods to Nodes](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/): `IgnoredDuringExecution` applies placement rules at start and leaves running workloads in place.
+- [Kubernetes Object Names and IDs](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/) and [apimachinery validation.go](https://github.com/kubernetes/apimachinery/blob/master/pkg/util/validation/validation.go): one function checks the name grammar and returns the reasons.
+- [Terraform refactoring with `moved` blocks](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring): a rename moves the recorded state instead of recreating the resource, and keeps the history.
+- [GitHub: Renaming a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository): the old name redirects to the new one until it is reused.
+- [Claude Code permissions](https://code.claude.com/docs/en/permissions): Edit deny rules do not bound writes made through Bash, which is why a Lead is kept out of the checkout rather than fenced inside it.
