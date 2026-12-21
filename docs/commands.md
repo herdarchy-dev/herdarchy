@@ -146,7 +146,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 
 See [patrol.md](patrol.md) for findings, Inbox feed output, and `meta` wake notes.
 
-- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead, blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
+- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead (including placement drift with `herdarchy role move` hints), blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
 - `herdarchy patrol --local-snapshot` — internal helper invoked over SSH by `patrol --remotes`.
 
 ### Review (`review`)
@@ -167,7 +167,7 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 ### Status, store & tree
 
-- `herdarchy tree plan [--json]` — compares live `herdr` agents with tracked roles and prints proposed adopt or rename commands.
+- `herdarchy tree plan [--json]` — compares live `herdr` agents with tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands (leaving empty shell workspaces untouched).
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 

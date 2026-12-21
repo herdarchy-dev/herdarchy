@@ -14,23 +14,24 @@ import (
 )
 
 type treePlanRow struct {
-	CurrentName            string `json:"current_name"`
-	Agent                  string `json:"agent"`
-	Engine                 string `json:"engine"`
-	Status                 string `json:"status"`
-	PaneID                 string `json:"pane_id"`
-	TabID                  string `json:"tab_id,omitempty"`
-	WorkspaceID            string `json:"workspace_id,omitempty"`
-	WorkspaceLabel         string `json:"workspace_label,omitempty"`
-	WorkspaceLabelMismatch bool   `json:"workspace_label_mismatch,omitempty"`
-	CWD                    string `json:"cwd,omitempty"`
-	Registered             bool   `json:"registered"`
-	Tier                   string `json:"tier,omitempty"`
-	ParentRole             string `json:"parent_role,omitempty"`
-	NameValid              bool   `json:"name_valid"`
-	NameUnique             bool   `json:"name_unique"`
-	PolicyName             string `json:"policy_name"`
-	FixCommand             string `json:"fix_command,omitempty"`
+	CurrentName            string   `json:"current_name"`
+	Agent                  string   `json:"agent"`
+	Engine                 string   `json:"engine"`
+	Status                 string   `json:"status"`
+	PaneID                 string   `json:"pane_id"`
+	TabID                  string   `json:"tab_id,omitempty"`
+	WorkspaceID            string   `json:"workspace_id,omitempty"`
+	WorkspaceLabel         string   `json:"workspace_label,omitempty"`
+	WorkspaceLabelMismatch bool     `json:"workspace_label_mismatch,omitempty"`
+	CWD                    string   `json:"cwd,omitempty"`
+	Registered             bool     `json:"registered"`
+	Tier                   string   `json:"tier,omitempty"`
+	ParentRole             string   `json:"parent_role,omitempty"`
+	NameValid              bool     `json:"name_valid"`
+	NameUnique             bool     `json:"name_unique"`
+	PolicyName             string   `json:"policy_name"`
+	PlacementDrift         []string `json:"placement_drift,omitempty"`
+	FixCommand             string   `json:"fix_command,omitempty"`
 }
 
 func newTreeCmd(env Env) *cobra.Command {
@@ -77,6 +78,8 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 		return report(env, asJSON, r)
 	}
 	workspaces, _ := client.WorkspaceList(ctx)
+	metaWS := activeMetaWorkspace(agents, roles)
+	mainWSByRepo := repoMainWorkspaces(workspaces)
 	wsByID := make(map[string]herdr.Workspace, len(workspaces))
 	for _, ws := range workspaces {
 		wsByID[ws.WorkspaceID] = ws
@@ -117,6 +120,12 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 			row.FixCommand = "herdarchy role rename " + quoteCommandArg(agent.Name) + " <unique-policy-name>"
 		case !row.Registered:
 			row.FixCommand = "herdarchy worker adopt " + quoteCommandArg(agent.Name) + " --pane " + quoteCommandArg(agent.PaneID) + " --as <tier> [--parent <role>]"
+		}
+		if row.FixCommand == "" && row.Registered {
+			if drift := detectLeadPlacementDrift(byName[agent.Name], agent, metaWS, mainWSByRepo); len(drift.Reasons) > 0 {
+				row.PlacementDrift = drift.Reasons
+				row.FixCommand = drift.FixCommand
+			}
 		}
 		rows = append(rows, row)
 	}
