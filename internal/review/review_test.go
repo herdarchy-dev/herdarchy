@@ -370,6 +370,79 @@ func TestBuildPacketGeneratedDiffFitsPacketSizeLimit(t *testing.T) {
 	}
 }
 
+func TestBuildPacketCriterionTwoDependsOnRepositoryVisibility(t *testing.T) {
+	const (
+		publicCriterion  = `2. Information leaks & internal contamination: Block if the diff, commit messages, binary additions, or PR body leak internal hostnames, internal IPs, internal URLs, unpublished business details, chat transcripts, approval history, "who decided what" attribution, or internal agent operational instructions.`
+		privateCriterion = `2. Information leaks & internal contamination: This repository is private: internal hostnames, internal IPs and internal URLs are allowed. Block if the diff, commit messages, binary additions, or PR body leak unpublished business details, chat transcripts, approval history, "who decided what" attribution, internal agent operational instructions, secrets, or credentials.`
+	)
+	privateRules := []string{"git.example.com/team/private-dotfiles"}
+	cases := []struct {
+		name      string
+		remoteURL string
+		wantLine  string
+	}{
+		{name: "private remote", remoteURL: "https://git.example.com/team/private-dotfiles", wantLine: privateCriterion},
+		{name: "public remote", remoteURL: "https://github.com/example/public-tool", wantLine: publicCriterion},
+		{name: "unmatched remote", remoteURL: "https://code.example.net/team/tool", wantLine: publicCriterion},
+		{name: "unreadable remote", wantLine: publicCriterion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newVisibilityPacketTestRepo(t)
+			if tc.remoteURL != "" {
+				runGit(t, repo, "remote", "add", "origin", tc.remoteURL)
+			}
+			pkt, err := BuildPacket(context.Background(), command.Exec{}, PacketInput{
+				RepoDir:          repo,
+				BaseRef:          "main",
+				Criteria:         "Review the change",
+				PublicRepoRules:  []string{"github.com/example/public-tool"},
+				PrivateRepoRules: privateRules,
+			})
+			if err != nil {
+				t.Fatalf("BuildPacket: %v", err)
+			}
+			for _, line := range strings.Split(pkt.RenderedPrompt, "\n") {
+				if strings.HasPrefix(line, "2. Information leaks & internal contamination:") {
+					if line != tc.wantLine {
+						t.Fatalf("criterion 2 = %q, want %q", line, tc.wantLine)
+					}
+					return
+				}
+			}
+			t.Fatal("criterion 2 was not rendered")
+		})
+	}
+}
+
+func newVisibilityPacketTestRepo(t *testing.T) string {
+	t.Helper()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "config", "user.name", "Test")
+	runGit(t, repo, "config", "user.email", "test@example.invalid")
+	runGit(t, repo, "config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "file.txt")
+	runGit(t, repo, "commit", "-m", "initial")
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "file.txt")
+	runGit(t, repo, "commit", "-m", "change file")
+	return repo
+}
+
 func TestRunDriversWithFakeBinaries(t *testing.T) {
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
