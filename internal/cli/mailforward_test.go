@@ -9,6 +9,7 @@ import (
 )
 
 func TestMailForwardReplySweepAndMetaStopCheck4(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 
@@ -167,6 +168,7 @@ func (r *replay) runHook(role, step, payload string) string {
 }
 
 func TestMailReplyRequiresValidRoleAndBody(t *testing.T) {
+	t.Parallel()
 	h := newMailHarness(t)
 	h.answer(mailAgents, nil)
 	h.env = map[string]string{"HERDR_PANE_ID": metaPane}

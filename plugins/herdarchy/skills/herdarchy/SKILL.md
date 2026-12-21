@@ -9,8 +9,8 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
 
 ## Core Invariants
 
-1. **Hierarchy (enforced by the store):** Only `meta` and active `lead` roles may spawn children (`--as lead` or `--as worker`). `worker` roles can never spawn children (`hierarchy_refused`, exit 2).
-2. **Worktree isolation & worker policy:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Non-implementation roles (research, review, sub-lead) run in a background tab. `worker spawn` enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
+1. **Hierarchy, names and placement (D-9 in `docs/design.md`):** `meta` starts Leads and research or design Workers; a Lead starts Workers; a Worker starts nothing (`hierarchy_refused`, exit 2). Meta does not start implementation Workers and a Lead does not start another Lead. Names follow the policy (`meta`, `lead-<project>`, `worker-<engine>-<task>`); do not invent others.
+2. **Worktree isolation & worker policy:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Research and review Workers run in a new tab of their parent's workspace. `worker spawn` enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
 3. **Mail over hooks (no polling loops, no manual nudging):** Agents communicate through `herdarchy mail`, not ad-hoc prompt injection.
    - Claude Code uses the `herdarchy` plugin (`asyncRewake`); never manually nudge a Claude pane.
    - Codex and Antigravity use their native hooks plus Herdarchy's empty-input-guarded wake nudge.
@@ -24,22 +24,24 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
 ## Spawn, Inspect, Collect, and Clean Up
 
 ```bash
-# Spawn an implementation worker in its own Git worktree with an initial ask (due <= 4h)
-herdarchy worker spawn w-feat \
-  --kind codex --implementation --repo /path/to/repo --branch feat/example \
-  --ask "Implement feature X and run tests" --due +30m
+# Lead: spawn an implementation worker in its own Git worktree with an initial ask (due <= 4h)
+herdarchy worker spawn worker-codex-fix-login \
+  --kind codex --implementation --repo /path/to/repo --branch fix/login \
+  --ask "Fix the login bug and run tests" --due +30m
 
-# Spawn a non-implementation sub-lead or reviewer tab
-herdarchy worker spawn lead-sub --kind claude --as lead
-herdarchy worker spawn rev-1 --kind claude --cwd /path/to/repo --ask "Review PR #42" --due +20m
+# Meta only: start the Lead for a project
+herdarchy worker spawn lead-example --kind claude --as lead
+
+# Spawn a review Worker tab
+herdarchy worker spawn worker-claude-review-42 --kind claude --ask "Review PR #42" --due +20m
 
 # Inspect the role tree, live herdr states, and enforcer/hook health
 herdarchy worker list --tree
 herdarchy status --enforcers
 
 # Collect a finished role (refuses open asks, active children, or dirty worktrees unless --force)
-herdarchy worker collect rev-1 --close
-herdarchy worker collect w-feat --remove-worktree
+herdarchy worker collect worker-claude-review-42 --close
+herdarchy worker collect worker-codex-fix-login --remove-worktree
 
 # Audit orphaned roles, worktrees, and leftover tabs (--dry-run is the default)
 herdarchy cleanup --dry-run
@@ -53,10 +55,10 @@ herdarchy cleanup --apply --include-untracked
 
 ```bash
 # Record verifiable proof bound to current HEAD (required before implementation roles file DONE)
-herdarchy evidence run --timeout 30m --role w-feat --cwd /path/to/repo -- make test
-herdarchy evidence deploy --timeout 30m --targets host-a,host-b --role w-feat -- ./deploy-check.sh
-herdarchy evidence pr 42 --repo owner/repo --role w-feat
-herdarchy evidence list --role w-feat
+herdarchy evidence run --timeout 30m --role worker-codex-fix-login --cwd /path/to/repo -- make test
+herdarchy evidence deploy --timeout 30m --targets host-a,host-b --role worker-codex-fix-login -- ./deploy-check.sh
+herdarchy evidence pr 42 --repo owner/repo --role worker-codex-fix-login
+herdarchy evidence list --role worker-codex-fix-login
 
 # Register, record, and verify user decisions and HEAD-bound approvals
 herdarchy decision ask --key owner/repo:pr-42:merge --kind approval --operation merge --cwd /path/to/repo "Approve merge of PR #42?"
@@ -77,8 +79,8 @@ Caller identity comes strictly from `HERDR_PANE_ID` matched against `herdr agent
 
 ```bash
 # Local ask (due <= 4h) or note
-herdarchy mail send --to w-feat --ask --due +30m --task T-1 "Investigate flaky test"
-herdarchy mail send --to w-feat --note "Heads up: main was updated"
+herdarchy mail send --to worker-codex-fix-login --ask --due +30m --task T-1 "Investigate flaky test"
+herdarchy mail send --to worker-codex-fix-login --note "Heads up: main was updated"
 
 # Forward a child's question up the chain (meta may forward to user)
 herdarchy mail forward <message-id> --to meta
@@ -128,8 +130,13 @@ herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/
 # 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
 herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
 
-# 3. Verify the outgoing session is idle, then rebind atomically
-herdarchy handoff commit --id <handoff-id>
+# 3. The outgoing agent ends its turn. The incoming agent (after it reads the
+#    bundle), the parent, or an operator shell rebinds; the outgoing agent cannot commit its own
+#    handoff. Refused (exit 2) while the outgoing agent is working (unknown
+#    passes); moves the herdr agent name from the outgoing pane to the staged
+#    pane, then rebinds the store (exit 75 with names restored and the store
+#    unchanged if a rename fails)
+herdarchy handoff commit --id <handoff-id>    # run from the incoming pane
 
 # Cancel an uncommitted handoff without touching the active role
 herdarchy handoff abort --id <handoff-id>

@@ -81,7 +81,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		Issues:    make([]patrolIssue, 0),
 	}
 
-	var patrolCfg config.Patrol
+	patrolCfg := config.Default().Patrol
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
 		cfg, cerr := config.Load(dir)
 		if cerr != nil {
@@ -185,6 +185,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	}
 	trackedKnown := map[string]bool{}
 	if d, f := loadDeployment(env); f == nil {
+		snap.Issues = append(snap.Issues, noWaiterIssues(ctx, d.root, machineLabel, now,
+			patrolCfg.NoWaiterAfter)...)
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -248,12 +250,18 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				st := normalizeAgentState(ag.Status)
-				if !isLeftoverTrackedRole(st, openAsks[r.Role], activeKids[r.Role], lastActivity[r.Role], now) {
-					continue
+				agentKind := r.AgentKind
+				if ag.Agent == "agy" {
+					agentKind = "agy"
 				}
 				paneID := ag.PaneID
 				if paneID == "" {
 					paneID = r.PaneID
+				}
+				isLeftover, _ := classifyLeftoverTrackedRole(ctx, client, agentKind, paneID,
+					st, openAsks[r.Role], activeKids[r.Role], lastActivity[r.Role], now)
+				if !isLeftover {
+					continue
 				}
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,

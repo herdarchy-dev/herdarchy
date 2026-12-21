@@ -34,6 +34,7 @@ func errorField(t *testing.T, doc map[string]any, key string) string {
 
 // A merge approval whose HEAD cannot be resolved must say so, without claiming a cause.
 func TestGateMergeOutsideCheckoutNamesCwd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -71,6 +72,7 @@ func TestGateMergeOutsideCheckoutNamesCwd(t *testing.T) {
 
 // A reply that is already answered or closed must be told how to continue.
 func TestMailReReplyNextActionSendsNewAsk(t *testing.T) {
+	t.Parallel()
 	f := storeFailure(&store.Error{Code: store.CodeMailRe, Err: errors.New("closed")})
 	if !strings.Contains(f.next, "herdarchy mail send --to <role> --ask") {
 		t.Errorf("next_action %q does not offer a new ask", f.next)
@@ -79,6 +81,7 @@ func TestMailReReplyNextActionSendsNewAsk(t *testing.T) {
 
 // A refused worktree add must offer the read-only ways to compare with origin/main.
 func TestGateWorktreeAddOffersReadOnlyCompare(t *testing.T) {
+	t.Parallel()
 	h := gateHarness(t, "aaaa111122223333")
 	code, doc := h.result("gate", "bash", "--command", "git worktree add ../wt feat/x")
 	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)

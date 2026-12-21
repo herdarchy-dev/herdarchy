@@ -407,6 +407,13 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
 		return report(env, asJSON, r)
 	}
+	// The outgoing agent is working while it runs this command, so it can never pass the check below.
+	if current.FromPaneID != "" && env.Getenv("HERDR_PANE_ID") == current.FromPaneID {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("the outgoing agent (pane %s) cannot commit its own handoff", current.FromPaneID),
+			next:    "End your turn; the incoming agent (after it reads the bundle) or the parent runs 'herdarchy handoff commit --id " + id + "'."}
+		return report(env, asJSON, r)
+	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -440,6 +447,60 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 
+	var outgoing *herdr.Agent
+	for i := range agents {
+		if current.FromPaneID != "" && agents[i].PaneID == current.FromPaneID {
+			outgoing = &agents[i]
+			break
+		}
+	}
+	if outgoing != nil && herdr.State(outgoing.Status) == herdr.Working {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("outgoing pane %s is working; commit needs it idle, done, blocked or unknown", outgoing.PaneID),
+			next:    "Wait until the outgoing agent ends its turn, then commit again from the incoming pane or the parent."}
+		return report(env, asJSON, r)
+	}
+
+	// The role is the herdr agent name: move it from the outgoing pane to the
+	// staged one before the store rebind, and put it back if anything fails.
+	client := herdr.Client{Runner: env.Runner}
+	clearFrom := outgoing != nil && outgoing.Name == current.Role
+	nameTo := target.Name != current.Role
+	undoNames := func(toNamed bool) string {
+		var errs []string
+		if toNamed {
+			if err := client.AgentClearName(ctx, target.PaneID); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if clearFrom {
+			if err := client.AgentRename(ctx, outgoing.PaneID, current.Role); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if len(errs) == 0 {
+			return ""
+		}
+		return "; restoring agent names failed: " + strings.Join(errs, "; ")
+	}
+	renameFailure := func(err error, undo string) *failure {
+		return &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error() + undo,
+			next:    "The role binding is unchanged. Check 'herdr agent list', then retry the commit."}
+	}
+	if clearFrom {
+		if err := client.AgentClearName(ctx, outgoing.PaneID); err != nil {
+			r.failure = renameFailure(err, "")
+			return report(env, asJSON, r)
+		}
+	}
+	if nameTo {
+		if err := client.AgentRename(ctx, target.PaneID, current.Role); err != nil {
+			r.failure = renameFailure(err, undoNames(false))
+			return report(env, asJSON, r)
+		}
+	}
+
 	finalTabID := target.TabID
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
 		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
@@ -454,10 +515,15 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	var committed store.HandoffRecord
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
-		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID)
+		keep := ""
+		if target.AgentSession != nil {
+			keep = target.AgentSession.Value
+		}
+		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID, keep)
 		return werr
 	}); err != nil {
 		r.failure = storeFailure(err)
+		r.failure.message += undoNames(nameTo)
 		return report(env, asJSON, r)
 	}
 
