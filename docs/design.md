@@ -1,6 +1,6 @@
 # Herdarchy design
 
-Sections marked *decided* describe agreed direction; sections marked *open* list options that have not been chosen yet.
+Sections marked _decided_ describe agreed direction; sections marked _open_ list options that have not been chosen yet.
 
 ## Purpose
 
@@ -12,33 +12,33 @@ Herdarchy moves the deterministic parts of that work into one CLI. Its rule is:
 
 ## Roles (decided)
 
-| Role | Responsibility |
-| --- | --- |
-| User | Sets requirements; gives final approval for scope changes, merges, config changes, deletions and paid jobs |
-| Meta | Oversees all projects and machines; handles symptoms patrol reports; relays messages verbatim; owns the task tree |
+| Role             | Responsibility                                                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| User             | Sets requirements; gives final approval for scope changes, merges, config changes, deletions and paid jobs              |
+| Meta             | Oversees all projects and machines; handles symptoms patrol reports; relays messages verbatim; owns the task tree       |
 | Lead (Task Lead) | Plans one project, splits it into tasks, delegates to Workers, collects and checks results, arranges independent review |
-| Worker | Researches, implements, tests or drafts in its own environment; writes to GitHub only after approval |
-| Reviewer | A one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT` |
+| Worker           | Researches, implements, tests or drafts in its own environment; writes to GitHub only after approval                    |
+| Reviewer         | A one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT`                                   |
 
 The usual hierarchy is User → Meta → Lead → Worker. The User may talk to a Lead directly; a thread started that way stays between the two, and Meta does not copy or take it over.
 
 Who may start whom, where each tier runs and how roles are named are fixed in [D-9](#d-9-tiers-names-placement-and-lead-lifetime-decided-a), which is decided but not yet built. Today an implementation Worker gets its own Git worktree workspace and every other role, a Lead included, opens as a tab in its parent's workspace. The target placement:
 
-| Tier | Target placement (summary) |
-| --- | --- |
-| Meta | First tab of its own workspace, alone, outside any Git checkout |
-| Lead | First tab of its repository's main workspace, alone, in a Lead directory outside the checkout |
-| Implementation Worker | Its own linked Git worktree workspace |
-| Research or review Worker | A new tab in its parent's workspace |
+| Tier                      | Target placement (summary)                                                                    |
+| ------------------------- | --------------------------------------------------------------------------------------------- |
+| Meta                      | First tab of its own workspace, alone, outside any Git checkout                               |
+| Lead                      | First tab of its repository's main workspace, alone, in a Lead directory outside the checkout |
+| Implementation Worker     | Its own linked Git worktree workspace                                                         |
+| Research or review Worker | A new tab in its parent's workspace                                                           |
 
 ## Layers (decided)
 
-| Layer | Owns | Does not own |
-| --- | --- | --- |
-| herdr | Terminals, workspaces, tabs, panes; starting agents; agent state; sending prompts; Git worktrees | Hierarchy, receipt checks, review gates, handoff, any judgment |
-| Herdarchy | Parent-child hierarchy, delegation with receipt checks, messaging contracts, handoff, lifecycle, review and SHA checks, cross-machine patrol, recovery, safe cleanup | Re-implementing terminals or worktrees; judging task content |
-| Skills | Short instructions: a few working principles and how to call `herdarchy` | Scripts, hooks, accumulated exceptions |
-| LLM | Splitting tasks, writing briefs, design decisions, judging results and reviews, explaining to the User | Waiting for empty input, retrying receipts, comparing SHAs, checking deletion safety |
+| Layer     | Owns                                                                                                                                                                 | Does not own                                                                         |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| herdr     | Terminals, workspaces, tabs, panes; starting agents; agent state; sending prompts; Git worktrees                                                                     | Hierarchy, receipt checks, review gates, handoff, any judgment                       |
+| Herdarchy | Parent-child hierarchy, delegation with receipt checks, messaging contracts, handoff, lifecycle, review and SHA checks, cross-machine patrol, recovery, safe cleanup | Re-implementing terminals or worktrees; judging task content                         |
+| Skills    | Short instructions: a few working principles and how to call `herdarchy`                                                                                             | Scripts, hooks, accumulated exceptions                                               |
+| LLM       | Splitting tasks, writing briefs, design decisions, judging results and reviews, explaining to the User                                                               | Waiting for empty input, retrying receipts, comparing SHAs, checking deletion safety |
 
 ## Non-goals (decided)
 
@@ -64,13 +64,13 @@ Configuration lives in `$XDG_CONFIG_HOME/herdarchy/`:
 
 State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one source of truth:
 
-| Information | Source of truth |
-| --- | --- |
-| Workspaces, tabs, panes, agent state | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
-| A Lead's next due time | The Lead's pane metadata (`due` token) |
-| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode, Schema v8) |
-| Mail between roles, and each role's agent session and turn | Herdarchy's SQLite store |
-| Active patrol findings for human visibility | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`) |
+| Information                                                                                                                                                           | Source of truth                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Workspaces, tabs, panes, agent state                                                                                                                                  | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
+| A Lead's next due time                                                                                                                                                | The Lead's pane metadata (`due` token)                                           |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode, Schema v8)                                   |
+| Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                         |
+| Active patrol findings for human visibility                                                                                                                           | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`)              |
 
 The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints); older stores are refused as `schema_unsupported`, and newer stores as `schema_too_new`, rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See [store.md](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
@@ -84,7 +84,7 @@ Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are
 
 - **Evidence gate (`evidence`)**: Implementation roles cannot file `DONE` (in the Stop hook, `mail reply`, or `mail send --re`) without passing execution/PR/deploy/render evidence bound to the exact current HEAD SHA (or an explicit waiver).
 - **Decision & approval gate (`decision`)**: User questions and approval asks refuse re-asking already-answered decisions unless `--supersede` is set, require passing PR evidence before merge asks, and bind approvals to the exact HEAD SHA (`decision check`). Merge approvals can only be recorded after a successful ask for the same HEAD.
-- **Pre-action & lint gates (`gate bash`, `gate text`)**: Check shell commands against orchestration rules, approval gates, diff budgets, and outbound text quality/denylists.
+- **Pre-action & lint gates (`gate bash`, `gate text`, `gate pre-push`)**: Check shell commands against orchestration and approval rules, enforce diff budgets including the pre-push added-line budget, and lint outbound text quality/denylists.
 - **Worker policy (`worker spawn`)**: Enforce `[worker]` model/effort/permission defaults.
 - **Tier, name and placement rules (`internal/policy`)**: Pure functions for role names (`lead-<project>`, `worker-<engine>-<task>`, at most 32 characters of `[a-z][a-z0-9_-]`), the project slug (from the origin repository name, else the directory name, or `--project`), and the workspace, tab and working directory of each tier. Two config keys feed them: `[naming.engines]` maps a model name or glob to an engine name (for example `"model-c-*" = "gamma"`; a model that matches nothing is refused), and `[hierarchy] mode` is `"warn"` (default) or `"enforce"`. No command calls these rules yet.
 
@@ -92,14 +92,14 @@ Schema v8 adds deterministic CLI gates backed by SQLite so operational rules are
 
 Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues.
 
-| Exit code | Meaning | Caller's response |
-| --- | --- | --- |
-| 0 | Done | Read the output and continue |
-| 1 | General error: bad arguments, unexpected failure | Read the error and stop |
-| 2 | Gate refused: not approved, SHA mismatch, unsafe deletion | Fix the cause, then run again |
-| 3 | Stopped at a dialog: untrusted repository, unreviewed hooks | Ask a human or the parent |
-| 75 | Temporarily unavailable: input busy, machine unreachable | Check state, then retry |
-| 76 | Mail waiter must restart after its executable or store schema changes | Let the Claude hook wake the session and start a fresh waiter |
+| Exit code | Meaning                                                               | Caller's response                                             |
+| --------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
+| 0         | Done                                                                  | Read the output and continue                                  |
+| 1         | General error: bad arguments, unexpected failure                      | Read the error and stop                                       |
+| 2         | Gate refused: not approved, SHA mismatch, unsafe deletion             | Fix the cause, then run again                                 |
+| 3         | Stopped at a dialog: untrusted repository, unreviewed hooks           | Ask a human or the parent                                     |
+| 75        | Temporarily unavailable: input busy, machine unreachable              | Check state, then retry                                       |
+| 76        | Mail waiter must restart after its executable or store schema changes | Let the Claude hook wake the session and start a fresh waiter |
 
 `herdarchy mail hook wait` exits 2 for another reason: on that code, Claude Code wakes the session that runs the hook.
 
@@ -169,32 +169,32 @@ The rules for which tier may start which, where each tier runs and what it is ca
 
 Who may start whom:
 
-| Parent | May start |
-| --- | --- |
-| User | Meta (started by hand, then `worker adopt meta`) |
-| Meta | Leads; research or design Workers (no `--implementation`, in Meta's workspace). Not implementation Workers |
-| Lead | Workers (implementation, research, review). Not Leads |
-| Worker | Nothing |
+| Parent | May start                                                                                                  |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| User   | Meta (started by hand, then `worker adopt meta`)                                                           |
+| Meta   | Leads; research or design Workers (no `--implementation`, in Meta's workspace). Not implementation Workers |
+| Lead   | Workers (implementation, research, review). Not Leads                                                      |
+| Worker | Nothing                                                                                                    |
 
 Placement per tier:
 
-| Tier | Machine | Workspace | Tab | Working directory |
-| --- | --- | --- | --- | --- |
-| Meta | The coordinator | Meta's workspace | First, alone | Meta's state directory, outside any Git checkout |
-| Lead | Where the project is worked on; one Lead per project across all machines | The repository's main workspace (`worktree.repo_root` matches, `is_linked_worktree` is false); created if missing; refused with a request for `--workspace` if there are several | First, alone; other panes move to a new tab and are not closed | `$XDG_STATE_HOME/herdarchy/leads/<project>` (outside Git, mode 0700) |
-| Lead stand-in during a failover | Same as the Lead | Same | Splits the Lead's tab | Same as the Lead, taken from the policy |
-| Implementation Worker | Same as its Lead | Its own linked Git worktree workspace | First | That worktree |
-| Research or review Worker | Same as its parent | The parent's workspace | New tab | The parent's directory; a `--cwd` inside a Git working tree is refused |
+| Tier                            | Machine                                                                  | Workspace                                                                                                                                                                        | Tab                                                            | Working directory                                                      |
+| ------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Meta                            | The coordinator                                                          | Meta's workspace                                                                                                                                                                 | First, alone                                                   | Meta's state directory, outside any Git checkout                       |
+| Lead                            | Where the project is worked on; one Lead per project across all machines | The repository's main workspace (`worktree.repo_root` matches, `is_linked_worktree` is false); created if missing; refused with a request for `--workspace` if there are several | First, alone; other panes move to a new tab and are not closed | `$XDG_STATE_HOME/herdarchy/leads/<project>` (outside Git, mode 0700)   |
+| Lead stand-in during a failover | Same as the Lead                                                         | Same                                                                                                                                                                             | Splits the Lead's tab                                          | Same as the Lead, taken from the policy                                |
+| Implementation Worker           | Same as its Lead                                                         | Its own linked Git worktree workspace                                                                                                                                            | First                                                          | That worktree                                                          |
+| Research or review Worker       | Same as its parent                                                       | The parent's workspace                                                                                                                                                           | New tab                                                        | The parent's directory; a `--cwd` inside a Git working tree is refused |
 
 A Lead does not run in the main checkout. With its directory outside the repository, the rule "an agent inside a Git working tree runs in a linked worktree" holds with no exception for Leads, and editing the main checkout needs an explicit absolute path. Per-engine deny rules cannot give the same guarantee, because they do not bound writes made through a shell.
 
 Names:
 
-| Tier | Name | How it is formed |
-| --- | --- | --- |
-| Meta | `meta` | Reserved; never changes |
-| Lead | `lead-<project>`, for example `lead-example` | `<project>` is the origin repository name, lowercased, with characters outside `[a-z0-9-]` replaced by `-`, at most 27 characters. Without an origin, the directory name. `--project` overrides it |
-| Worker | `worker-<engine>-<task>`, for example `worker-codex-fix-login` | `<engine>` comes from the model through `[naming.engines]` in configuration; `<task>` is a short name passed with `--task`. At most 32 characters in all |
+| Tier   | Name                                                           | How it is formed                                                                                                                                                                                   |
+| ------ | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta   | `meta`                                                         | Reserved; never changes                                                                                                                                                                            |
+| Lead   | `lead-<project>`, for example `lead-example`                   | `<project>` is the origin repository name, lowercased, with characters outside `[a-z0-9-]` replaced by `-`, at most 27 characters. Without an origin, the directory name. `--project` overrides it |
+| Worker | `worker-<engine>-<task>`, for example `worker-codex-fix-login` | `<engine>` comes from the model through `[naming.engines]` in configuration; `<task>` is a short name passed with `--task`. At most 32 characters in all                                           |
 
 - Every name fits herdr's grammar `[a-z][a-z0-9_-]{0,31}`. The store uses the same grammar for new names; older names stay readable as history.
 - A Lead name carries no engine, so switching a Lead's engine keeps its name. A Worker name carries its engine, because a Worker never switches engines.

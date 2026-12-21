@@ -173,18 +173,18 @@ type Hierarchy struct {
 }
 
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
-// and diff budgets checked by `herdarchy gate bash`.
+// and an added-line budget checked by `herdarchy gate pre-push`.
 type Worker struct {
 	DefaultModel          string `toml:"default_model"`
 	DefaultEffort         string `toml:"default_effort"`
 	DefaultPermissionMode string `toml:"default_permission_mode"`
-	DiffBudget            int    `toml:"diff_budget"`
+	DiffBudget            int    `toml:"diff_budget"` // Maximum added lines; 0 disables the budget.
 }
 
-// Lint configures outbound text and diff checks run by `herdarchy gate`.
+// Lint configures outbound text checks and the optional pre-push added-line budget override.
 type Lint struct {
 	DenylistFile string `toml:"denylist_file"`
-	MaxDiffLines int    `toml:"max_diff_lines"`
+	MaxDiffLines int    `toml:"max_diff_lines"` // Positive values override worker.diff_budget for gate pre-push.
 }
 
 // Mail configures optional mail integrations.

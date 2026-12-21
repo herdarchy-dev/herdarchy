@@ -21,7 +21,7 @@ func newGatePrePushCmd(env Env) *cobra.Command {
 	var enforce, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "pre-push [REMOTE [URL]] [--cwd DIR] [--enforce]",
-		Short: "Unified git pre-push gate (default branch block, gitleaks, diff budget, public-repo review check)",
+		Short: "Unified git pre-push gate (default branch block, gitleaks, added-line budget, public-repo review check)",
 		Args:  cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) >= 1 && remoteName == "" {
@@ -145,6 +145,8 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 	isPublic := review.IsPublicRepo(remoteURL, cfg.Review.PublicRepoRules, cfg.Review.PrivateRepoRules)
 	runGitleaks := cfg.Review.Gitleaks == nil || *cfg.Review.Gitleaks
 	budget := cfg.Worker.DiffBudget
+	// A positive lint.max_diff_lines overrides the worker budget for this same
+	// added-line check; no other check consumes MaxDiffLines.
 	if cfg.Lint.MaxDiffLines > 0 {
 		budget = cfg.Lint.MaxDiffLines
 	}
@@ -176,7 +178,7 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 			continue
 		}
 
-		// Always resolve merge-base against the default branch for PR diff budget and base verification.
+		// Always resolve merge-base against the default branch for the PR added-line budget and base verification.
 		mergeBase := resolveDefaultMergeBase(ctx, env.Runner, cwd, remoteName, u.LocalOID)
 
 		// 2. Gitleaks secret scan strictly over newly pushed commits (never scanning entire history on no-op push).
@@ -206,12 +208,12 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 			}
 		}
 
-		// 3. Diff line budget check against target default branch merge-base
+		// 3. Added-line budget check against target default branch merge-base
 		//    (prevents incremental 300+300 line bypass and force-push rebase miscounts).
 		//    No inline env-var bypass; over-budget requires HEAD-bound large_diff approval in SQLite.
 		if budget > 0 {
-			lines, ok := measureRangeDiffLines(ctx, env.Runner, cwd, mergeBase, u.LocalOID)
-			if ok && lines > budget {
+			addedLines, ok := measureRangeDiffAddedLines(ctx, env.Runner, cwd, mergeBase, u.LocalOID)
+			if ok && addedLines > budget {
 				approved := false
 				_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
 					if _, err := s.Enrollment(d.seed()); err != nil {
@@ -223,12 +225,12 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 					return nil
 				})
 				if !approved {
-					msg := fmt.Sprintf("push refused: diff size is %d lines (budget %d)", lines, budget)
+					msg := fmt.Sprintf("push refused: diff has %d added lines (budget %d)", addedLines, budget)
 					recordGateEventBestEffort(ctx, env, "gate_pre_push", false, msg)
 					r.failure = &failure{
 						code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
 						message: msg,
-						next:    fmt.Sprintf("Split the PR under %d lines, or record approval via 'herdarchy decision record --key <key> --operation large_diff --head %s approved'.", budget, u.LocalOID),
+						next:    fmt.Sprintf("Split the PR to stay within %d added lines, or record approval via 'herdarchy decision record --key <key> --operation large_diff --head %s approved'.", budget, u.LocalOID),
 					}
 					return report(env, asJSON, r)
 				}
@@ -334,7 +336,7 @@ func resolveGitleaksLogOpts(ctx context.Context, runner command.Runner, cwd, mer
 	return u.LocalOID, true
 }
 
-func measureRangeDiffLines(ctx context.Context, runner command.Runner, cwd, baseSHA, headSHA string) (int, bool) {
+func measureRangeDiffAddedLines(ctx context.Context, runner command.Runner, cwd, baseSHA, headSHA string) (int, bool) {
 	if runner == nil || headSHA == "" {
 		return 0, false
 	}
@@ -355,9 +357,8 @@ func measureRangeDiffLines(ctx context.Context, runner command.Runner, cwd, base
 			continue
 		}
 		add, err1 := strconv.Atoi(fields[0])
-		del, err2 := strconv.Atoi(fields[1])
-		if err1 == nil && err2 == nil {
-			total += add + del
+		if err1 == nil {
+			total += add
 		}
 	}
 	return total, true
