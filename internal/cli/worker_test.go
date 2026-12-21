@@ -175,6 +175,7 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 // before it opens a tab, so it starts no agent that then has no ask. A due
 // time at the cap spawns the worker with its ask.
 func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	runner := &workerFlowRunner{
 		wtDir:  t.TempDir(),
@@ -202,6 +203,7 @@ func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
 }
 
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-impl")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
@@ -433,6 +435,7 @@ func (r *adoptTestRunner) Run(_ context.Context, name string, args ...string) ([
 }
 
 func TestWorkerAdoptCLI(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	runner := &adoptTestRunner{
 		agents: `{"result":{"agents":[
@@ -546,6 +549,7 @@ func TestWorkerAdoptCLI(t *testing.T) {
 }
 
 func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
+	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-clean")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {

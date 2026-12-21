@@ -335,6 +335,9 @@ func (s *Snapshot) CheckApprovalByOperation(operation, currentHeadSHA string) (D
 	if op == "" {
 		return DecisionRecord{}, newError(CodeApprovalRequired, "operation must not be empty")
 	}
+	if strings.EqualFold(op, "merge") {
+		return DecisionRecord{}, newError(CodeApprovalRequired, "merge approvals must be checked by decision key")
+	}
 	rows, err := s.tx.QueryContext(s.ctx, `
 		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at
 		FROM decisions

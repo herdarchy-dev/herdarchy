@@ -49,6 +49,7 @@ func runProbe(t *testing.T, stdout io.Writer, args ...string) (int, string) {
 }
 
 func TestResultDocument(t *testing.T) {
+	t.Parallel()
 	var stdout bytes.Buffer
 	code, stderr := runProbe(t, &stdout, "probe", "--json")
 	if code != ExitOK || stderr != "" {
@@ -61,6 +62,7 @@ func TestResultDocument(t *testing.T) {
 }
 
 func TestParseErrorAfterJSONIsAJSONError(t *testing.T) {
+	t.Parallel()
 	var stdout bytes.Buffer
 	code, stderr := runProbe(t, &stdout, "probe", "--json", "--count=many")
 	if code != ExitError {
@@ -87,6 +89,7 @@ func TestParseErrorAfterJSONIsAJSONError(t *testing.T) {
 }
 
 func TestParseErrorWithoutJSONModeIsText(t *testing.T) {
+	t.Parallel()
 	cases := [][]string{
 		{"probe", "--count=many", "--json"}, // --json comes after the error
 		{"probe", "--json=false", "--count=many"},
@@ -105,6 +108,7 @@ func TestParseErrorWithoutJSONModeIsText(t *testing.T) {
 }
 
 func TestResultEncodeFailureFails(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	env := Env{Stdout: &stdout, Stderr: &stderr}
 	name := "probe"
@@ -115,6 +119,7 @@ func TestResultEncodeFailureFails(t *testing.T) {
 }
 
 func TestResultWriteFailureFails(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"probe", "--json"}, {"probe", "--json", "--count=many"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			code, stderr := runProbe(t, failingWriter{}, args...)

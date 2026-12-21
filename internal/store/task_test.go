@@ -12,6 +12,7 @@ import (
 )
 
 func TestTaskIDPersistsInheritsAndIsImmutable(t *testing.T) {
+	t.Parallel()
 	root := mailStore(t)
 	now := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
 	due := now.Add(30 * time.Minute)

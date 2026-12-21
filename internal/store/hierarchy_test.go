@@ -9,6 +9,7 @@ import (
 )
 
 func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -191,6 +192,7 @@ func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 }
 
 func TestAdoptRoleEdgeCases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

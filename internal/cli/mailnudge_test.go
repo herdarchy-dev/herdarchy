@@ -6,6 +6,7 @@ import (
 )
 
 func TestNudgeTextExplainsMailHandling(t *testing.T) {
+	t.Parallel()
 	if strings.Contains(nudgeText, "without running tools") || strings.Contains(nudgeText, "End this turn") {
 		t.Fatalf("nudge text still tells the agent to stop: %q", nudgeText)
 	}
