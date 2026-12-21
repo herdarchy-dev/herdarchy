@@ -151,7 +151,8 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			strings.Contains(lower, "error 429"):
 			return InfraAPIRateLimit, trimSnippet(line, 120), true
 		case strings.Contains(lower, "reconnecting...") ||
-			strings.Contains(lower, "stream disconnected"):
+			strings.Contains(lower, "stream disconnected") ||
+			strings.Contains(lower, "connection failed"):
 			return InfraAPIReconnecting, trimSnippet(line, 120), true
 		case (strings.Contains(lower, "api error:") || strings.Contains(lower, "connection lost mid-response")) &&
 			!strings.Contains(lower, "retrying in"):

@@ -129,48 +129,52 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 
-	// Inspect bottom visible lines of non-working panes (bounded) for API/quota/reconnect stops.
+	// Inspect bottom visible lines of non-working and working panes (bounded by
+	// maxPaneReadsPerHost, prioritizing non-working panes first) for API, quota,
+	// hook-approval, and stalled reconnect stops.
 	inspected := 0
-	for _, a := range agents {
-		if inspected >= maxPaneReadsPerHost {
-			break
-		}
-		if a.PaneID == "" {
-			continue
-		}
-		st := normalizeAgentState(a.Status)
-		if st == herdr.Working {
-			continue
-		}
-		inspected++
-		raw, rerr := client.PaneRead(ctx, a.PaneID)
-		if rerr != nil {
-			continue
-		}
-		if a.Agent == "codex" && patrol.DetectCodexHookApprovalFailure(raw) {
-			subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
-			snap.Issues = append(snap.Issues, patrolIssue{
-				Machine: machineLabel,
-				Kind:    "enforcer_down",
-				Subject: subject,
-				PaneID:  patrol.Printable(a.PaneID),
-				Title:   fmt.Sprintf("[%s] %s's Codex hooks are failing; restart the session", machineLabel, subject),
-				Detail:  "The pane shows the exact `plugin contents changed; hook approval required` failure. Restart this session so its hooks can run.",
-			})
-		}
-		if code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw); hit {
-			subject := patrol.Printable(a.Name)
-			if subject == "" {
-				subject = "pane:" + patrol.Printable(a.PaneID)
+	for _, workingPass := range []bool{false, true} {
+		for _, a := range agents {
+			if inspected >= maxPaneReadsPerHost {
+				break
 			}
-			snap.Issues = append(snap.Issues, patrolIssue{
-				Machine: machineLabel,
-				Kind:    code,
-				Subject: subject,
-				PaneID:  patrol.Printable(a.PaneID),
-				Title:   fmt.Sprintf("[%s] %s stopped (%s)", machineLabel, subject, code),
-				Detail:  excerpt,
-			})
+			if a.PaneID == "" {
+				continue
+			}
+			isWorking := normalizeAgentState(a.Status) == herdr.Working
+			if isWorking != workingPass {
+				continue
+			}
+			inspected++
+			raw, rerr := client.PaneRead(ctx, a.PaneID)
+			if rerr != nil {
+				continue
+			}
+			if a.Agent == "codex" && patrol.DetectCodexHookApprovalFailure(raw) {
+				subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
+				snap.Issues = append(snap.Issues, patrolIssue{
+					Machine: machineLabel,
+					Kind:    "enforcer_down",
+					Subject: subject,
+					PaneID:  patrol.Printable(a.PaneID),
+					Title:   fmt.Sprintf("[%s] %s's Codex hooks are failing; restart the session", machineLabel, subject),
+					Detail:  "The pane shows the exact `plugin contents changed; hook approval required` failure. Restart this session so its hooks can run.",
+				})
+			}
+			if code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw); hit {
+				subject := patrol.Printable(a.Name)
+				if subject == "" {
+					subject = "pane:" + patrol.Printable(a.PaneID)
+				}
+				snap.Issues = append(snap.Issues, patrolIssue{
+					Machine: machineLabel,
+					Kind:    code,
+					Subject: subject,
+					PaneID:  patrol.Printable(a.PaneID),
+					Title:   fmt.Sprintf("[%s] %s stopped (%s)", machineLabel, subject, code),
+					Detail:  excerpt,
+				})
+			}
 		}
 	}
 

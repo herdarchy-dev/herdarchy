@@ -22,6 +22,14 @@ type patrolRemotesRunner struct {
 	sshFn       func(target, cmd string) ([]byte, error)
 }
 
+type recordingPatrolRunner struct {
+	fn func(name string, args ...string) ([]byte, error)
+}
+
+func (r *recordingPatrolRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	return r.fn(name, args...)
+}
+
 func (r *patrolRemotesRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	if name == "herdr" && len(args) >= 2 {
 		switch args[0] + " " + args[1] {
@@ -220,5 +228,92 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 	code, out, errOut = runCLI("patrol", "--remotes", "--json")
 	if code != ExitOK || !strings.Contains(out, `"machine_list_failed"`) || !strings.Contains(errOut, "herdarchy patrol --remotes:") {
 		t.Fatalf("machine list failure not surfaced: code=%d out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
+	t.Parallel()
+	home := realTempDir(t)
+	type agentSpec struct {
+		Name   string `json:"name"`
+		Agent  string `json:"agent"`
+		PaneID string `json:"pane_id"`
+		Status string `json:"agent_status"`
+	}
+	agents := []agentSpec{
+		{Name: "w-net", Agent: "codex", PaneID: "w1:p1", Status: "working"},
+		{Name: "w-stream", Agent: "codex", PaneID: "w1:p2", Status: "working"},
+		{Name: "w-conn", Agent: "codex", PaneID: "w1:p3", Status: "working"},
+		{Name: "w-ok", Agent: "codex", PaneID: "w1:p4", Status: "working"},
+		{Name: "w-idle", Agent: "codex", PaneID: "w1:p5", Status: "idle"},
+	}
+	panes := map[string]string{
+		"w1:p1": "Reconnecting... waiting for network\n",
+		"w1:p2": "stream disconnected before completion\n",
+		"w1:p3": "Connection failed; retrying request\n",
+		"w1:p4": "Running unit tests...\n",
+		"w1:p5": "Ready\n",
+	}
+	// Pad with additional working panes to verify the bounded read cap and priority.
+	for i := 6; i <= maxPaneReadsPerHost+5; i++ {
+		id := "w1:p" + string('0'+rune(i/10)) + string('0'+rune(i%10))
+		agents = append(agents, agentSpec{Name: "w-extra", Agent: "codex", PaneID: id, Status: "working"})
+		panes[id] = "Working...\n"
+	}
+	rawAgents, err := json.Marshal(map[string]any{"result": map[string]any{"agents": agents}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readOrder []string
+	runner := &recordingPatrolRunner{
+		fn: func(name string, args ...string) ([]byte, error) {
+			if name != "herdr" || len(args) < 2 {
+				return nil, errors.New("unexpected command: " + name)
+			}
+			switch args[0] + " " + args[1] {
+			case "agent list":
+				return rawAgents, nil
+			case "pane read":
+				paneID := args[len(args)-1]
+				readOrder = append(readOrder, paneID)
+				return []byte(panes[paneID]), nil
+			default:
+				return nil, errors.New("unexpected herdr command: " + args[0] + " " + args[1])
+			}
+		},
+	}
+	var out, errOut bytes.Buffer
+	env := Env{
+		Stdout: &out,
+		Stderr: &errOut,
+		Getenv: func(k string) string {
+			if k == "HOME" {
+				return home
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC) },
+	}
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false)
+	if len(readOrder) != maxPaneReadsPerHost {
+		t.Fatalf("pane reads = %d, want cap %d", len(readOrder), maxPaneReadsPerHost)
+	}
+	if readOrder[0] != "w1:p5" {
+		t.Fatalf("expected non-working pane w1:p5 to be inspected first, got %s", readOrder[0])
+	}
+	got := map[string]string{}
+	for _, iss := range snap.Issues {
+		if iss.Kind == "api_reconnecting" {
+			got[iss.PaneID] = iss.Detail
+		}
+	}
+	for _, paneID := range []string{"w1:p1", "w1:p2", "w1:p3"} {
+		if got[paneID] == "" {
+			t.Fatalf("expected api_reconnecting issue for %s, got %+v", paneID, snap.Issues)
+		}
+	}
+	if _, bad := got["w1:p4"]; bad {
+		t.Fatalf("healthy working pane w1:p4 should not trigger api_reconnecting: %+v", snap.Issues)
 	}
 }
