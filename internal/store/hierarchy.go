@@ -32,6 +32,7 @@ type RoleRecord struct {
 	WorkspaceID  string `json:"workspace_id,omitempty"`
 	WorktreePath string `json:"worktree_path,omitempty"`
 	RepoRoot     string `json:"repo_root,omitempty"`
+	Project      string `json:"project,omitempty"`
 	AgentKind    string `json:"agent_kind,omitempty"`
 	State        string `json:"state"`
 	CreatedAt    string `json:"created_at"`
@@ -48,6 +49,13 @@ func (s *Snapshot) validateParentAndNoCycle(parentRole, childRole string) error 
 	}
 	if err := ValidRole(parentRole); err != nil {
 		return err
+	}
+	var alias bool
+	if err := s.tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE old_role=? AND state IN ('applying','applied'))`, parentRole).Scan(&alias); err != nil {
+		return classify(err)
+	}
+	if alias {
+		return newError(CodeHierarchyRefused, "parent role %q is reserved by an alias", parentRole)
 	}
 	if parentRole == childRole {
 		return newError(CodeHierarchyRefused, "role %q cannot be its own parent", parentRole)
@@ -117,6 +125,13 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if childRole == Meta {
 		return newError(CodeHierarchyRefused, "cannot spawn reserved role %q", Meta)
 	}
+	var alias bool
+	if err := s.tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE old_role=? AND state IN ('applying','applied'))`, childRole).Scan(&alias); err != nil {
+		return classify(err)
+	}
+	if alias {
+		return newError(CodeHierarchyRefused, "role %q is reserved by an alias", childRole)
+	}
 	if childTier != TierLead && childTier != TierWorker {
 		return newError(CodeHierarchyRefused, "spawn tier must be lead or worker, got %q", childTier)
 	}
@@ -170,8 +185,8 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 	_, err := tx.tx.ExecContext(tx.ctx,
 		`INSERT INTO roles (
 			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-			worktree_path, repo_root, agent_kind, state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(role) DO UPDATE SET
 			parent_role = excluded.parent_role,
 			tier = excluded.tier,
@@ -181,13 +196,14 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 			workspace_id = excluded.workspace_id,
 			worktree_path = excluded.worktree_path,
 			repo_root = excluded.repo_root,
+			project = excluded.project,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
 			created_at = excluded.created_at,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
-		rec.WorktreePath, rec.RepoRoot, rec.AgentKind,
+		rec.WorktreePath, rec.RepoRoot, rec.Project, rec.AgentKind,
 		RoleActive, ts, ts,
 	)
 	if err != nil {
@@ -203,12 +219,12 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 	var parent sql.NullString
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, agent_kind, state, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
 		 FROM roles WHERE role = ?`,
 		name,
 	).Scan(
 		&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-		&r.WorktreePath, &r.RepoRoot, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
+		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleRecord{}, false, nil
@@ -224,7 +240,7 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 func (s *Snapshot) Roles() ([]RoleRecord, error) {
 	rows, err := s.tx.QueryContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, agent_kind, state, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
 		 FROM roles ORDER BY created_at, role`,
 	)
 	if err != nil {
@@ -237,7 +253,7 @@ func (s *Snapshot) Roles() ([]RoleRecord, error) {
 		var parent sql.NullString
 		if err := rows.Scan(
 			&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-			&r.WorktreePath, &r.RepoRoot, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
+			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, classify(err)
 		}
@@ -356,6 +372,13 @@ func (tx *Tx) RebindRolePane(name, paneID, tabID, workspaceID, agentKind string)
 		return classify(err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var alias bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE old_role=? AND state IN ('applying','applied'))`, name).Scan(&alias); err != nil {
+			return classify(err)
+		}
+		if alias {
+			return newError(CodeHierarchyRefused, "role %q is reserved by an alias", name)
+		}
 		tier := TierLead
 		if name == Meta {
 			tier = TierMeta
@@ -495,13 +518,17 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 		if rec.RepoRoot != "" {
 			repoRoot = rec.RepoRoot
 		}
+		project := existing.Project
+		if rec.Project != "" {
+			project = rec.Project
+		}
 		agentKind := existing.AgentKind
 		if rec.AgentKind != "" {
 			agentKind = rec.AgentKind
 		}
 		if _, err := tx.tx.ExecContext(tx.ctx,
-			`UPDATE roles SET machine = ?, tab_id = ?, workspace_id = ?, worktree_path = ?, repo_root = ?, agent_kind = ?, updated_at = ? WHERE role = ?`,
-			machine, rec.TabID, rec.WorkspaceID, worktreePath, repoRoot, agentKind, ts, rec.Role,
+			`UPDATE roles SET machine = ?, tab_id = ?, workspace_id = ?, worktree_path = ?, repo_root = ?, project = ?, agent_kind = ?, updated_at = ? WHERE role = ?`,
+			machine, rec.TabID, rec.WorkspaceID, worktreePath, repoRoot, project, agentKind, ts, rec.Role,
 		); err != nil {
 			return RoleRecord{}, classify(err)
 		}
@@ -525,8 +552,8 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 	if _, err := tx.tx.ExecContext(tx.ctx,
 		`INSERT INTO roles (
 			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-			worktree_path, repo_root, agent_kind, state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(role) DO UPDATE SET
 			parent_role = excluded.parent_role,
 			tier = excluded.tier,
@@ -536,12 +563,13 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			workspace_id = excluded.workspace_id,
 			worktree_path = excluded.worktree_path,
 			repo_root = excluded.repo_root,
+			project = excluded.project,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
-		rec.WorktreePath, rec.RepoRoot, rec.AgentKind,
+		rec.WorktreePath, rec.RepoRoot, rec.Project, rec.AgentKind,
 		RoleActive, ts, ts,
 	); err != nil {
 		return RoleRecord{}, classify(err)
