@@ -263,6 +263,7 @@ func isUserPrompt(prompt string) bool {
 	}
 	return !strings.HasPrefix(s, "<task-notification>") &&
 		!strings.HasPrefix(s, "Herdarchy:") &&
+		!strings.HasPrefix(s, "📥 Herdarchy:") &&
 		!strings.HasPrefix(s, "Herdarchy mail:")
 }
 
