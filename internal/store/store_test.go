@@ -91,6 +91,7 @@ func TestSchemaVersionIsTheLastMigration(t *testing.T) {
 }
 
 func TestInitCreatesAnOwnerOnlyStore(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(storetest.Root(t), "nested")
 	id := storetest.Init(t, root, seed())
 	if _, err := uuid.Parse(id.StoreID); err != nil {
@@ -133,6 +134,7 @@ func assertOnlyDatabase(t *testing.T, root string) {
 }
 
 func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: filepath.Join(root, store.FileName)}).EscapedPath()+"?mode=ro")
@@ -150,6 +152,7 @@ func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 }
 
 func TestInitRetry(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	first := storetest.Init(t, root, seed())
 	again := storetest.Init(t, root, seed())
@@ -178,6 +181,7 @@ func TestInitRetry(t *testing.T) {
 }
 
 func TestConcurrentInitCreatesOneStore(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	ids := make([]string, 8)
 	errs := make([]error, 8)
@@ -242,6 +246,7 @@ func staleWAL(t *testing.T) []byte {
 }
 
 func TestInitRefusesLeftoverSidecars(t *testing.T) {
+	t.Parallel()
 	cases := map[string][]byte{
 		"-wal":     staleWAL(t),
 		"-shm":     []byte("left by a removed store"),
@@ -280,6 +285,7 @@ func TestInitRefusesLeftoverSidecars(t *testing.T) {
 }
 
 func TestInitNamesEveryLeftover(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -301,6 +307,7 @@ func TestInitNamesEveryLeftover(t *testing.T) {
 }
 
 func TestInitReplacesAnInterruptedInitialization(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -315,6 +322,7 @@ func TestInitReplacesAnInterruptedInitialization(t *testing.T) {
 }
 
 func TestInitWaitsAtMostTheBusyTimeout(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -341,7 +349,9 @@ func TestInitWaitsAtMostTheBusyTimeout(t *testing.T) {
 }
 
 func TestInitRefusesUnsafeRoots(t *testing.T) {
+	t.Parallel()
 	t.Run("shared root", func(t *testing.T) {
+		t.Parallel()
 		root := storetest.Root(t)
 		if err := os.Mkdir(root, 0o750); err != nil {
 			t.Fatal(err)
@@ -351,6 +361,7 @@ func TestInitRefusesUnsafeRoots(t *testing.T) {
 		}
 	})
 	t.Run("root behind a link", func(t *testing.T) {
+		t.Parallel()
 		real := storetest.Root(t)
 		if err := os.Mkdir(real, 0o700); err != nil {
 			t.Fatal(err)
@@ -369,6 +380,7 @@ func TestInitRefusesUnsafeRoots(t *testing.T) {
 }
 
 func TestReadRefusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		setup func(t *testing.T, root string)
 		code  string
@@ -450,6 +462,7 @@ func TestReadRefusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			root := storetest.Root(t)
 			tc.setup(t, root)
 			before := snapshotDir(t, root)
@@ -494,6 +507,7 @@ func nextCommand(t *testing.T, next string) string {
 // reads the store once the one sqlite3 call of the next action has rolled the
 // journal back and put the store back in WAL mode.
 func TestReadRefusesAStoreOutOfWALUntilRestored(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		leave func(t *testing.T, root string) []byte
 		want  string
@@ -568,6 +582,7 @@ func TestReadRefusesAStoreOutOfWALUntilRestored(t *testing.T) {
 // With bytes 1 and 2, SQLite opens the store in WAL mode and leaves the header
 // as it is, so the next action would not change it.
 func TestReadRefusesUnknownFormatVersions(t *testing.T) {
+	t.Parallel()
 	for _, v := range [][2]byte{{3, 3}, {0, 2}, {1, 2}, {2, 1}} {
 		t.Run(fmt.Sprintf("%d %d", v[0], v[1]), func(t *testing.T) {
 			root := storetest.Root(t)
@@ -595,6 +610,7 @@ func TestReadRefusesUnknownFormatVersions(t *testing.T) {
 // whose header is zeroed is not hot: SQLite leaves it in place and ignores it,
 // and so does a reader.
 func TestReadIgnoresAZeroedJournal(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	journal := filepath.Join(root, store.FileName+"-journal")
@@ -616,6 +632,7 @@ func TestReadIgnoresAZeroedJournal(t *testing.T) {
 // SQLite delete the -wal and the -journal, and would not make the store
 // readable. The store is corrupt, and a reader leaves every file as it was.
 func TestReadRefusesAJournalBesideAFileThatIsNotAStore(t *testing.T) {
+	t.Parallel()
 	whole := storeFile(t)
 	pageSize := int(binary.BigEndian.Uint16(whole[16:18]))
 	if len(whole) < 2*pageSize {
@@ -681,6 +698,7 @@ func storeFile(t *testing.T) []byte {
 // one with fewer pages than its header counts is corrupt, and gets no next
 // action.
 func TestReadRefusesARollbackModeStoreCutShort(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	storetest.LeaveWAL(t, root)
@@ -708,6 +726,7 @@ func TestReadRefusesARollbackModeStoreCutShort(t *testing.T) {
 // file. The hot journal holds page 1 as it was, so the store still gets the
 // next action, and the next action restores it.
 func TestReadGivesTheNextActionWhenACommitLeftThePageCountAhead(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	storetest.CrashInRollbackMode(t, root)
@@ -747,6 +766,7 @@ func TestReadGivesTheNextActionWhenACommitLeftThePageCountAhead(t *testing.T) {
 
 // An empty journal is not hot; SQLite ignores it, and so does a reader.
 func TestReadIgnoresAnEmptyJournal(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	journal := filepath.Join(root, store.FileName+"-journal")
@@ -764,6 +784,7 @@ func TestReadIgnoresAnEmptyJournal(t *testing.T) {
 // SQLite deletes the -wal when it opens an empty database, so a reader refuses
 // an empty database before opening it.
 func TestReadRefusesAnEmptyDatabase(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -792,6 +813,7 @@ func TestReadRefusesAnEmptyDatabase(t *testing.T) {
 }
 
 func TestReadIsBoundedWhenTheStoreIsLocked(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	defer storetest.LockExclusive(t, root)()
@@ -806,6 +828,7 @@ func TestReadIsBoundedWhenTheStoreIsLocked(t *testing.T) {
 }
 
 func TestReadLeavesTheStoreUnchanged(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	data, err := os.ReadFile(filepath.Join(root, store.FileName))
@@ -827,6 +850,7 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 }
 
 func TestSchemaRejectsValuesOutsideTheSets(t *testing.T) {
+	t.Parallel()
 	root := storetest.Root(t)
 	storetest.Init(t, root, seed())
 	bad := []string{
