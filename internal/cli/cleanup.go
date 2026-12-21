@@ -157,6 +157,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
 	lastActivity := map[string]time.Time{}
+	hasReceivedMsg := map[string]bool{}
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -178,6 +179,11 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			}
 			activeKids[rl.Role] = len(kids)
 			lastActivity[rl.Role] = roleLastActivity(s, rl)
+			received, err := s.HasReceivedMessage(rl.Role)
+			if err != nil {
+				return err
+			}
+			hasReceivedMsg[rl.Role] = received
 		}
 		return nil
 	}); err != nil {
@@ -301,7 +307,24 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		switch {
 		case isFinishedLeftover:
 			var item cleanupItem
-			if dirty {
+			if !hasReceivedMsg[rl.Role] {
+				action := "mark_closed"
+				if hasWorktree {
+					action = "remove_worktree"
+				} else if rl.TabID != "" {
+					action = "close_tab"
+				}
+				reason := fmt.Sprintf("finished (%s) with 0 open asks, never received a message; use 'worker collect' or 'cleanup --apply --force'", state)
+				if dirty {
+					reason = fmt.Sprintf("finished (%s) with 0 open asks, never received a message, dirty worktree", state)
+				}
+				item = cleanupItem{
+					Role: rl.Role, Risk: RiskHigh, Action: action,
+					Reason:       reason,
+					WorktreePath: rl.WorktreePath,
+				}
+				applyHighRisk(&item, rl, dirty)
+			} else if dirty {
 				action := "mark_closed"
 				if hasWorktree {
 					action = "remove_worktree"

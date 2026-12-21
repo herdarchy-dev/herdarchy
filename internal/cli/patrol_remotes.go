@@ -199,6 +199,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		openAsks := map[string]int{}
 		activeKids := map[string]int{}
 		lastActivity := map[string]time.Time{}
+		hasReceivedMsg := map[string]bool{}
 		var allRoles []store.RoleRecord
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			roles, err := s.Roles()
@@ -225,6 +226,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				}
 				if kids, kerr := s.ActiveChildren(r.Role); kerr == nil {
 					activeKids[r.Role] = len(kids)
+				}
+				if received, rerr := s.HasReceivedMessage(r.Role); rerr == nil {
+					hasReceivedMsg[r.Role] = received
 				}
 				lastActivity[r.Role] = roleLastActivity(s, r)
 			}
@@ -255,6 +259,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			for _, r := range activeRoles {
 				// Meta and leads are resident and never leftovers.
 				if r.Role == store.Meta || r.Tier == store.TierMeta || r.Tier == store.TierLead {
+					continue
+				}
+				if !hasReceivedMsg[r.Role] {
 					continue
 				}
 				ag, live := liveByName[r.Role]

@@ -294,6 +294,9 @@ func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t
 		}); err != nil {
 			return err
 		}
+		if _, err := tx.Send(store.Message{From: store.Meta, To: "w-done", Kind: store.KindNote, Body: "task assigned"}, "test"); err != nil {
+			return err
+		}
 		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
 			Enforcer: "mail_hook_start",
 			Host:     "codex",
@@ -429,6 +432,11 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 	if err := store.Write(context.Background(), h.storeRoot(), seed, created, func(tx *store.Tx) error {
 		for _, role := range roles {
 			if _, err := tx.RegisterRole(role); err != nil {
+				return err
+			}
+		}
+		for _, name := range []string{"worker-a", "worker-b", "worker-c", "worker-d", "worker-e"} {
+			if _, err := tx.Send(store.Message{From: store.Meta, To: name, Kind: store.KindNote, Body: "task assigned"}, "test"); err != nil {
 				return err
 			}
 		}
@@ -586,6 +594,9 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 			if _, err := tx.RegisterRole(rec); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Send(store.Message{From: "meta", To: "w-done", Kind: store.KindNote, Body: "task assigned"}, "test"); err != nil {
+			return err
 		}
 		due := h.now().Add(30 * time.Minute)
 		_, err := tx.Send(store.Message{From: "meta", To: "w-open-ask", Kind: store.KindAsk, Body: "still working", Due: &due}, "test")

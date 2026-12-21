@@ -277,3 +277,83 @@ func TestAdoptRoleEdgeCases(t *testing.T) {
 		t.Fatalf("re-adopt collected role err = %v, want CodeHierarchyRefused", err)
 	}
 }
+
+func TestHasReceivedMessage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	seed := Seed{Target: "mac", MachineID: "local"}
+	if _, err := Init(ctx, root, seed, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Write(ctx, root, seed, now, func(tx *Tx) error {
+		if _, err := tx.AdoptRole(RoleRecord{
+			Role: "w-unmessaged", ParentRole: Meta, Tier: TierWorker, PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "codex",
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.RegisterRole(RoleRecord{
+			Role: "w-ask", ParentRole: Meta, Tier: TierWorker, PaneID: "w1:p3", TabID: "w1:t3", AgentKind: "codex",
+		}); err != nil {
+			return err
+		}
+		_, err := tx.RegisterRole(RoleRecord{
+			Role: "w-note", ParentRole: Meta, Tier: TierWorker, PaneID: "w1:p4", TabID: "w1:t4", AgentKind: "claude",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(role string, want bool) {
+		t.Helper()
+		var got bool
+		if err := Read(ctx, root, func(s *Snapshot) error {
+			var rerr error
+			got, rerr = s.HasReceivedMessage(role)
+			return rerr
+		}); err != nil {
+			t.Fatalf("HasReceivedMessage(%s): %v", role, err)
+		}
+		if got != want {
+			t.Fatalf("HasReceivedMessage(%s) = %v, want %v", role, got, want)
+		}
+	}
+
+	check("w-unmessaged", false)
+	check("w-ask", false)
+	check("w-note", false)
+
+	due := now.Add(30 * time.Minute)
+	var askID string
+	if err := Write(ctx, root, seed, now.Add(time.Second), func(tx *Tx) error {
+		m, err := tx.Send(Message{From: Meta, To: "w-ask", Kind: KindAsk, Body: "do work", Due: &due}, "test")
+		if err != nil {
+			return err
+		}
+		askID = m.ID
+		_, err = tx.Send(Message{From: Meta, To: "w-note", Kind: KindNote, Body: "heads up"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	check("w-unmessaged", false)
+	check("w-ask", true)
+	check("w-note", true)
+
+	// Closing/replying the ask keeps HasReceivedMessage true.
+	if err := Write(ctx, root, seed, now.Add(2*time.Second), func(tx *Tx) error {
+		_, err := tx.Reply("w-ask", askID, "done", "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("w-ask", true)
+}

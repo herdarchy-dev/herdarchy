@@ -34,7 +34,8 @@ func TestCleanupKeepsResidentLeadButCleansWorker(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Send(store.Message{From: store.Meta, To: "w-done", Kind: store.KindNote, Body: "task assigned"}, "test")
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
