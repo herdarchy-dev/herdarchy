@@ -418,6 +418,45 @@ func TestGateMergeApprovalUsesExactRepoAndPRKey(t *testing.T) {
 			t.Fatalf("expected exact approval to pass, got exit=%d doc=%v", code, doc)
 		}
 	})
+
+	t.Run("leading cd uses that directory origin for the PR key", func(t *testing.T) {
+		const effectiveDir = "/fixture/checkout"
+		const rawCwd = "/fixture/workspace"
+		h := newMergeHarness(t)
+		addApproval(t, h, expectedKey, "acme/widgets#25", currentHead, "Approve PR 25?")
+		var headDir, remoteDir string
+		h.runner.Handle = func(name string, args []string) ([]byte, error) {
+			if name != "git" {
+				return nil, nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "rev-parse HEAD"):
+				if strings.Contains(joined, effectiveDir) {
+					headDir = effectiveDir
+				}
+				return []byte(currentHead + "\n"), nil
+			case strings.Contains(joined, "--git-common-dir"):
+				return []byte("/repo/.git\n"), nil
+			case strings.Contains(joined, "remote get-url origin"):
+				if strings.Contains(joined, effectiveDir) {
+					remoteDir = effectiveDir
+					return []byte("https://github.com/acme/widgets.git\n"), nil
+				}
+				return []byte("https://github.com/acme/other.git\n"), nil
+			default:
+				return nil, nil
+			}
+		}
+		command := "cd " + effectiveDir + " && gh pr merge 25 --squash --match-head-commit=" + currentHead
+		code, doc := h.result("gate", "bash", "--cwd", rawCwd, "--command", command)
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("expected approval from effective directory origin to pass, got exit=%d doc=%v", code, doc)
+		}
+		if headDir != effectiveDir || remoteDir != effectiveDir {
+			t.Fatalf("merge used HEAD directory %q and origin directory %q, want %q for both", headDir, remoteDir, effectiveDir)
+		}
+	})
 }
 
 func TestGateBashHostAdapters(t *testing.T) {
