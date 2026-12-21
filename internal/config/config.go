@@ -67,14 +67,15 @@ type Gate struct {
 // Environment-specific values (models, gateway URLs, settings paths, repo
 // visibility rules) live strictly in private.toml.
 type Review struct {
-	DefaultBackend   string            `toml:"default_backend"`
-	TimeoutSeconds   int               `toml:"timeout_seconds"`
-	MaxPacketBytes   int               `toml:"max_packet_bytes"`
-	Gitleaks         *bool             `toml:"gitleaks"`
-	PublicRepoRules  []string          `toml:"public_repo_rules"`
-	PrivateRepoRules []string          `toml:"private_repo_rules"`
-	Agy              ReviewAgyConfig   `toml:"agy"`
-	Codex            ReviewCodexConfig `toml:"codex"`
+	DefaultBackend   string             `toml:"default_backend"`
+	TimeoutSeconds   int                `toml:"timeout_seconds"`
+	MaxPacketBytes   int                `toml:"max_packet_bytes"`
+	Gitleaks         *bool              `toml:"gitleaks"`
+	PublicRepoRules  []string           `toml:"public_repo_rules"`
+	PrivateRepoRules []string           `toml:"private_repo_rules"`
+	Agy              ReviewAgyConfig    `toml:"agy"`
+	Codex            ReviewCodexConfig  `toml:"codex"`
+	Claude           ReviewClaudeConfig `toml:"claude"`
 }
 
 // ReviewAgyConfig configures the `agy` read-only review driver.
@@ -93,6 +94,15 @@ type ReviewCodexConfig struct {
 	Model     string            `toml:"model"`
 	Effort    string            `toml:"effort"`
 	Profile   string            `toml:"profile"`
+	Env       map[string]string `toml:"env"`
+	ExtraArgs []string          `toml:"extra_args"`
+}
+
+// ReviewClaudeConfig configures the `claude` read-only review driver.
+type ReviewClaudeConfig struct {
+	Command   string            `toml:"command"`
+	Model     string            `toml:"model"`
+	Effort    string            `toml:"effort"`
 	Env       map[string]string `toml:"env"`
 	ExtraArgs []string          `toml:"extra_args"`
 }
@@ -413,9 +423,9 @@ func (c Config) validate() error {
 		return fmt.Errorf("lint.max_diff_lines must be >= 0, got %d", c.Lint.MaxDiffLines)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Review.DefaultBackend)) {
-	case "", "agy", "codex":
+	case "", "agy", "codex", "claude":
 	default:
-		return fmt.Errorf("review.default_backend must be agy or codex, got %q", c.Review.DefaultBackend)
+		return fmt.Errorf("review.default_backend must be agy, codex, or claude, got %q", c.Review.DefaultBackend)
 	}
 	if c.Review.TimeoutSeconds < 0 {
 		return fmt.Errorf("review.timeout_seconds must be >= 0, got %d", c.Review.TimeoutSeconds)

@@ -196,3 +196,24 @@ extra_args = ["--remote-control"]
 		})
 	}
 }
+
+func TestReviewClaudeBackendConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `
+[review]
+default_backend = "claude"
+
+[review.claude]
+command = "claude"
+model = "opus"
+effort = "high"
+extra_args = ["--fallback-model", "sonnet"]
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Review.DefaultBackend != "claude" || cfg.Review.Claude.Model != "opus" || cfg.Review.Claude.Effort != "high" {
+		t.Fatalf("unexpected review.claude config: %+v", cfg.Review)
+	}
+}
