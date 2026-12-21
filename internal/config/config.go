@@ -35,6 +35,7 @@ type Config struct {
 	Mail    Mail    `toml:"mail"`
 	Worker  Worker  `toml:"worker"`
 	Lint    Lint    `toml:"lint"`
+	Gate    Gate    `toml:"gate"`
 	Review  Review  `toml:"review"`
 	Handoff Handoff `toml:"handoff"`
 
@@ -42,6 +43,11 @@ type Config struct {
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Gate configures pre-action checks that depend on local command wrappers.
+type Gate struct {
+	ChezmoiSources map[string]string `toml:"chezmoi_sources"`
 }
 
 // Review configures `herdarchy review` and `herdarchy gate pre-push`.
@@ -281,6 +287,11 @@ func readProtected(path string) ([]byte, error) {
 }
 
 func (c Config) validate() error {
+	for name, dir := range c.Gate.ChezmoiSources {
+		if strings.TrimSpace(dir) == "" {
+			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
+		}
+	}
 	p := c.Patrol
 	for _, name := range p.Leads {
 		if strings.TrimSpace(name) == "" {
