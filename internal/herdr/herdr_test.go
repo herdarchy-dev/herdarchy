@@ -67,6 +67,22 @@ func TestAgentListUnavailable(t *testing.T) {
 	}
 }
 
+func TestWorkspaceList(t *testing.T) {
+	for _, tc := range []struct {
+		out    string
+		runErr error
+		valid  bool
+	}{
+		{`{"result":{"workspaces":[{"workspace_id":"ws-example","label":"Example"}]}}`, nil, true},
+		{"not json", nil, false}, {`{"result":{}}`, nil, false}, {"", errors.New("runner failed"), false},
+	} {
+		got, err := (Client{Runner: runnerReturning([]byte(tc.out), tc.runErr)}).WorkspaceList(context.Background())
+		if (tc.valid && (err != nil || len(got) != 1 || got[0] != (Workspace{WorkspaceID: "ws-example", Label: "Example"}))) || (!tc.valid && !errors.Is(err, ErrUnavailable)) {
+			t.Fatalf("WorkspaceList = %+v, %v", got, err)
+		}
+	}
+}
+
 func TestRolesFromAFakeHerdrList(t *testing.T) {
 	fake := runnerReturning([]byte(`{"result":{"agents":[
 		{"name":"w-working","agent_status":"working"},
@@ -468,10 +484,10 @@ func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
 	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorkspaceClose(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorkspaceClose workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1", false); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1", false); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1"); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove other = %v, want ErrUnavailable only", err)
 	}
 }

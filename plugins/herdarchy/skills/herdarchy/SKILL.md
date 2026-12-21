@@ -127,8 +127,9 @@ Use the handoff state machine (`preparing` → `staged` → `committed` | `abort
 # 1. Snapshot open asks, active children, and optional notes into a 0600 bundle
 herdarchy handoff prepare --role meta --target-kind codex --notes-file /path/to/notes.md --json
 
-# 2. Start the replacement agent in a fresh herdr pane, have it read the bundle, then stage it
-herdarchy handoff stage --id <handoff-id> --pane <new-pane-id>
+# 2. Start the replacement agent in a fresh tab; startup stages the handoff
+herdarchy handoff spawn --id <handoff-id>
+# Do not run raw `herdr agent start`; handoff spawn applies policy and clears its temporary name.
 
 # 3. The outgoing agent ends its turn. The incoming agent (after it reads the
 #    bundle), the parent, or an operator shell rebinds; the outgoing agent cannot commit its own

@@ -118,6 +118,9 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			continue
 		}
 		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "tip:") || strings.HasPrefix(lower, "hint:") {
+			continue
+		}
 		switch {
 		case strings.Contains(lower, "login reached its time limit") ||
 			strings.Contains(lower, "run /login") ||
@@ -128,14 +131,20 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			strings.Contains(lower, "oauth token expired"):
 			return InfraAPIAuthExpired, trimSnippet(line, 120), true
 		case strings.Contains(lower, "spend_limit_exceeded") ||
-			strings.Contains(lower, "usage limit") ||
+			(strings.Contains(lower, "usage limit") &&
+				(strings.Contains(lower, "error") || strings.Contains(lower, "exceeded") ||
+					strings.Contains(lower, "hit your") || strings.Contains(lower, "reached your") ||
+					strings.Contains(lower, "exhausted"))) ||
 			strings.Contains(lower, "quota exceeded") ||
 			strings.Contains(lower, "insufficient_quota") ||
 			strings.Contains(lower, "credit balance is too low") ||
+			((strings.Contains(lower, "budget guard") || strings.Contains(lower, "budget-guard")) &&
+				(strings.Contains(lower, "refus") || strings.Contains(lower, "reject"))) ||
 			(strings.Contains(lower, "hit your") && strings.Contains(lower, "limit")):
 			return InfraAPIQuotaLimit, trimSnippet(line, 120), true
 		case strings.Contains(lower, "too many requests") ||
-			strings.Contains(lower, "rate limit") ||
+			(strings.Contains(lower, "rate limit") &&
+				(strings.Contains(lower, "error") || strings.Contains(lower, "exceeded"))) ||
 			strings.Contains(lower, "rate_limit") ||
 			strings.Contains(lower, "status 429") ||
 			strings.Contains(lower, "http 429") ||

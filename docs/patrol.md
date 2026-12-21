@@ -8,30 +8,45 @@ Use `herdarchy service install --every 2m --remotes` (or `herdarchy mail sweep -
 
 Patrol reports actionable symptoms across local and remote hosts:
 
-| Kind | Scope | Meaning |
-| --- | --- | --- |
-| `ssh_cert_expired` | Remote host | SSH certificate expired or invalid (`certificate expired`, `cert expired`, `invalid certificate`) |
-| `ssh_auth_failed` | Remote host | SSH permission/key failure |
-| `ssh_timeout` | Remote host | SSH connection timed out (`Connection timed out`, `Connection to ... port N timed out`) |
-| `remote_command_timeout` | Remote host | The local deadline (the connect timeout plus 15 seconds) expired: the host answered and the command was slow |
-| `ssh_unreachable` | Remote host | Host/VPN/network unreachable |
-| `ssh_error` | Remote host | Other unclassified SSH transport error |
-| `machine_list_failed` / `invalid_snapshot` | Coordinator / remote | Failed to list remote machines or parse a remote `--local-snapshot` payload |
-| `herdr_unavailable` | Local / remote host | `herdr` failed or is not responding |
-| `api_auth_expired` | Agent pane | Agent sign-in or authentication expired (e.g., token/login prompt) |
-| `api_rate_limit` | Agent pane | API rate limit (429) stop |
-| `api_quota_limit` | Agent pane | Usage/quota/credit exhaustion stop |
-| `api_reconnecting` | Agent pane | Repeated reconnect loop on the pane |
-| `api_error` | Agent pane | Non-retrying API error stop (transient `Retrying in ...` lines are ignored) |
-| `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, Codex plugin hook trust is missing, or the exact hook approval failure is visible; restart that session |
-| `due_passed` | Configured Lead | Lead's `due` pane metadata token is now or in the past |
-| `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
-| `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
-| `blocked` | Any live agent | Agent is in `blocked` state waiting on interactive input |
-| `leftover_tab` | Local tracked role | Tracked `worker`/`lead` role with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change |
-| `untracked_tabs` | Local host | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`) |
+| Kind                                       | Scope                | Meaning                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ssh_cert_expired`                         | Remote host          | SSH certificate expired or invalid (`certificate expired`, `cert expired`, `invalid certificate`)                                                                                                                                                                                                                                 |
+| `ssh_auth_failed`                          | Remote host          | SSH permission/key failure                                                                                                                                                                                                                                                                                                        |
+| `ssh_timeout`                              | Remote host          | SSH connection timed out (`Connection timed out`, `Connection to ... port N timed out`)                                                                                                                                                                                                                                           |
+| `remote_command_timeout`                   | Remote host          | The local deadline (the connect timeout plus 15 seconds) expired: the host answered and the command was slow                                                                                                                                                                                                                      |
+| `ssh_unreachable`                          | Remote host          | Host/VPN/network unreachable                                                                                                                                                                                                                                                                                                      |
+| `ssh_error`                                | Remote host          | Other unclassified SSH transport error                                                                                                                                                                                                                                                                                            |
+| `machine_list_failed` / `invalid_snapshot` | Coordinator / remote | Failed to list remote machines or parse a remote `--local-snapshot` payload                                                                                                                                                                                                                                                       |
+| `herdr_unavailable`                        | Local / remote host  | `herdr` failed or is not responding                                                                                                                                                                                                                                                                                               |
+| `api_auth_expired`                         | Agent pane           | Agent sign-in or authentication expired (e.g., token/login prompt)                                                                                                                                                                                                                                                                |
+| `api_rate_limit`                           | Agent pane           | API rate limit (429) stop                                                                                                                                                                                                                                                                                                         |
+| `api_quota_limit`                          | Agent pane           | Usage/quota/credit exhaustion stop                                                                                                                                                                                                                                                                                                |
+| `api_reconnecting`                         | Agent pane           | Repeated reconnect loop on the pane                                                                                                                                                                                                                                                                                               |
+| `api_error`                                | Agent pane           | Non-retrying API error stop (transient `Retrying in ...` lines are ignored)                                                                                                                                                                                                                                                       |
+| `enforcer_down`                            | Local role / host    | Live role lacks recent hook liveness events, Codex plugin hook trust is missing, or the exact hook approval failure is visible; restart that session                                                                                                                                                                              |
+| `hook_trust_stale`                         | Local host           | The installed Codex plugin's contents no longer match the `trusted_content_hash` its hooks were approved against (patrol computes the fingerprint the way Codex does), so its hooks fail with "plugin contents changed". Re-approve the hooks, then restart every running Codex session: a running session keeps its old approval |
+| `due_passed`                               | Configured Lead      | Lead's `due` pane metadata token is now or in the past                                                                                                                                                                                                                                                                            |
+| `invalid_due`                              | Configured Lead      | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)                                                                                                                                                                                                                                                         |
+| `stalled`                                  | Configured Lead      | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token                                                                                                                                                                                                                                                         |
+| `blocked`                                  | Any live agent       | Agent is in `blocked` state waiting on interactive input                                                                                                                                                                                                                                                                          |
+| `leftover_tab`                             | Local tracked role   | Tracked `worker`/`lead` role with 0 open asks and 0 active children whose pane is `done`, or `idle` for at least 15 minutes since its last turn change                                                                                                                                                                            |
+| `no_waiter`                                | Local role           | Mail that wakes the role has stayed unread for at least `patrol.no_waiter_after` (default `"10m"`) and no live `mail hook wait` holds the waiter lock of the role's recorded session; see [No waiter](#no-waiter)                                                                                                                 |
+| `untracked_tabs`                           | Local host           | Aggregated count of untracked `herdr` tabs in `done` state (surfaces leftover tabs not registered in the store; inspect with `herdarchy cleanup --dry-run`)                                                                                                                                                                       |
 
 Pane reads skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. The restart finding matches only the documented two-line Codex hook approval failure; it does not infer other hook errors.
+
+## No waiter
+
+A Claude Code session is woken for mail only while its `mail hook wait` runs (see [mail.md](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
+
+- The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_after`. An ask put back as unread counts from then.
+- No live waiter holds `waiters/<session>.lock` under the state root for the session that `role_turns` records for the role. A role with no recorded session has no waiter.
+- Patrol only tries the lock: it opens the file read-only without creating it, tries a shared lock without blocking, and drops it at once. A lock that a waiter holds means a live waiter. A missing file, or one that no process holds, means none. Any other fault counts as unknown and gives no finding. A waiter that starts while the probe holds the lock tries again before it takes the probe for another waiter.
+- The finding names the role, the oldest unread message ID and its age, and suggests restarting or resuming the session.
+- Only active Claude Code roles are judged: the store records the role as `active` with agent kind `claude`. Codex and Antigravity (`agy`) roles are left out: they have no waiter, since `mail send` and `mail sweep` nudge their panes instead. Roles that are collected or closed, and roles with no recorded kind, are left out too.
+- `meta` can appear in the feed, for patrol's own unread notes, but patrol never files a note about `meta` to `meta`.
+
+The episode resolves when the mail is read or a waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` like any other finding.
 
 ## Episodes and `meta` wake notes
 
@@ -60,6 +75,7 @@ Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.confi
 leads = []                # optional agent names to check for due_passed / stalled / invalid_due
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
+no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
 
 [remote]
 connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH
@@ -87,8 +103,8 @@ With `--dry-run`, patrol inspects hosts and prints findings without writing `her
 
 ## Exit status
 
-| Code | Meaning |
-| --- | --- |
-| `0` | Pass completed (findings, if any, are reported in output and `herdarchy-patrol.json`). |
-| `1` | Invocation, configuration, or output error. |
-| `75` | Local `herdr` unavailable (when invoked with `--local-snapshot`). |
+| Code | Meaning                                                                                |
+| ---- | -------------------------------------------------------------------------------------- |
+| `0`  | Pass completed (findings, if any, are reported in output and `herdarchy-patrol.json`). |
+| `1`  | Invocation, configuration, or output error.                                            |
+| `75` | Local `herdr` unavailable (when invoked with `--local-snapshot`).                      |
