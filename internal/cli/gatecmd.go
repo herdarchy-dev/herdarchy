@@ -106,9 +106,9 @@ func containsCD(node syntax.Node) bool {
 
 // liftsRefusal reports whether a regex match of re can be dismissed: the whole
 // text is one simple command from a small allowlist of commands that never run
-// their input, and every match lies inside the body of a quoted-delimiter
-// heredoc or inside one single-quoted argument. Everything else keeps the
-// regex refusal.
+// their input, and re no longer matches after masking quoted-delimiter heredoc
+// bodies and non-flag single-quoted argument interiors. Everything else keeps
+// the regex refusal.
 func liftsRefusal(text string, re *regexp.Regexp) bool {
 	s, call, ok := parseSimple(text)
 	if !ok || len(call.Assigns) > 0 {
@@ -141,21 +141,38 @@ func liftsRefusal(text string, re *regexp.Regexp) bool {
 			return false
 		}
 	}
-	for _, w := range call.Args[1:] {
-		if _, single := w.Parts[0].(*syntax.SglQuoted); single && len(w.Parts) == 1 {
-			spans = append(spans, span(w))
+	start := 1
+	if words[0] == "git" {
+		start = 2
+	} else if words[0] == "gh" || words[0] == "herdarchy" {
+		start = 3
+	}
+	masked := []byte(text)
+	for _, s := range spans {
+		for i := s.a; i < s.b; i++ {
+			masked[i] = ' '
 		}
 	}
-	for _, m := range re.FindAllStringIndex(text, -1) {
-		p := m[0]
-		for p < m[1] && strings.ContainsRune(" \t;&|\n", rune(text[p])) {
-			p++
+	for _, w := range call.Args[start:] {
+		sq, single := w.Parts[0].(*syntax.SglQuoted)
+		if !single || len(w.Parts) != 1 {
+			continue
 		}
-		if !slices.ContainsFunc(spans, func(s textSpan) bool { return s.a <= p && m[1] <= s.b }) {
-			return false
+		s := span(w)
+		if !isQuotedFlag(sq.Value) {
+			for i := s.a + 1; i < s.b-1; i++ {
+				masked[i] = ' '
+			}
+			continue
+		}
+		for i := s.a + 1; i < s.b-1; i++ {
+			if masked[i] == ';' || masked[i] == '&' || masked[i] == '|' || masked[i] == '\n' {
+				masked[i] = ' '
+			}
 		}
 	}
-	return true
+	masked = reLineContinuation.ReplaceAll(masked, nil)
+	return !re.Match(masked)
 }
 
 // inertConsumer reports whether the command never runs its stdin or arguments.
@@ -172,13 +189,232 @@ func inertConsumer(w []string) bool {
 				(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "z"))
 		})
 	case "git":
-		return len(w) > 1 && w[1] == "commit"
+		return len(w) > 1 && (w[1] == "commit" || (w[1] == "grep" && safeGitGrepArgs(w[2:])))
 	case "gh":
 		return len(w) > 2 && slices.Contains([]string{"pr", "issue", "release"}, w[1]) && slices.Contains([]string{"create", "edit", "comment"}, w[2])
 	case "herdarchy":
 		return len(w) > 2 && w[1] == "mail" && slices.Contains([]string{"send", "reply", "forward"}, w[2])
 	}
 	return false
+}
+
+func safeGitGrepArgs(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--op") || strings.HasPrefix(a, "--textc") {
+			return false
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a, 'O') {
+			return false
+		}
+	}
+	return true
+}
+
+// commitBoolShortFlags covers ASCII letters except git commit's value-taking
+// short options (-C, -F, -S, -c, -m, -t, -u). Boolean flags such as -s and -o
+// stay included so clusters like -sn and -on are still caught.
+const commitBoolShortFlags = "A-BD-EG-RT-Za-bd-ln-sv-z"
+
+func isQuotedFlag(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	if s[1] == '-' {
+		return len(s) >= 3 && ((s[2] >= 'a' && s[2] <= 'z') || (s[2] >= 'A' && s[2] <= 'Z'))
+	}
+	return (s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z')
+}
+
+var reCommitShortNWord = regexp.MustCompile(`^-[` + commitBoolShortFlags + `]*n`)
+
+// hasGitHookSkipAST walks parsed CallExprs on raw cmd text (unwrapping env and
+// command) to catch quoted, spliced, escaped, or ANSI-C encoded git hook-skip
+// flags and global -c/--config-env hook overrides that regex rules can miss.
+func hasGitHookSkipAST(cmd string) bool {
+	if len(cmd) > maxLiftBytes || !strings.Contains(cmd, "git") {
+		return false
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(f, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		idx := unwrapGitIndex(call.Args)
+		if idx < 0 || idx+1 >= len(call.Args) {
+			return true
+		}
+		i := idx + 1
+		for i < len(call.Args) {
+			w, ok := resolveShellWord(call.Args[i])
+			if !ok {
+				w = leadingShellLiteral(call.Args[i])
+				if hasHookConfigFlag(w) {
+					found = true
+					return false
+				}
+				if strings.HasPrefix(w, "-") {
+					i++
+					continue
+				}
+				return true
+			}
+			switch {
+			case w == "-c" || w == "--config-env":
+				if i+1 < len(call.Args) {
+					kv, ok := resolveShellWord(call.Args[i+1])
+					if !ok {
+						kv = leadingShellLiteral(call.Args[i+1])
+					}
+					if isHookConfigKV(kv) {
+						found = true
+						return false
+					}
+				}
+				i += 2
+			case hasHookConfigFlag(w):
+				found = true
+				return false
+			case w == "-C" || w == "--git-dir" || w == "--work-tree" || w == "--namespace":
+				i += 2
+			case strings.HasPrefix(w, "-"):
+				i++
+			default:
+				goto subcmd
+			}
+		}
+	subcmd:
+		if i >= len(call.Args) {
+			return true
+		}
+		sub, ok := resolveShellWord(call.Args[i])
+		if !ok || (sub != "commit" && sub != "push") {
+			return true
+		}
+		for j := i + 1; j < len(call.Args); j++ {
+			w, ok := resolveShellWord(call.Args[j])
+			if !ok {
+				w = leadingShellLiteral(call.Args[j])
+				if (sub == "commit" && reCommitShortNWord.MatchString(w)) || isNoVerifyPrefix(w) {
+					found = true
+					return false
+				}
+				continue
+			}
+			if w == "--" {
+				break
+			}
+			if sub == "commit" && slices.Contains(commitValueFlags, w) {
+				j++
+				continue
+			}
+			if (sub == "commit" && reCommitShortNWord.MatchString(w)) || isNoVerifyPrefix(w) {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func isNoVerifyPrefix(w string) bool {
+	base, _, _ := strings.Cut(w, "=")
+	return strings.HasPrefix(base, "--no-v") && strings.HasPrefix("--no-verify", base)
+}
+
+func hasHookConfigFlag(w string) bool {
+	if kv, ok := strings.CutPrefix(w, "--config-env="); ok {
+		return isHookConfigKV(kv)
+	}
+	return strings.HasPrefix(w, "-c") && isHookConfigKV(w[2:])
+}
+
+func leadingShellLiteral(w *syntax.Word) string {
+	var b strings.Builder
+	var walk func([]syntax.WordPart, bool) bool
+	walk = func(parts []syntax.WordPart, dq bool) bool {
+		for _, p := range parts {
+			if d, ok := p.(*syntax.DblQuoted); ok {
+				if !walk(d.Parts, true) {
+					return false
+				}
+				continue
+			}
+			if _, ok := p.(*syntax.Lit); ok && dq {
+				p = &syntax.DblQuoted{Parts: []syntax.WordPart{p}}
+			} else if _, ok := p.(*syntax.Lit); !ok {
+				if _, ok := p.(*syntax.SglQuoted); !ok {
+					return false
+				}
+			}
+			s, err := expand.Literal(&expand.Config{Env: expand.ListEnviron()}, &syntax.Word{Parts: []syntax.WordPart{p}})
+			if err != nil {
+				return false
+			}
+			b.WriteString(s)
+		}
+		return true
+	}
+	walk(w.Parts, false)
+	return b.String()
+}
+
+var commitValueFlags = []string{"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author", "--date", "--cleanup", "--fixup", "--squash", "--trailer"}
+
+func unwrapGitIndex(args []*syntax.Word) int {
+	for idx := 0; idx < len(args); {
+		w, ok := resolveShellWord(args[idx])
+		if !ok {
+			return -1
+		}
+		base := filepath.Base(w)
+		if base == "git" {
+			return idx
+		}
+		if base != "env" && base != "command" {
+			return -1
+		}
+		for idx++; idx < len(args); {
+			aw, ok := resolveShellWord(args[idx])
+			if !ok {
+				if base == "env" && strings.Contains(leadingShellLiteral(args[idx]), "=") {
+					idx++
+					continue
+				}
+				break
+			}
+			if aw == "--" {
+				idx++
+				break
+			}
+			if base == "command" && (aw == "-v" || aw == "-V") {
+				return -1
+			}
+			if base == "env" && (aw == "-u" || aw == "-C" || aw == "--unset" || aw == "--chdir") {
+				idx += 2
+				continue
+			}
+			if strings.HasPrefix(aw, "-") || (base == "env" && strings.Contains(aw, "=")) {
+				idx++
+				continue
+			}
+			break
+		}
+	}
+	return -1
+}
+
+func isHookConfigKV(kv string) bool {
+	lower := strings.ToLower(kv)
+	return strings.HasPrefix(lower, "core.hookspath") || strings.HasPrefix(lower, "hook.")
 }
 
 var reHeredocWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

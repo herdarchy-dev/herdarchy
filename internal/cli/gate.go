@@ -245,10 +245,14 @@ var (
 	reGitDashC              = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
 	reChezmoiSourceDir      = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
 	reLineContinuation      = regexp.MustCompile(`\\(?:\r\n|\r|\n)`)
-	reHookBypassNoVer       = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
+	reHookBypassNoVer       = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*--no-verify\b`)
+	reHookBypassShortN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*(?:[\s']-[` + commitBoolShortFlags + `]*n[A-Za-z]*(?:$|[\s'=;|&)}` + "`" + `])|"-[` + commitBoolShortFlags + `]*n[A-Za-z]*")`)
+	reHookBypassAliasN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?i:alias)\.[^\s=;&|\n]+(?:=|\s+["'])[^\n]*\bcommit\b[^;&|\n]*[\s'"]-[` + commitBoolShortFlags + `]*n`)
 	reHookBypassNoVerPrefix = regexp.MustCompile(`\bgit\b[^\n;|&]*?[\s'"]--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?(?:$|[\s'"=;|&)}` + "`" + `])`)
 	reHookBypassCfgPath     = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
-	reHookBypassHookCfg     = regexp.MustCompile(`(?i)\bgit\b[^\n;|&]*(?:(?:(?:-c[ \t]*|--config-env(?:=|[ \t]+))["']?(?:core\.hooksPath|hook\.[^\s"'=]+))|\bconfig\b[^\n;|&]*(?:\bhook\.[^\s"'=]+|[\s'"](?:--ed(?:i(?:t)?)?|-e|edit)(?:$|[\s'";|&)}` + "`" + `])))`)
+	reHookBypassHookCfg     = regexp.MustCompile(`(?i)\bgit\b[^\n;|&]*(?:(?:(?:-c[ \t]+|--config-env(?:=|[ \t]+))["']?(?:core\.hooksPath|hook\.[^\s"'=]+)|-c["']?(?:core\.hooksPath|hook\.[^\s"'=]+=))|\bconfig\b[^\n;|&]*(?:\bhook\.[^\s"'=]+|[\s'"](?:--ed(?:i(?:t)?)?|-e|edit)(?:$|[\s'";|&)}` + "`" + `])))`)
+	reGitGrepExecOpt        = regexp.MustCompile(`\bgit\b[^\n;|&]*\bgrep\b[^\n;|&]*(?:[\s'"]-[A-Za-z0-9]*O|[\s'"]--(?:op|textc))`)
+	reHookBypassMention     = regexp.MustCompile(`(?i)(?:core\.hooksPath|\bhook\.[^\s"'=]+|--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?)`)
 	reHookBypassSkipEnv     = regexp.MustCompile(`(?:^|[\s;|&({` + "`" + `'"])(?:PREK_SKIP\+?=|(?:export|declare|typeset)\b[^\n;|&]*\sSKIP(?:$|[\s+=;|&)}` + "`" + `'"])|SKIP\+?=\S*[^\n;|&]*\b(?:git|prek|pre-commit)\b|GIT_CONFIG(?:_[A-Z0-9_]+)?\+?=)`)
 	reHookBypassEnvU        = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
 	reMatchHeadCommit       = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
@@ -371,9 +375,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
 	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !liftsRefusal(cmdText, re) }
 	if reHookBypassNoVer.MatchString(normCmd) ||
+		refusesNorm(reHookBypassShortN) ||
+		refusesNorm(reHookBypassAliasN) ||
+		hasGitHookSkipAST(cmdText) ||
 		refusesNorm(reHookBypassNoVerPrefix) ||
-		(reHookBypassCfgPath.MatchString(normCmd) && !hooksPathReadOnly(commandStr)) ||
-		refusesNorm(reHookBypassHookCfg) ||
+		(refusesNorm(reHookBypassCfgPath) && !hooksPathReadOnly(commandStr)) ||
+		(refusesNorm(reHookBypassHookCfg) && !hooksPathReadOnly(commandStr)) ||
+		(reGitGrepExecOpt.MatchString(normCmd) && reHookBypassMention.MatchString(normCmd)) ||
 		refusesNorm(reHookBypassSkipEnv) ||
 		reHookBypassEnvU.MatchString(normCmd) {
 		msg := "git hook or pre-push bypass (--no-verify / core.hooksPath / hook.* / git config --edit / GIT_CONFIG_* / SKIP / PREK_SKIP / HUSKY=0 / agent-env unset) is refused"
