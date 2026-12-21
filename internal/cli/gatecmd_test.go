@@ -26,6 +26,7 @@ func newParseGateHarness(t *testing.T) *harness {
 // command whose match sits in a quoted-delimiter heredoc or a single-quoted
 // argument; everything else stays refused.
 func TestGateBashRefusalLiftedOnlyForInertData(t *testing.T) {
+	t.Parallel()
 	h := newParseGateHarness(t)
 	head := parseGateHead
 
@@ -159,6 +160,7 @@ func TestGateBashRefusalLiftedOnlyForInertData(t *testing.T) {
 }
 
 func TestGateBashParseKeepsInternalBypass(t *testing.T) {
+	t.Parallel()
 	h := newParseGateHarness(t)
 	h.env = map[string]string{"HERDARCHY_INTERNAL": "1"}
 	if code, doc := h.result("gate", "bash", "--command", "herdr agent start foo"); code != 0 {
@@ -167,6 +169,7 @@ func TestGateBashParseKeepsInternalBypass(t *testing.T) {
 }
 
 func TestMatchHeadArgReadsTopLevelWords(t *testing.T) {
+	t.Parallel()
 	for cmd, want := range map[string]string{
 		"gh pr merge 1 --match-head-commit abc":                        "abc",
 		"gh pr merge 1 --match-head-commit=abc":                        "abc",

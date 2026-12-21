@@ -116,7 +116,7 @@ var storeNext = map[string]string{
 	store.CodeHandoffInvalid:     "Check 'herdarchy handoff status' for the current handoff state.",
 	store.CodeEvidenceMissing:    "Run 'herdarchy evidence run|pr|deploy|render' (or 'herdarchy evidence waiver --reason ...') for the current HEAD first.",
 	store.CodeDecisionDuplicate:  "Reuse the existing answered decision, or pass --supersede REASON to explicitly reopen it.",
-	store.CodeApprovalRequired:   "Obtain and record user approval via 'herdarchy decision record' before running this operation.",
+	store.CodeApprovalRequired:   "Obtain user approval first: for merge, run 'herdarchy decision ask' and then 'herdarchy decision record'; other operations can be recorded directly.",
 	store.CodeApprovalStaleHead:  "HEAD changed since approval was granted; request and record fresh approval for the current HEAD.",
 	store.CodePolicyRefused:      "Adjust the command or flags to satisfy the configured worker/gate policy.",
 	store.CodeReviewRequired:     "Run 'herdarchy review' for the current HEAD to obtain an ACCEPT verdict.",

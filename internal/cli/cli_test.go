@@ -149,6 +149,7 @@ func (h *harness) assertNoSideEffects() {
 // Run takes its arguments only from args: nil means no arguments, never the
 // process's own command line.
 func TestNewRootWithEmptyEnv(t *testing.T) {
+	t.Parallel()
 	if root := newRoot(Env{}); root == nil {
 		t.Fatal("newRoot returned nil")
 	}
@@ -174,6 +175,7 @@ func TestRunWithNilArgsIgnoresOSArgs(t *testing.T) {
 }
 
 func TestHelpHasNoSideEffects(t *testing.T) {
+	t.Parallel()
 	cases := [][]string{
 		{},
 		{"--help"},
@@ -201,6 +203,7 @@ func TestHelpHasNoSideEffects(t *testing.T) {
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			if code := h.run(args...); code != ExitOK {
 				t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
@@ -214,6 +217,7 @@ func TestHelpHasNoSideEffects(t *testing.T) {
 }
 
 func TestVersionHasNoSideEffects(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if code := h.run("--version"); code != ExitOK {
 		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
@@ -225,8 +229,10 @@ func TestVersionHasNoSideEffects(t *testing.T) {
 }
 
 func TestHelpWriteFailureFails(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--help"}, {"--version"}, {"patrol", "--help"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			h.out = failingWriter{}
 			if code := h.run(args...); code != ExitError {
@@ -241,6 +247,7 @@ func TestHelpWriteFailureFails(t *testing.T) {
 }
 
 func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		args []string
 		hint string
@@ -256,6 +263,7 @@ func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
 	for _, tc := range cases {
 		args, hint := tc.args, tc.hint
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			if code := h.run(args...); code != ExitError {
 				t.Fatalf("exit = %d, want 1", code)
@@ -269,6 +277,7 @@ func TestBadArgumentsHaveNoSideEffects(t *testing.T) {
 }
 
 func TestPatrolLocalOnlyDryRunPreviewsWithoutSideEffects(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(`[patrol]
 leads = ["lead-a", "lead-b"]
