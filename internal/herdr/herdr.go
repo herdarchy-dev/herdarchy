@@ -38,6 +38,12 @@ type Agent struct {
 	AgentSession  *AgentSession     `json:"agent_session,omitempty"`
 }
 
+// Workspace is one entry of `herdr workspace list`.
+type Workspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	Label       string `json:"label"`
+}
+
 // SupportsNudge reports whether agentCLI is a host without asyncRewake that
 // Herdarchy wakes with an empty-input-guarded nudge when idle.
 // Claude Code uses asyncRewake and is never nudged.
@@ -123,6 +129,27 @@ func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
 		return nil, fmt.Errorf("%w: agent list: no result.agents in the output", ErrUnavailable)
 	}
 	return *resp.Result.Agents, nil
+}
+
+// WorkspaceList returns the workspaces of the current herdr server.
+// Every failure wraps ErrUnavailable.
+func (c Client) WorkspaceList(ctx context.Context) ([]Workspace, error) {
+	out, err := c.Runner.Run(ctx, "herdr", "workspace", "list")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	var resp struct {
+		Result *struct {
+			Workspaces *[]Workspace `json:"workspaces"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("%w: workspace list: %v", ErrUnavailable, err)
+	}
+	if resp.Result == nil || resp.Result.Workspaces == nil {
+		return nil, fmt.Errorf("%w: workspace list: no result.workspaces in the output", ErrUnavailable)
+	}
+	return *resp.Result.Workspaces, nil
 }
 
 // PaneRead returns the raw visible text (including ANSI sequences) of paneID.
@@ -446,16 +473,13 @@ func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// WorktreeRemove removes a herdr Git worktree workspace.
-func (c Client) WorktreeRemove(ctx context.Context, workspaceID string, force bool) error {
+// WorktreeRemove removes a herdr Git worktree workspace. It never passes
+// --force, so herdr refuses a worktree with modified or untracked files.
+func (c Client) WorktreeRemove(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {
 		return err
 	}
-	args := []string{"worktree", "remove", "--workspace", workspaceID}
-	if force {
-		args = append(args, "--force")
-	}
-	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+	if _, err := c.Runner.Run(ctx, "herdr", "worktree", "remove", "--workspace", workspaceID); err != nil {
 		if isNotFoundCode(errorCode(err)) {
 			return fmt.Errorf("%w: %w: worktree remove %s: %v", ErrUnavailable, ErrNotFound, workspaceID, err)
 		}

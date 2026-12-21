@@ -109,7 +109,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(realTempDir(t), "state")
 	seed := store.Seed{Target: "local", MachineID: "local"}
-	storetest.Init(t, root, seed)
+	storetest.InitReal(t, root, seed)
 	base := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
 	// Write a decision so we verify data survives migration.
@@ -129,7 +129,8 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = 11;`); err != nil {
+	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = 12;
+		ALTER TABLE role_turns DROP COLUMN background;`); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}

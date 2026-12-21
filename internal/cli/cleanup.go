@@ -48,7 +48,7 @@ func newCleanupCmd(env Env) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show planned cleanup actions without changing anything (default)")
 	cmd.Flags().BoolVar(&apply, "apply", false, "execute low- and medium-risk cleanup actions (high-risk requires --force)")
-	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (dirty worktrees, open asks, or active children)")
+	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (open asks or active children); a worktree with uncommitted changes is never removed and is reported as kept")
 	cmd.Flags().BoolVar(&includeUntracked, "include-untracked", false, "when combined with --apply, also close untracked done/idle herdr tabs not in the herdarchy store")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("dry-run", "apply")
@@ -101,7 +101,9 @@ func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, as
 		}
 		for _, it := range items {
 			verb := "planned"
-			if it.Applied {
+			if it.Action == "keep_worktree" {
+				verb = "kept"
+			} else if it.Applied {
 				verb = "applied"
 			} else if it.Error != "" {
 				verb = "failed"
@@ -213,7 +215,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		var actionErr error
 		switch it.Action {
 		case "remove_worktree":
-			actionErr = removeWorktreeWithFallback(ctx, env, client, rl, useForce)
+			actionErr = removeWorktreeWithFallback(ctx, env, client, rl)
 		case "close_tab":
 			if rl.TabID != "" {
 				actionErr = client.TabClose(ctx, rl.TabID)
@@ -234,6 +236,19 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			return
 		}
 		it.Applied = true
+	}
+
+	// applyHighRisk applies a high-risk item only with --apply --force, and
+	// never removes a dirty worktree: it reports that item as kept instead.
+	applyHighRisk := func(it *cleanupItem, rl store.RoleRecord, dirty bool) {
+		if dirty && it.Action == "remove_worktree" {
+			it.Action = "keep_worktree"
+			it.Reason += "; commit or stash the changes before it can be removed"
+			return
+		}
+		if apply && force {
+			applyAction(it, rl, true)
+		}
 	}
 
 	trackedNames := map[string]bool{}
@@ -288,9 +303,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, dirty worktree", state),
 					WorktreePath: rl.WorktreePath,
 				}
-				if apply && force {
-					applyAction(&item, rl, true)
-				}
+				applyHighRisk(&item, rl, dirty)
 			} else if hasWorktree {
 				item = cleanupItem{
 					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",
@@ -331,9 +344,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "pane gone with " + strings.Join(reasons, ", "),
 					WorktreePath: rl.WorktreePath,
 				}
-				if apply && force {
-					applyAction(&item, rl, true)
-				}
+				applyHighRisk(&item, rl, dirty)
 			} else if hasWorktree {
 				item = cleanupItem{
 					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",
@@ -369,9 +380,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "collected role has " + strings.Join(reasons, ", "),
 					WorktreePath: rl.WorktreePath,
 				}
-				if apply && force {
-					applyAction(&item, rl, true)
-				}
+				applyHighRisk(&item, rl, dirty)
 			} else if hasWorktree {
 				item = cleanupItem{
 					Role: rl.Role, Risk: RiskMedium, Action: "remove_worktree",

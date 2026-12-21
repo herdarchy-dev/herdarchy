@@ -2,8 +2,8 @@
 //
 // Settings come from herdarchy.toml, then private.toml in the same directory.
 // A key set in private.toml replaces the same key from herdarchy.toml.
-// Either file may be missing. The deployment tables (deployment, targets and
-// peer_routes) are accepted only in private.toml.
+// Either file may be missing. Deployment and brief settings are accepted only
+// in private.toml.
 package config
 
 import (
@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -41,11 +42,18 @@ type Config struct {
 	// Naming and Hierarchy feed internal/policy.
 	Naming    Naming    `toml:"naming"`
 	Hierarchy Hierarchy `toml:"hierarchy"`
+	Briefs    Briefs    `toml:"briefs"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Briefs configures private file paths for session-start role briefs.
+type Briefs struct {
+	MetaFile string `toml:"meta_file"`
+	LeadFile string `toml:"lead_file"`
 }
 
 // Gate configures pre-action checks that depend on local command wrappers.
@@ -143,6 +151,9 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
+	// NoWaiterAfter is how long mail that wakes a role may stay unread
+	// with no live waiter for the role's session before patrol reports it.
+	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -160,6 +171,7 @@ func Default() Config {
 		Patrol: Patrol{
 			DueToken:      "due",
 			ConfirmPasses: 2,
+			NoWaiterAfter: 10 * time.Minute,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -220,8 +232,10 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
 	}
-	if md.IsDefined("review") {
-		return Config{}, false, fmt.Errorf("%s: review is accepted only in %s", public, PrivateFile)
+	for _, key := range []string{"review", "briefs"} {
+		if md.IsDefined(key) {
+			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
+		}
 	}
 	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
 	if err != nil {
@@ -316,6 +330,9 @@ func (c Config) validate() error {
 	}
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
+	}
+	if p.NoWaiterAfter <= 0 {
+		return fmt.Errorf("patrol.no_waiter_after must be positive, got %s", p.NoWaiterAfter)
 	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
