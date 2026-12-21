@@ -301,7 +301,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		return report(env, asJSON, r)
 	}
 	if herdrErr == nil {
-		nudgeWaiting(ctx, env, d.root, agents, nil)
+		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
 	}
 	r.outcome, r.data = OutcomeOK, out
 	if herdrErr != nil {

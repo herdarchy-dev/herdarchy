@@ -183,7 +183,7 @@ func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []stri
 		return report(env, asJSON, r)
 	}
 	if sent.Wakes && sent.To != store.User {
-		nudgeWaiting(ctx, env, d.root, agents, map[string]bool{sent.To: true})
+		nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -290,7 +290,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		}
 	}
 	if len(targets) > 0 {
-		nudgeWaiting(ctx, env, d.root, agents, targets)
+		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
 	for _, m := range replies[1:] {
@@ -367,7 +367,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return report(env, asJSON, r)
 	}
 	if sent.Wakes && sent.To != store.User {
-		nudgeWaiting(ctx, env, d.root, agents, map[string]bool{sent.To: true})
+		nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -503,7 +503,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		if a.re == "" {
 			targets = map[string]bool{sent.To: true}
 		}
-		nudgeWaiting(ctx, env, d.root, agents, targets)
+		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data

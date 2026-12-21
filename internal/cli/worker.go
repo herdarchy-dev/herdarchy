@@ -1131,7 +1131,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	if initialMsg.ID != "" {
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
 		if freshAgents, aerr := client.AgentList(ctx); aerr == nil {
-			nudgeWaiting(ctx, env, d.root, freshAgents, map[string]bool{o.name: true})
+			nudgeWaiting(ctx, env, d.root, d.seed(), freshAgents, map[string]bool{o.name: true})
 		}
 	}
 
