@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,23 +47,6 @@ func namingHarness(t *testing.T, parent, mode string) *harness {
 		return nil, nil
 	}
 	return h
-}
-
-func spawnResult(h *harness, args ...string) (int, map[string]any) {
-	commandArgs := append([]string{"worker", "spawn"}, args...)
-	insertAt := slices.Index(commandArgs, "--")
-	if insertAt < 0 {
-		insertAt = len(commandArgs)
-	}
-	commandArgs = append(commandArgs, "")
-	copy(commandArgs[insertAt+1:], commandArgs[insertAt:])
-	commandArgs[insertAt] = "--json"
-	code := h.run(commandArgs...)
-	var doc map[string]any
-	if err := json.Unmarshal(h.stdout.Bytes(), &doc); err != nil {
-		h.t.Fatalf("spawn result is not JSON: %v stdout=%q stderr=%q", err, h.stdout.String(), h.stderr.String())
-	}
-	return code, doc
 }
 
 func spawnRole(t *testing.T, h *harness, args ...string) string {

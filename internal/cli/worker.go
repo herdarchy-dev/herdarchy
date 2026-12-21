@@ -609,7 +609,20 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			parentAgent = a
 		}
 	}
-	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, o.extraArgs, d.cfg.Worker, o.allowPolicyOverride)
+	// [spawn.<kind>] extra_args come first, so the policy checks and name
+	// generation see them together with the caller's AGENT_ARGS.
+	launch := d.cfg.Spawn.For(o.kind)
+	if n := len(launch.ExtraArgs); n > 0 && len(o.extraArgs) > 0 {
+		last := launch.ExtraArgs[n-1]
+		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: fmt.Sprintf("spawn.%s.extra_args ends with %s, which could take AGENT_ARGS value %q as its own", o.kind, last, o.extraArgs[0]),
+				next:    "Start AGENT_ARGS with a flag, or give the flag's value in extra_args as --flag=value."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	combinedArgs := append(append([]string(nil), launch.ExtraArgs...), o.extraArgs...)
+	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
 	if policyErr != nil {
 		recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
 		r.failure = storeFailure(policyErr)
@@ -681,26 +694,6 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	if hierarchyWarning != "" {
 		fmt.Fprintf(env.Stderr, "herdarchy worker spawn: warning: %s\n", hierarchyWarning)
-	}
-
-	// [spawn.<kind>] extra_args come first, so the policy checks see them
-	// together with the caller's AGENT_ARGS.
-	launch := d.cfg.Spawn.For(o.kind)
-	if n := len(launch.ExtraArgs); n > 0 && len(o.extraArgs) > 0 {
-		last := launch.ExtraArgs[n-1]
-		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
-			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-				message: fmt.Sprintf("spawn.%s.extra_args ends with %s, which could take AGENT_ARGS value %q as its own", o.kind, last, o.extraArgs[0]),
-				next:    "Start AGENT_ARGS with a flag, or give the flag's value in extra_args as --flag=value."}
-			return report(env, o.asJSON, r)
-		}
-	}
-	combinedArgs := append(append([]string(nil), launch.ExtraArgs...), o.extraArgs...)
-	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
-	if policyErr != nil {
-		recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
-		r.failure = storeFailure(policyErr)
-		return report(env, o.asJSON, r)
 	}
 
 	if len(launch.PreCommand) > 0 {
