@@ -22,7 +22,7 @@
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "sh -c 'herdarchy mail hook wait; status=$?; if [ \"$status\" -eq 76 ]; then exit 2; fi; exit \"$status\"'",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -38,7 +38,7 @@
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "sh -c 'herdarchy mail hook wait; status=$?; if [ \"$status\" -eq 76 ]; then exit 2; fi; exit \"$status\"'",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -55,7 +55,7 @@
           },
           {
             "type": "command",
-            "command": "herdarchy mail hook wait",
+            "command": "sh -c 'herdarchy mail hook wait; status=$?; if [ \"$status\" -eq 76 ]; then exit 2; fi; exit \"$status\"'",
             "asyncRewake": true,
             "timeout": 86400
           }
