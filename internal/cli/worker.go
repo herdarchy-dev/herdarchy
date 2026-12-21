@@ -168,7 +168,7 @@ func newWorkerAdoptCmd(env Env) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.paneID, "pane", "", "herdr pane ID (defaults to live herdr agent named NAME)")
 	cmd.Flags().StringVar(&o.tier, "as", "", "hierarchy tier: meta, lead, or worker (defaults to meta for meta, worker when --parent is set, else lead)")
-	cmd.Flags().StringVar(&o.parent, "parent", "", "parent role name (required for --as worker; optional for --as lead)")
+	cmd.Flags().StringVar(&o.parent, "parent", "", "parent role name (required for --as worker; defaults to meta for --as lead)")
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind override when herdr does not report it: claude, codex, or agy")
 	cmd.Flags().StringVar(&o.rename, "rename", "", "rename the adopted role to NEW")
 	cmd.Flags().StringVar(&o.project, "project", "", "project name recorded for the role")
@@ -326,6 +326,14 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 	}
 
 	var adoptRec store.RoleRecord
+	var warnings []string
+	liveMetaWS := ""
+	for _, a := range agents {
+		if a.Name == store.Meta && a.WorkspaceID != "" {
+			liveMetaWS = a.WorkspaceID
+			break
+		}
+	}
 	// Pre-validate against the store before mutating herdr (e.g. renaming an unnamed pane).
 	// On an idempotent same-pane re-adopt with omitted --as/--parent, preserve stored values.
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -334,9 +342,11 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		}
 		effTier := tier
 		effParent := parent
+		sameActivePane := false
 		if existing, ok, err := s.Role(o.name); err != nil {
 			return err
 		} else if ok && existing.State == store.RoleActive && existing.PaneID == target.PaneID {
+			sameActivePane = true
 			if !o.tierSet {
 				effTier = existing.Tier
 			}
@@ -352,6 +362,40 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 				effTier = store.TierWorker
 			default:
 				effTier = store.TierLead
+			}
+		}
+		if effTier == store.TierLead {
+			if o.parentSet && parent == "" {
+				return &store.Error{
+					Code: store.CodeHierarchyRefused,
+					Err:  fmt.Errorf("--parent cannot be empty for --as lead"),
+					Next: "Omit --parent to default to meta for a new lead, or use 'herdarchy role move <ROLE> --parent meta' for an already tracked lead.",
+				}
+			}
+			if effParent == "" && !sameActivePane {
+				effParent = store.Meta
+			}
+			if target.WorkspaceID != "" {
+				metaWS := liveMetaWS
+				if metaWS == "" {
+					metaRec, metaOK, err := s.Role(store.Meta)
+					if err != nil {
+						return err
+					}
+					if metaOK && metaRec.State == store.RoleActive {
+						metaWS = metaRec.WorkspaceID
+					}
+				}
+				if target.WorkspaceID == metaWS {
+					if d.cfg.Hierarchy.Mode == policy.ModeEnforce {
+						return &store.Error{
+							Code: store.CodeHierarchyRefused,
+							Err:  fmt.Errorf("cannot adopt lead %q in meta's active workspace %q when [hierarchy] mode = enforce", newRole, target.WorkspaceID),
+							Next: "Open the lead in its own workspace via 'herdarchy worker spawn --as lead --kind <claude|codex|agy> --repo <PATH>' (or, if already tracked, move it with 'herdarchy role move <ROLE> --workspace <WS_ID>').",
+						}
+					}
+					warnings = append(warnings, fmt.Sprintf("lead %q is in meta's active workspace %q; relocate it with 'herdarchy role move %s --workspace <WS_ID>'", newRole, target.WorkspaceID, newRole))
+				}
 			}
 		}
 		adoptRec = store.RoleRecord{
@@ -436,8 +480,17 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 	syncAdoptedTabTitle(ctx, client, d.root, saved)
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 
-	r.outcome, r.data = OutcomeOK, saved
+	r.outcome = OutcomeOK
+	r.data = struct {
+		store.RoleRecord
+		Warnings []string `json:"warnings,omitempty"`
+	}{RoleRecord: saved, Warnings: warnings}
 	r.human = func(w io.Writer) error {
+		if env.Stderr != nil {
+			for _, msg := range warnings {
+				fmt.Fprintf(env.Stderr, "warning: %s\n", msg)
+			}
+		}
 		_, err := fmt.Fprintf(w, "adopted %s (%s, %s) on pane %s tab %s\n",
 			saved.Role, saved.Tier, saved.AgentKind, saved.PaneID, saved.TabID)
 		return err

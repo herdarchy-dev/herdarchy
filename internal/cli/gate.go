@@ -235,6 +235,7 @@ var (
 	reHerdrTabRename        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+tab\s+(?:rename|set-title)\b`)
 	reHerdrWorkspaceCreate  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+workspace\s+create\b`)
 	reHerdrWorkspaceRename  = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+workspace\s+rename\b`)
+	reHerdrPaneMoveWS       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+pane\s+move\b[^;&|\n]*\s--(?:workspace(?:=|\s)|new-workspace(?:\s|$|[;&|]))`)
 	reHerdrAgentRename      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+rename\b`)
 	reGitWorktreeAdd        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
 	reGHPRMerge             = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
@@ -313,7 +314,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 
 	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
+	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
 	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
+	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !liftsRefusal(cmdText, re) }
 
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
@@ -371,6 +374,15 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				}
 				return finish()
 			}
+			if refusesNorm(reHerdrPaneMoveWS) {
+				msg := "direct 'herdr pane move --workspace/--new-workspace' is refused when [hierarchy] mode = enforce; move roles through 'herdarchy role move' so workspace/tab placement stays in sync with SQLite roles"
+				record(false, msg)
+				r.failure = &failure{
+					code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy role move ROLE --workspace WS_ID' to move a tracked role across workspaces.",
+				}
+				return finish()
+			}
 			if refuses(reHerdrAgentRename) {
 				msg := "direct 'herdr agent rename' is refused when [hierarchy] mode = enforce; rename roles through 'herdarchy role rename' so SQLite roles and herdr stay in sync"
 				record(false, msg)
@@ -382,8 +394,6 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 
 	// 1b. Refuse git hook bypasses (--no-verify/prefix, -n/-anm, core.hooksPath or hook.* overrides, git config --edit, GIT_CONFIG_*, SKIP/PREK_SKIP, HUSKY=0, env -u/unset of agent vars).
-	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
-	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !liftsRefusal(cmdText, re) }
 	if reHookBypassNoVer.MatchString(normCmd) ||
 		refusesNorm(reHookBypassShortN) ||
 		refusesNorm(reHookBypassAliasN) ||
