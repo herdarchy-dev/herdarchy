@@ -28,3 +28,6 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+        if: runner.os == 'Linux'
+      - run: make check TEST_FLAGS=""
+        if: runner.os == 'macOS'

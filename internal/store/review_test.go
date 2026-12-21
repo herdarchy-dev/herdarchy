@@ -109,7 +109,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(realTempDir(t), "state")
 	seed := store.Seed{Target: "local", MachineID: "local"}
-	storetest.Init(t, root, seed)
+	storetest.InitReal(t, root, seed)
 	base := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
 	// Write a decision so we verify data survives migration.
