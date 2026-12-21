@@ -542,12 +542,58 @@ type Tab struct {
 	Focused     bool   `json:"focused"`
 }
 
-// Pane is one entry of `herdr pane list`.
+// Pane is one entry of `herdr pane list` or `herdr pane current`.
 type Pane struct {
-	PaneID      string `json:"pane_id"`
-	TabID       string `json:"tab_id"`
-	WorkspaceID string `json:"workspace_id"`
-	Agent       string `json:"agent"`
+	PaneID                string        `json:"pane_id"`
+	TabID                 string        `json:"tab_id"`
+	WorkspaceID           string        `json:"workspace_id"`
+	Agent                 string        `json:"agent"`
+	Status                string        `json:"agent_status"`
+	TerminalTitleStripped string        `json:"terminal_title_stripped"`
+	AgentSession          *AgentSession `json:"agent_session,omitempty"`
+}
+
+// PaneCurrent returns the calling pane from `herdr pane current --current`.
+func (c Client) PaneCurrent(ctx context.Context) (Pane, error) {
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "current", "--current")
+	if err != nil {
+		return Pane{}, fmt.Errorf("%w: pane current: %v", ErrUnavailable, err)
+	}
+	var resp struct {
+		Result *struct {
+			Pane *Pane `json:"pane"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return Pane{}, fmt.Errorf("%w: pane current: %v", ErrUnavailable, err)
+	}
+	if resp.Result == nil || resp.Result.Pane == nil {
+		return Pane{}, fmt.Errorf("%w: pane current: no result.pane in the output", ErrUnavailable)
+	}
+	return *resp.Result.Pane, nil
+}
+
+// TabGet returns one tab from `herdr tab get`.
+func (c Client) TabGet(ctx context.Context, tabID string) (Tab, error) {
+	if err := safeArg("tab", tabID); err != nil {
+		return Tab{}, err
+	}
+	out, err := c.Runner.Run(ctx, "herdr", "tab", "get", tabID)
+	if err != nil {
+		return Tab{}, fmt.Errorf("%w: tab get %s: %v", ErrUnavailable, tabID, err)
+	}
+	var resp struct {
+		Result *struct {
+			Tab *Tab `json:"tab"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return Tab{}, fmt.Errorf("%w: tab get %s: %v", ErrUnavailable, tabID, err)
+	}
+	if resp.Result == nil || resp.Result.Tab == nil {
+		return Tab{}, fmt.Errorf("%w: tab get %s: no result.tab in the output", ErrUnavailable, tabID)
+	}
+	return *resp.Result.Tab, nil
 }
 
 // TabList returns tabs from `herdr tab list` (optionally scoped to workspaceID).
