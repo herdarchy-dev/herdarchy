@@ -18,9 +18,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook
@@ -626,7 +628,11 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
 			return err
 		}
-		return h.writeContext(env.Stdout, out.String())
+		brief, err := roleBrief(tx.Snapshot, h.role, env)
+		if err != nil {
+			return err
+		}
+		return h.writeContext(env.Stdout, appendRoleBrief(out.String(), brief))
 	})
 	if err == nil {
 		arrangeMetaOnStart(ctx, env, h)
@@ -640,7 +646,13 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 // and shows nothing.
 func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) error {
 	var text string
+	var brief string
 	err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
+		var err error
+		brief, err = roleBrief(s, h.role, env)
+		if err != nil {
+			return err
+		}
 		rt, err := s.Turn(h.role)
 		if err != nil || rt.Session != session || rt.Ask == "" || rt.Prompt != prompt {
 			return err
@@ -656,7 +668,69 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	if err != nil {
 		return err
 	}
-	return h.writeContext(env.Stdout, text)
+	return h.writeContext(env.Stdout, appendRoleBrief(text, brief))
+}
+
+const (
+	genericRoleBrief = "Herdarchy: follow your role instructions and the herdarchy skill."
+	maxRoleBriefSize = 2 * 1024
+)
+
+func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
+	var tier string
+	if role == store.Meta {
+		tier = "meta"
+	} else {
+		rec, ok, err := s.Role(role)
+		if err != nil {
+			return "", err
+		}
+		if (ok && rec.Tier == store.TierLead) || (!ok && role == "lead") {
+			tier = "lead"
+		}
+	}
+	if tier == "" {
+		return "", nil
+	}
+	configDir, err := xdg.ConfigDir(env.Getenv)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	cfg, err := config.Load(configDir)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	path := cfg.Briefs.MetaFile
+	if tier == "lead" {
+		path = cfg.Briefs.LeadFile
+	}
+	if path == "" {
+		return genericRoleBrief, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRoleBriefSize))
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	brief := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+	if brief == "" {
+		return genericRoleBrief, nil
+	}
+	return brief, nil
+}
+
+func appendRoleBrief(context, brief string) string {
+	if brief == "" {
+		return context
+	}
+	if context != "" && !strings.HasSuffix(context, "\n") {
+		context += "\n"
+	}
+	return context + brief + "\n"
 }
 
 const compactedNotice = "Herdarchy: the conversation was compacted during this turn. " +
