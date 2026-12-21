@@ -46,7 +46,10 @@ type EvidenceFilter struct {
 	Role    string
 	Kind    string
 	HeadSHA string
-	Limit   int
+	// HeadPrefix matches every row whose head starts with it. HeadSHA stays an
+	// exact match.
+	HeadPrefix string
+	Limit      int
 }
 
 func validEvidenceKind(k string) bool {
@@ -124,6 +127,10 @@ func (s *Snapshot) ListEvidence(f EvidenceFilter) ([]EvidenceRecord, error) {
 	if f.HeadSHA != "" {
 		conds = append(conds, "head_sha = ?")
 		args = append(args, f.HeadSHA)
+	}
+	if f.HeadPrefix != "" {
+		conds = append(conds, "substr(head_sha, 1, ?) = ?")
+		args = append(args, len(f.HeadPrefix), f.HeadPrefix)
 	}
 	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at FROM evidence`
 	if len(conds) > 0 {

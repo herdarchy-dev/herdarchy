@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
@@ -122,6 +124,8 @@ type preToolUsePayload struct {
 	ToolInput struct {
 		Command     string `json:"command"`
 		CommandLine string `json:"CommandLine"`
+		Cwd         string `json:"Cwd"`
+		CwdLower    string `json:"cwd"`
 	} `json:"tool_input"`
 	// Antigravity camelCase PreToolUse fields.
 	ToolCall struct {
@@ -131,6 +135,8 @@ type preToolUsePayload struct {
 	ToolInputCamel struct {
 		Command     string `json:"command"`
 		CommandLine string `json:"CommandLine"`
+		Cwd         string `json:"Cwd"`
+		CwdLower    string `json:"cwd"`
 	} `json:"toolInput"`
 	Cwd           string `json:"cwd"`
 	WorkspacePath string `json:"workspacePath"`
@@ -156,12 +162,16 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
 			}
 		}
 	}
-	if p.ToolCall.Args != nil {
-		for _, key := range []string{"Cwd", "cwd"} {
-			if v, ok := p.ToolCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
-				cwd = v
-				break
-			}
+	for _, v := range []string{
+		payloadArgString(p.ToolCall.Args, "Cwd", "cwd"),
+		p.ToolInputCamel.Cwd,
+		p.ToolInputCamel.CwdLower,
+		p.ToolInput.Cwd,
+		p.ToolInput.CwdLower,
+	} {
+		if strings.TrimSpace(v) != "" {
+			cwd = v
+			break
 		}
 	}
 	if cwd == "" {
@@ -172,6 +182,15 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
 		}
 	}
 	return cmd, cwd
+}
+
+func payloadArgString(args map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func reportGateBash(env Env, host string, asJSON bool, r reply) int {
@@ -222,6 +241,8 @@ var (
 	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
 	reHookBypassEnvU    = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
 	reMatchHeadCommit   = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reGHPRMergeNumber   = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\s+["']?([0-9]+)["']?(?:\s|$)`)
+	reGHPRMergeRepo     = regexp.MustCompile(`(?:--repo|-R)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
 	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
 
@@ -275,6 +296,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 
+	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
+	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
+
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
 	if cf != nil {
@@ -284,18 +308,20 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
-		if reHerdrAgentStart.MatchString(cmdText) {
+		if refuses(reHerdrAgentStart) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
-		if reGitWorktreeAdd.MatchString(cmdText) {
+		if refuses(reGitWorktreeAdd) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'."}
+				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'.\n" +
+					"To compare with origin/main, read it in place: 'git diff origin/main...HEAD' or 'git show origin/main:<path>'.\n" +
+					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
 		}
 	}
@@ -314,12 +340,20 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 2. Approval & review gate on `gh pr merge` and `chezmoi apply` (strictly bound to current HEAD).
 	type gatedOp struct {
-		op  string
-		dir string
+		op          string
+		dir         string
+		command     string
+		approvalKey string
 	}
 	var gatedOps []gatedOp
-	if reGHPRMerge.MatchString(cmdText) {
-		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
+	if refuses(reGHPRMerge) {
+		effectiveDir := leadingCdCwd(cmdText, cwd)
+		for _, seg := range reCmdSplit.Split(cmdText, -1) {
+			if !reGHPRMerge.MatchString(seg) {
+				continue
+			}
+			gatedOps = append(gatedOps, gatedOp{op: "merge", dir: effectiveDir, command: seg})
+		}
 	}
 	if reChezmoiApply.MatchString(cmdText) {
 		gatedOps = append(gatedOps, gatedOp{
@@ -337,13 +371,29 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		for _, gop := range gatedOps {
 			headSHA := resolveGitHead(ctx, env.Runner, gop.dir)
 			if headSHA == "" {
+				where := "the current directory"
+				if gop.dir != "" {
+					where = gop.dir
+				}
 				err := &store.Error{
 					Code: store.CodeApprovalStaleHead,
-					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA", gop.op),
+					Err:  fmt.Errorf("%s approval needs the HEAD of a git checkout, but HEAD could not be resolved in %s", gop.op, where),
+					Next: "Run the command from the repository, or pass --cwd <repo>.",
 				}
 				record(false, err.Error())
 				r.failure = storeFailure(err)
 				return finish()
+			}
+			if gop.op == "merge" {
+				key, err := mergeApprovalKey(ctx, env.Runner, gop.command, gop.dir)
+				if err != nil {
+					msg := fmt.Sprintf("gh pr merge refused: cannot determine approval key: %v", err)
+					record(false, msg)
+					r.failure = &failure{code: store.CodeApprovalRequired, scope: "gate", exit: ExitRefused, message: msg,
+						next: "Pass a PR number and use a git repository with an origin remote, or pass --repo OWNER/REPO."}
+					return finish()
+				}
+				gop.approvalKey = key
 			}
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
@@ -412,10 +462,25 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				if _, err := s.Enrollment(d.seed()); err != nil {
 					return err
 				}
-				if key := strings.TrimSpace(approvalKey); key != "" {
+				key := strings.TrimSpace(approvalKey)
+				if gop.op == "merge" {
+					key = gop.approvalKey
+					if supplied := strings.TrimSpace(approvalKey); supplied != "" && supplied != key {
+						checkErr = &store.Error{Code: store.CodeApprovalRequired,
+							Err: fmt.Errorf("no approval for this PR: expected decision key %q, supplied key %q does not match", key, supplied)}
+						return nil
+					}
+				}
+				if key != "" || gop.op == "merge" {
 					rec, err := s.CheckApproval(key, headSHA)
 					if err != nil {
-						checkErr = err
+						var se *store.Error
+						if gop.op == "merge" && errors.As(err, &se) && se.Code == store.CodeApprovalRequired {
+							checkErr = &store.Error{Code: store.CodeApprovalRequired,
+								Err: fmt.Errorf("no approval for this PR: no recorded approval for decision key %q", key)}
+						} else {
+							checkErr = err
+						}
 						return nil
 					}
 					if rec.Kind != store.DecisionApproval || !strings.EqualFold(strings.TrimSpace(rec.Operation), gop.op) {
@@ -424,6 +489,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 							Err: fmt.Errorf("approval key %q (kind=%s, operation=%q) does not authorize operation %q",
 								key, rec.Kind, rec.Operation, gop.op),
 						}
+					} else if gop.op == "merge" && strings.TrimSpace(rec.Prompt) == "" {
+						checkErr = &store.Error{Code: store.CodeApprovalRequired,
+							Err: fmt.Errorf("merge decision %q is missing its approval ask", key)}
 					}
 					return nil
 				}
@@ -608,6 +676,9 @@ func formatLintSummary(findings []lint.Finding) string {
 }
 
 func extractMatchHeadCommit(cmd string) string {
+	if sha, ok := matchHeadArg(cmd); ok {
+		return sha
+	}
 	m := reMatchHeadCommit.FindStringSubmatch(cmd)
 	if len(m) < 4 {
 		return ""
@@ -618,6 +689,38 @@ func extractMatchHeadCommit(cmd string) string {
 		}
 	}
 	return ""
+}
+
+func mergeApprovalKey(ctx context.Context, runner command.Runner, cmd, cwd string) (string, error) {
+	match := reGHPRMergeNumber.FindStringSubmatch(cmd)
+	if len(match) < 2 {
+		return "", fmt.Errorf("a numeric PR number is required")
+	}
+
+	repoRef := ""
+	if match := reGHPRMergeRepo.FindStringSubmatch(cmd); len(match) >= 4 {
+		for _, value := range match[1:4] {
+			if strings.TrimSpace(value) != "" {
+				repoRef = strings.TrimSpace(value)
+				break
+			}
+		}
+	}
+	if repoRef == "" {
+		if runner == nil {
+			return "", fmt.Errorf("git repository remote is unavailable")
+		}
+		out, err := runner.Run(ctx, "git", prePushGitArgs(cwd, "remote", "get-url", "origin")...)
+		if err != nil {
+			return "", fmt.Errorf("resolve origin remote: %w", err)
+		}
+		repoRef = strings.TrimSpace(string(out))
+	}
+	_, repo := review.NormalizeRepoRef(repoRef)
+	if strings.Count(repo, "/") != 1 {
+		return "", fmt.Errorf("repository %q must identify OWNER/REPO", repoRef)
+	}
+	return fmt.Sprintf("%s:pr-%s:merge", repo, match[1]), nil
 }
 
 func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cmdText, cwd string) *failure {

@@ -45,6 +45,7 @@ func (r *patrolRemotesRunner) Run(_ context.Context, name string, args ...string
 }
 
 func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
+	t.Parallel()
 	home := realTempDir(t)
 	feedsDir := filepath.Join(home, ".local", "state", "inbox", "feeds")
 	if err := os.MkdirAll(feedsDir, 0o700); err != nil {

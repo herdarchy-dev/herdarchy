@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, dir, name, text string) {
@@ -23,7 +24,7 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("cfg = %+v, want defaults %+v", cfg, Default())
 	}
-	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 {
+	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 || cfg.Patrol.NoWaiterAfter != 10*time.Minute {
 		t.Fatalf("defaults = %+v", cfg.Patrol)
 	}
 }
@@ -57,6 +58,7 @@ func TestPrivateFileOverridesPublicFile(t *testing.T) {
 [patrol]
 leads = ["lead-a"]
 confirm_passes = 3
+no_waiter_after = "7m"
 
 [notify]
 title = "public title"
@@ -77,10 +79,12 @@ queue_command = "/usr/local/bin/example-queue"
 			Leads:         []string{"lead-b", "lead-c"},
 			DueToken:      "due",
 			ConfirmPasses: 3,
+			NoWaiterAfter: 7 * time.Minute,
 		},
-		Notify: Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
-		Worker: Worker{DiffBudget: 400},
-		Review: Default().Review,
+		Notify:    Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
+		Worker:    Worker{DiffBudget: 400},
+		Hierarchy: Hierarchy{Mode: "warn"},
+		Review:    Default().Review,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -93,11 +97,16 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"bad syntax":                     {"[patrol\n", PublicFile},
 		"wrong type":                     {"[patrol]\nconfirm_passes = \"two\"\n", "confirm_passes"},
 		"zero passes":                    {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
+		"zero no_waiter":                 {"[patrol]\nno_waiter_after = \"0s\"\n", "no_waiter_after must be positive"},
 		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
 		"briefs are private":             {"[briefs]\nmeta_file = \"/tmp/meta-brief\"\n", "briefs is accepted only in private.toml"},
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
+		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
+		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
+		"bad glob":                       {"[naming.engines]\n\"model-[\" = \"alpha\"\n", "is not a valid model pattern"},
+		"bad engine":                     {"[naming.engines]\nopus = \"Opus-5\"\n", "must match [a-z][a-z0-9]*"},
 		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
@@ -111,5 +120,19 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadNamingAndHierarchy(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PublicFile, "[hierarchy]\nmode = \"enforce\"\n")
+	writeFile(t, dir, PrivateFile, "[naming.engines]\n\"model-b-2.0\" = \"beta\"\n\"model-c-*\" = \"gamma\"\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := map[string]string{"model-b-2.0": "beta", "model-c-*": "gamma"}
+	if cfg.Hierarchy.Mode != "enforce" || !reflect.DeepEqual(cfg.Naming.Engines, want) {
+		t.Fatalf("hierarchy = %+v, naming = %+v", cfg.Hierarchy, cfg.Naming)
 	}
 }

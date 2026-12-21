@@ -17,6 +17,7 @@ import (
 )
 
 func TestMailTaskLinkageAndTaskCommand(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

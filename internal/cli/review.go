@@ -298,6 +298,7 @@ func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error 
 func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl reviewFlags) (string, string, *failure) {
 	// Always verify the store is readable at the current schema version before calling any LLM.
 	var isTrackedWorker bool
+	var isTrackedRole bool
 	var ask store.Message
 	var hasAsk bool
 	var role string
@@ -317,10 +318,13 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 		if role != "" {
 			if r, ok, err := s.Role(role); err != nil {
 				return err
-			} else if ok && r.Tier == store.TierWorker {
-				isTrackedWorker = true
-				ask, hasAsk, err = s.ActiveAskForRole(role)
-				return err
+			} else if ok {
+				isTrackedRole = true
+				if r.Tier == store.TierWorker {
+					isTrackedWorker = true
+					ask, hasAsk, err = s.ActiveAskForRole(role)
+					return err
+				}
 			}
 		}
 		return nil
@@ -363,12 +367,22 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 	if text := strings.TrimSpace(fl.criteriaText); text != "" {
 		return text, "flag", nil
 	}
+	message := "caller is not a tracked role and has no parent-ask acceptance criteria"
+	next := "Pass --criteria FILE or --criteria-text TEXT to provide acceptance criteria."
+	switch {
+	case isTrackedWorker:
+		message = fmt.Sprintf("tracked worker %q has no active parent ask", role)
+		next = "As a worker without an active parent ask, pass --criteria FILE or --criteria-text TEXT."
+	case isTrackedRole:
+		message = fmt.Sprintf("parent-ask criteria apply only to tracked workers; tracked non-worker role %q must provide acceptance criteria", role)
+		next = "Pass --criteria FILE or --criteria-text TEXT for this tracked non-worker role."
+	}
 	return "", "", &failure{
 		code:    "invalid_invocation",
 		scope:   "cli",
 		exit:    ExitError,
-		message: "acceptance criteria required (no active parent ask found for caller role)",
-		next:    "Pass --criteria FILE or --criteria-text TEXT.",
+		message: message,
+		next:    next,
 	}
 }
 
