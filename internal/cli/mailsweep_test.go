@@ -76,7 +76,7 @@ func (r *replay) list() {
 			}
 		}
 	}) {
-		agents = append(agents, map[string]any{"name": role, "pane_id": panes[role], "tab_id": "w1:t1", "agent_status": r.status[role]})
+		agents = append(agents, map[string]any{"name": role, "agent": "codex", "pane_id": panes[role], "tab_id": "w1:t1", "agent_status": r.status[role]})
 	}
 	data, err := json.Marshal(map[string]any{"result": map[string]any{"type": "agent_list", "agents": agents}})
 	if err != nil {
@@ -975,7 +975,75 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }
+func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	ask := r.ask("Write the docs")
+	r.showAsks(workerPane)
+	addBlockedNote(t, r, "w1", ask, "Tried X and Y.\n\nBLOCKED: need creds")
+	leadAsk := r.send(metaPane, "--to", "lead", "--ask", "--due", "+60m", "Review the release")["id"].(string)
+	r.set("lead", "idle")
+	r.showAsks(leadPane)
+	r.set("lead", "working")
+	r.set("w1", "done")
+	r.hookFailurePane()
+	r.passLines(clock.Add(pass))
+	addBlockedNote(t, r, "lead", leadAsk, "**BLOCKED**: need creds")
+	r.herdrDown()
+	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's session hooks are failing; restart the session"}
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, blocked) {
+		t.Fatalf("lines with herdr down = %q, want %q", got, blocked)
+	}
+}
 
+func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	r.set("w1", "blocked")
+	r.hookFailurePane()
+	r.passLines(clock.Add(pass))
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's session hooks are failing; restart the session"}) {
+		t.Fatalf("lines = %q", got)
+	}
+}
+
+// A BLOCKED note does not hide gone or past_due on the same ask.
+func TestMailSweepGoneAndPastDueBeforeBlocked(t *testing.T) {
+	r := newReplay(t, clock, clock)
+	ask := r.ask("Write the docs")
+	r.showAsks(workerPane)
+	addBlockedNote(t, r, "w1", ask, "BLOCKED: need creds")
+	r.set("w1", "")
+	if got, want := r.passLines(clock.Add(pass)), []string{"gone w1 is gone, with meta's ask open: Write the docs"}; !slices.Equal(got, want) {
+		t.Fatalf("dead pane = %q, want %q", got, want)
+	}
+	r.set("w1", "working")
+	if got, want := r.passLines(clock.Add(2*pass)), []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds"}; !slices.Equal(got, want) {
+		t.Fatalf("back = %q, want %q", got, want)
+	}
+	if got, want := r.passLines(clock.Add(time.Hour+pass)), []string{"past_due w1 has not answered meta's ask, due 10:00: Write the docs"}; !slices.Equal(got, want) {
+		t.Fatalf("past due = %q, want %q", got, want)
+	}
+}
+
+func (r *replay) hookFailurePane() {
+	list := r.runner.Handle
+	r.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
+			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
+		}
+		return list(name, args)
+	}
+}
+
+func addBlockedNote(t *testing.T, r *replay, role, ask, body string) {
+	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: role, To: "meta", Kind: store.KindNote, Re: &ask, Body: body}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
@@ -1294,7 +1362,7 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 		fail, fix func()
 	}{
 		{"store_busy", ExitTempFail, nil, nil},
-		{"schema_unsupported", ExitError,
+		{"schema_too_new", ExitError,
 			func() { storetest.RecordNewerSchema(t, r.storeRoot()) },
 			func() {
 				storetest.Exec(t, r.storeRoot(), fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id = %d`, store.SchemaVersion+1))
@@ -1428,7 +1496,9 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 	list := r.runner.Handle
 	asked := make(chan struct{})
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
-		close(asked)
+		if slices.Equal(args, []string{"agent", "list"}) {
+			close(asked)
+		}
 		return list(name, args)
 	}
 	r.at = clock.Add(2 * pass)

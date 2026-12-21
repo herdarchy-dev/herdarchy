@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -143,6 +144,17 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		raw, rerr := client.PaneRead(ctx, a.PaneID)
 		if rerr != nil {
 			continue
+		}
+		if a.Agent == "codex" && patrol.DetectCodexHookApprovalFailure(raw) {
+			subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
+			snap.Issues = append(snap.Issues, patrolIssue{
+				Machine: machineLabel,
+				Kind:    "enforcer_down",
+				Subject: subject,
+				PaneID:  patrol.Printable(a.PaneID),
+				Title:   fmt.Sprintf("[%s] %s's Codex hooks are failing; restart the session", machineLabel, subject),
+				Detail:  "The pane shows the exact `plugin contents changed; hook approval required` failure. Restart this session so its hooks can run.",
+			})
 		}
 		if code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw); hit {
 			subject := patrol.Printable(a.Name)
