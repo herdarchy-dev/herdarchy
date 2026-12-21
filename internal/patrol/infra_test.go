@@ -1,6 +1,9 @@
 package patrol
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -14,6 +17,9 @@ func TestClassifySSHError(t *testing.T) {
 		{"ssh: exit status 255: \"Certificate expired for user\"", InfraSSHCertExpired},
 		{"Permission denied (publickey).", InfraSSHAuthFailed},
 		{"ssh: connect to host box port 22: Connection timed out", InfraSSHTimeout},
+		{"ssh_dial: Connection timed out during banner exchange", InfraSSHTimeout},
+		{"Connection to UNKNOWN port 65535 timed out", InfraSSHTimeout},
+		{"ssh: connect to host box port 22: context deadline exceeded", InfraSSHTimeout},
 		{"ssh: Could not resolve hostname box: nodename nor servname provided", InfraSSHUnreachable},
 		{"ssh: connect to host box port 22: No route to host", InfraSSHUnreachable},
 		{"something else failed", InfraSSHError},
@@ -27,6 +33,7 @@ func TestClassifySSHError(t *testing.T) {
 }
 
 func TestDetectQuotaOrAPIStop(t *testing.T) {
+	usageTip := "Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets."
 	oldScrollback := "API Error: spend_limit_exceeded\n" + strings.Repeat("normal output line\n", 30)
 	trailingBlanks := "Error: HTTP 429 Too Many Requests\n" + strings.Repeat("\n", 40)
 	multibyte := "Error: rate limit — " + strings.Repeat("日本語テスト", 30) + "\n"
@@ -39,7 +46,12 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 	}{
 		{"clean idle prompt", "All tests passed.\n> \n", "", false},
 		{"fresh cleared session context 0% used", "Context 0% used\n> \n", "", false},
+		{"codex usage tip alone", usageTip, "", false},
+		{"codex usage tip after finished turn", "Finished turn.\n\n" + usageTip, "", false},
+		{"usage hint", "Hint: check your account usage limit with /usage.", "", false},
+		{"usage limit mentioned in prose", "The /usage command shows account usage limit resets.", "", false},
 		{"quota hit banner with ansi", "done\n\x1b[31mYou've hit your usage limit. Try again at 3pm.\x1b[0m\n", InfraAPIQuotaLimit, true},
+		{"budget guard refusal", "Budget guard refused request.\n", InfraAPIQuotaLimit, true},
 		{"spend limit", "API Error: spend_limit_exceeded\n", InfraAPIQuotaLimit, true},
 		{"rate limit 429", "Error: HTTP 429 Too Many Requests\n", InfraAPIRateLimit, true},
 		{"reconnecting stall", "Reconnecting... attempt 4/5\n", InfraAPIReconnecting, true},
@@ -65,6 +77,24 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
+	}
+}
+
+func TestClassifyRemoteError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"local deadline", fmt.Errorf("ssh: %w", context.DeadlineExceeded), InfraRemoteCommandTimeout},
+		{"ssh stderr mentions a deadline", errors.New(`ssh: exit status 255: "context deadline exceeded"`), InfraSSHTimeout},
+		{"banner exchange", errors.New("ssh: exit status 255: Connection timed out during banner exchange"), InfraSSHTimeout},
+		{"remote output with the same words", errors.New("ssh: exit status 1: connection pool timed out"), InfraSSHError},
+	}
+	for _, tc := range cases {
+		if got, _, _ := ClassifyRemoteError(tc.err); got != tc.want {
+			t.Errorf("%s: code = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

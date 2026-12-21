@@ -302,6 +302,7 @@ func (r *replay) assertTimeline(want []string) {
 // A worker stops on an API error while it holds an ask, and nothing
 // restarts it. The line shows by 21:04, and it is past due at its due.
 func TestMailSweepReplayStopOnAPIError(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "20:50:00"), hm(t, "20:52:30"))
 	r.ask("Build the CLI parser")
 	r.at = hm(t, "20:50:10")
@@ -332,6 +333,7 @@ func TestMailSweepReplayStopOnAPIError(t *testing.T) {
 // 22:08. The note does not hold the line back: it shows by 22:12, and it
 // is past due at its due.
 func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "21:50:00"), hm(t, "21:52:20"))
 	r.ask("Fix the failing CI")
 	r.at = hm(t, "21:50:10")
@@ -361,6 +363,7 @@ func TestMailSweepReplayStopAfterAStatusNote(t *testing.T) {
 // meta nothing to act on, so the worker is silent on meta's ask by 09:06,
 // and past due at its due.
 func TestMailSweepReplayStopAfterAWithdrawnAsk(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:04:00"))
 	r.ask("Port the store to schema 3")
 	r.at = hm(t, "09:00:10")
@@ -399,6 +402,7 @@ func TestMailSweepReplayStopAfterAWithdrawnAsk(t *testing.T) {
 // while the ask is open. Meta cannot close it; it leaves one pass after
 // meta answers it.
 func TestMailSweepReplayBlockedAskHeldByMeta(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
 	r.ask("Open the PR for the parser")
 	r.at = hm(t, "21:30:10")
@@ -443,6 +447,7 @@ func TestMailSweepReplayBlockedAskHeldByMeta(t *testing.T) {
 // One line shows by 22:05. Once meta closes the reply, the idle worker
 // that holds no ask shows instead.
 func TestMailSweepReplayDoneHeldByMeta(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
 	r.ask("Open the PR for the lexer")
 	r.at = hm(t, "21:30:10")
@@ -477,6 +482,7 @@ func TestMailSweepReplayDoneHeldByMeta(t *testing.T) {
 // working for 3 hours. The ask to it shows one pass after its due and stays,
 // also once herdr shows the worker idle.
 func TestMailSweepReplayHerdrShowsAStoppedWorkerWorking(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "18:00:00"), hm(t, "18:01:00"))
 	r.ask("Rebase the store branch")
 	r.at = hm(t, "18:00:10")
@@ -509,6 +515,7 @@ func TestMailSweepReplayHerdrShowsAStoppedWorkerWorking(t *testing.T) {
 // herdr is back, and the past_due line shows at the first pass after the
 // due, with herdr down.
 func TestMailSweepReplayHerdrDownPastTheDue(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Review the parser")
 	r.at = hm(t, "09:00:10")
@@ -552,6 +559,7 @@ func TestMailSweepReplayHerdrDownPastTheDue(t *testing.T) {
 // 09:14, the same pass as when meta closes the reply: the reply it waits on
 // is older than the ask it holds.
 func TestMailSweepReplayDoneLeftOpenThenANewAsk(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("reply closed %v", closed), func(t *testing.T) {
 			r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
@@ -595,6 +603,7 @@ func TestMailSweepReplayDoneLeftOpenThenANewAsk(t *testing.T) {
 // and waits on it. It is not silent on the older ask it holds while its
 // own ask is open, also once that is past due.
 func TestMailSweepWaitsOnItsOwnAskOverAnOlderAsk(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.set("meta", "working")
 	r.ask("Write the docs")
@@ -619,6 +628,7 @@ func TestMailSweepWaitsOnItsOwnAskOverAnOlderAsk(t *testing.T) {
 // silent on the second ask at 09:14, the 2nd pass after the stop, though
 // that ask was sent before the DONE.
 func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Write the docs")
 	r.ask("Then the tests")
@@ -658,6 +668,7 @@ func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
 // was shown the second ask, so it is never silent on that ask: only the
 // past_due lines of its DONE and of its own ask show.
 func TestMailSweepReplayOwnAskAfterTheShownAskWithADoneLeftOpen(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Write the docs")
 	r.ask("Then the tests")
@@ -698,6 +709,7 @@ func TestMailSweepReplayOwnAskAfterTheShownAskWithADoneLeftOpen(t *testing.T) {
 // back, and the worker stops on it again at 09:06. It is silent on it at
 // 09:10, the 2nd pass after the stop.
 func TestMailSweepReplaySetAsideAskBackAfterADoneLeftOpen(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Fix the CI")
 	r.at = hm(t, "09:00:10")
@@ -743,6 +755,7 @@ func TestMailSweepReplaySetAsideAskBackAfterADoneLeftOpen(t *testing.T) {
 // on the older ask when an ask it has not read yet comes after its own:
 // only an ask it was shown ends the wait. The unread ask gets its line.
 func TestMailSweepAnUnreadAskDoesNotEndTheWait(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.set("meta", "working")
 	r.ask("Write the docs")
@@ -761,6 +774,7 @@ func TestMailSweepAnUnreadAskDoesNotEndTheWait(t *testing.T) {
 // unread line with its count, and the count goes on when herdr answers
 // again.
 func TestMailSweepHerdrDownKeepsUnread(t *testing.T) {
+	t.Parallel()
 	for name, fail := range map[string]func(*replay){
 		"the list fails":          (*replay).herdrDown,
 		"the list does not parse": (*replay).herdrGarbled,
@@ -801,6 +815,7 @@ func (r *replay) passLines(at time.Time) []string {
 }
 
 func TestMailSweepGone(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.set("w1", "")
@@ -821,6 +836,7 @@ func TestMailSweepGone(t *testing.T) {
 
 // Meta is never silent: an ask to it shows only once it is past due.
 func TestMailSweepMetaIsNeverSilent(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "working")
 	r.send(leadPane, "--to", "meta", "--ask", "--due", "+60m", "Approve the plan")
@@ -837,6 +853,7 @@ func TestMailSweepMetaIsNeverSilent(t *testing.T) {
 }
 
 func TestMailSweepSilentWithNoAsk(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	r.ask("Write the docs")
@@ -877,6 +894,7 @@ func TestMailSweepSilentWithNoAsk(t *testing.T) {
 }
 
 func TestMailSweepUnread(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.send(metaPane, "--to", "w1", "--ask", "--due", "+2h", "Then the tests")
@@ -913,6 +931,7 @@ func TestMailSweepUnread(t *testing.T) {
 // note of a withdrawn ask has been unread since 09:02:50, the line is about
 // the note, unread the longest, and gives its time.
 func TestMailSweepUnreadFromWhenAMessageWentBack(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		withdrawn bool
@@ -960,6 +979,7 @@ func TestMailSweepUnreadFromWhenAMessageWentBack(t *testing.T) {
 }
 
 func TestMailSweepMetaNotListening(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -976,6 +996,7 @@ func TestMailSweepMetaNotListening(t *testing.T) {
 	}
 }
 func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	ask := r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -996,6 +1017,7 @@ func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 }
 
 func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -1009,6 +1031,7 @@ func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
 
 // A BLOCKED note does not hide gone or past_due on the same ask.
 func TestMailSweepGoneAndPastDueBeforeBlocked(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	ask := r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -1045,6 +1068,7 @@ func addBlockedNote(t *testing.T, r *replay, role, ask, body string) {
 	}
 }
 func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -1088,6 +1112,7 @@ func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 // the last pass that read it left them, with their counts, and writes the
 // past_due lines. A gone line keeps its message from past_due.
 func TestMailSweepHerdrUnavailable(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -1140,6 +1165,7 @@ func (r *replay) sweepLinesAt(at time.Time) []sweepLine {
 // status that herdr does not document is unknown, and so is a name listed
 // twice: that role gets no silent line, and every other line shows.
 func TestMailSweepOddHerdrList(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
@@ -1210,6 +1236,7 @@ func (r *replay) findingKeys() []string {
 // Every pass with no herdr keeps all findings of the last pass that read
 // herdr (even over 40), under the herdr_unavailable sweep row.
 func TestMailSweepHerdrDownShowsAllFindingsOfTheLastHerdrPass(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{3, 45} {
 		t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
 			r := newReplay(t, clock, clock)
@@ -1253,6 +1280,7 @@ func lineCauses(t *testing.T, doc map[string]any) []string {
 }
 
 func TestMailSweepHerdrDownKeepsGoneAndRecomputesPastDue(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	for i := range 42 {
 		r.send(metaPane, "--to", "lead", "--ask", "--due", "+5m", fmt.Sprintf("Plan step %d", i+1))
@@ -1284,6 +1312,7 @@ func TestMailSweepHerdrDownKeepsGoneAndRecomputesPastDue(t *testing.T) {
 }
 
 func TestMailSweepEveryDeclaresStaleAfterAndRejectsNegative(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.at = clock.Add(pass)
 	code, doc := r.sweep("--every", "2m")
@@ -1323,6 +1352,7 @@ func TestMailSweepEveryDeclaresStaleAfterAndRejectsNegative(t *testing.T) {
 
 // A pass with no herdr keeps no line from a feed that it cannot read.
 func TestMailSweepHerdrDownKeepsNoLineOfAFeedItCannotRead(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
 	gone := []string{"gone lead is gone, with meta's ask open: Plan the release"}
@@ -1346,6 +1376,7 @@ func TestMailSweepHerdrDownKeepsNoLineOfAFeedItCannotRead(t *testing.T) {
 // the feed with a row that says the sweep fails and why, then the rows the
 // feed showed. The next pass that runs takes that row out.
 func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
 	gone := []string{"gone lead is gone, with meta's ask open: Plan the release"}
@@ -1444,6 +1475,7 @@ func TestMailSweepAFailedPassSaysSoInTheFeed(t *testing.T) {
 // another pass wrote meanwhile: here while this pass read herdr, after it
 // read the feed.
 func TestMailSweepAFailedPassLeavesAFeedWrittenWhileItRan(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
 	if got := r.passLines(clock.Add(pass)); len(got) != 1 {
@@ -1473,6 +1505,7 @@ func TestMailSweepAFailedPassLeavesAFeedWrittenWhileItRan(t *testing.T) {
 // A pass whose store commit fails after it wrote its lines to the feed says
 // that it fails, above those lines.
 func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.send(metaPane, "--to", "lead", "--ask", "--due", "+30m", "Plan the release")
 	first := r.sweepLinesAt(clock.Add(pass))
@@ -1553,6 +1586,7 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 }
 
 func TestMailSweepFeedUnwritable(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.set("w1", "")
@@ -1574,6 +1608,7 @@ func TestMailSweepFeedUnwritable(t *testing.T) {
 }
 
 func TestExcerpt(t *testing.T) {
+	t.Parallel()
 	const id = "0c8042d8-9497-45f7-b7b9-b112a9edf6c2"
 	for _, c := range []struct {
 		in   string

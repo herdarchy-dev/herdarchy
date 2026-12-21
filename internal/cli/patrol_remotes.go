@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -81,8 +82,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		Issues:    make([]patrolIssue, 0),
 	}
 
-	var patrolCfg config.Patrol
-	var roleCfg config.Config
+	patrolCfg := config.Default().Patrol
+	roleCfg := config.Default()
 	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
 		cfg, cerr := config.Load(dir)
 		if cerr != nil {
@@ -186,6 +187,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	}
 	trackedKnown := map[string]bool{}
 	if d, f := loadDeployment(env); f == nil {
+		snap.Issues = append(snap.Issues, noWaiterIssues(ctx, d.root, machineLabel, now,
+			patrolCfg.NoWaiterAfter)...)
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -246,7 +249,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				}
 			}
 			for _, r := range activeRoles {
-				if r.Role == store.Meta || r.Tier == store.TierMeta {
+				// Meta and leads are resident and never leftovers.
+				if r.Role == store.Meta || r.Tier == store.TierMeta || r.Tier == store.TierLead {
 					continue
 				}
 				ag, live := liveByName[r.Role]
@@ -486,7 +490,11 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePa
 	var snap localPatrolSnapshot
 	decErr := json.Unmarshal(out, &snap)
 	if err != nil && (decErr != nil || snap.CheckedAt == "") {
-		code, headline, next := patrol.ClassifySSHError(err.Error())
+		code, headline, next := patrol.ClassifyRemoteError(err)
+		if errors.Is(err, errRemoteConfig) {
+			code, headline = "config_invalid", "herdarchy config is invalid"
+			next = "Fix herdarchy.toml or private.toml on this host; see the config error on stderr."
+		}
 		summary.OK = false
 		summary.ErrorCode = code
 		summary.Error = headline

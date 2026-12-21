@@ -18,9 +18,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook
@@ -59,7 +61,7 @@ for the mail left.
                answer, and its asker is told. Else file the last message
                on the ask the turn was shown:
                DONE makes it the reply, which answers the ask, and when no
-               unread ask is left sends the oldest set-aside ask that
+               unread ask is left sends the set-aside ask shown least recently that
                waits on no answer back to unread mail, so that wait wakes
                a turn that is shown it; BLOCKED or QUESTION makes it an
                ask to the asker, once for each ask, and sets the ask
@@ -78,7 +80,7 @@ for the mail left.
                turn holds no ask, block when there is an ask to show or
                unread mail that wakes the role, and show the unread
                replies and notes, quiet ones included, and one ask: the
-               oldest unread one, or else the oldest set-aside one that
+               unread one shown least recently, or else the set-aside one shown least recently that
                waits on no answer. Quiet notes alone do not block.
   stopfailure  StopFailure: the turn ended; set its ask aside and send the
                API error to its asker, or else to the asker of the ask it
@@ -120,7 +122,7 @@ for the mail left.
                wake the session and start a waiter with the installed binary.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
-when no unread ask is left sends the oldest set-aside ask that waits on no
+when no unread ask is left sends the set-aside ask shown least recently that waits on no
 answer back to unread mail, so that wait wakes a turn whose first Stop
 shows it. The first Stop of a later turn of the session, such as a typed
 one, also shows that ask when no unread ask is left, but not that of the
@@ -239,6 +241,9 @@ type hookInput struct {
 	Status               string  `json:"status"`
 	StopHookActive       bool    `json:"stop_hook_active"`
 	TranscriptPath       string  `json:"transcript_path"`
+	// BackgroundTasks lists the background work of the session that still
+	// runs when a Claude Code turn stops. It is read by backgroundWork.
+	BackgroundTasks json.RawMessage `json:"background_tasks"`
 
 	// Antigravity (camelCase) hook fields.
 	ConversationID     string `json:"conversationId"`
@@ -598,6 +603,31 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 	return err
 }
 
+// backgroundTasks are the background_tasks types that the Claude Code hooks
+// reference lists for the Stop input. Claude Code wakes the session when
+// such work ends; an entry of any other type is not counted.
+var backgroundTasks = map[string]bool{
+	"shell": true, "subagent": true, "monitor": true, "workflow": true,
+	"teammate": true, "cloud session": true, "MCP task": true,
+}
+
+// backgroundWork reports whether raw, the background_tasks of a Stop input,
+// lists work of a known type. A value that is not such a list counts as none.
+func backgroundWork(raw json.RawMessage) bool {
+	var tasks []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &tasks) != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if backgroundTasks[t.Type] {
+			return true
+		}
+	}
+	return false
+}
+
 // startHook records the session of the role with no turn running and adds
 // unread replies and notes to the context. A session that is resumed with
 // a turn recorded as running lost that turn: its ask goes back to unread
@@ -605,7 +635,8 @@ func requeue(tx *store.Tx, role string, ask *store.Message, why, actor string) e
 // nothing and adds the ask that the turn of the compaction's prompt ID
 // holds to the context again. After /clear the session starts again with
 // nothing shown. A resumed session keeps the mark that an API error or an
-// Interrupt left: only a Stop clears it.
+// Interrupt left: only a Stop clears it. Any start but compaction clears the
+// background mark: the background work died with the process that ran it.
 func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Source == "compact" {
 		return showAskAgain(ctx, env, h, in.SessionID, in.PromptID)
@@ -630,6 +661,11 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			if err := tx.SetTurn(h.role, idle); err != nil {
 				return err
 			}
+		} else if rt.Background {
+			rt.Background = false
+			if err := tx.SetTurn(h.role, rt); err != nil {
+				return err
+			}
 		}
 		var out strings.Builder
 		if err := collectNotes(tx, &out, h, "hook:start"); err != nil {
@@ -638,7 +674,11 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := collectOpenUserAsks(tx.Snapshot, &out, h.role); err != nil {
 			return err
 		}
-		return h.writeContext(env.Stdout, out.String())
+		brief, err := roleBrief(tx.Snapshot, h.role, env)
+		if err != nil {
+			return err
+		}
+		return h.writeContext(env.Stdout, appendRoleBrief(out.String(), brief))
 	})
 	if err == nil {
 		arrangeMetaOnStart(ctx, env, h)
@@ -652,7 +692,13 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 // and shows nothing.
 func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) error {
 	var text string
+	var brief string
 	err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
+		var err error
+		brief, err = roleBrief(s, h.role, env)
+		if err != nil {
+			return err
+		}
 		rt, err := s.Turn(h.role)
 		if err != nil || rt.Session != session || rt.Ask == "" || rt.Prompt != prompt {
 			return err
@@ -668,7 +714,69 @@ func showAskAgain(ctx context.Context, env Env, h hook, session, prompt string) 
 	if err != nil {
 		return err
 	}
-	return h.writeContext(env.Stdout, text)
+	return h.writeContext(env.Stdout, appendRoleBrief(text, brief))
+}
+
+const (
+	genericRoleBrief = "Herdarchy: follow your role instructions and the herdarchy skill."
+	maxRoleBriefSize = 2 * 1024
+)
+
+func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
+	var tier string
+	if role == store.Meta {
+		tier = "meta"
+	} else {
+		rec, ok, err := s.Role(role)
+		if err != nil {
+			return "", err
+		}
+		if (ok && rec.Tier == store.TierLead) || (!ok && role == "lead") {
+			tier = "lead"
+		}
+	}
+	if tier == "" {
+		return "", nil
+	}
+	configDir, err := xdg.ConfigDir(env.Getenv)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	cfg, err := config.Load(configDir)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	path := cfg.Briefs.MetaFile
+	if tier == "lead" {
+		path = cfg.Briefs.LeadFile
+	}
+	if path == "" {
+		return genericRoleBrief, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRoleBriefSize))
+	if err != nil {
+		return genericRoleBrief, nil
+	}
+	brief := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+	if brief == "" {
+		return genericRoleBrief, nil
+	}
+	return brief, nil
+}
+
+func appendRoleBrief(context, brief string) string {
+	if brief == "" {
+		return context
+	}
+	if context != "" && !strings.HasSuffix(context, "\n") {
+		context += "\n"
+	}
+	return context + brief + "\n"
 }
 
 const compactedNotice = "Herdarchy: the conversation was compacted during this turn. " +
@@ -960,6 +1068,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			}
 		}
 		var shown []store.Message
+		backlog := ""
 		switch {
 		case !canBlock || filed != "":
 		case h.role == store.Meta:
@@ -987,6 +1096,9 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return err
 				}
 				shown, held = append(shown, *next), next
+				if backlog, err = backlogText(tx.Snapshot, h.role, next.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if len(shown) > 0 {
@@ -994,7 +1106,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			if err != nil {
 				return err
 			}
-			reason = strings.TrimSpace(reason + "\n\n" + text)
+			reason = strings.TrimSpace(reason + "\n\n" + text + backlog)
 		} else if held != nil {
 			reason += " " + filedOn(held)
 		}
@@ -1050,6 +1162,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if held != nil {
 			next.Ask = held.ID
 		}
+		next.Background = next.Turn == store.TurnIdle && backgroundWork(in.BackgroundTasks)
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}
@@ -1081,7 +1194,7 @@ func deliverIfWaking(
 // ask, as the store records, when canBlock allows a block. When it does
 // not, that first time sends the ask back to unread mail instead, so that
 // wait wakes a turn that is shown it. After DONE, when role has no unread
-// ask, the oldest ask it set aside that waits on no answer goes back to
+// ask, the ask it set aside that waits on no answer and was shown least recently goes back to
 // unread mail, so that wait wakes a turn that is shown it: one for each
 // DONE, so a set-aside ask comes back no more often than role answers asks.
 // When the ask was answered or closed during the turn, last goes to the
@@ -1151,6 +1264,37 @@ func noteOnFiled(tx *store.Tx, role, id, last string) error {
 	}
 	_, err = tx.Send(note, "hook:stop")
 	return err
+}
+
+// backlogListed is the most open asks that the backlog line names, so that
+// the line stays short however many asks wait.
+const backlogListed = 5
+
+// backlogText lists the open asks of role other than shown, with their
+// senders, so that the agent sees what waits behind the ask of this turn.
+func backlogText(s *store.Snapshot, role, shown string) (string, error) {
+	open, err := s.OpenAsksForRole(role)
+	if err != nil {
+		return "", err
+	}
+	var others []string
+	for i := range open {
+		if open[i].ID != shown {
+			others = append(others, fmt.Sprintf("%s from %s", open[i].ID, open[i].From))
+		}
+	}
+	if len(others) == 0 {
+		return "", nil
+	}
+	list := others
+	if len(list) > backlogListed {
+		list = list[:backlogListed]
+	}
+	text := fmt.Sprintf("\n\nOther open asks waiting (%d): %s", len(others), strings.Join(list, ", "))
+	if more := len(others) - len(list); more > 0 {
+		text += fmt.Sprintf(", and %d more", more)
+	}
+	return text + ".", nil
 }
 
 // filedOn tells the turn which ask its last message is filed on.
@@ -1290,7 +1434,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			if on == rt.Ask {
 				m.Body += fmt.Sprintf(
 					"\nYour ask %s is set aside: after a DONE of this session, or at the first Stop "+
-						"of a later turn, when no unread ask is left, the oldest set-aside ask that "+
+						"of a later turn, when no unread ask is left, the set-aside ask shown least recently that "+
 						"does not wait on an answer to its BLOCKED or QUESTION comes back.",
 					ask.ID)
 			}
@@ -1419,8 +1563,10 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
-// parent process changed, or another session of the role started. While
-// herdr does not answer, it asks again every poll, and reports that fault
+// parent process changed, or another session of the role started. Every
+// followEvery polls it asks herdr for the pane name and follows a rename,
+// as waiter.follow describes. While herdr does not answer at its start,
+// it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
 // with exit 1; later ones are waited out and reported with exit 1 if they
 // still hold at limit.
@@ -1489,7 +1635,8 @@ func runWaitWithExecutable(
 	}
 	defer releaseWaiter()
 	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
-	for first := true; ; first = false {
+	for poll := 0; ; poll++ {
+		first := poll == 0
 		if parentPID() != parent {
 			return ExitOK
 		}
@@ -1497,7 +1644,13 @@ func runWaitWithExecutable(
 		if err != nil || executableChanged(startedExecutable, currentExecutable) {
 			return restartWaiter(env, releaseWaiter)
 		}
-		woke, err := w.once(ctx, env, false)
+		if !first && poll%followEvery == 0 {
+			w.follow(ctx, env)
+		}
+		var woke bool
+		if !w.unnamed {
+			woke, err = w.once(ctx, env, false)
+		}
 		if isStoreCode(err, store.CodeSchemaTooNew) {
 			return restartWaiter(env, releaseWaiter)
 		}
@@ -1513,7 +1666,7 @@ func runWaitWithExecutable(
 		case <-ctx.Done():
 			return ExitOK
 		case <-deadline.C:
-			if parentPID() != parent {
+			if parentPID() != parent || w.unnamed {
 				return ExitOK
 			}
 			woke, err := w.once(ctx, env, true)
@@ -1563,6 +1716,96 @@ type waiter struct {
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
+	// unnamed: herdr last listed the pane with no role name.
+	unnamed bool
+}
+
+// followEvery is how many polls apart wait asks herdr for its pane's name,
+// and followTimeout bounds each ask.
+var (
+	followEvery   = 5
+	followTimeout = 3 * time.Second
+)
+
+// follow asks herdr for the agent name of the waiter's pane, so that the
+// waiter waits on the role that the pane has now. A pane that herdr no
+// longer lists under its ID, as after a move to another workspace, is
+// found again by its session, as resolveHook does; if that fails too, the
+// waiter keeps the last name. A pane listed with no role name sets
+// unnamed, which wakes nobody. While herdr does not answer, or the store
+// fails, the waiter keeps the last name.
+//
+// When the name changes, the new role's turn record names this session
+// from then on, with the marks of the old record, so that an Interrupt or
+// an API error still holds. It does not move while a turn of this session
+// is recorded as running, since that turn's hooks record the new name. A
+// record of another session, idle or not, is taken over: herdr keeps names
+// unique among live agents, so that session has died or been renamed. As
+// at any hook of a new session, the asks shown to it go back to unread.
+func (w *waiter) follow(ctx context.Context, env Env) {
+	ctx, cancel := context.WithTimeout(ctx, followTimeout)
+	defer cancel()
+	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	if err != nil {
+		return
+	}
+	pane, listed := herdr.Agent{}, false
+	for _, a := range agents {
+		if a.PaneID == w.h.paneID {
+			pane, listed = a, true
+			break
+		}
+	}
+	if !listed {
+		if pane, listed = matchAgentBySession(ctx, w.h.d, agents, w.session); !listed {
+			return
+		}
+		w.h.paneID = pane.PaneID
+	}
+	name := pane.Name
+	w.unnamed = name == "" || store.ValidRole(name) != nil
+	if w.unnamed || name == w.h.role {
+		return
+	}
+	next := w.h
+	next.role = name
+	var moved bool
+	err = next.write(ctx, env, func(tx *store.Tx) error {
+		moved = false
+		rt, err := tx.Turn(name)
+		if err != nil {
+			return err
+		}
+		if rt.Session != w.session {
+			old, err := tx.Turn(w.h.role)
+			if err != nil {
+				return err
+			}
+			if old.Session == w.session && old.Turn != store.TurnIdle {
+				return nil
+			}
+			if _, err := enterSession(tx, next, w.session, false, "hook:wait"); err != nil {
+				return err
+			}
+			if old.Session == w.session {
+				err := tx.SetTurn(name, store.RoleTurn{
+					Session:        w.session,
+					Turn:           store.TurnIdle,
+					WakeAfterEvent: old.WakeAfterEvent,
+					APIError:       old.APIError,
+					Interrupted:    old.Interrupted,
+				})
+				if err != nil {
+					return err
+				}
+			}
+		}
+		moved = true
+		return nil
+	})
+	if err == nil && moved {
+		w.h, w.seen = next, true
+	}
 }
 
 // startGrace is how long a waiter that SessionStart started waits for its
@@ -1666,7 +1909,7 @@ func lockWaiter(path string) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err := flockRetry(f); err != nil {
 			f.Close()
 			if errors.Is(err, syscall.EWOULDBLOCK) {
 				return nil, nil
@@ -1690,4 +1933,18 @@ func lockWaiter(path string) (func(), error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("%s keeps changing", path)
+}
+
+// flockRetry tries the waiter lock of f a few times: patrol's probe holds
+// it for an instant, and a waiter that starts then must not take the probe
+// for a live waiter.
+func flockRetry(f *os.File) error {
+	var err error
+	for range 3 {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }

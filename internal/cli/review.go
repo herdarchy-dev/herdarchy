@@ -78,6 +78,11 @@ type reviewPRMeta struct {
 	URL         string `json:"url"`
 }
 
+type reviewPRHeadMeta struct {
+	HeadRefName string `json:"headRefName"`
+	HeadRefOid  string `json:"headRefOid"`
+}
+
 func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	r := reply{command: "review", outcome: OutcomeError}
 	d, f := loadDeployment(env)
@@ -172,15 +177,17 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	})
 
 	pkt, err := review.BuildPacket(ctx, env.Runner, review.PacketInput{
-		RepoDir:        fl.cwd,
-		BaseRef:        baseRef,
-		PRRef:          prRef,
-		PRBody:         prBody,
-		Criteria:       criteria,
-		CriteriaSource: criteriaSource,
-		Evidence:       headEvidence,
-		PriorFindings:  priorFindings,
-		MaxPacketBytes: d.cfg.Review.MaxPacketBytes,
+		RepoDir:          fl.cwd,
+		BaseRef:          baseRef,
+		PRRef:            prRef,
+		PRBody:           prBody,
+		Criteria:         criteria,
+		CriteriaSource:   criteriaSource,
+		PublicRepoRules:  d.cfg.Review.PublicRepoRules,
+		PrivateRepoRules: d.cfg.Review.PrivateRepoRules,
+		Evidence:         headEvidence,
+		PriorFindings:    priorFindings,
+		MaxPacketBytes:   d.cfg.Review.MaxPacketBytes,
 	})
 	if err != nil {
 		r.failure = &failure{
@@ -298,6 +305,7 @@ func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error 
 func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl reviewFlags) (string, string, *failure) {
 	// Always verify the store is readable at the current schema version before calling any LLM.
 	var isTrackedWorker bool
+	var isTrackedRole bool
 	var ask store.Message
 	var hasAsk bool
 	var role string
@@ -317,10 +325,13 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 		if role != "" {
 			if r, ok, err := s.Role(role); err != nil {
 				return err
-			} else if ok && r.Tier == store.TierWorker {
-				isTrackedWorker = true
-				ask, hasAsk, err = s.ActiveAskForRole(role)
-				return err
+			} else if ok {
+				isTrackedRole = true
+				if r.Tier == store.TierWorker {
+					isTrackedWorker = true
+					ask, hasAsk, err = s.ActiveAskForRole(role)
+					return err
+				}
 			}
 		}
 		return nil
@@ -363,12 +374,22 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 	if text := strings.TrimSpace(fl.criteriaText); text != "" {
 		return text, "flag", nil
 	}
+	message := "caller is not a tracked role and has no parent-ask acceptance criteria"
+	next := "Pass --criteria FILE or --criteria-text TEXT to provide acceptance criteria."
+	switch {
+	case isTrackedWorker:
+		message = fmt.Sprintf("tracked worker %q has no active parent ask", role)
+		next = "As a worker without an active parent ask, pass --criteria FILE or --criteria-text TEXT."
+	case isTrackedRole:
+		message = fmt.Sprintf("parent-ask criteria apply only to tracked workers; tracked non-worker role %q must provide acceptance criteria", role)
+		next = "Pass --criteria FILE or --criteria-text TEXT for this tracked non-worker role."
+	}
 	return "", "", &failure{
 		code:    "invalid_invocation",
 		scope:   "cli",
 		exit:    ExitError,
-		message: "acceptance criteria required (no active parent ask found for caller role)",
-		next:    "Pass --criteria FILE or --criteria-text TEXT.",
+		message: message,
+		next:    next,
 	}
 }
 
@@ -376,15 +397,7 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 	if runner == nil {
 		return reviewPRMeta{}, errors.New("command runner unavailable")
 	}
-	args := []string{"pr", "view", prRef, "--json", "baseRefName,body,headRefOid,url"}
-	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
-	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
-		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
-			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
-				args = append(args, "--repo", ownerRepo)
-			}
-		}
-	}
+	args := ghPRViewArgs(ctx, runner, cwd, prRef, "baseRefName,body,headRefOid,url")
 	out, err := runner.Run(ctx, "gh", args...)
 	if err != nil {
 		return reviewPRMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
@@ -394,6 +407,35 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 		return reviewPRMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
 	}
 	return meta, nil
+}
+
+func fetchPRHeadMetadata(ctx context.Context, runner command.Runner, cwd, prRef string) (reviewPRHeadMeta, error) {
+	if runner == nil {
+		return reviewPRHeadMeta{}, errors.New("command runner unavailable")
+	}
+	args := ghPRViewArgs(ctx, runner, cwd, prRef, "headRefName,headRefOid")
+	out, err := runner.Run(ctx, "gh", args...)
+	if err != nil {
+		return reviewPRHeadMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
+	}
+	var meta reviewPRHeadMeta
+	if err := json.Unmarshal(out, &meta); err != nil {
+		return reviewPRHeadMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
+	}
+	return meta, nil
+}
+
+func ghPRViewArgs(ctx context.Context, runner command.Runner, cwd, prRef, fields string) []string {
+	args := []string{"pr", "view", prRef, "--json", fields}
+	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
+	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
+		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
+			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
+				args = append(args, "--repo", ownerRepo)
+			}
+		}
+	}
+	return args
 }
 
 func newReviewCheckCmd(env Env) *cobra.Command {

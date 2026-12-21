@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
@@ -19,8 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is checked on a Mac with make signoff.
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -28,3 +28,6 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+        if: runner.os == 'Linux'
+      - run: make check TEST_FLAGS=""
+        if: runner.os == 'macOS'

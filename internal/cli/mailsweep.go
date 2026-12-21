@@ -691,6 +691,13 @@ func (p *sweeper) silent(msgs []store.Message) error {
 		if wait {
 			continue
 		}
+		// A turn that ended with background work still running is woken
+		// by Claude Code when that work ends: the role waits on it.
+		if rt, err := p.s.Turn(role); err != nil {
+			return err
+		} else if rt.Turn == store.TurnIdle && rt.Background {
+			continue
+		}
 		if asks := shown[role]; len(asks) > 0 {
 			err = p.silentOnAsk(role, state, asks)
 		} else if !unreadAsk[role] {

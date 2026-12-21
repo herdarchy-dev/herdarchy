@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +28,7 @@ func newHandoffCmd(env Env) *cobra.Command {
 		"handoff",
 		"Manage transactional role handoffs for Meta rotation and Lead engine switching",
 		newHandoffPrepareCmd(env),
+		newHandoffSpawnCmd(env),
 		newHandoffStageCmd(env),
 		newHandoffCommitCmd(env),
 		newHandoffAbortCmd(env),
@@ -51,6 +54,169 @@ func newHandoffPrepareCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	_ = cmd.MarkFlagRequired("target-kind")
 	return writesResult(cmd)
+}
+
+func newHandoffSpawnCmd(env Env) *cobra.Command {
+	var id, workspace, cwd string
+	var timeout time.Duration
+	var allowPolicyOverride, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "spawn --id HANDOFF_ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
+		Short: "Start a replacement agent and stage a preparing handoff",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return done(runHandoffSpawn(cmd.Context(), env, id, workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
+		},
+	}
+	cmd.Flags().StringVar(&id, "id", "", "preparing handoff ID returned by handoff prepare")
+	cmd.Flags().StringVar(&workspace, "workspace", "", "target live herdr workspace (defaults to the outgoing role's workspace)")
+	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the replacement tab (defaults to the outgoing agent's CWD)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "startup timeout for the pane shell and agent")
+	cmd.Flags().BoolVar(&allowPolicyOverride, "allow-policy-override", false, "allow explicit agent args that differ from configured [worker] defaults")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	_ = cmd.MarkFlagRequired("id")
+	return writesResult(cmd)
+}
+
+func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
+	r := reply{command: "handoff spawn", outcome: OutcomeError}
+	fail := func(f *failure) int { r.failure = f; return report(env, asJSON, r) }
+	if strings.TrimSpace(id) == "" {
+		return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--id must not be empty", next: "Pass a handoff ID returned by handoff prepare."})
+	}
+	id = strings.TrimSpace(id)
+	if timeout < 5*time.Second || timeout > 5*time.Minute {
+		return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: fmt.Sprintf("--timeout must be between 5s and 5m (got %s)", timeout), next: "Pass a startup timeout between 5s and 5m."})
+	}
+	if cwdSet {
+		abs, err := filepath.Abs(cwd)
+		if err != nil {
+			return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: fmt.Sprintf("resolve --cwd %q: %v", cwd, err), next: "Pass a valid working directory path."})
+		}
+		cwd = abs
+	}
+
+	d, f := loadDeployment(env)
+	if f != nil {
+		return fail(f)
+	}
+	var current store.HandoffRecord
+	var roleRecord store.RoleRecord
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		rec, ok, err := s.Handoff(id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
+		}
+		current = rec
+		if rec.State != store.HandoffPreparing {
+			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %s is %s; only preparing handoffs can be spawned", id, rec.State)}
+		}
+		roleRecord, _, err = s.Role(rec.Role)
+		return err
+	}); err != nil {
+		return fail(storeFailure(err))
+	}
+
+	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, extraArgs, d.cfg.Worker, allowPolicyOverride)
+	if policyErr != nil {
+		recordGateEventBestEffort(ctx, env, "handoff_spawn_policy", false, policyErr.Error())
+		return fail(storeFailure(policyErr))
+	}
+
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
+	if err != nil {
+		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr agent list answers."})
+	}
+	workspaces, err := client.WorkspaceList(ctx)
+	if err != nil {
+		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr workspace list answers."})
+	}
+
+	var outgoing *herdr.Agent
+	for i := range agents {
+		if a := &agents[i]; a.Name == current.Role {
+			outgoing = a
+			break
+		}
+	}
+	workspaceID := strings.TrimSpace(workspace)
+	if workspaceID == "" && outgoing != nil {
+		workspaceID = strings.TrimSpace(outgoing.WorkspaceID)
+	}
+	if workspaceID == "" {
+		workspaceID = strings.TrimSpace(roleRecord.WorkspaceID)
+	}
+	liveWorkspace := workspaceID != "" && slices.ContainsFunc(workspaces, func(w herdr.Workspace) bool { return w.WorkspaceID == workspaceID })
+	if !liveWorkspace {
+		return fail(&failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused, message: fmt.Sprintf("workspace %q is empty or not live in herdr", workspaceID), next: "Pass a live --workspace or restore the outgoing role's workspace."})
+	}
+	if !cwdSet && outgoing != nil {
+		cwd = outgoing.CWD
+	}
+
+	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, nil)
+	if err != nil {
+		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Check that herdr is running and the workspace is available."})
+	}
+	cleanupOnFail := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		_ = client.TabClose(cctx, ref.TabID)
+	}
+
+	tempName := uniqueHandoffAgentName(id, agents)
+	shellReady, err := startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
+	if err != nil {
+		cleanupOnFail()
+		message := err.Error()
+		next := "Inspect the agent CLI availability and startup logs, then retry."
+		if !shellReady {
+			message = fmt.Sprintf("the shell in pane %s was not available within %s: %v", ref.PaneID, timeout, err)
+			next = "Check that the shell's startup files finish without waiting for input, or pass a longer --timeout, then retry."
+		}
+		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: message, next: next})
+	}
+	if err := client.AgentClearName(ctx, ref.PaneID); err != nil {
+		cleanupOnFail()
+		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry after herdr can clear the temporary agent name."})
+	}
+
+	var staged store.HandoffRecord
+	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		var werr error
+		staged, werr = tx.StageHandoff(id, ref.PaneID)
+		return werr
+	}); err != nil {
+		cleanupOnFail()
+		return fail(storeFailure(err))
+	}
+	r.outcome, r.data = OutcomeOK, staged
+	r.human = func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "staged handoff %s for %s -> pane %s (%s)\n", staged.HandoffID, staged.Role, staged.ToPaneID, staged.TargetKind)
+		return err
+	}
+	return report(env, asJSON, r)
+}
+
+func uniqueHandoffAgentName(id string, agents []herdr.Agent) string {
+	hash := sha256.Sum256([]byte(id))
+	base := fmt.Sprintf("handoff-%x", hash[:4])
+	for suffix := 1; ; suffix++ {
+		name := base
+		if suffix > 1 {
+			name = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		if !slices.ContainsFunc(agents, func(a herdr.Agent) bool { return a.Name == name }) {
+			return name
+		}
+	}
 }
 
 func newHandoffStageCmd(env Env) *cobra.Command {
@@ -407,6 +573,13 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			next:    "Run 'herdarchy handoff stage --id " + id + " --pane <pane_id>' first."}
 		return report(env, asJSON, r)
 	}
+	// The outgoing agent is working while it runs this command, so it can never pass the check below.
+	if current.FromPaneID != "" && env.Getenv("HERDR_PANE_ID") == current.FromPaneID {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("the outgoing agent (pane %s) cannot commit its own handoff", current.FromPaneID),
+			next:    "End your turn; the incoming agent (after it reads the bundle) or the parent runs 'herdarchy handoff commit --id " + id + "'."}
+		return report(env, asJSON, r)
+	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
@@ -440,6 +613,60 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 
+	var outgoing *herdr.Agent
+	for i := range agents {
+		if current.FromPaneID != "" && agents[i].PaneID == current.FromPaneID {
+			outgoing = &agents[i]
+			break
+		}
+	}
+	if outgoing != nil && herdr.State(outgoing.Status) == herdr.Working {
+		r.failure = &failure{code: store.CodeHandoffInvalid, scope: "orchestration", exit: ExitRefused,
+			message: fmt.Sprintf("outgoing pane %s is working; commit needs it idle, done, blocked or unknown", outgoing.PaneID),
+			next:    "Wait until the outgoing agent ends its turn, then commit again from the incoming pane or the parent."}
+		return report(env, asJSON, r)
+	}
+
+	// The role is the herdr agent name: move it from the outgoing pane to the
+	// staged one before the store rebind, and put it back if anything fails.
+	client := herdr.Client{Runner: env.Runner}
+	clearFrom := outgoing != nil && outgoing.Name == current.Role
+	nameTo := target.Name != current.Role
+	undoNames := func(toNamed bool) string {
+		var errs []string
+		if toNamed {
+			if err := client.AgentClearName(ctx, target.PaneID); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if clearFrom {
+			if err := client.AgentRename(ctx, outgoing.PaneID, current.Role); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if len(errs) == 0 {
+			return ""
+		}
+		return "; restoring agent names failed: " + strings.Join(errs, "; ")
+	}
+	renameFailure := func(err error, undo string) *failure {
+		return &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error() + undo,
+			next:    "The role binding is unchanged. Check 'herdr agent list', then retry the commit."}
+	}
+	if clearFrom {
+		if err := client.AgentClearName(ctx, outgoing.PaneID); err != nil {
+			r.failure = renameFailure(err, "")
+			return report(env, asJSON, r)
+		}
+	}
+	if nameTo {
+		if err := client.AgentRename(ctx, target.PaneID, current.Role); err != nil {
+			r.failure = renameFailure(err, undoNames(false))
+			return report(env, asJSON, r)
+		}
+	}
+
 	finalTabID := target.TabID
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
 		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
@@ -454,10 +681,15 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	var committed store.HandoffRecord
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
-		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID)
+		keep := ""
+		if target.AgentSession != nil {
+			keep = target.AgentSession.Value
+		}
+		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID, keep)
 		return werr
 	}); err != nil {
 		r.failure = storeFailure(err)
+		r.failure.message += undoNames(nameTo)
 		return report(env, asJSON, r)
 	}
 

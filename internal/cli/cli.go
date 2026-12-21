@@ -117,6 +117,16 @@ func newParent(use, short string, subcommands ...*cobra.Command) *cobra.Command 
 	return cmd
 }
 
+const internalCommandAnnotation = "herdarchy.internal"
+
+func markInternal(cmd *cobra.Command) *cobra.Command {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[internalCommandAnnotation] = "true"
+	return cmd
+}
+
 func newRoot(env Env) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "herdarchy",
@@ -139,6 +149,7 @@ func newRoot(env Env) *cobra.Command {
 		newDecisionCmd(env),
 		newReviewCmd(env),
 		newGateCmd(env),
+		newRoleCmd(env),
 	)
 	return root
 }

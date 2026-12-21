@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -51,8 +52,37 @@ func (h *harness) result(args ...string) (int, map[string]any) {
 	return code, doc
 }
 
-// init runs store init for target and returns the store ID.
+// init prepares an initialized store fixture from the migrated test template.
 func (h *harness) init(target string) string {
+	h.t.Helper()
+	values := map[string]string{
+		"XDG_CONFIG_HOME": h.configHome,
+		"XDG_STATE_HOME":  h.stateHome,
+		"HOME":            "/nonexistent",
+	}
+	for key, value := range h.env {
+		values[key] = value
+	}
+	d, f := loadDeployment(Env{
+		Getenv: func(key string) string { return values[key] },
+		Runner: h.runner,
+		Now:    h.now,
+	})
+	if f != nil {
+		h.t.Fatalf("load deployment for fixture: %s", f.message)
+	}
+	if target != d.local.Target {
+		h.t.Fatalf("fixture target %q, want local target %q", target, d.local.Target)
+	}
+	id, err := storetest.InitWithTemplate(context.Background(), d.root, d.seed(), h.now())
+	if err != nil {
+		h.t.Fatalf("store fixture init: %v", err)
+	}
+	return id.StoreID
+}
+
+// initReal runs store init for target and returns the store ID.
+func (h *harness) initReal(target string) string {
 	h.t.Helper()
 	code, doc := h.result("store", "init", "--target", target)
 	if code != ExitOK || doc["outcome"] != "ok" {
@@ -88,10 +118,11 @@ func decode(t *testing.T, text string) any {
 }
 
 func TestStoreInit(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
-	id := h.init("lab")
-	if again := h.init("lab"); again != id {
+	id := h.initReal("lab")
+	if again := h.initReal("lab"); again != id {
 		t.Fatalf("second init returned %s, want %s", again, id)
 	}
 	code := h.run("store", "init", "--target", "lab")
@@ -109,10 +140,11 @@ func TestStoreInit(t *testing.T) {
 }
 
 func TestStoreInitUsesTheTargetStateRoot(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	root := filepath.Join(filepath.Dir(h.stateHome), "explicit", "root")
 	h.config(soloConfig + "state_root = \"" + root + "\"\n")
-	h.init("solo")
+	h.initReal("solo")
 	if _, err := os.Stat(filepath.Join(root, store.FileName)); err != nil {
 		t.Fatalf("store not in state_root: %v", err)
 	}
@@ -120,6 +152,7 @@ func TestStoreInitUsesTheTargetStateRoot(t *testing.T) {
 }
 
 func TestStoreInitRefusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		config string
 		setup  func(h *harness)
@@ -141,6 +174,7 @@ func TestStoreInitRefusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			if tc.config != "" {
 				h.config(tc.config)
@@ -159,8 +193,10 @@ func TestStoreInitRefusals(t *testing.T) {
 }
 
 func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
+	t.Parallel()
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			h.config(soloConfig)
 			if err := os.MkdirAll(h.storeRoot(), 0o700); err != nil {
@@ -186,6 +222,7 @@ func TestStoreInitRefusesLeftoverSidecars(t *testing.T) {
 // A rollback journal beside the store is not an access problem, and the next
 // action must not move it away: SQLite needs it to undo an interrupted write.
 func TestReaderAsksToRollBackAJournal(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -211,6 +248,7 @@ func TestReaderAsksToRollBackAJournal(t *testing.T) {
 // rolls the journal back and puts the store back in WAL mode, and status
 // then succeeds.
 func TestStatusAfterTheNextActionForAStoreOutOfWAL(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -247,6 +285,7 @@ func TestStatusAfterTheNextActionForAStoreOutOfWAL(t *testing.T) {
 }
 
 func TestOwnerAccessNextAction(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		path func(h *harness) string
 		mode os.FileMode
@@ -261,7 +300,7 @@ func TestOwnerAccessNextAction(t *testing.T) {
 			h.config(soloConfig)
 			h.init("solo")
 			for _, suffix := range []string{"-wal", "-shm"} {
-				if err := os.Remove(filepath.Join(h.storeRoot(), "state.sqlite3"+suffix)); err != nil {
+				if err := os.Remove(filepath.Join(h.storeRoot(), "state.sqlite3"+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					t.Fatal(err)
 				}
 			}
@@ -279,6 +318,7 @@ func TestOwnerAccessNextAction(t *testing.T) {
 }
 
 func TestStoreInitRefusesAnotherEnrollment(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	h.init("lab")
@@ -291,6 +331,7 @@ func TestStoreInitRefusesAnotherEnrollment(t *testing.T) {
 // to look at: the next action says to stop and report, and never to change
 // private.toml or the state root.
 func TestStoreErrorsAskToStopAndReport(t *testing.T) {
+	t.Parallel()
 	const stop = "Stop and report this to the user. Do not change private.toml or the state root."
 	cases := map[string]struct {
 		setup func(h *harness)
@@ -341,6 +382,7 @@ func TestStoreErrorsAskToStopAndReport(t *testing.T) {
 // put a new, empty store in front of it, so the next action asks the user
 // first.
 func TestStoreMissingAsksBeforeInit(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	code, doc := h.result("status")
@@ -352,6 +394,7 @@ func TestStoreMissingAsksBeforeInit(t *testing.T) {
 }
 
 func TestStatusOfALabStore(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	id := h.init("lab")
@@ -377,6 +420,7 @@ func TestStatusOfALabStore(t *testing.T) {
 }
 
 func TestStatusOfASoloStore(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
@@ -395,6 +439,7 @@ func TestStatusOfASoloStore(t *testing.T) {
 }
 
 func TestStatusRefusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		setup func(h *harness)
 		exit  int
@@ -432,6 +477,7 @@ func TestStatusRefusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			tc.setup(h)
 			code, doc := h.result("status")
@@ -441,6 +487,7 @@ func TestStatusRefusals(t *testing.T) {
 }
 
 func TestStatusBusyIsTemporary(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	h.init("lab")
@@ -451,6 +498,7 @@ func TestStatusBusyIsTemporary(t *testing.T) {
 }
 
 func TestStatusCreatesNoState(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	h.result("status")
@@ -458,6 +506,7 @@ func TestStatusCreatesNoState(t *testing.T) {
 }
 
 func TestStatusText(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
@@ -472,6 +521,7 @@ func TestStatusText(t *testing.T) {
 }
 
 func TestStatusErrorText(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(labConfig)
 	code := h.run("status")
@@ -482,6 +532,7 @@ func TestStatusErrorText(t *testing.T) {
 }
 
 func TestOutputFailureFails(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")

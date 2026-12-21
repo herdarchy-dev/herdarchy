@@ -2,8 +2,8 @@
 //
 // Settings come from herdarchy.toml, then private.toml in the same directory.
 // A key set in private.toml replaces the same key from herdarchy.toml.
-// Either file may be missing. The deployment tables (deployment, targets and
-// peer_routes) are accepted only in private.toml.
+// Either file may be missing. Deployment, brief, review and spawn settings
+// are accepted only in private.toml.
 package config
 
 import (
@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 )
 
@@ -29,21 +31,31 @@ const (
 
 // Config holds every setting.
 type Config struct {
-	Patrol    Patrol           `toml:"patrol"`
-	Notify    Notify           `toml:"notify"`
-	Mail      Mail             `toml:"mail"`
-	Worker    Worker           `toml:"worker"`
-	Spawn     map[string]Spawn `toml:"spawn"`
-	Hierarchy Hierarchy        `toml:"hierarchy"`
-	Lint      Lint             `toml:"lint"`
-	Gate      Gate             `toml:"gate"`
-	Review    Review           `toml:"review"`
-	Handoff   Handoff          `toml:"handoff"`
+	Patrol  Patrol  `toml:"patrol"`
+	Notify  Notify  `toml:"notify"`
+	Mail    Mail    `toml:"mail"`
+	Worker  Worker  `toml:"worker"`
+	Lint    Lint    `toml:"lint"`
+	Gate    Gate    `toml:"gate"`
+	Review  Review  `toml:"review"`
+	Handoff Handoff `toml:"handoff"`
+	Remote  Remote  `toml:"remote"`
+	// Naming and Hierarchy feed internal/policy.
+	Naming    Naming    `toml:"naming"`
+	Hierarchy Hierarchy `toml:"hierarchy"`
+	Spawn     Spawn     `toml:"spawn"`
+	Briefs    Briefs    `toml:"briefs"`
 
 	// Deployment, Targets and PeerRoutes describe this host's enrollment.
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Briefs configures private file paths for session-start role briefs.
+type Briefs struct {
+	MetaFile string `toml:"meta_file"`
+	LeadFile string `toml:"lead_file"`
 }
 
 // Gate configures pre-action checks that depend on local command wrappers.
@@ -85,6 +97,58 @@ type ReviewCodexConfig struct {
 	ExtraArgs []string          `toml:"extra_args"`
 }
 
+// Spawn holds launch settings for `herdarchy worker spawn`, one table per
+// agent kind. Like review, it is accepted only in private.toml.
+type Spawn struct {
+	Claude SpawnLaunch `toml:"claude"`
+	Codex  SpawnLaunch `toml:"codex"`
+	Agy    SpawnLaunch `toml:"agy"`
+}
+
+// SpawnLaunch configures how one agent kind is started. PreCommand runs
+// before the pane is created and must succeed. Env is set in the new pane's
+// shell, so the agent inherits it. ExtraArgs come first in the agent's
+// arguments, before the caller's AGENT_ARGS.
+type SpawnLaunch struct {
+	PreCommand []string          `toml:"pre_command"`
+	Env        map[string]string `toml:"env"`
+	ExtraArgs  []string          `toml:"extra_args"`
+}
+
+// For returns the launch settings for kind.
+func (s Spawn) For(kind string) SpawnLaunch {
+	switch kind {
+	case "claude":
+		return s.Claude
+	case "codex":
+		return s.Codex
+	case "agy":
+		return s.Agy
+	}
+	return SpawnLaunch{}
+}
+
+func (l SpawnLaunch) validate(kind string) error {
+	if len(l.PreCommand) > 0 && strings.TrimSpace(l.PreCommand[0]) == "" {
+		return fmt.Errorf("spawn.%s.pre_command: the program must not be empty", kind)
+	}
+	for k, v := range l.Env {
+		if k == "" || strings.HasPrefix(k, "-") || strings.ContainsAny(k, "= ") || hasControl(k) || hasControl(v) {
+			return fmt.Errorf("spawn.%s.env: invalid variable %q", kind, k)
+		}
+	}
+	for _, a := range append(append([]string(nil), l.PreCommand...), l.ExtraArgs...) {
+		if hasControl(a) {
+			return fmt.Errorf("spawn.%s: argument %q contains a control character", kind, a)
+		}
+	}
+	return nil
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
 // Handoff configures optional layout invariants maintained for the Meta role
 // during handoff commit, SessionStart, and `herdarchy handoff arrange-meta`.
 type Handoff struct {
@@ -96,29 +160,32 @@ type Handoff struct {
 	MetaTabLabel string `toml:"meta_tab_label"`
 }
 
+// Naming configures generated role names.
+type Naming struct {
+	// Engines maps a model name or path.Match glob to the engine name used
+	// in worker names, such as "model-c-*" = "gamma".
+	Engines map[string]string `toml:"engines"`
+}
+
+// Hierarchy configures how strictly the tier rules are enforced.
+type Hierarchy struct {
+	// Mode is "warn" (the default) or "enforce".
+	Mode string `toml:"mode"`
+}
+
 // Worker configures optional defaults enforced on `herdarchy worker spawn`
-// and diff budgets checked by `herdarchy gate bash`.
+// and an added-line budget checked by `herdarchy gate pre-push`.
 type Worker struct {
 	DefaultModel          string `toml:"default_model"`
 	DefaultEffort         string `toml:"default_effort"`
 	DefaultPermissionMode string `toml:"default_permission_mode"`
-	DiffBudget            int    `toml:"diff_budget"`
+	DiffBudget            int    `toml:"diff_budget"` // Maximum added lines; 0 disables the budget.
 }
 
-// Spawn contains extra launch arguments for one agent kind.
-type Spawn struct {
-	ExtraArgs []string `toml:"extra_args"`
-}
-
-// Hierarchy selects whether hook registration is advisory or enforced.
-type Hierarchy struct {
-	Mode string `toml:"mode"`
-}
-
-// Lint configures outbound text and diff checks run by `herdarchy gate`.
+// Lint configures outbound text checks and the optional pre-push added-line budget override.
 type Lint struct {
 	DenylistFile string `toml:"denylist_file"`
-	MaxDiffLines int    `toml:"max_diff_lines"`
+	MaxDiffLines int    `toml:"max_diff_lines"` // Positive values override worker.diff_budget for gate pre-push.
 }
 
 // Mail configures optional mail integrations.
@@ -138,6 +205,18 @@ type Patrol struct {
 	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
 	// agent before patrol notifies.
 	ConfirmPasses int `toml:"confirm_passes"`
+	// NoWaiterAfter is how long mail that wakes a role may stay unread
+	// with no live waiter for the role's session before patrol reports it.
+	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
+}
+
+// Remote configures the SSH calls that patrol, mail sweep and mail sync make
+// to remote hosts.
+type Remote struct {
+	// ConnectTimeoutSeconds is passed to ssh as ConnectTimeout. Each call's
+	// command budget is added to it, so a connect failure always ends before
+	// the call's own deadline.
+	ConnectTimeoutSeconds int `toml:"connect_timeout_seconds"`
 }
 
 // Notify configures where patrol findings are delivered.
@@ -155,6 +234,7 @@ func Default() Config {
 		Patrol: Patrol{
 			DueToken:      "due",
 			ConfirmPasses: 2,
+			NoWaiterAfter: 10 * time.Minute,
 		},
 		Notify: Notify{
 			Title: "herdarchy",
@@ -162,7 +242,10 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
-		Hierarchy: Hierarchy{Mode: "warn"},
+		Remote: Remote{
+			ConnectTimeoutSeconds: 15,
+		},
+		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
 		Review: Review{
 			DefaultBackend: "agy",
 			TimeoutSeconds: 300,
@@ -215,8 +298,10 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
 	}
-	if md.IsDefined("review") {
-		return Config{}, false, fmt.Errorf("%s: review is accepted only in %s", public, PrivateFile)
+	for _, key := range []string{"review", "spawn", "briefs"} {
+		if md.IsDefined(key) {
+			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
+		}
 	}
 	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
 	if err != nil {
@@ -295,11 +380,6 @@ func readProtected(path string) ([]byte, error) {
 }
 
 func (c Config) validate() error {
-	switch c.Hierarchy.Mode {
-	case "warn", "enforce":
-	default:
-		return fmt.Errorf("hierarchy.mode must be warn or enforce, got %q", c.Hierarchy.Mode)
-	}
 	for name, dir := range c.Gate.ChezmoiSources {
 		if strings.TrimSpace(dir) == "" {
 			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
@@ -317,8 +397,14 @@ func (c Config) validate() error {
 	if p.ConfirmPasses < 1 {
 		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
 	}
+	if p.NoWaiterAfter <= 0 {
+		return fmt.Errorf("patrol.no_waiter_after must be positive, got %s", p.NoWaiterAfter)
+	}
 	if strings.TrimSpace(c.Notify.Title) == "" {
 		return errors.New("notify.title must not be empty")
+	}
+	if c.Remote.ConnectTimeoutSeconds < 1 {
+		return fmt.Errorf("remote.connect_timeout_seconds must be at least 1, got %d", c.Remote.ConnectTimeoutSeconds)
 	}
 	if c.Worker.DiffBudget < 0 {
 		return fmt.Errorf("worker.diff_budget must be >= 0, got %d", c.Worker.DiffBudget)
@@ -337,6 +423,11 @@ func (c Config) validate() error {
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
 	}
+	for _, kind := range []string{"claude", "codex", "agy"} {
+		if err := c.Spawn.For(kind).validate(kind); err != nil {
+			return err
+		}
+	}
 	if trimmed := strings.TrimSpace(c.Handoff.MetaTabLabel); trimmed != "" {
 		if strings.HasPrefix(trimmed, "-") {
 			return fmt.Errorf("handoff.meta_tab_label must not start with '-'")
@@ -346,6 +437,12 @@ func (c Config) validate() error {
 				return fmt.Errorf("handoff.meta_tab_label contains control character")
 			}
 		}
+	}
+	if err := policy.ValidEngines(c.Naming.Engines); err != nil {
+		return err
+	}
+	if err := policy.ValidMode(c.Hierarchy.Mode); err != nil {
+		return err
 	}
 	return c.validateDeployment()
 }

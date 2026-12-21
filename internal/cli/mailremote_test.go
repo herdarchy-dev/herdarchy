@@ -7,6 +7,7 @@ import (
 )
 
 func TestMailSweepRemoteSourceDisplayNameAndPrintFeed(t *testing.T) {
+	t.Parallel()
 	r := newReplay(t, clock, clock)
 	r.set("lead", "idle")
 	r.send(leadPane, "--to", "w-gone", "--ask", "--due", "+30m", "Check remote")

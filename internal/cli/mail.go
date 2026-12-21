@@ -26,9 +26,9 @@ role acts on.`
 func newMailCmd(env Env) *cobra.Command {
 	cmd := newParent("mail", "Send, forward, reply to and close mail between roles, run hooks and sweep",
 		newMailSendCmd(env), newMailForwardCmd(env), newMailReplyCmd(env),
-		newMailCloseCmd(env), newMailHookCmd(env), newMailSweepCmd(env),
-		newMailReceiveRelayCmd(env), newMailExportRelayCmd(env),
-		newMailAckRelayCmd(env), newMailSyncRemotesCmd(env))
+		newMailCloseCmd(env), markInternal(newMailHookCmd(env)), newMailSweepCmd(env),
+		markInternal(newMailReceiveRelayCmd(env)), markInternal(newMailExportRelayCmd(env)),
+		markInternal(newMailAckRelayCmd(env)), newMailSyncRemotesCmd(env))
 	cmd.Long = mailLong
 	return cmd
 }

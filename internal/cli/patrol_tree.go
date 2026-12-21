@@ -94,7 +94,7 @@ func roleLaunchPolicy(cfg config.Config, r store.RoleRecord) (string, string) {
 	if r.Tier == store.TierWorker {
 		return strings.TrimSpace(cfg.Worker.DefaultModel), strings.TrimSpace(cfg.Worker.DefaultEffort)
 	}
-	p := cfg.Spawn[r.AgentKind].ExtraArgs
+	p := cfg.Spawn.For(r.AgentKind).ExtraArgs
 	return optionValue(p, "--model", "-m"), effortValue(p)
 }
 

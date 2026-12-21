@@ -67,6 +67,22 @@ func TestAgentListUnavailable(t *testing.T) {
 	}
 }
 
+func TestWorkspaceList(t *testing.T) {
+	for _, tc := range []struct {
+		out    string
+		runErr error
+		valid  bool
+	}{
+		{`{"result":{"workspaces":[{"workspace_id":"ws-example","label":"Example"}]}}`, nil, true},
+		{"not json", nil, false}, {`{"result":{}}`, nil, false}, {"", errors.New("runner failed"), false},
+	} {
+		got, err := (Client{Runner: runnerReturning([]byte(tc.out), tc.runErr)}).WorkspaceList(context.Background())
+		if (tc.valid && (err != nil || len(got) != 1 || got[0] != (Workspace{WorkspaceID: "ws-example", Label: "Example"}))) || (!tc.valid && !errors.Is(err, ErrUnavailable)) {
+			t.Fatalf("WorkspaceList = %+v, %v", got, err)
+		}
+	}
+}
+
 func TestRolesFromAFakeHerdrList(t *testing.T) {
 	fake := runnerReturning([]byte(`{"result":{"agents":[
 		{"name":"w-working","agent_status":"working"},
@@ -270,7 +286,7 @@ func TestSafeArgAndCloseDoubleDash(t *testing.T) {
 	if _, err := c.WorktreeCreate(context.Background(), "/repo", "--bad", "", "w1"); err == nil {
 		t.Fatal("expected WorktreeCreate to reject leading '-' branch")
 	}
-	if _, err := c.TabCreate(context.Background(), "-w1", "/work", "w1"); err == nil {
+	if _, err := c.TabCreate(context.Background(), "-w1", "/work", "w1", nil); err == nil {
 		t.Fatal("expected TabCreate to reject leading '-' workspace")
 	}
 	if err := c.AgentStart(context.Background(), "w1\n", "claude", "w1:p1", 1000, nil); err == nil {
@@ -420,6 +436,14 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	if len(calls) != 5 {
 		t.Fatalf("calls = %v, want 5", calls)
 	}
+	// Argument order accepted by herdr 0.9.5: pane ID first, --split required with --tab.
+	if calls[3] != "herdr pane move w1:p2 --tab w1:t1 --split right --no-focus" ||
+		calls[4] != "herdr pane move w1:p9 --new-tab --no-focus" {
+		t.Fatalf("pane move argv = %q, %q", calls[3], calls[4])
+	}
+	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", ""); err == nil {
+		t.Fatal("expected PaneMoveToTab to require a split")
+	}
 }
 
 func TestAgentRename(t *testing.T) {
@@ -437,6 +461,16 @@ func TestAgentRename(t *testing.T) {
 	if err := (Client{Runner: fake}).AgentRename(context.Background(), "w1:p2", "-bad"); err == nil {
 		t.Fatal("expected AgentRename to reject leading '-' name")
 	}
+	if err := (Client{Runner: fake}).AgentClearName(context.Background(), "w1:p2"); err != nil {
+		t.Fatalf("AgentClearName: %v", err)
+	}
+	calls = fake.Calls()
+	if last := calls[len(calls)-1]; !slices.Equal(last.Args, []string{"agent", "rename", "w1:p2", "--clear"}) {
+		t.Fatalf("clear call = %+v", last)
+	}
+	if err := (Client{Runner: fake}).AgentClearName(context.Background(), "-bad"); err == nil {
+		t.Fatal("expected AgentClearName to reject leading '-' target")
+	}
 }
 
 func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
@@ -450,10 +484,10 @@ func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
 	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorkspaceClose(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorkspaceClose workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1", false); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, wsNF)}).WorktreeRemove(context.Background(), "w1"); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove workspace_not_found = %v, want ErrNotFound + ErrUnavailable", err)
 	}
-	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1", false); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
+	if err := (Client{Runner: runnerReturning(nil, other)}).WorktreeRemove(context.Background(), "w1"); errors.Is(err, ErrNotFound) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WorktreeRemove other = %v, want ErrUnavailable only", err)
 	}
 }

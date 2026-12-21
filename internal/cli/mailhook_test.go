@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -361,6 +362,163 @@ func TestStartAndPromptShowRepliesAndNotes(t *testing.T) {
 	}
 }
 
+func TestSessionStartAddsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Configured meta brief."},
+		{"lead", leadPane, "Configured lead brief."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			writeRoleBrief(t, h, tc.name, tc.brief)
+			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("start: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartUsesRegisteredRoleTier(t *testing.T) {
+	h := newMailHarness(t)
+	writeRoleBrief(t, h, "lead", "Configured lead brief.")
+	h.answer(`{"result":{"type":"agent_list","agents":[
+ {"name":"lead-a","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"idle"}]}}`, nil)
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{
+			Role: "lead-a", ParentRole: store.Meta, Tier: store.TierLead,
+			Machine: "local", PaneID: "w1:p6", State: store.RoleActive,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.hook("w1:p6", "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || r.stderr != "" || r.stdout != "Configured lead brief.\n" {
+		t.Fatalf("registered lead start: %+v, want the tier brief", r)
+	}
+}
+
+func TestSessionStartDoesNotAddRoleBriefToWorker(t *testing.T) {
+	h := newMailHarness(t)
+	metaBrief := "Configured meta brief."
+	leadBrief := "Configured lead brief."
+	metaPath := filepath.Join(t.TempDir(), "meta-brief.txt")
+	leadPath := filepath.Join(t.TempDir(), "lead-brief.txt")
+	if err := os.WriteFile(metaPath, []byte(metaBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leadPath, []byte(leadBrief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	privatePath := filepath.Join(h.configHome, "herdarchy", "private.toml")
+	data, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config(string(data) + "\n[briefs]\nmeta_file = " + strconv.Quote(metaPath) + "\nlead_file = " + strconv.Quote(leadPath) + "\n")
+	r := h.start(workerPane)
+	if r.code != ExitOK || r.stderr != "" || r.stdout != "" {
+		t.Fatalf("worker start: %+v, want no role brief", r)
+	}
+}
+
+func TestCompactionRepeatsRoleBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, brief string
+	}{
+		{"meta", metaPane, "Configured meta brief."},
+		{"lead", leadPane, "Configured lead brief."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			writeRoleBrief(t, h, tc.name, tc.brief)
+			h.start(tc.pane)
+			h.prompt(tc.pane)
+			compact := h.turnInput(tc.pane, "session-start", map[string]any{"source": "compact"})
+			r := h.hook(tc.pane, "start", compact)
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.brief+"\n" {
+				t.Fatalf("compaction: %+v, want the %s brief", r, tc.name)
+			}
+		})
+	}
+}
+
+func TestSessionStartBriefMatchesClaudeAndCodex(t *testing.T) {
+	var outputs []string
+	for _, host := range []string{"claude", "codex"} {
+		h := newMailHarness(t)
+		writeRoleBrief(t, h, "meta", "Configured meta brief.")
+		r := h.hook(metaPane, "start", fixture(t, "session-start", nil), "--host", host)
+		if r.code != ExitOK || r.stderr != "" || r.stdout != "Configured meta brief.\n" {
+			t.Fatalf("%s start: %+v, want configured meta brief", host, r)
+		}
+		outputs = append(outputs, r.stdout)
+	}
+	if outputs[0] != outputs[1] {
+		t.Fatalf("Claude output %q differs from Codex output %q", outputs[0], outputs[1])
+	}
+}
+
+func TestSessionStartUsesGenericBriefWhenUnsetOrUnreadable(t *testing.T) {
+	const genericFallback = "Herdarchy: follow your role instructions and the herdarchy skill."
+	for _, tc := range []struct {
+		name, pane, tier, fallback string
+		unreadable                 bool
+	}{
+		{"meta unset", metaPane, "meta", genericFallback, false},
+		{"lead unset", leadPane, "lead", genericFallback, false},
+		{"meta unreadable", metaPane, "meta", genericFallback, true},
+		{"lead unreadable", leadPane, "lead", genericFallback, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMailHarness(t)
+			if tc.unreadable {
+				path := filepath.Join(t.TempDir(), "brief-dir")
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				setRoleBriefPath(t, h, tc.tier, path)
+			}
+			r := h.hook(tc.pane, "start", fixture(t, "session-start", nil))
+			if r.code != ExitOK || r.stderr != "" || r.stdout != tc.fallback+"\n" {
+				t.Fatalf("start: %+v, want generic fallback %q", r, tc.fallback)
+			}
+		})
+	}
+}
+
+func TestSessionStartCapsRoleBriefAtTwoKiB(t *testing.T) {
+	h := newMailHarness(t)
+	brief := strings.Repeat("x", 2049)
+	writeRoleBrief(t, h, "meta", brief)
+	r := h.hook(metaPane, "start", fixture(t, "session-start", nil))
+	if r.code != ExitOK || r.stderr != "" || r.stdout != strings.Repeat("x", 2048)+"\n" {
+		t.Fatalf("start: code=%d stderr=%q brief bytes=%d, want 2048-byte cap", r.code, r.stderr, len(strings.TrimSuffix(r.stdout, "\n")))
+	}
+}
+
+func writeRoleBrief(t *testing.T, h *harness, tier, brief string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "brief.txt")
+	if err := os.WriteFile(path, []byte(brief), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setRoleBriefPath(t, h, tier, path)
+}
+
+func setRoleBriefPath(t *testing.T, h *harness, tier, path string) {
+	t.Helper()
+	privatePath := filepath.Join(h.configHome, "herdarchy", "private.toml")
+	data, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config(string(data) + "\n[briefs]\n" + tier + "_file = " + strconv.Quote(path) + "\n")
+}
+
 func TestStartRecordsTheSession(t *testing.T) {
 	fastWait(t)
 	h := newMailHarness(t)
@@ -602,7 +760,7 @@ func TestStopFailureWakesTheParent(t *testing.T) {
 	got := h.rows(`SELECT sender, recipient, kind, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"w1|lead|note|1|" + a["id"].(string) + "|w1 stopped on an API error: rate_limit\n" +
 		"Details: 429 Too Many Requests\nLast message: API Error: Rate limit reached\n" +
-		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back."}
+		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -647,7 +805,7 @@ func TestInterruptIsAQuietNoteOnTheHeldAsk(t *testing.T) {
 	}
 	got := h.rows(`SELECT recipient, wakes, re, body FROM messages WHERE kind = 'note'`)
 	want := []string{"lead|0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back."}
+		"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back."}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -673,7 +831,7 @@ func TestAnInterruptDoesNotCancelTheVerdictRequest(t *testing.T) {
 	got := h.rows(`SELECT wakes, re, body FROM messages WHERE recipient = 'meta' ORDER BY seq`)
 	want := []string{
 		"0|" + a["id"].(string) + "|w1: the turn was interrupted (source user, reason stop, via terminal).\n" +
-			"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the oldest set-aside ask that does not wait on an answer to its BLOCKED or QUESTION comes back.",
+			"Your ask " + a["id"].(string) + " is set aside: after a DONE of this session, or at the first Stop of a later turn, when no unread ask is left, the set-aside ask shown least recently that does not wait on an answer to its BLOCKED or QUESTION comes back.",
 		"0|" + a["id"].(string) + "|I looked into it.",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1658,6 +1816,7 @@ func TestLongMailGoesToAFile(t *testing.T) {
 }
 
 func TestVerdictOf(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":                               "",
 		"DONE":                           "DONE",

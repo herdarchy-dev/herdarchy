@@ -1,5 +1,7 @@
 .PHONY: check fmt-check vet test build fmt signoff
 
+TEST_FLAGS ?= -race
+
 # check runs every check that CI runs.
 check: fmt-check vet test
 
@@ -11,7 +13,7 @@ vet:
 	go vet ./...
 
 test:
-	go test -race ./...
+	go test $(TEST_FLAGS) ./...
 
 build:
 	go build -o bin/herdarchy ./cmd/herdarchy
