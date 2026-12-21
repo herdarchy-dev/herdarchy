@@ -1,16 +1,83 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
+
+func TestWaiterExitsWhenStoreSchemaIsNewer(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	storetest.Exec(t, h.storeRoot(), fmt.Sprintf(
+		`UPDATE goose_db_version SET version_id = %d WHERE version_id = %d`,
+		store.SchemaVersion+1, store.SchemaVersion))
+
+	r := h.hook(workerPane, "wait", fixture(t, "stop", nil))
+	if r.code != ExitWaitRestart || r.stderr != nudgeText+"\n" {
+		t.Fatalf("got %+v, want exit 76 with the restart nudge", r)
+	}
+}
+
+func TestWaiterExitsWhenExecutableIsReplaced(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	binDir := t.TempDir()
+	startedPath := filepath.Join(binDir, "herdarchy-started")
+	replacementPath := filepath.Join(binDir, "herdarchy-replacement")
+	for _, path := range []string{startedPath, replacementPath} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startedInfo, err := os.Stat(startedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacementInfo, err := os.Stat(replacementPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var executableChecks int
+	executableInfo := func() (os.FileInfo, error) {
+		executableChecks++
+		if executableChecks <= 2 {
+			return startedInfo, nil
+		}
+		return replacementInfo, nil
+	}
+	envVars := map[string]string{
+		"XDG_CONFIG_HOME": h.configHome,
+		"XDG_STATE_HOME":  h.stateHome,
+		"HOME":            "/nonexistent",
+		"HERDR_PANE_ID":   workerPane,
+	}
+	var stderr bytes.Buffer
+	env := Env{
+		Stdin:  strings.NewReader(fixture(t, "stop", nil)),
+		Stderr: &stderr,
+		Getenv: func(key string) string { return envVars[key] },
+		Runner: h.runner,
+		Now:    h.now,
+	}
+	code := runWaitWithExecutable(t.Context(), env, time.Second, executableInfo)
+	if code != ExitWaitRestart || stderr.String() != nudgeText+"\n" {
+		t.Fatalf("got exit %d, stderr %q; want exit %d with the restart nudge",
+			code, stderr.String(), ExitWaitRestart)
+	}
+}
 
 // A waiter that starts while herdr does not answer keeps waiting, and
 // wakes the session once herdr answers and mail wakes the role.
