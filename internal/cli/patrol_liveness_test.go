@@ -467,7 +467,32 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 	if len(closedTabs) != 1 || closedTabs[0] != "w1:t2" {
 		t.Fatalf("auto-cleanup closed=%v, want [w1:t2] only", closedTabs)
 	}
-	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 failed=0") {
+	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 kept=0 failed=0") {
 		t.Fatalf("expected auto-cleanup log on stderr, got %q", h.stderr.String())
+	}
+}
+
+func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
+	open, merged := "1", "false"
+	runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
+		if name == "git" {
+			return []byte(map[string]string{"symbolic-ref": "feature", "rev-parse": "abc123", "config": "https://github.com/example/project.git"}[args[2]]), nil
+		}
+		if args[0] == "repo" {
+			return []byte("main"), nil
+		}
+		if args[7] == "open" {
+			return []byte(open), nil
+		}
+		return []byte(merged), nil
+	}}
+	guard := &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
+	role := store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"}
+	if safe, reason := guard.canRemove(context.Background(), role); safe || reason != "branch has an open pull request" {
+		t.Fatalf("open PR: canRemove=%v, reason=%q", safe, reason)
+	}
+	open, merged = "0", "true"
+	if safe, reason := guard.canRemove(context.Background(), role); !safe || reason != "branch head was merged" {
+		t.Fatalf("merged PR: canRemove=%v, reason=%q", safe, reason)
 	}
 }
