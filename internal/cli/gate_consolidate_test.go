@@ -1,0 +1,108 @@
+package cli
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+)
+
+func TestGateBashConsolidatedRules(t *testing.T) {
+	t.Parallel()
+	newGateHarness := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t)
+		h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+		h.config(soloConfig)
+		h.init("solo")
+		return h
+	}
+
+	t.Run("manual herdr tab rename and set-title refused unless internal or inert", func(t *testing.T) {
+		t.Parallel()
+		h := newGateHarness(t)
+		for _, host := range []string{hostClaude, hostCodex, hostAgy} {
+			for _, cmd := range []string{
+				"herdr tab rename w1:t1 manual",
+				"herdr tab set-title w1:t1 manual",
+				"/usr/local/bin/herdr tab rename w1:t1 manual",
+			} {
+				code := h.run("gate", "bash", "--host", host, "--command", cmd)
+				if host == hostAgy && code != ExitOK {
+					t.Fatalf("agy exit=%d, want 0", code)
+				}
+				if host != hostAgy && code != ExitRefused {
+					t.Fatalf("host=%s cmd=%q exit=%d, want %d", host, cmd, code, ExitRefused)
+				}
+			}
+		}
+		code, doc := h.result("gate", "bash", "--command", "echo 'herdr tab rename w1:t1 demo'")
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("inert echo should be allowed: exit=%d doc=%v", code, doc)
+		}
+		h.env["HERDARCHY_INTERNAL"] = "1"
+		code, doc = h.result("gate", "bash", "--command", "herdr tab rename w1:t1 internal")
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("internal tab rename should be allowed: exit=%d doc=%v", code, doc)
+		}
+	})
+
+	t.Run("inline gh body rejects literal newline and local absolute paths", func(t *testing.T) {
+		t.Parallel()
+		h := newGateHarness(t)
+		refused := []string{
+			`gh pr edit 12 --body "first\nsecond"`,
+			`gh -R owner/repo pr edit 12 --body "first\nsecond"`,
+			`gh issue create --title "Demo" -b 'line1\nline2'`,
+			`gh pr comment 12 --body "see /Users/alice/work/main.go"`,
+			`/usr/local/bin/gh issue comment 12 --body "see /home/bob/work/main.go"`,
+		}
+		for _, cmd := range refused {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+		}
+		allowed := []string{
+			`gh pr edit 12 --body "Short single-line summary"`,
+			`gh issue comment 12 --body "Updated cmd/app/main.go"`,
+		}
+		for _, cmd := range allowed {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("clean inline gh body should be allowed: cmd=%q exit=%d doc=%v", cmd, code, doc)
+			}
+		}
+	})
+
+	t.Run("extended git hook bypass patterns refused while inert search allowed", func(t *testing.T) {
+		t.Parallel()
+		h := newGateHarness(t)
+		refused := []string{
+			"PREK_SKIP=lint git commit -m demo",
+			"SKIP=lint git commit -m demo",
+			"SKIP=lint pre-commit run",
+			"export SKIP=lint",
+			"git config --edit",
+			"git config -e",
+			"git config edit",
+			"git -c hook.pre-commit=/bin/true commit -m demo",
+			"git --config-env=hook.pre-commit=OVERRIDE push origin feat/x",
+			"git push --no-ver origin feat/x",
+			"GIT_CONFIG=/tmp/empty git commit -m demo",
+			"git \\\ncommit --no-verify -m demo",
+		}
+		for _, cmd := range refused {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+		}
+		allowed := []string{
+			"rg 'PREK_SKIP=' internal/",
+			"git config --get core.hooksPath",
+		}
+		for _, cmd := range allowed {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("read-only command should be allowed: cmd=%q exit=%d doc=%v", cmd, code, doc)
+			}
+		}
+	})
+}
