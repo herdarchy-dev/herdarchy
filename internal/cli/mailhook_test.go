@@ -1658,6 +1658,7 @@ func TestLongMailGoesToAFile(t *testing.T) {
 }
 
 func TestVerdictOf(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":                               "",
 		"DONE":                           "DONE",

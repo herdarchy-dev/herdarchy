@@ -15,6 +15,7 @@ import (
 )
 
 func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -125,6 +126,7 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 }
 
 func TestMailSweepNotifyMetaFilesWakingNoteOncePerEpisode(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -206,6 +208,7 @@ func TestMailSweepNotifyMetaFilesWakingNoteOncePerEpisode(t *testing.T) {
 }
 
 func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -267,6 +270,7 @@ func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
 }
 
 func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -406,7 +410,162 @@ func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t
 	}
 }
 
+func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+
+	seed := store.Seed{Target: "solo", MachineID: "local"}
+	created := h.now().Add(-20 * time.Minute)
+	roles := []store.RoleRecord{
+		{Role: "worker-a", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", TabID: "w1:t2", AgentKind: "agy", State: store.RoleActive},
+		{Role: "worker-b", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p3", TabID: "w1:t3", AgentKind: "agy", State: store.RoleActive},
+		{Role: "worker-c", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p4", TabID: "w1:t4", AgentKind: "agy", State: store.RoleActive},
+		{Role: "worker-d", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p5", TabID: "w1:t5", AgentKind: "codex", State: store.RoleActive},
+		{Role: "worker-e", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p6", TabID: "w1:t6", AgentKind: "claude", State: store.RoleActive},
+		{Role: "worker-f", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p7", TabID: "w1:t7", AgentKind: "agy", State: store.RoleActive},
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), seed, created, func(tx *store.Tx) error {
+		for _, role := range roles {
+			if _, err := tx.RegisterRole(role); err != nil {
+				return err
+			}
+		}
+		_, err := tx.CollectRole("worker-f", false, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var closed []string
+	timerRunning := false
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, errors.New("unexpected command: " + name)
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[` +
+				`{"name":"worker-a","agent":"agy","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"},` +
+				`{"name":"worker-b","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"done"},` +
+				`{"name":"worker-c","agent":"agy","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"},` +
+				`{"name":"worker-d","agent":"codex","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"done"},` +
+				`{"name":"worker-e","agent":"claude","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"done"},` +
+				`{"name":"worker-f","agent":"agy","pane_id":"w1:p7","tab_id":"w1:t7","agent_status":"done"}]}}`), nil
+		case "pane read":
+			switch args[len(args)-1] {
+			case "w1:p2":
+				if timerRunning {
+					return []byte("timer running\n"), nil
+				}
+				return []byte("idle\n"), nil
+			case "w1:p7":
+				if timerRunning {
+					return []byte("timer running\n"), nil
+				}
+				return []byte("idle\n"), nil
+			case "w1:p4":
+				return nil, errors.New("pane read failed")
+			default:
+				return []byte("idle\n"), nil
+			}
+		case "tab close":
+			closed = append(closed, args[len(args)-1])
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected herdr command: " + strings.Join(args, " "))
+		}
+	}
+
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var report remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode patrol report: %v", err)
+	}
+	leftovers := map[string]bool{}
+	for _, issue := range report.Issues {
+		if issue.Kind == "leftover_tab" {
+			leftovers[issue.Subject] = true
+		}
+	}
+	if !leftovers["worker-a"] {
+		t.Error("agy pane without a timer should still be reported as leftover_tab")
+	}
+	if leftovers["worker-c"] {
+		t.Error("patrol must not report unreadable agy pane as leftover_tab")
+	}
+	timerRunning = true
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("patrol with timer exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode patrol report with timer: %v", err)
+	}
+	leftovers = map[string]bool{}
+	for _, issue := range report.Issues {
+		if issue.Kind == "leftover_tab" {
+			leftovers[issue.Subject] = true
+		}
+	}
+	for _, role := range []string{"worker-a", "worker-c"} {
+		if leftovers[role] {
+			t.Errorf("patrol must not report %s as leftover_tab", role)
+		}
+	}
+	for _, role := range []string{"worker-b", "worker-d", "worker-e"} {
+		if !leftovers[role] {
+			t.Errorf("patrol should still report %s as leftover_tab", role)
+		}
+	}
+
+	code, doc := h.result("cleanup", "--apply")
+	if code != ExitOK {
+		t.Fatalf("cleanup exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+	}
+	var cleanup cleanupJSON
+	data, err := json.Marshal(doc["data"])
+	if err != nil {
+		t.Fatalf("encode cleanup data: %v", err)
+	}
+	if err := json.Unmarshal(data, &cleanup); err != nil {
+		t.Fatalf("decode cleanup report: %v", err)
+	}
+	closedSet := map[string]bool{}
+	for _, tab := range closed {
+		closedSet[tab] = true
+	}
+	for _, tab := range []string{"w1:t2", "w1:t4", "w1:t7"} {
+		if closedSet[tab] {
+			t.Errorf("cleanup must keep protected agy tab %s, closed=%v", tab, closed)
+		}
+	}
+	for _, tab := range []string{"w1:t3", "w1:t5", "w1:t6"} {
+		if !closedSet[tab] {
+			t.Errorf("cleanup should close ordinary completed tab %s, closed=%v", tab, closed)
+		}
+	}
+	keptReason := map[string]string{}
+	for _, item := range cleanup.Items {
+		if item.Action == "keep_tab" {
+			keptReason[item.Role] = item.Reason
+		}
+	}
+	if !strings.Contains(keptReason["worker-a"], "timer running") {
+		t.Errorf("cleanup should report why timer pane was kept: %+v", cleanup.Items)
+	}
+	if !strings.Contains(keptReason["worker-c"], "pane read failed") {
+		t.Errorf("cleanup should report why unreadable pane was kept: %+v", cleanup.Items)
+	}
+	if !strings.Contains(keptReason["worker-f"], "timer running") {
+		t.Errorf("cleanup should retain collected role state while its timer is running: %+v", cleanup.Items)
+	}
+}
+
 func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -467,7 +626,33 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 	if len(closedTabs) != 1 || closedTabs[0] != "w1:t2" {
 		t.Fatalf("auto-cleanup closed=%v, want [w1:t2] only", closedTabs)
 	}
-	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 failed=0") {
+	if !strings.Contains(h.stderr.String(), "auto-cleanup applied=1 kept=0 failed=0") {
 		t.Fatalf("expected auto-cleanup log on stderr, got %q", h.stderr.String())
+	}
+}
+
+func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
+	t.Parallel()
+	open, merged := "1", "false"
+	runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
+		if name == "git" {
+			return []byte(map[string]string{"symbolic-ref": "feature", "rev-parse": "abc123", "config": "https://github.com/example/project.git"}[args[2]]), nil
+		}
+		if args[0] == "repo" {
+			return []byte("main"), nil
+		}
+		if args[7] == "open" {
+			return []byte(open), nil
+		}
+		return []byte(merged), nil
+	}}
+	guard := &autoCleanupGuard{env: Env{Runner: runner}, repos: map[string]*autoCleanupRepo{}}
+	role := store.RoleRecord{RepoRoot: "/repo", WorktreePath: "/repo/wt"}
+	if safe, reason := guard.canRemove(context.Background(), role); safe || reason != "branch has an open pull request" {
+		t.Fatalf("open PR: canRemove=%v, reason=%q", safe, reason)
+	}
+	open, merged = "0", "true"
+	if safe, reason := guard.canRemove(context.Background(), role); !safe || reason != "branch head was merged" {
+		t.Fatalf("merged PR: canRemove=%v, reason=%q", safe, reason)
 	}
 }
