@@ -304,6 +304,20 @@ func (s *Snapshot) OpenAsksCount(role string) (int, error) {
 	return n, nil
 }
 
+// HasReceivedMessage reports whether role has ever been the recipient of any
+// stored message (ask, forward, note, or reply).
+func (s *Snapshot) HasReceivedMessage(role string) (bool, error) {
+	var exists bool
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT EXISTS(SELECT 1 FROM messages WHERE recipient = ?)`,
+		role,
+	).Scan(&exists)
+	if err != nil {
+		return false, classify(err)
+	}
+	return exists, nil
+}
+
 // CollectRole transitions name to collected (or closed when markClosed is true).
 // Meta can never be collected. Unless force is true, it refuses if name has
 // active children or open asks.
