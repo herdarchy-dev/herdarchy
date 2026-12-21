@@ -190,6 +190,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 	trackedKnown := map[string]bool{}
+	var activeRoles []store.RoleRecord
 	if d, f := loadDeployment(env); f == nil {
 		snap.Issues = append(snap.Issues, noWaiterIssues(ctx, d.root, machineLabel, now,
 			patrolCfg.NoWaiterAfter)...)
@@ -199,7 +200,6 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		activeKids := map[string]int{}
 		lastActivity := map[string]time.Time{}
 		var allRoles []store.RoleRecord
-		var activeRoles []store.RoleRecord
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			roles, err := s.Roles()
 			if err != nil {
@@ -313,6 +313,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			Detail:  fmt.Sprintf("Not tracked in herdarchy store: %s%s. Audit with 'herdarchy cleanup --dry-run'.", strings.Join(sample, ", "), suffix),
 		})
 	}
+	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
 	return snap
 }
 

@@ -473,6 +473,38 @@ func TestAgentRename(t *testing.T) {
 	}
 }
 
+func TestWorkspaceListWorktreeAndRename(t *testing.T) {
+	var calls [][]string
+	runner := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		switch args[0] + " " + args[1] {
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w2","label":"old","worktree":{"checkout_path":"/wt/demo","is_linked_worktree":true,"repo_key":"/repo/.git","repo_name":"demo","repo_root":"/repo"}}]}}`), nil
+		case "workspace rename":
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}}
+	c := Client{Runner: runner}
+	ws, err := c.WorkspaceList(context.Background())
+	if err != nil || len(ws) != 1 || ws[0].Worktree == nil || !ws[0].Worktree.IsLinkedWorktree || ws[0].Worktree.CheckoutPath != "/wt/demo" {
+		t.Fatalf("WorkspaceList = (%+v, %v)", ws, err)
+	}
+	if err := c.WorkspaceRename(context.Background(), "w2", "worker-a"); err != nil {
+		t.Fatalf("WorkspaceRename: %v", err)
+	}
+	if err := c.WorkspaceRename(context.Background(), "-bad", "worker-a"); err == nil {
+		t.Fatal("expected WorkspaceRename to reject leading '-' workspace ID")
+	}
+	if err := c.WorkspaceRename(context.Background(), "w2", "-bad"); err == nil {
+		t.Fatal("expected WorkspaceRename to reject leading '-' label")
+	}
+	if len(calls) != 2 || !slices.Equal(calls[1], []string{"herdr", "workspace", "rename", "w2", "worker-a"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
 func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
 	tabNF := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"tab_not_found","message":"no such tab"}}`}
 	wsNF := &command.ExitError{Name: "herdr", Code: 1, Stderr: `{"error":{"code":"workspace_not_found","message":"no such workspace"}}`}

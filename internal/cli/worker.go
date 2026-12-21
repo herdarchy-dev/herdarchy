@@ -359,6 +359,7 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 	}
 
 	syncAdoptedTabTitle(ctx, client, d.root, saved)
+	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 
 	r.outcome, r.data = OutcomeOK, saved
 	r.human = func(w io.Writer) error {
