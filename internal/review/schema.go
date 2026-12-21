@@ -18,8 +18,9 @@ type Response struct {
 	Findings            []store.ReviewFinding `json:"findings"`
 }
 
-// ResponseJSONSchema is the JSON Schema passed to agy (--json-schema) and
-// codex (--output-schema) to enforce strict structured review output.
+// ResponseJSONSchema is the JSON Schema passed to agy (--json-schema),
+// claude (--json-schema), and codex (--output-schema) to enforce strict
+// structured review output.
 const ResponseJSONSchema = `{"type":"object","additionalProperties":false,"required":["verdict","deletion_opportunity","findings"],"properties":{"verdict":{"type":"string","enum":["ACCEPT","REJECT"]},"deletion_opportunity":{"type":"string","minLength":1},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","location","impact","evidence"],"properties":{"severity":{"type":"string","enum":["blocker","advisory"]},"location":{"type":"string","minLength":1},"impact":{"type":"string","minLength":1},"evidence":{"type":"string","minLength":1}}}}}}`
 
 var reTruncatedMarker = regexp.MustCompile(`(?i)<\s*truncated\b`)
@@ -156,6 +157,45 @@ func ParseAgyEnvelope(stdout string) (Response, error) {
 	extracted, ok := extractJSONObject(env.Response)
 	if !ok {
 		return Response{}, errors.New("agy response contained no valid structured verdict JSON")
+	}
+	return ParseAndValidateResponse(extracted)
+}
+
+type claudeEnvelope struct {
+	Type             string          `json:"type"`
+	Subtype          string          `json:"subtype"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	StructuredOutput json.RawMessage `json:"structured_output"`
+}
+
+// ParseClaudeEnvelope extracts and validates the reviewer Response from a
+// `claude -p --output-format json` envelope.
+func ParseClaudeEnvelope(raw string) (Response, error) {
+	if ContainsTruncationMarker(raw) {
+		return Response{}, errors.New("claude output contains a <truncated> marker")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return Response{}, errors.New("claude returned empty output")
+	}
+	var env claudeEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return Response{}, fmt.Errorf("invalid claude JSON envelope: %w", err)
+	}
+	if env.IsError || (env.Subtype != "" && env.Subtype != "success") {
+		msg := strings.TrimSpace(env.Result)
+		if msg == "" {
+			msg = fmt.Sprintf("subtype=%q", env.Subtype)
+		}
+		return Response{}, fmt.Errorf("claude review did not succeed: %s", msg)
+	}
+	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
+		return ParseAndValidateResponse(string(env.StructuredOutput))
+	}
+	extracted, ok := extractJSONObject(env.Result)
+	if !ok {
+		return Response{}, errors.New("claude response contained no valid structured verdict JSON")
 	}
 	return ParseAndValidateResponse(extracted)
 }

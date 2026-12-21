@@ -36,8 +36,9 @@ type RunOptions struct {
 	BaseEnv  []string
 }
 
-// Run executes the selected reviewer backend (`agy` or `codex`) in a fresh,
-// isolated, non-interactive session and validates its structured JSON response.
+// Run executes the selected reviewer backend (`agy`, `codex`, or `claude`) in
+// a fresh, isolated, non-interactive session and validates its structured JSON
+// response.
 func Run(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	backend := strings.ToLower(strings.TrimSpace(opts.Backend))
 	if backend == "" {
@@ -58,8 +59,10 @@ func Run(ctx context.Context, opts RunOptions) (DriverResult, error) {
 		return runAgy(runCtx, opts, timeoutSec)
 	case "codex":
 		return runCodex(runCtx, opts)
+	case "claude":
+		return runClaude(runCtx, opts)
 	default:
-		return DriverResult{Backend: backend}, fmt.Errorf("unsupported review backend %q (want agy or codex)", backend)
+		return DriverResult{Backend: backend}, fmt.Errorf("unsupported review backend %q (want agy, codex, or claude)", backend)
 	}
 }
 
@@ -303,6 +306,80 @@ func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
 			res.Transient = true
 			res.TransientReason = reason
 			return res, fmt.Errorf("codex review transient failure (%s): %w", reason, err)
+		}
+		return res, err
+	}
+	res.Response = resp
+	return res, nil
+}
+
+func runClaude(ctx context.Context, opts RunOptions) (DriverResult, error) {
+	cfg := opts.Config.Claude
+	bin := strings.TrimSpace(cfg.Command)
+	if bin == "" {
+		bin = "claude"
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = "opus"
+	}
+	res := DriverResult{Backend: "claude", Model: model}
+
+	args := []string{
+		"-p",
+		"--no-session-persistence",
+		"--output-format", "json",
+		"--json-schema", ResponseJSONSchema,
+		"--tools", "Read,Glob,Grep",
+		"--permission-mode", "plan",
+		"--safe-mode",
+		"--model", res.Model,
+	}
+	if eff := strings.TrimSpace(cfg.Effort); eff != "" {
+		args = append(args, "--effort", eff)
+	}
+	args = append(args, cfg.ExtraArgs...)
+
+	base := opts.BaseEnv
+	if base == nil {
+		base = os.Environ()
+	}
+	filtered := make([]string, 0, len(base))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	runEnv := cleanReviewEnv(filtered, cfg.Env)
+
+	stdout, stderr, runErr := execWithGroupTimeout(ctx, opts.RepoRoot, runEnv, strings.NewReader(opts.Prompt), bin, args...)
+	if runErr != nil {
+		res.RawLogPath = saveFailureLog("claude-review-failure-", stdout, stderr)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			res.Transient = true
+			res.TransientReason = "claude reviewer timed out"
+			return res, errors.New(res.TransientReason)
+		}
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("claude review transient failure (%s): %w", reason, runErr)
+		}
+		return res, fmt.Errorf("claude review failed: %w", runErr)
+	}
+	if ContainsTruncationMarker(stdout, stderr) {
+		res.RawLogPath = saveFailureLog("claude-review-failure-", stdout, stderr)
+		return res, errors.New("claude reviewer output contained a <truncated> marker")
+	}
+	resp, err := ParseClaudeEnvelope(stdout)
+	if err != nil {
+		res.RawLogPath = saveFailureLog("claude-review-failure-", stdout, stderr)
+		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
+			res.Transient = true
+			res.TransientReason = reason
+			return res, fmt.Errorf("claude review transient failure (%s): %w", reason, err)
 		}
 		return res, err
 	}

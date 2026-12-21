@@ -53,7 +53,7 @@ herdarchy
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
 ├── patrol                    Check local and remote herdr hosts and refresh the herdarchy-patrol Inbox feed (docs/patrol.md)
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
-├── review                    Run isolated read-only independent reviews (agy|codex) and check verdicts
+├── review                    Run isolated read-only independent reviews (agy|codex|claude) and check verdicts
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   └── list                  List recorded independent reviews
@@ -148,7 +148,7 @@ See [patrol.md](patrol.md) for findings, Inbox feed output, and `meta` wake note
 
 ### Review (`review`)
 
-- `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex] [--cwd DIR] [--include-prior]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews. Review packets keep every changed path in `changed_files`, but omit diff hunks for binary files, lockfiles (`go.sum`, `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `cargo.lock`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `flake.lock`, `bun.lock`, `bun.lockb`), and generated artifacts ending in `.pb.go`, `_generated.go`, `.gen.go`, `.min.js`, `.min.css`, `.svg`, or `.snap`. They also omit hunks for paths marked `linguist-generated=true` or set without a value by the reviewed HEAD's `.gitattributes`; explicit unset/false attributes keep the hunks, and an attribute lookup failure keeps them too.
+- `herdarchy review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--cwd DIR] [--include-prior]` — runs an isolated, read-only independent review (locking criteria to the parent SQLite `ask` for tracked Workers, attaching HEAD `evidence`, enforcing repo-boundary `PreToolUse` `read_file` isolation for `agy`, using read-only plan/safe mode for `claude` defaulting to model `opus`, and persisting `(git_common_dir, head_sha)` verdicts in `reviews`). `review check` verifies exact HEAD `ACCEPT` or linear `git range-diff` rebase carry-over; `review list` lists recorded reviews. Review packets keep every changed path in `changed_files`, but omit diff hunks for binary files, lockfiles (`go.sum`, `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `cargo.lock`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `flake.lock`, `bun.lock`, `bun.lockb`), and generated artifacts ending in `.pb.go`, `_generated.go`, `.gen.go`, `.min.js`, `.min.css`, `.svg`, or `.snap`. They also omit hunks for paths marked `linguist-generated=true` or set without a value by the reviewed HEAD's `.gitattributes`; explicit unset/false attributes keep the hunks, and an attribute lookup failure keeps them too.
 
 ### Service (`service`)
 

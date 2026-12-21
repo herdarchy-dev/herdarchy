@@ -23,7 +23,7 @@ func newReviewCmd(env Env) *cobra.Command {
 	var includePrior, asJSON bool
 
 	cmd := &cobra.Command{
-		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex] [--cwd DIR]",
+		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--cwd DIR]",
 		Short: "Run an isolated read-only independent review and record the verdict in the store",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -45,7 +45,7 @@ func newReviewCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&prRef, "pr", "", "GitHub pull request number or URL to inspect and verify against current HEAD")
 	cmd.Flags().StringVar(&baseRef, "base", "", "base git ref for diff calculation (defaults to PR base or origin/HEAD)")
 	cmd.Flags().StringVar(&prBodyFile, "pr-body", "", "draft PR description file to inspect and bind via pr_body_hash")
-	cmd.Flags().StringVar(&backend, "backend", "", "override configured reviewer backend (agy or codex)")
+	cmd.Flags().StringVar(&backend, "backend", "", "override configured reviewer backend (agy, codex, or claude)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "git repository or worktree directory (defaults to current working directory)")
 	cmd.Flags().BoolVar(&includePrior, "include-prior", false, "attach findings from the latest review on this branch as reference context")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")

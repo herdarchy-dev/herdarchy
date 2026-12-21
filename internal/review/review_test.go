@@ -539,3 +539,109 @@ func TestResolvePastMiseShim(t *testing.T) {
 		t.Fatalf("non-shim resolvePastMiseShim = %q, want %q", got, realBin)
 	}
 }
+
+func TestParseClaudeEnvelope(t *testing.T) {
+	validJSON := `{"verdict":"ACCEPT","deletion_opportunity":"none","findings":[]}`
+	resp, err := ParseClaudeEnvelope(`{"type":"result","subtype":"success","is_error":false,"result":"ok","structured_output":` + validJSON + `}`)
+	if err != nil || resp.Verdict != store.VerdictAccept {
+		t.Fatalf("structured_output: resp=%+v err=%v", resp, err)
+	}
+
+	resp, err = ParseClaudeEnvelope(`{"type":"result","subtype":"success","is_error":false,"result":"` + strings.ReplaceAll(validJSON, `"`, `\"`) + `","structured_output":null}`)
+	if err != nil || resp.Verdict != store.VerdictAccept {
+		t.Fatalf("result fallback: resp=%+v err=%v", resp, err)
+	}
+
+	for name, raw := range map[string]string{
+		"empty":     "",
+		"truncated": `<truncated>`,
+		"is_error":  `{"type":"result","subtype":"success","is_error":true,"result":"boom"}`,
+		"subtype":   `{"type":"result","subtype":"error_max_turns","is_error":false,"result":"stopped"}`,
+		"bad_json":  `not json`,
+	} {
+		if _, err := ParseClaudeEnvelope(raw); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestRunClaudeDriverAndTransient429(t *testing.T) {
+	tmp := t.TempDir()
+	argsFile := filepath.Join(tmp, "args.txt")
+	envFile := filepath.Join(tmp, "env.txt")
+	stdinFile := filepath.Join(tmp, "stdin.txt")
+	fakeClaude := filepath.Join(tmp, "fake-claude")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
+		"env > '" + envFile + "'\n" +
+		"cat > '" + stdinFile + "'\n" +
+		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"verdict\":\"ACCEPT\",\"deletion_opportunity\":\"none\",\"findings\":[]}}'\n"
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(context.Background(), RunOptions{
+		Backend:  "claude",
+		RepoRoot: tmp,
+		Prompt:   "review prompt body",
+		BaseEnv: []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + tmp,
+			"HERDR_PANE_ID=w1:p1",
+			"CLAUDECODE=1",
+			"CLAUDE_CODE_ENTRYPOINT=cli",
+		},
+		Config: config.Review{
+			TimeoutSeconds: 30,
+			Claude: config.ReviewClaudeConfig{
+				Command: fakeClaude,
+				Effort:  "high",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run claude: %v", err)
+	}
+	if res.Backend != "claude" || res.Model != "opus" || res.Response.Verdict != store.VerdictAccept {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	argsRaw, _ := os.ReadFile(argsFile)
+	argsText := string(argsRaw)
+	for _, want := range []string{"-p\n", "--no-session-persistence\n", "--output-format\njson\n", "--json-schema\n", "--tools\nRead,Glob,Grep\n", "--permission-mode\nplan\n", "--safe-mode\n", "--model\nopus\n", "--effort\nhigh\n"} {
+		if !strings.Contains(argsText, want) {
+			t.Errorf("missing flag %q in args:\n%s", want, argsText)
+		}
+	}
+	envRaw, _ := os.ReadFile(envFile)
+	for _, forbidden := range []string{"HERDR_PANE_ID=", "CLAUDECODE=", "CLAUDE_CODE_ENTRYPOINT="} {
+		if strings.Contains(string(envRaw), forbidden) {
+			t.Errorf("env leaked %q", forbidden)
+		}
+	}
+	stdinRaw, _ := os.ReadFile(stdinFile)
+	if string(stdinRaw) != "review prompt body" {
+		t.Errorf("stdin = %q, want %q", string(stdinRaw), "review prompt body")
+	}
+
+	fakeClaude429 := filepath.Join(tmp, "fake-claude-429")
+	os.WriteFile(fakeClaude429, []byte("#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\nexit 1\n"), 0o755)
+	res429, err := Run(context.Background(), RunOptions{
+		Backend:  "claude",
+		RepoRoot: tmp,
+		Prompt:   "review",
+		BaseEnv:  []string{"PATH=/usr/bin:/bin", "HOME=" + tmp},
+		Config: config.Review{
+			TimeoutSeconds: 30,
+			Claude:         config.ReviewClaudeConfig{Command: fakeClaude429, Model: "claude-opus-5-5"},
+		},
+	})
+	if err == nil || !res429.Transient || res429.Model != "claude-opus-5-5" {
+		t.Fatalf("expected transient 429, got res=%+v err=%v", res429, err)
+	}
+	if res429.RawLogPath != "" {
+		defer os.Remove(res429.RawLogPath)
+		if fi, serr := os.Stat(res429.RawLogPath); serr != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 failure log, got fi=%v err=%v", fi, serr)
+		}
+	}
+}
