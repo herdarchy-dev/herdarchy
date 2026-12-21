@@ -16,6 +16,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
+	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
@@ -229,22 +230,25 @@ func reportGateBash(env Env, host string, asJSON bool, r reply) int {
 }
 
 var (
-	reHerdrAgentStart   = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
-	reGitWorktreeAdd    = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
-	reGHPRMerge         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
-	reGHPRMergeCommand  = regexp.MustCompile(`\bgh\s+pr\s+merge\b`)
-	reGHPRCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
-	reChezmoiApply      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
-	reOutboundWrite     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
-	reGitDashC          = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
-	reChezmoiSourceDir  = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reHookBypassNoVer   = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
-	reHookBypassCfgPath = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
-	reHookBypassEnvU    = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
-	reMatchHeadCommit   = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reGHPRMergeNumber   = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\s+["']?([0-9]+)["']?(?:\s|$)`)
-	reGHPRMergeRepo     = regexp.MustCompile(`(?:--repo|-R)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
-	reCmdSplit          = regexp.MustCompile(`&&|\|\||[;\n|]`)
+	reHerdrAgentStart      = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
+	reHerdrTabCreate       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+tab\s+create\b`)
+	reHerdrWorkspaceCreate = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+workspace\s+create\b`)
+	reHerdrAgentRename     = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+rename\b`)
+	reGitWorktreeAdd       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+worktree\s+add\b`)
+	reGHPRMerge            = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+merge\b`)
+	reGHPRMergeCommand     = regexp.MustCompile(`\bgh\s+pr\s+merge\b`)
+	reGHPRCreate           = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+create\b`)
+	reChezmoiApply         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*chezmoi\b[^;&|\n]*\bapply\b`)
+	reOutboundWrite        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
+	reGitDashC             = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
+	reChezmoiSourceDir     = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reHookBypassNoVer      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*(?:--no-verify\b|(?:^|\s)-[A-Za-z]*n[A-Za-z]*(?:\s|$))`)
+	reHookBypassCfgPath    = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
+	reHookBypassEnvU       = regexp.MustCompile(`(?:\benv\b[^;&|\n]*(?:-u|--unset)(?:\s+|=)|\bunset\s+[^;&|\n]*)(?:HERDR_PANE_ID|CLAUDECODE|CODEX_THREAD_ID|CODEX_CI|CODEX_SANDBOX|ANTIGRAVITY_CLI|ANTIGRAVITY_AGENT|HERDARCHY_ENFORCE_PRE_PUSH)\b`)
+	reMatchHeadCommit      = regexp.MustCompile(`--match-head-commit(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reGHPRMergeNumber      = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\s+["']?([0-9]+)["']?(?:\s|$)`)
+	reGHPRMergeRepo        = regexp.MustCompile(`(?:--repo|-R)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
+	reCmdSplit             = regexp.MustCompile(`&&|\|\||[;\n|]`)
 )
 
 func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride, host string, asJSON bool) int {
@@ -324,6 +328,29 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					"To compare with origin/main, read it in place: 'git diff origin/main...HEAD' or 'git show origin/main:<path>'.\n" +
 					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
+		}
+		if strings.EqualFold(strings.TrimSpace(cfg.Hierarchy.Mode), policy.ModeEnforce) {
+			if refuses(reHerdrTabCreate) {
+				msg := "direct 'herdr tab create' is refused when [hierarchy] mode = enforce; create tabs through 'herdarchy worker spawn' so placement and naming policies are enforced"
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy worker spawn' to open a managed tab or worktree workspace."}
+				return finish()
+			}
+			if refuses(reHerdrWorkspaceCreate) {
+				msg := "direct 'herdr workspace create' is refused when [hierarchy] mode = enforce; create workspaces through 'herdarchy worker spawn' so placement and naming policies are enforced"
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy worker spawn' to open a managed workspace."}
+				return finish()
+			}
+			if refuses(reHerdrAgentRename) {
+				msg := "direct 'herdr agent rename' is refused when [hierarchy] mode = enforce; rename roles through 'herdarchy role rename' so SQLite roles and herdr stay in sync"
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy role rename OLD NEW' to rename a role atomically."}
+				return finish()
+			}
 		}
 	}
 
@@ -535,12 +562,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 3. Outbound text lint on `gh pr/issue/release` writes and `git commit`,
 	//    followed by PR-body draft hash verification on public `gh pr create`.
+	effectiveDir := leadingCdCwd(cmdText, cwd)
 	if reOutboundWrite.MatchString(cmdText) {
 		denylist := strings.TrimSpace(denylistOverride)
 		if denylist == "" {
 			denylist = strings.TrimSpace(cfg.Lint.DenylistFile)
 		}
-		outboundDir := extractGitDir(cmdText, "commit", cwd)
+		outboundDir := extractGitDir(cmdText, "commit", effectiveDir)
 		texts, readErr := extractOutboundTexts(cmdText, outboundDir)
 		if readErr != nil {
 			msg := fmt.Sprintf("cannot read outbound text for lint: %v", readErr)
@@ -564,8 +592,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			}
 		}
 	}
-	if reGHPRCreate.MatchString(cmdText) {
-		if pf := verifyPublicPRBodyDraft(ctx, env, cfg, cmdText, cwd); pf != nil {
+	if refuses(reGHPRCreate) {
+		if pf := verifyPublicPRBodyDraft(ctx, env, cfg, cmdText, effectiveDir); pf != nil {
 			record(false, pf.message)
 			r.failure = pf
 			return finish()

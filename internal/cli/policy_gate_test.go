@@ -536,3 +536,64 @@ func TestGateBashHostAdapters(t *testing.T) {
 		t.Fatalf("unexpected agy deny payload: %+v", agyResp)
 	}
 }
+
+func TestGateBashHierarchyEnforceMode(t *testing.T) {
+	t.Parallel()
+	cmds := []struct {
+		name  string
+		cmd   string
+		inert string
+	}{
+		{name: "tab create", cmd: "herdr tab create --workspace w1", inert: "echo 'herdr tab create'"},
+		{name: "workspace create", cmd: "herdr workspace create --label proj", inert: "echo 'herdr workspace create'"},
+		{name: "agent rename", cmd: "herdr agent rename old new", inert: "echo 'herdr agent rename'"},
+	}
+
+	t.Run("enforce blocks direct herdr commands unless internal or inert", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+		h.config(soloConfig + "\n[hierarchy]\nmode = \"enforce\"\n")
+		h.init("solo")
+
+		for _, tc := range cmds {
+			code, doc := h.result("gate", "bash", "--command", tc.cmd)
+			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+
+			code, doc = h.result("gate", "bash", "--command", tc.inert)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("inert %s should be allowed in enforce mode: exit=%d doc=%v", tc.name, code, doc)
+			}
+		}
+
+		h.env["HERDARCHY_INTERNAL"] = "1"
+		for _, tc := range cmds {
+			code, doc := h.result("gate", "bash", "--command", tc.cmd)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("internal %s should be allowed in enforce mode: exit=%d doc=%v", tc.name, code, doc)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		cfg  string
+	}{
+		{name: "default mode allows direct herdr commands", cfg: soloConfig},
+		{name: "warn mode allows direct herdr commands", cfg: soloConfig + "\n[hierarchy]\nmode = \"warn\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+			h.config(tc.cfg)
+			h.init("solo")
+			for _, c := range cmds {
+				code, doc := h.result("gate", "bash", "--command", c.cmd)
+				if code != ExitOK || doc["outcome"] != "ok" {
+					t.Fatalf("%s (%s) should be allowed: exit=%d doc=%v", c.name, tc.name, code, doc)
+				}
+			}
+		})
+	}
+}

@@ -35,7 +35,8 @@ func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
 }
 
 // leadingCdCwd returns the directory selected by an exact leading `cd WORD &&`
-// sequence. The command text itself remains unchanged for all policy checks.
+// prefix at the head of a left-associative `&&` chain. The command text itself
+// remains unchanged for all policy checks.
 func leadingCdCwd(text, cwd string) string {
 	if len(text) > maxLiftBytes {
 		return cwd
@@ -45,14 +46,22 @@ func leadingCdCwd(text, cwd string) string {
 		return cwd
 	}
 	stmt := f.Stmts[0]
-	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
-		return cwd
+	var cdStmt *syntax.Stmt
+	for {
+		if stmt == nil || stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
+			return cwd
+		}
+		chain, ok := stmt.Cmd.(*syntax.BinaryCmd)
+		if !ok || chain.Op != syntax.AndStmt || containsCD(chain.Y) {
+			return cwd
+		}
+		if plainCDStmt(chain.X) {
+			cdStmt = chain.X
+			break
+		}
+		stmt = chain.X
 	}
-	chain, ok := stmt.Cmd.(*syntax.BinaryCmd)
-	if !ok || chain.Op != syntax.AndStmt || !plainCDStmt(chain.X) || containsCD(chain.Y) {
-		return cwd
-	}
-	cd, ok := chain.X.Cmd.(*syntax.CallExpr)
+	cd, ok := cdStmt.Cmd.(*syntax.CallExpr)
 	if !ok {
 		return cwd
 	}
