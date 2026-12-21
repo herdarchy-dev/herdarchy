@@ -17,7 +17,9 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 func newWorkerCmd(env Env) *cobra.Command {
@@ -43,6 +45,7 @@ type workerSpawnOpts struct {
 	repo                string
 	branch              string
 	base                string
+	workspace           string
 	cwd                 string
 	ask                 string
 	askSet              bool
@@ -86,6 +89,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.repo, "repo", "", "Git repository root for --implementation worktree creation")
 	cmd.Flags().StringVar(&o.branch, "branch", "", "branch name for --implementation worktree creation")
 	cmd.Flags().StringVar(&o.base, "base", "", "optional base ref for --implementation worktree creation")
+	cmd.Flags().StringVar(&o.workspace, "workspace", "", "herdr workspace for a lead when the repository has multiple main workspaces")
 	cmd.Flags().StringVar(&o.cwd, "cwd", "", "working directory for non-implementation tab (defaults to parent CWD)")
 	cmd.Flags().StringVar(&o.ask, "ask", "", "optional initial ask body to file immediately after startup")
 	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
@@ -477,6 +481,54 @@ func gitWorktreeCWD(ctx context.Context, runner command.Runner, cwd string) bool
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
+func primaryWorkspace(ctx context.Context, client herdr.Client, repo, requested string) (string, bool, error) {
+	workspaces, err := client.WorkspaceList(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	var matches []herdr.Workspace
+	for _, workspace := range workspaces {
+		if workspace.Worktree == nil || workspace.Worktree.IsLinkedWorktree ||
+			filepath.Clean(workspace.Worktree.RepoRoot) != repo {
+			continue
+		}
+		matches = append(matches, workspace)
+	}
+	if requested != "" {
+		for _, workspace := range matches {
+			if workspace.WorkspaceID == requested {
+				return workspace.WorkspaceID, false, nil
+			}
+		}
+		return "", false, fmt.Errorf("workspace %q is not a main workspace for repository %q", requested, repo)
+	}
+	switch len(matches) {
+	case 0:
+		return "", true, nil
+	case 1:
+		if matches[0].WorkspaceID == "" {
+			return "", false, errors.New("main workspace has no workspace ID")
+		}
+		return matches[0].WorkspaceID, false, nil
+	default:
+		return "", false, fmt.Errorf("repository %q has multiple main workspaces", repo)
+	}
+}
+
+func ensureLeadDirectory(dir string) error {
+	if err := safefs.PrivateDir(dir); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	return safefs.PrivateDir(dir)
+}
+
+func placementRefusal(message, next string) *failure {
+	return &failure{code: "placement_refused", scope: "placement", exit: ExitRefused, message: message, next: next}
+}
+
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
 	if o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
@@ -491,7 +543,20 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			next:    "Pass a startup timeout between 5s and 5m."}
 		return report(env, o.asJSON, r)
 	}
+	isLead := o.tier == policy.TierLead
 	if o.implementation {
+		if o.workspace != "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--workspace cannot be combined with --implementation",
+				next:    "Implementation workers use the worktree workspace created by herdr."}
+			return report(env, o.asJSON, r)
+		}
+		if isLead {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--implementation cannot be combined with --as lead",
+				next:    "Spawn leads in the repository's main workspace; reserve --implementation for worker roles."}
+			return report(env, o.asJSON, r)
+		}
 		if strings.TrimSpace(o.repo) == "" || strings.TrimSpace(o.branch) == "" {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 				message: "--implementation requires both --repo and --branch",
@@ -516,15 +581,35 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 				next:    "Pass a base ref without leading '-', whitespace, or control characters."}
 			return report(env, o.asJSON, r)
 		}
-	} else if o.repo != "" || o.branch != "" || o.base != "" {
-		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-			message: "--repo, --branch, and --base require --implementation",
-			next:    "Add --implementation to spawn in a Git worktree, or omit --repo/--branch/--base for a tab worker."}
-		return report(env, o.asJSON, r)
+	} else {
+		if o.branch != "" || o.base != "" || o.repo != "" && !isLead {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--branch and --base require --implementation; --repo without --implementation is for --as lead",
+				next:    "Use --implementation --repo <repo> --branch <branch> for a worker, or --as lead --repo <repo> for a lead."}
+			return report(env, o.asJSON, r)
+		}
+		if isLead && strings.TrimSpace(o.repo) == "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--as lead requires --repo",
+				next:    "Pass --repo <git-repository> so the lead can use its main herdr workspace."}
+			return report(env, o.asJSON, r)
+		}
+		if isLead && strings.TrimSpace(o.cwd) != "" {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--cwd cannot be combined with --as lead",
+				next:    "The lead runs from its private directory under the Herdarchy state directory."}
+			return report(env, o.asJSON, r)
+		}
+		if o.workspace != "" && !isLead {
+			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+				message: "--workspace requires --as lead",
+				next:    "Pass --as lead or remove --workspace."}
+			return report(env, o.asJSON, r)
+		}
 	}
 
 	var repoAbs, cwdAbs string
-	if o.implementation {
+	if o.implementation || isLead {
 		var absErr error
 		repoAbs, absErr = filepath.Abs(o.repo)
 		if absErr != nil {
@@ -540,6 +625,25 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 				message: fmt.Sprintf("resolve --cwd %q: %v", o.cwd, absErr),
 				next:    "Pass a valid working directory path."}
+			return report(env, o.asJSON, r)
+		}
+	}
+	var leadPlacement policy.Placement
+	var leadProject string
+	if isLead {
+		origin := ""
+		if out, err := env.Runner.Run(ctx, "git", "-C", repoAbs, "config", "--get", "remote.origin.url"); err == nil {
+			origin = strings.TrimSpace(string(out))
+		}
+		stateDir, err := xdg.StateDir(env.Getenv)
+		if err == nil {
+			leadProject, err = policy.Project(o.project, origin, repoAbs)
+			if err == nil {
+				leadPlacement, err = policy.Place(o.tier, o.implementation, stateDir, leadProject)
+			}
+		}
+		if err != nil {
+			r.failure = placementRefusal(err.Error(), "Pass a valid repository and ensure the Herdarchy state directory is available.")
 			return report(env, o.asJSON, r)
 		}
 	}
@@ -718,6 +822,8 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 
 	client := herdr.Client{Runner: env.Runner}
 	var ref herdr.PaneRef
+	var leadTabID string
+	leadArrangeAttempted := false
 	var err error
 	if o.implementation {
 		ref, err = client.WorktreeCreate(ctx, repoAbs, o.branch, o.base, o.name)
@@ -736,6 +842,39 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			} else {
 				_ = client.TabClose(ctx, ref.TabID)
 				ref.TabID, ref.PaneID = tab.TabID, tab.PaneID
+			}
+		}
+	} else if isLead {
+		workspaceID, createWorkspace, workspaceErr := primaryWorkspace(ctx, client, repoAbs, o.workspace)
+		if workspaceErr != nil {
+			if errors.Is(workspaceErr, herdr.ErrUnavailable) {
+				r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+					message: workspaceErr.Error(), next: "Check that herdr is running and retry."}
+			} else {
+				r.failure = placementRefusal(workspaceErr.Error(), "Pass --workspace with the main workspace for this repository.")
+			}
+			return report(env, o.asJSON, r)
+		}
+		if err = ensureLeadDirectory(leadPlacement.Dir); err != nil {
+			r.failure = placementRefusal(fmt.Sprintf("prepare lead directory %s: %v", leadPlacement.Dir, err),
+				"Repair the lead directory path and permissions, then retry.")
+			return report(env, o.asJSON, r)
+		}
+		if createWorkspace {
+			created, createErr := client.WorkspaceCreate(ctx, repoAbs, leadProject)
+			if createErr != nil {
+				err = createErr
+			} else if created.WorkspaceID == "" {
+				err = fmt.Errorf("%w: workspace create: missing workspace ID in output", herdr.ErrUnavailable)
+			} else {
+				workspaceID = created.WorkspaceID
+			}
+		}
+		if err == nil {
+			ref, err = client.TabCreate(ctx, workspaceID, leadPlacement.Dir, "", paneEnv)
+			if err == nil {
+				leadTabID = ref.TabID
+				ref.RepoRoot = repoAbs
 			}
 		}
 	} else {
@@ -757,6 +896,11 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		defer cancel()
 		if o.implementation && ref.WorkspaceID != "" {
 			_ = client.WorktreeRemove(cctx, ref.WorkspaceID)
+		} else if isLead && leadTabID != "" {
+			if leadArrangeAttempted {
+				_ = client.PaneMoveToTab(cctx, ref.PaneID, leadTabID, "right")
+			}
+			_ = client.TabClose(cctx, leadTabID)
 		} else if ref.TabID != "" {
 			_ = client.TabClose(cctx, ref.TabID)
 		}
@@ -773,6 +917,19 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 		r.failure = f
 		return report(env, o.asJSON, r)
+	}
+	if isLead {
+		leadArrangeAttempted = true
+		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, ref.PaneID, ref.TabID, ref.WorkspaceID, true, "")
+		if arrangeErr != nil {
+			cleanupOnFail()
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: fmt.Sprintf("arrange lead in the first tab: %v", arrangeErr),
+				next:    "Check that the lead workspace is available and retry."}
+			return report(env, o.asJSON, r)
+		}
+		ref.TabID = arranged.TabID
+		ref.WorkspaceID = arranged.WorkspaceID
 	}
 
 	var saved store.RoleRecord

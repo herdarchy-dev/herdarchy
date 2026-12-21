@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 )
 
 type workerFlowRunner struct {
@@ -201,6 +202,127 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 	}
 }
 
+type leadPlacementRunner struct {
+	workspaces string
+	failStart  bool
+	calls      [][]string
+}
+
+func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if name == "git" {
+		return []byte("https://example.invalid/team/sample.git\n"), nil
+	}
+	if name != "herdr" || len(args) < 2 {
+		return nil, fmt.Errorf("unexpected command: %s %s", name, strings.Join(args, " "))
+	}
+	switch args[0] + " " + args[1] {
+	case "agent list":
+		return []byte(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}]}}`), nil
+	case "workspace list":
+		return []byte(r.workspaces), nil
+	case "workspace create":
+		return []byte(`{"result":{"workspace":{"workspace_id":"w-new"},"tab":{"tab_id":"w-new:t1"},"root_pane":{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"}}}`), nil
+	case "tab create":
+		return []byte(`{"result":{"tab":{"tab_id":"w-new:t9"},"root_pane":{"pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new"}}}`), nil
+	case "pane process-info":
+		return []byte(`{"result":{"process_info":{"shell_pid":100,"foreground_process_group_id":100,"foreground_processes":[{"pid":100}]}}}`), nil
+	case "agent start":
+		if r.failStart {
+			return nil, errors.New("agent start failed")
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	case "tab list":
+		return []byte(`{"result":{"tabs":[{"tab_id":"w-new:t1","workspace_id":"w-new","number":1},{"tab_id":"w-new:t9","workspace_id":"w-new","number":9}]}}`), nil
+	case "pane list":
+		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new"}]}}`), nil
+	case "pane move", "tab close":
+		return []byte(`{"result":{"ok":true}}`), nil
+	default:
+		return nil, fmt.Errorf("unexpected command: %s", strings.Join(args, " "))
+	}
+}
+
+func TestPrimaryWorkspaceSelection(t *testing.T) {
+	cases := []struct {
+		name, workspaces, requested, want string
+		create, refuse                    bool
+	}{
+		{"none creates", `{"result":{"workspaces":[]}}`, "", "", true, false},
+		{"one main ignores linked", `{"result":{"workspaces":[{"workspace_id":"linked","worktree":{"repo_root":"/repo","is_linked_worktree":true}},{"workspace_id":"main","worktree":{"repo_root":"/repo","is_linked_worktree":false}}]}}`, "", "main", false, false},
+		{"many refuse", `{"result":{"workspaces":[{"workspace_id":"one","worktree":{"repo_root":"/repo","is_linked_worktree":false}},{"workspace_id":"two","worktree":{"repo_root":"/repo","is_linked_worktree":false}}]}}`, "", "", false, true},
+		{"explicit main", `{"result":{"workspaces":[{"workspace_id":"one","worktree":{"repo_root":"/repo","is_linked_worktree":false}},{"workspace_id":"two","worktree":{"repo_root":"/repo","is_linked_worktree":false}}]}}`, "two", "two", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &leadPlacementRunner{workspaces: tc.workspaces}
+			got, create, err := primaryWorkspace(context.Background(), herdr.Client{Runner: runner}, "/repo", tc.requested)
+			if create != tc.create || (err != nil) != tc.refuse || got != tc.want {
+				t.Fatalf("primaryWorkspace = (%q, %v, %v), want (%q, %v, refuse=%v)", got, create, err, tc.want, tc.create, tc.refuse)
+			}
+		})
+	}
+}
+
+func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	rep := newReplay(t, clock, clock)
+	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
+		"--kind", "claude", "--as", "lead", "--repo", "/tmp/repo")
+	if code != ExitOK {
+		t.Fatalf("spawn lead exit=%d, stderr=%s", code, errOut)
+	}
+	leadDir := filepath.Join(rep.stateHome, "herdarchy", "leads", "sample")
+	info, err := os.Stat(leadDir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("lead directory info=(%v, %v), want mode 0700", info, err)
+	}
+	joined := fmt.Sprint(runner.calls)
+	for _, want := range []string{
+		"workspace create --no-focus --cwd /tmp/repo --label sample",
+		"tab create --no-focus --workspace w-new --cwd " + leadDir,
+		"agent start lead-sample --kind claude --pane w-new:p9",
+		"pane move w-new:p9 --tab w-new:t1 --split right --no-focus",
+		"pane move w-new:p1 --new-tab --no-focus",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in calls: %s", want, joined)
+		}
+	}
+	if strings.Index(joined, "workspace create") > strings.Index(joined, "tab create") ||
+		strings.Index(joined, "tab create") > strings.Index(joined, "agent start") ||
+		strings.Index(joined, "agent start") > strings.Index(joined, "pane move") {
+		t.Fatalf("lead spawn steps are out of order: %s", joined)
+	}
+	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "list", "--json")
+	if code != ExitOK || !strings.Contains(out, `"workspace_id":"w-new"`) || !strings.Contains(out, `"tab_id":"w-new:t1"`) {
+		t.Fatalf("saved role placement: code=%d out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestWorkerSpawnLeadClosesUnrecordedTabOnStartFailure(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	rep := newReplay(t, clock, clock)
+	runner := &leadPlacementRunner{
+		workspaces: `{"result":{"workspaces":[{"workspace_id":"w-new","worktree":{"repo_root":"/tmp/repo","is_linked_worktree":false}}]}}`,
+		failStart:  true,
+	}
+	code, _, _ := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
+		"--kind", "claude", "--as", "lead", "--repo", "/tmp/repo")
+	if code != ExitTempFail || !slices.ContainsFunc(runner.calls, func(call []string) bool {
+		return slices.Equal(call, []string{"herdr", "tab", "close", "w-new:t9"})
+	}) {
+		t.Fatalf("failed start exit=%d, calls=%v", code, runner.calls)
+	}
+	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "list", "--json")
+	if code != ExitOK || strings.Contains(out, `"role":"lead-sample"`) {
+		t.Fatalf("failed lead was recorded: code=%d out=%s err=%s", code, out, errOut)
+	}
+}
+
 // worker spawn checks the due time of its initial ask against the cap
 // before it opens a tab, so it starts no agent that then has no ask. A due
 // time at the cap spawns the worker with its ask.
@@ -310,19 +432,19 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 		t.Fatalf("worker spawning child exit=%d, want 2 (stderr=%s)", code, errOut)
 	}
 
-	// 4. Meta spawns a non-implementation sub-lead (tab in parent workspace).
-	if code, _, errOut := runCLI("w1:p1", "worker", "spawn", "lead-demo", "--kind", "claude", "--as", "lead", "--project", "demo"); code != ExitOK {
-		t.Fatalf("spawn lead-sub exit=%d, stderr=%s", code, errOut)
+	// 4. Meta spawns a non-implementation worker tab in the parent workspace.
+	if code, _, errOut := runCLI("w1:p1", "worker", "spawn", "worker-sol-review", "--kind", "claude", "--task", "review"); code != ExitOK {
+		t.Fatalf("spawn worker-sol-review exit=%d, stderr=%s", code, errOut)
 	}
 	runner.agents = fmt.Sprintf(`{"result":{"agents":[
 		{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"},
 		{"name":"worker-sol-impl","agent":"codex","pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99","cwd":%q,"agent_status":"idle"},
-		{"name":"lead-demo","agent":"claude","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/work","agent_status":"idle"}
+		{"name":"worker-sol-review","agent":"claude","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/work","agent_status":"idle"}
 	]}}`, wtDir)
 
 	// 5. --remove-worktree on a non-worktree tab role is refused and never touches parent workspace!
 	runner.calls = nil
-	if code, _, _ := runCLI("w1:p1", "worker", "collect", "lead-demo", "--remove-worktree"); code != ExitError {
+	if code, _, _ := runCLI("w1:p1", "worker", "collect", "worker-sol-review", "--remove-worktree"); code != ExitError {
 		t.Fatalf("collect tab role with --remove-worktree exit=%d, want 1", code)
 	}
 	for _, c := range runner.calls {
@@ -350,7 +472,7 @@ func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 		t.Fatalf("unexpected worker list --json: %s (err=%v)", out, err)
 	}
 	code, out, errOut = runCLI("w1:p1", "worker", "list", "--tree")
-	if code != ExitOK || !strings.Contains(out, "meta") || !strings.Contains(out, "worker-sol-impl") || !strings.Contains(out, "lead-demo") {
+	if code != ExitOK || !strings.Contains(out, "meta") || !strings.Contains(out, "worker-sol-impl") || !strings.Contains(out, "worker-sol-review") {
 		t.Fatalf("worker list --tree exit=%d out=%q err=%q", code, out, errOut)
 	}
 

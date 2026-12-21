@@ -83,6 +83,23 @@ func TestWorkspaceList(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCreate(t *testing.T) {
+	fake := &commandtest.Fake{Handle: func(_ string, args []string) ([]byte, error) {
+		if len(args) >= 2 && args[0] == "workspace" && args[1] == "create" {
+			return []byte(`{"result":{"workspace":{"workspace_id":"w3"},"tab":{"tab_id":"w3:t1"},"root_pane":{"pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3"}}}`), nil
+		}
+		return nil, errors.New("unexpected command")
+	}}
+	ref, err := (Client{Runner: fake}).WorkspaceCreate(context.Background(), "/work/repo", "sample")
+	if err != nil || ref.WorkspaceID != "w3" || ref.TabID != "w3:t1" || ref.PaneID != "w3:p1" {
+		t.Fatalf("WorkspaceCreate = %+v, %v", ref, err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 1 || !slices.Equal(calls[0].Args, []string{"workspace", "create", "--no-focus", "--cwd", "/work/repo", "--label", "sample"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
 func TestRolesFromAFakeHerdrList(t *testing.T) {
 	fake := runnerReturning([]byte(`{"result":{"agents":[
 		{"name":"w-working","agent_status":"working"},
