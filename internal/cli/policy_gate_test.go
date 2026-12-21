@@ -549,6 +549,7 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 		{name: "tab create", cmd: "herdr tab create --workspace w1", inert: "echo 'herdr tab create'"},
 		{name: "workspace create", cmd: "herdr workspace create --label proj", inert: "echo 'herdr workspace create'"},
 		{name: "workspace rename", cmd: "herdr workspace rename w2 topic-branch", inert: "echo 'herdr workspace rename w2 topic-branch'"},
+		{name: "pane move workspace", cmd: "herdr pane move w1:p2 --workspace w2 --new-tab --no-focus", inert: "echo 'ok; herdr pane move w1:p2 --workspace w2'"},
 		{name: "agent rename", cmd: "herdr agent rename old new", inert: "echo 'herdr agent rename'"},
 	}
 
@@ -574,6 +575,12 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 					t.Fatalf("workspace rename refusal next_action=%q, want hints for role rename and worker spawn", next)
 				}
 			}
+			if tc.name == "pane move workspace" {
+				next := doc["error"].(map[string]any)["next_action"].(string)
+				if !strings.Contains(next, "herdarchy role move") {
+					t.Fatalf("pane move refusal next_action=%q, want hint for herdarchy role move", next)
+				}
+			}
 
 			code, doc = h.result("gate", "bash", "--command", tc.inert)
 			if code != ExitOK || doc["outcome"] != "ok" {
@@ -585,6 +592,10 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 			"/usr/local/bin/herdr workspace rename w2 topic-branch",
 			"FOO=1 herdr workspace rename w2 topic-branch",
 			"true && herdr workspace rename w2 topic-branch",
+			"/usr/local/bin/herdr pane move w1:p2 --workspace=w2",
+			"FOO=1 herdr pane move w1:p2 --new-workspace",
+			"true && herdr pane move w1:p2 --new-workspace --no-focus",
+			"herdr pane move w1:p2 \\\n  --workspace w2",
 		} {
 			code, doc := h.result("gate", "bash", "--command", cmd)
 			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
@@ -593,6 +604,8 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 		for _, cmd := range []string{
 			"herdarchy tab create --workspace w1 --label shell-helper --json",
 			"herdarchy role rename worker-alpha worker-beta",
+			"herdarchy role move lead-alpha --workspace w2",
+			"herdr pane move w1:p2 --new-tab --no-focus",
 			"rg 'herdr workspace rename' internal/",
 			"grep 'herdr workspace rename' docs/commands.md",
 			"git grep -F -e 'herdr workspace rename'",

@@ -725,7 +725,7 @@ func TestWorkerAdoptCLI(t *testing.T) {
 		return Run(context.Background(), args, env), out.String(), errOut.String()
 	}
 
-	// 1. Adopt a manually started root orchestrator (defaults to tier=lead, no parent).
+	// 1. Adopt a manually started lead (defaults to tier=lead, parent_role=meta).
 	code, out, errOut := runCLI("worker", "adopt", "orch-root", "--json")
 	if code != ExitOK || !strings.Contains(out, `"role":"orch-root"`) || !strings.Contains(out, `"tier":"lead"`) || !strings.Contains(out, `"pane_id":"w2:p1"`) {
 		t.Fatalf("adopt orch-root: code=%d out=%s err=%s", code, out, errOut)
