@@ -23,7 +23,7 @@ type roleTitleOutput struct {
 }
 
 func newRoleCmd(env Env) *cobra.Command {
-	return newParent("role", "Query and manage tracked roles", newRoleTabTitleCmd(env), newRoleTitleCmd(env))
+	return newParent("role", "Query and manage tracked roles", newRoleRenameCmd(env), newRoleTabTitleCmd(env), newRoleTitleCmd(env))
 }
 
 func newRoleTitleCmd(env Env) *cobra.Command {

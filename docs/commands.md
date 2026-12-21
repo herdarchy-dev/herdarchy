@@ -58,6 +58,7 @@ herdarchy
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   └── list                  List recorded independent reviews
 ├── role                      Query and manage tracked roles
+│   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
 │   ├── tab-title             Update the owning Herdr tab label from hook stdin or --herdr-event [internal]
 │   └── title                 Print the role name and current open ask or forward for a pane (--pane, --json)
 ├── service                   macOS LaunchAgent for periodic mail sweep + patrol
@@ -68,6 +69,8 @@ herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
+├── tree                      Inspect live agents and planned fixes
+│   └── plan                  Compare live agents with tracked roles and print proposed fixes
 └── worker                    Manage the Meta -> Lead -> Worker hierarchy
     ├── adopt                 Register an already-running herdr agent into the local store
     ├── collect               Collect a finished role and close its tab or clean worktree (--keep-open, --close, --remove-worktree)
@@ -155,10 +158,13 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 - `herdarchy service status [--label LABEL]` — reports whether the LaunchAgent is installed and loaded.
 - `herdarchy service uninstall [--label LABEL]` — unloads and removes the LaunchAgent.
 
-### Status & store
+### Status, store & tree
+
+- `herdarchy tree plan [--json]` — compares live `herdr` agents with tracked roles and prints proposed adopt or rename commands.
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
+- `herdarchy role rename OLD NEW` — atomically renames a live idle/done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
 - `herdarchy role tab-title [--herdr-event]` — internal hook/event entry point that updates the owning Herdr tab label for tracked (`meta`, `lead`, `worker`) and untracked sessions with per-session locked caching and manual-rename protection.
 - `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the open ask or forward most recently shown to that role. If no open message has been shown, it uses the oldest open ask or forward. `--json` includes the role's `tier` (`meta`, `lead`, or `worker`). `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
