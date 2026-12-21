@@ -107,7 +107,7 @@ func TestWriteRefusals(t *testing.T) {
 		"newer schema": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
 			storetest.RecordNewerSchema(t, root)
-		}, store.CodeSchemaUnsupported},
+		}, store.CodeSchemaTooNew},
 		"other enrollment": {func(t *testing.T, root string) {
 			s := seed()
 			s.MachineID = "other"

@@ -437,7 +437,7 @@ func TestReadRefusals(t *testing.T) {
 		"newer schema": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
 			storetest.RecordNewerSchema(t, root)
-		}, store.CodeSchemaUnsupported},
+		}, store.CodeSchemaTooNew},
 		"no enrollment": {func(t *testing.T, root string) {
 			storetest.Init(t, root, seed())
 			storetest.Exec(t, root, `DELETE FROM enrollment`)
