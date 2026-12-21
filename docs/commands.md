@@ -65,6 +65,7 @@ herdarchy
 │
 ├── handoff                   Transactional role handoffs (Meta rotation & Lead engine switching)
 │   ├── prepare               Snapshot role state and open asks (state=preparing)
+│   ├── spawn                 Start a replacement agent and stage a preparing handoff
 │   ├── stage                 Verify replacement pane is live with target kind (state=staged)
 │   ├── commit                Atomically rebind role to replacement pane (state=committed)
 │   ├── abort                 Cancel a preparing or staged handoff
@@ -155,6 +156,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 ```
 
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — snapshots role state and open asks to a bundle file.
+- `herdarchy handoff spawn --id ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — starts a replacement agent in a fresh tab and stages the handoff. Applies `[worker]` defaults and clears its temporary name before staging.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
 - `herdarchy handoff commit --id ID` — run by the incoming agent (after it reads the bundle), by the parent, or from an operator shell (no `HERDR_PANE_ID`), never by the outgoing agent: run from the outgoing pane it refuses (exit 2, `handoff_invalid`). It also refuses while the outgoing pane's agent is `working`; `idle`, `done`, `blocked`, `unknown`, or a gone outgoing pane pass. It then moves the role's `herdr` agent name: `herdr agent rename <outgoing> --clear` when the outgoing pane carries it, then `herdr agent rename <staged> <role>`. If a rename fails, it restores the names, leaves the store unchanged, and exits 75. Last, it atomically rebinds the role to the staged pane and drops the role's turn tracking from every session except the staged pane's. When `[handoff]` configures `meta_first_tab = true` or `meta_tab_label`, also arranges Meta alone in its workspace's first tab and renames that tab before recording `roles.tab_id`.
 - `herdarchy handoff abort --id ID` — cancels a `preparing` or `staged` handoff without changing the role.

@@ -21,6 +21,7 @@ type workerFlowRunner struct {
 	wtDir            string
 	dirtyByPath      map[string]bool
 	failStart        bool
+	failClearName    bool
 	failWorktreeRem  bool
 	failStatus       bool
 	worktreeNotFound bool
@@ -30,6 +31,7 @@ type workerFlowRunner struct {
 	busyShell int
 	// busyStarts is how many agent start answers are agent_pane_busy.
 	busyStarts int
+	tabArgs    []string
 	calls      [][]string
 }
 
@@ -53,12 +55,15 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 	switch args[0] + " " + args[1] {
 	case "agent list":
 		return []byte(r.agents), nil
+	case "workspace list":
+		return []byte(`{"result":{"workspaces":[{"workspace_id":"w1"},{"workspace_id":"w2"}]}}`), nil
 	case "worktree create":
 		return []byte(fmt.Sprintf(
 			`{"result":{"workspace":{"workspace_id":"w99","worktree":{"checkout_path":%q,"repo_root":"/tmp/repo"}},"tab":{"tab_id":"w99:t1"},"root_pane":{"pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99"}}}`,
 			r.wtDir,
 		)), nil
 	case "tab create":
+		r.tabArgs = append([]string(nil), args...)
 		return []byte(`{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}`), nil
 	case "pane process-info":
 		fg := 100
@@ -78,6 +83,11 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 			return nil, errors.New("start failed")
 		}
 		return []byte(`{"result":{"type":"agent_started"}}`), nil
+	case "agent rename":
+		if r.failClearName && args[len(args)-1] == "--clear" {
+			return nil, errors.New("clear failed")
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
 	case "pane read":
 		return []byte(""), nil
 	case "worktree remove":

@@ -67,6 +67,22 @@ func TestAgentListUnavailable(t *testing.T) {
 	}
 }
 
+func TestWorkspaceList(t *testing.T) {
+	for _, tc := range []struct {
+		out    string
+		runErr error
+		valid  bool
+	}{
+		{`{"result":{"workspaces":[{"workspace_id":"ws-example","label":"Example"}]}}`, nil, true},
+		{"not json", nil, false}, {`{"result":{}}`, nil, false}, {"", errors.New("runner failed"), false},
+	} {
+		got, err := (Client{Runner: runnerReturning([]byte(tc.out), tc.runErr)}).WorkspaceList(context.Background())
+		if (tc.valid && (err != nil || len(got) != 1 || got[0] != (Workspace{WorkspaceID: "ws-example", Label: "Example"}))) || (!tc.valid && !errors.Is(err, ErrUnavailable)) {
+			t.Fatalf("WorkspaceList = %+v, %v", got, err)
+		}
+	}
+}
+
 func TestRolesFromAFakeHerdrList(t *testing.T) {
 	fake := runnerReturning([]byte(`{"result":{"agents":[
 		{"name":"w-working","agent_status":"working"},
