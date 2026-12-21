@@ -648,15 +648,19 @@ func (s *Snapshot) ShownAsks(role string) ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND state = 'delivered' AND kind IN ('ask', 'forward') ORDER BY seq`, role)
 }
 
-// NextAsk returns the ask or forward to show role next, or nil: the oldest
-// unread one, else the oldest one that role was shown and has not answered
-// or closed, other than one that waits on an open ask or forward filed on it.
+// NextAsk returns the ask or forward to show role next, or nil: the unread
+// one shown least recently, else the one that role was shown and has not
+// answered or closed, other than one that waits on an open ask or forward
+// filed on it, shown least recently. An ask never shown goes first and ties
+// go to the oldest. So an old ask that goes back to unread mail cannot keep
+// a newer unread one from a turn.
 func (s *Snapshot) NextAsk(role string) (*Message, error) {
 	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
-		OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
-			WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
-				AND f.state IN ('sent', 'delivered')))
-		ORDER BY state = 'delivered', seq LIMIT 1`, role)
+			OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
+				WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
+					AND f.state IN ('sent', 'delivered')))
+			ORDER BY state = 'delivered', coalesce((SELECT max(event_id) FROM message_events e
+				WHERE e.message_id = messages.message_id AND e.state = 'delivered'), 0), seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
 		return nil, err
 	}

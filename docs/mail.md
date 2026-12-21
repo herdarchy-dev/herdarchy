@@ -208,7 +208,7 @@ A reply filed on `DONE` and an ask filed on `BLOCKED` or `QUESTION` are both due
 
 `BLOCKED` or `QUESTION` files an ask once for each ask. A later `BLOCKED` or `QUESTION` on the same ask, or one on an ask that was itself filed on `BLOCKED` or `QUESTION`, is filed as a note that wakes nobody. The ask stays open with its due time.
 
-When an ask filed on `BLOCKED` or `QUESTION` is answered, by `DONE` or by `mail send --re`, the ask it was filed on becomes unread again, unless a running turn holds it. So the agent that asked is shown that ask next, after the answer.
+When an ask filed on `BLOCKED` or `QUESTION` is answered, by `DONE` or by `mail send --re`, the ask it was filed on becomes unread again, unless a running turn holds it. It is then shown with the agent's other open asks, in the order that [What the Stop hook shows](#what-the-stop-hook-shows) gives.
 
 When the ask that a turn holds is no longer open at the turn's Stop, the last message goes to the asker in a note on the ask that wakes nobody. This happens when the agent answered the ask with `mail send --re` during the turn, or when its asker withdrew it.
 
@@ -217,7 +217,8 @@ When the ask that a turn holds is no longer open at the turn's Stop, the last me
 At one of the first 8 Stops of a turn that holds no ask and has filed nothing, the Stop hook blocks only when there is an ask to show or unread mail that wakes the agent. Its block shows:
 
 - all unread replies and notes, also those that wake nobody;
-- one ask: the oldest unread ask, or else the oldest set-aside ask that waits on no answer.
+- one ask: the unread ask shown least recently, or else the set-aside ask that waits on no answer shown least recently. An ask never shown goes first, and ties go to the oldest. So an old ask that goes back to unread mail cannot keep a newer unread one, such as one from a child, from a turn;
+- a line that lists the first 5 other open asks, with their IDs and senders, and how many more there are, so that the agent sees the backlog. It includes open asks that wait on an answer to a `BLOCKED` or `QUESTION`, though those are not shown until that answer comes.
 
 Unread notes that wake nobody do not make it block on their own: `start` or `prompt` shows them at the next turn. Meta's Stop is different: when some of meta's unread mail wakes it, the block shows all of it, asks included, and meta files nothing on them.
 
@@ -227,7 +228,7 @@ A set-aside ask stays `delivered`, is not answered, and wakes nobody. It waits o
 
 A set-aside ask that waits on no answer comes back in these ways:
 
-- When a Stop files `DONE` and the agent has no unread ask left, the oldest such ask goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
+- When a Stop files `DONE` and the agent has no unread ask left, the one of them shown least recently goes back to unread. `wait` then wakes a new turn whose first Stop shows it. Each `DONE` brings back at most one.
 - The first Stop of any later turn of the same session shows it when no unread ask is left, such as a turn the user types or one that a task notification starts.
 
 A set-aside ask that is shown again and ends without a verdict is set aside again, and the note wakes its asker. The hook asks for a verdict on it only when it has not asked before.
