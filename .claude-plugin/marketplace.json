@@ -7,7 +7,7 @@
     {
       "name": "herdarchy",
       "description": "The Claude Code hooks that carry Herdarchy's mail between agents in herdr panes.",
-      "source": "./plugins/herdarchy"
+      "source": "./plugins/claude"
     }
   ]
 }

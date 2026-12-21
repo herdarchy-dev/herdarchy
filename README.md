@@ -61,7 +61,7 @@ bin/herdarchy patrol --dry-run
 - [Store](docs/store.md) — local store setup and `status`
 - [Mail](docs/mail.md) — messaging, hooks, SSH relay, and `mail sweep`
 - [Patrol](docs/patrol.md) — Lead checks, blocked-agent reporting, and scheduling
-- [Agent Skill](plugins/herdarchy/skills/herdarchy/SKILL.md) — operational guide for agents
+- [Agent Skill](skills/herdarchy/SKILL.md) — operational guide for agents
 
 ## License
 

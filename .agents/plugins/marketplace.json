@@ -8,7 +8,7 @@
       "name": "herdarchy",
       "source": {
         "source": "local",
-        "path": "./plugins/herdarchy"
+        "path": "./plugins/codex"
       },
       "policy": {
         "installation": "AVAILABLE",
