@@ -348,10 +348,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 		if strings.EqualFold(strings.TrimSpace(cfg.Hierarchy.Mode), policy.ModeEnforce) {
 			if refuses(reHerdrTabCreate) {
-				msg := "direct 'herdr tab create' is refused when [hierarchy] mode = enforce; create tabs through 'herdarchy worker spawn' so placement and naming policies are enforced"
+				msg := "direct 'herdr tab create' is refused when [hierarchy] mode = enforce; use 'herdarchy worker spawn' for agents or 'herdarchy tab create' for non-agent shell tabs"
 				record(false, msg)
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-					next: "Use 'herdarchy worker spawn' to open a managed tab or worktree workspace."}
+					next: "Use 'herdarchy worker spawn' to open a managed agent tab, or 'herdarchy tab create' for a non-agent shell tab."}
 				return finish()
 			}
 			if refuses(reHerdrWorkspaceCreate) {

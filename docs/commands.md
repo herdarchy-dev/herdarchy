@@ -69,6 +69,8 @@ herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
+├── tab                       Manage non-agent shell tabs in herdr
+│   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and planned fixes
 │   └── plan                  Compare live agents with tracked roles and print proposed fixes
 └── worker                    Manage the Meta -> Lead -> Worker hierarchy
@@ -157,6 +159,10 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 - `herdarchy service install [--every 2m] [--remotes] [--patrol] [--auto-cleanup] [--bin PATH] [--label LABEL] [--no-load]` — installs and loads the LaunchAgent (default runs `--remotes --with-patrol --auto-cleanup` every 2 minutes).
 - `herdarchy service status [--label LABEL]` — reports whether the LaunchAgent is installed and loaded.
 - `herdarchy service uninstall [--label LABEL]` — unloads and removes the LaunchAgent.
+
+### Shell tabs (`tab`)
+
+- `herdarchy tab create [--workspace ID] [--cwd PATH] [--label LABEL] [--json]` — opens a background non-agent shell tab via `herdr tab create --no-focus` without starting a coding agent or registering a role in the store. Safe to use under `[hierarchy] mode = enforce`; defaults `--workspace` to `HERDR_WORKSPACE_ID` when omitted and returns `workspace_id`, `tab_id`, and `pane_id`.
 
 ### Status, store & tree
 

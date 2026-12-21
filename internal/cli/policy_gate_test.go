@@ -561,12 +561,25 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 		for _, tc := range cmds {
 			code, doc := h.result("gate", "bash", "--command", tc.cmd)
 			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+			if tc.name == "tab create" {
+				errObj := doc["error"].(map[string]any)
+				if !strings.Contains(errObj["next_action"].(string), "herdarchy tab create") {
+					t.Fatalf("tab create refusal next_action=%q, want hint for herdarchy tab create", errObj["next_action"])
+				}
+			}
 
 			code, doc = h.result("gate", "bash", "--command", tc.inert)
 			if code != ExitOK || doc["outcome"] != "ok" {
 				t.Fatalf("inert %s should be allowed in enforce mode: exit=%d doc=%v", tc.name, code, doc)
 			}
 		}
+
+		code, doc := h.result("gate", "bash", "--command", "herdarchy tab create --workspace w1 --label shell-helper --json")
+		if code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("herdarchy tab create should be allowed in enforce mode: exit=%d doc=%v", code, doc)
+		}
+		code, doc = h.result("gate", "bash", "--command", "herdarchy tab create --workspace w1 && herdr agent start w1:p9 -- claude")
+		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 
 		h.env["HERDARCHY_INTERNAL"] = "1"
 		for _, tc := range cmds {
