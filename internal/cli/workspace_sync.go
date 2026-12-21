@@ -47,6 +47,13 @@ func syncDedicatedWorkspaceLabel(ctx context.Context, client herdr.Client, root 
 	}
 }
 
+// dedicatedWorkspaceMismatch reports whether ws is a linked worktree workspace
+// whose label differs from its sole active tracked role.
+func dedicatedWorkspaceMismatch(ws herdr.Workspace, roles []store.RoleRecord) bool {
+	return ws.Worktree != nil && ws.Worktree.IsLinkedWorktree &&
+		len(roles) == 1 && roles[0].WorktreePath != "" && ws.Label != roles[0].Role
+}
+
 // workspaceAuditIssues reports linked worktree workspaces whose label diverges
 // from their sole active tracked role, and linked worktree workspaces that still
 // have open panes after all agents exited.
@@ -74,8 +81,8 @@ func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel
 		if ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
 			continue
 		}
-		if roles := rolesByWS[ws.WorkspaceID]; len(roles) == 1 && roles[0].WorktreePath != "" && ws.Label != roles[0].Role {
-			r := roles[0]
+		if dedicatedWorkspaceMismatch(ws, rolesByWS[ws.WorkspaceID]) {
+			r := rolesByWS[ws.WorkspaceID][0]
 			issues = append(issues, patrolIssue{
 				Machine: machineLabel,
 				Kind:    "workspace_label_mismatch",

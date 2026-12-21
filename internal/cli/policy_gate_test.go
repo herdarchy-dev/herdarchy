@@ -548,6 +548,7 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 	}{
 		{name: "tab create", cmd: "herdr tab create --workspace w1", inert: "echo 'herdr tab create'"},
 		{name: "workspace create", cmd: "herdr workspace create --label proj", inert: "echo 'herdr workspace create'"},
+		{name: "workspace rename", cmd: "herdr workspace rename w2 topic-branch", inert: "echo 'herdr workspace rename w2 topic-branch'"},
 		{name: "agent rename", cmd: "herdr agent rename old new", inert: "echo 'herdr agent rename'"},
 	}
 
@@ -567,6 +568,12 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 					t.Fatalf("tab create refusal next_action=%q, want hint for herdarchy tab create", errObj["next_action"])
 				}
 			}
+			if tc.name == "workspace rename" {
+				next := doc["error"].(map[string]any)["next_action"].(string)
+				if !strings.Contains(next, "herdarchy role rename") || !strings.Contains(next, "herdarchy worker spawn") {
+					t.Fatalf("workspace rename refusal next_action=%q, want hints for role rename and worker spawn", next)
+				}
+			}
 
 			code, doc = h.result("gate", "bash", "--command", tc.inert)
 			if code != ExitOK || doc["outcome"] != "ok" {
@@ -574,11 +581,30 @@ func TestGateBashHierarchyEnforceMode(t *testing.T) {
 			}
 		}
 
-		code, doc := h.result("gate", "bash", "--command", "herdarchy tab create --workspace w1 --label shell-helper --json")
-		if code != ExitOK || doc["outcome"] != "ok" {
-			t.Fatalf("herdarchy tab create should be allowed in enforce mode: exit=%d doc=%v", code, doc)
+		for _, cmd := range []string{
+			"/usr/local/bin/herdr workspace rename w2 topic-branch",
+			"FOO=1 herdr workspace rename w2 topic-branch",
+			"true && herdr workspace rename w2 topic-branch",
+		} {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 		}
-		code, doc = h.result("gate", "bash", "--command", "herdarchy tab create --workspace w1 && herdr agent start w1:p9 -- claude")
+
+		for _, cmd := range []string{
+			"herdarchy tab create --workspace w1 --label shell-helper --json",
+			"herdarchy role rename worker-alpha worker-beta",
+			"rg 'herdr workspace rename' internal/",
+			"grep 'herdr workspace rename' docs/commands.md",
+			"git grep -F -e 'herdr workspace rename'",
+			"git commit -m 'block herdr workspace rename'",
+			"echo 'ok; herdr workspace rename w2 topic-branch'",
+		} {
+			code, doc := h.result("gate", "bash", "--command", cmd)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("%q should be allowed in enforce mode: exit=%d doc=%v", cmd, code, doc)
+			}
+		}
+		code, doc := h.result("gate", "bash", "--command", "herdarchy tab create --workspace w1 && herdr agent start w1:p9 -- claude")
 		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
 
 		h.env["HERDARCHY_INTERNAL"] = "1"

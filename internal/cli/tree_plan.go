@@ -14,21 +14,23 @@ import (
 )
 
 type treePlanRow struct {
-	CurrentName string `json:"current_name"`
-	Agent       string `json:"agent"`
-	Engine      string `json:"engine"`
-	Status      string `json:"status"`
-	PaneID      string `json:"pane_id"`
-	TabID       string `json:"tab_id,omitempty"`
-	WorkspaceID string `json:"workspace_id,omitempty"`
-	CWD         string `json:"cwd,omitempty"`
-	Registered  bool   `json:"registered"`
-	Tier        string `json:"tier,omitempty"`
-	ParentRole  string `json:"parent_role,omitempty"`
-	NameValid   bool   `json:"name_valid"`
-	NameUnique  bool   `json:"name_unique"`
-	PolicyName  string `json:"policy_name"`
-	FixCommand  string `json:"fix_command,omitempty"`
+	CurrentName            string `json:"current_name"`
+	Agent                  string `json:"agent"`
+	Engine                 string `json:"engine"`
+	Status                 string `json:"status"`
+	PaneID                 string `json:"pane_id"`
+	TabID                  string `json:"tab_id,omitempty"`
+	WorkspaceID            string `json:"workspace_id,omitempty"`
+	WorkspaceLabel         string `json:"workspace_label,omitempty"`
+	WorkspaceLabelMismatch bool   `json:"workspace_label_mismatch,omitempty"`
+	CWD                    string `json:"cwd,omitempty"`
+	Registered             bool   `json:"registered"`
+	Tier                   string `json:"tier,omitempty"`
+	ParentRole             string `json:"parent_role,omitempty"`
+	NameValid              bool   `json:"name_valid"`
+	NameUnique             bool   `json:"name_unique"`
+	PolicyName             string `json:"policy_name"`
+	FixCommand             string `json:"fix_command,omitempty"`
 }
 
 func newTreeCmd(env Env) *cobra.Command {
@@ -68,14 +70,23 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
 	if err != nil {
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr can list agents."}
 		return report(env, asJSON, r)
 	}
-	byName, counts := map[string]store.RoleRecord{}, map[string]int{}
+	workspaces, _ := client.WorkspaceList(ctx)
+	wsByID := make(map[string]herdr.Workspace, len(workspaces))
+	for _, ws := range workspaces {
+		wsByID[ws.WorkspaceID] = ws
+	}
+	byName, counts, rolesByWS := map[string]store.RoleRecord{}, map[string]int{}, map[string][]store.RoleRecord{}
 	for _, role := range roles {
 		byName[role.Role] = role
+		if role.State == store.RoleActive && role.WorkspaceID != "" {
+			rolesByWS[role.WorkspaceID] = append(rolesByWS[role.WorkspaceID], role)
+		}
 	}
 	for _, agent := range agents {
 		if agent.Name != "" {
@@ -87,8 +98,15 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 		row := treePlanRow{CurrentName: agent.Name, Agent: agent.Agent, Engine: "unknown", Status: agent.Status,
 			PaneID: agent.PaneID, TabID: agent.TabID, WorkspaceID: agent.WorkspaceID, CWD: agent.CWD,
 			NameValid: policy.ValidName(agent.Name) == nil, PolicyName: "pending"}
+		ws, hasWS := wsByID[agent.WorkspaceID]
+		if hasWS {
+			row.WorkspaceLabel = ws.Label
+		}
 		if role, ok := byName[agent.Name]; ok && role.State == store.RoleActive {
 			row.Registered, row.Tier, row.ParentRole = true, role.Tier, role.ParentRole
+			if hasWS && role.WorkspaceID == agent.WorkspaceID && dedicatedWorkspaceMismatch(ws, rolesByWS[agent.WorkspaceID]) {
+				row.WorkspaceLabelMismatch = true
+			}
 		}
 		_, storeUsed := byName[agent.Name]
 		row.NameUnique = counts[agent.Name] == 1 && (!storeUsed || row.Registered)
@@ -105,7 +123,11 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 	r.outcome, r.data = OutcomeOK, map[string]any{"agents": rows}
 	r.human = func(w io.Writer) error {
 		for _, row := range rows {
-			if _, err := fmt.Fprintf(w, "%s tier=%s parent=%s pane=%s registered=%t engine=%s policy=%s fix=%s\n", row.CurrentName, row.Tier, row.ParentRole, row.PaneID, row.Registered, row.Engine, row.PolicyName, row.FixCommand); err != nil {
+			line := fmt.Sprintf("%s tier=%s parent=%s pane=%s registered=%t engine=%s policy=%s fix=%s", row.CurrentName, row.Tier, row.ParentRole, row.PaneID, row.Registered, row.Engine, row.PolicyName, row.FixCommand)
+			if row.WorkspaceLabelMismatch {
+				line += fmt.Sprintf(" workspace_label_mismatch=true workspace_label=%q", row.WorkspaceLabel)
+			}
+			if _, err := fmt.Fprintln(w, line); err != nil {
 				return err
 			}
 		}
