@@ -114,7 +114,10 @@ for the mail left.
                that the user starts ends with a Stop or a new session
                starts. It exits 0 when the store names another session of
                the role; one that SessionStart starts first waits up to
-               30 seconds for the start hook to record its session.
+               30 seconds for the start hook to record its session. It exits
+               76 with the restart nudge if its executable was replaced or
+               the store schema is newer; the Claude hook maps 76 to 2 to
+               wake the session and start a waiter with the installed binary.
 
 A set-aside ask stays delivered and wakes nobody. A Stop that files DONE
 when no unread ask is left sends the oldest set-aside ask that waits on no
@@ -203,7 +206,7 @@ func newHookWaitCmd(env Env, host *string) *cobra.Command {
 	var limit time.Duration
 	cmd := &cobra.Command{
 		Use:   "wait [--for DURATION]",
-		Short: "asyncRewake: wake an idle session for mail that wakes the role",
+		Short: "asyncRewake: wait for mail and restart after an executable or schema change",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *host != hostClaude {
@@ -1399,8 +1402,10 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 
 // runWait waits until no turn of its session runs and the role has unread
 // mail that wakes it, then prints wakeNotice on standard error and returns
-// ExitRefused, which tells Claude Code to wake the session. At limit it
-// wakes an idle session in the same way with rearmNotice. It returns ExitOK
+// ExitRefused, which tells Claude Code to wake the session. On a newer store
+// schema or replaced executable, it prints nudgeText and returns
+// ExitWaitRestart, which the plugin maps to ExitRefused. At limit it wakes an
+// idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
 // parent process changed, or another session of the role started. While
@@ -1409,6 +1414,19 @@ const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limi
 // with exit 1; later ones are waited out and reported with exit 1 if they
 // still hold at limit.
 func runWait(ctx context.Context, env Env, limit time.Duration) int {
+	return runWaitWithExecutable(ctx, env, limit, executableFileInfo)
+}
+
+func runWaitWithExecutable(
+	ctx context.Context,
+	env Env,
+	limit time.Duration,
+	executableInfo func() (os.FileInfo, error),
+) int {
+	startedExecutable, err := executableInfo()
+	if err != nil {
+		return hookExit(env, "wait", fmt.Errorf("read executable identity: %w", err))
+	}
 	parent := parentPID()
 	in, err := readHookInput(env.Stdin)
 	// Drain the rest so that a write by Claude Code never blocks.
@@ -1451,13 +1469,27 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 	if release == nil {
 		return ExitOK
 	}
-	defer release()
+	released := false
+	releaseWaiter := func() {
+		if !released {
+			release()
+			released = true
+		}
+	}
+	defer releaseWaiter()
 	w := waiter{h: h, session: in.SessionID, atStart: in.HookEventName == "SessionStart", started: time.Now()}
 	for first := true; ; first = false {
 		if parentPID() != parent {
 			return ExitOK
 		}
+		currentExecutable, err := executableInfo()
+		if err != nil || executableChanged(startedExecutable, currentExecutable) {
+			return restartWaiter(env, releaseWaiter)
+		}
 		woke, err := w.once(ctx, env, false)
+		if isStoreCode(err, store.CodeSchemaTooNew) {
+			return restartWaiter(env, releaseWaiter)
+		}
 		switch {
 		case woke:
 			return ExitRefused
@@ -1477,6 +1509,8 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 			switch {
 			case woke:
 				return ExitRefused
+			case isStoreCode(err, store.CodeSchemaTooNew):
+				return restartWaiter(env, releaseWaiter)
 			case err != nil:
 				return hookExit(env, "wait", err)
 			}
@@ -1484,6 +1518,25 @@ func runWait(ctx context.Context, env Env, limit time.Duration) int {
 		case <-time.After(waitPoll):
 		}
 	}
+}
+
+func executableFileInfo() (os.FileInfo, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(path)
+}
+
+func executableChanged(started, current os.FileInfo) bool {
+	return !os.SameFile(started, current) || started.Size() != current.Size() ||
+		!started.ModTime().Equal(current.ModTime())
+}
+
+func restartWaiter(env Env, release func()) int {
+	release()
+	_, _ = fmt.Fprintln(env.Stderr, nudgeText)
+	return ExitWaitRestart
 }
 
 // waiter is the state of one wait.

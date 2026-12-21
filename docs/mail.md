@@ -121,7 +121,7 @@ Claude Code runs these steps as command hooks. Each reads the hook input that Cl
 | `Stop` | `herdarchy mail hook stop` | files the turn's last message on its ask, or shows mail and one ask |
 | `StopFailure` | `herdarchy mail hook stopfailure` | ends the turn; sends the API error to the asker in a note |
 | `Interrupt` | `herdarchy mail hook interrupt` | ends the turn; tells the asker in a note that wakes nobody |
-| `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail that wakes it |
+| `SessionStart`, `UserPromptSubmit`, `Stop` | `herdarchy mail hook wait` | wakes an idle session for mail; restarts a waiter after a binary or schema change |
 
 ### Enable the plugin
 
@@ -166,7 +166,7 @@ Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude host
     ```
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` when using the Antigravity plugin so hooks do not run twice for one event.
-- **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). Message bodies still travel strictly through hooks, and Claude Code panes are never nudged.
+- **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). The mail shown by the Stop hook is the instruction to carry out, and its body still travels strictly through hooks. Claude Code panes are never nudged.
 
 ### How the mail is shown
 
@@ -282,13 +282,16 @@ Herdarchy: new mail for worker-a. It is shown by the end of this turn or of a la
 
 The notice shows no mail: the hooks of the woken turn show it, one ask per turn. When the turn that takes the wake in can show no more, because it filed its end or is past its 8th Stop, the next turn shows it, and `wait` wakes that turn too. With several asks unread, each is shown in a woken turn of its own, which gets a notice of its own.
 
+If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints the fixed restart nudge and exits 76. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
+
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
 - After `--for` (default 23h), it exits 0 while a turn runs, since that turn's Stop starts a new waiter. Otherwise it wakes the session once with a notice, so that the Stop of that turn starts one. After an Interrupt, that turn is shown no mail.
 - While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
-- A store fault on its first read, other than a busy store, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
+- A store fault on its first read, other than a busy store or a newer schema, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
+- A newer store schema and a replaced executable end the waiter with exit 76 and the restart nudge; the Claude plugin maps that status to wake exit 2.
 
 ### Faults
 

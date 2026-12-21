@@ -46,6 +46,8 @@ const (
 	CodeBusy               = "store_busy"
 	CodeUnsafePath         = "store_unsafe_path"
 	CodeAccessDenied       = "store_access_denied"
+	// CodeSchemaTooNew: the store schema is newer than this build supports.
+	CodeSchemaTooNew = "schema_too_new"
 
 	// CodeMailRole: a role name is empty, malformed or reserved.
 	CodeMailRole = "mail_invalid_role"
@@ -174,8 +176,12 @@ func migrate(ctx context.Context, db *sql.DB) error {
 // begins every transaction IMMEDIATE, so a second writer waits for the
 // lock at BEGIN instead of failing at its first write.
 func dsn(path string, readOnly bool) string {
+	return dsnWithBusyTimeout(path, readOnly, BusyTimeout)
+}
+
+func dsnWithBusyTimeout(path string, readOnly bool, busyTimeout time.Duration) string {
 	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", BusyTimeout.Milliseconds()))
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	if readOnly {
 		q.Set("mode", "ro")
 	} else {
@@ -188,8 +194,8 @@ func dsn(path string, readOnly bool) string {
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 }
 
-// checkVersion returns schema_unsupported unless the database is at
-// SchemaVersion.
+// checkVersion reports schema_unsupported for a missing or older schema and
+// schema_too_new when the database is newer than SchemaVersion.
 func checkVersion(ctx context.Context, tx *sql.Tx) error {
 	var tables int
 	err := tx.QueryRowContext(ctx,
@@ -207,6 +213,10 @@ func checkVersion(ctx context.Context, tx *sql.Tx) error {
 	v, err := versions.GetLatestVersion(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if v > SchemaVersion {
+		return newError(CodeSchemaTooNew,
+			"the database has schema version %d; this build supports %d", v, SchemaVersion)
 	}
 	if v < SchemaVersion {
 		return newError(CodeSchemaUnsupported,
