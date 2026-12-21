@@ -9,11 +9,13 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
 
 ## Core Invariants
 
-1. **Hierarchy, names and placement (D-9 in `docs/design.md`):** `meta` starts Leads and research or design Workers; a Lead starts Workers; a Worker starts nothing (`hierarchy_refused`, exit 2). Meta does not start implementation Workers and a Lead does not start another Lead. Names follow the policy (`meta`, `lead-<project>`, `worker-<engine>-<task>`); do not invent others.
-2. **Worktree isolation & worker policy:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Research and review Workers run in a new tab of their parent's workspace. `worker spawn` enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
+1. **Hierarchy, names and placement (D-9 in `docs/design.md`):** `meta` starts Leads and research or design Workers; a Lead starts Workers; a Worker starts nothing (`hierarchy_refused`, exit 2). Meta does not start implementation Workers and a Lead does not start another Lead. Names follow the policy (`meta`, `lead-<project>`, `worker-<engine>-<task>`); do not invent others. Configure `[naming.engines]` to map model glob patterns to engine slugs so `worker spawn --task <task>` derives `worker-<engine>-<task>` automatically (and `--engine` overrides it; leads accept `--project`). When `[hierarchy] mode = "enforce"` is set, `gate bash` refuses direct `herdr tab create`, `herdr workspace create`, `herdr workspace rename`, and `herdr agent rename`—use `herdarchy tab create`, `herdarchy worker spawn`, and `herdarchy role rename` instead.
+2. **Worktree isolation & worker policy:** Implementation workers must be spawned with `--implementation --repo <path> --branch <branch>` so every code-editing worker owns a dedicated Git worktree workspace. Spawned leads (`--as lead`) require `--repo <path>` and run in that repository's main `herdr` workspace using a private state directory under `$XDG_STATE_HOME/herdarchy/leads/<project>` (creating the workspace if missing). Research and review Workers run in a new tab of their parent's workspace. `worker spawn` enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
 3. **Mail over hooks (no polling loops, no manual nudging):** Agents communicate through `herdarchy mail`, not ad-hoc prompt injection.
+   - Host plugins live symmetrically under `plugins/{claude,codex,antigravity}/hooks.json`, with this skill at `skills/herdarchy/SKILL.md`.
    - Claude Code uses the `herdarchy` plugin (`asyncRewake`); never manually nudge a Claude pane.
    - Codex and Antigravity use their native hooks plus Herdarchy's empty-input-guarded wake nudge.
+   - `herdarchy role tab-title` (internal hook/event handler) manages deterministic Herdr tab labels; manual `herdr tab rename` and `herdr tab set-title` are refused by `gate bash`.
    - Ask due times (`--due`) must be in the future and at most `4h` ahead.
    - End a turn with a leading `DONE`, `BLOCKED`, or `QUESTION` line so the Stop hook files the verdict automatically.
 4. **Evidence and HEAD-bound approvals over reports:**
@@ -24,19 +26,28 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
 ## Spawn, Inspect, Collect, and Clean Up
 
 ```bash
-# Lead: spawn an implementation worker in its own Git worktree with an initial ask (due <= 4h)
-herdarchy worker spawn worker-codex-fix-login \
-  --kind codex --implementation --repo /path/to/repo --branch fix/login \
+# Lead: spawn an implementation worker (--task is required; optional NAME must match the generated worker-<engine>-<task> name via [naming.engines])
+herdarchy worker spawn --kind codex --task fix-login --implementation --repo /path/to/repo --branch fix/login \
   --ask "Fix the login bug and run tests" --due +30m
 
-# Meta only: start the Lead for a project
-herdarchy worker spawn lead-example --kind claude --as lead
+# Meta only: start the Lead for a project (--repo places it in the repository's main herdr workspace; pass --project when outside the repo; supports --workspace)
+herdarchy worker spawn lead-example --kind claude --as lead --project example --repo /path/to/repo
 
 # Spawn a review Worker tab
-herdarchy worker spawn worker-claude-review-42 --kind claude --ask "Review PR #42" --due +20m
+herdarchy worker spawn --kind claude --task review-42 --ask "Review PR #42" --due +20m
 
-# Inspect the role tree, live herdr states, and enforcer/hook health
+# Open a background non-agent shell tab (safe under [hierarchy] mode = enforce)
+herdarchy tab create --workspace w1 --cwd /path/to/repo --label helper-shell
+
+# Adopt an already-running herdr agent (optionally renaming an idle/done role atomically; syncs generic tab labels and dedicated linked-worktree labels)
+herdarchy worker adopt old-name --rename worker-codex-fix-login --pane w1:p2 --as worker --parent lead-example --repo /path/to/repo --worktree /path/to/wt
+
+# Rename a live idle/done role atomically in herdr and the local store (syncs dedicated linked-worktree workspace label)
+herdarchy role rename old-name worker-codex-fix-login
+
+# Inspect the role tree, reconciliation plan (proposed adopt/rename fixes & workspace_label_mismatch), live herdr states, and enforcer/hook health
 herdarchy worker list --tree
+herdarchy tree plan --json
 herdarchy status --enforcers
 
 # Collect a finished role (refuses open asks, active children, or dirty worktrees unless --force)
@@ -47,6 +58,7 @@ herdarchy worker collect worker-codex-fix-login --remove-worktree
 herdarchy cleanup --dry-run
 # Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans.
 # Active leads are resident and always kept ("lead (resident)"); close one only with `herdarchy worker collect`.
+# Active workers with no received message/ask are kept ("high" risk) by cleanup --apply and mail sweep --auto-cleanup; close via `worker collect` or `cleanup --apply --force`.
 herdarchy cleanup --apply
 # Opt in to closing untracked done/idle herdr tabs only after confirming with the user
 herdarchy cleanup --apply --include-untracked
@@ -65,6 +77,11 @@ herdarchy evidence list --role worker-codex-fix-login
 herdarchy decision ask --key owner/repo:pr-42:merge --kind approval --operation merge --cwd /path/to/repo "Approve merge of PR #42?"
 herdarchy decision record --key owner/repo:pr-42:merge --cwd /path/to/repo "approved"
 herdarchy decision check --key owner/repo:pr-42:merge --cwd /path/to/repo
+
+# Isolated read-only independent review (--backend agy|codex|claude; defaults to agy, and claude defaults to model opus)
+# Tracked workers with an open parent ask must omit --criteria / --criteria-text (criteria lock to the parent ask).
+herdarchy review --backend agy --cwd /path/to/repo --criteria-text "Verify behavior and tests"
+herdarchy review check --cwd /path/to/repo
 
 # Pre-action command and outbound text gates
 # `gate pre-push` uses worker.diff_budget (overridden by positive lint.max_diff_lines) and counts additions only; deletions and binary rows do not count.
