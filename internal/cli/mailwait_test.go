@@ -96,8 +96,7 @@ func TestAWaiterOutlivesHerdrNotAnswering(t *testing.T) {
 		}
 		return nil, nil
 	}
-	done := make(chan hookResult, 1)
-	go func() { done <- h.hook(workerPane, "wait", fixture(t, "stop", nil), "--for", "5s") }()
+	done := goWait(t, h, "--for", "5s")
 	select {
 	case r := <-done:
 		t.Fatalf("the waiter ended while herdr did not answer: %+v", r)
@@ -155,4 +154,195 @@ func TestAWaiterReportsAStoreFaultAtItsLimit(t *testing.T) {
 	if r.code != ExitError || !strings.Contains(r.stderr, "herdarchy mail hook wait:") {
 		t.Fatalf("got %+v, want exit 1 with a fault on stderr", r)
 	}
+}
+
+// fakePanes is a fake herdr whose agent list a test changes while a waiter
+// waits.
+type fakePanes struct {
+	t     *testing.T
+	list  atomic.Value
+	down  atomic.Bool
+	calls atomic.Int32
+}
+
+// followPanes starts h's herdr listing mailAgents, with a waiter that asks
+// herdr at every poll.
+func followPanes(t *testing.T, h *harness) *fakePanes {
+	saved := followEvery
+	followEvery = 1
+	t.Cleanup(func() { followEvery = saved })
+	p := &fakePanes{t: t}
+	p.list.Store(mailAgents)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			p.calls.Add(1)
+			if p.down.Load() {
+				return nil, errors.New("herdr: no server")
+			}
+			return []byte(p.list.Load().(string)), nil
+		}
+		return nil, nil
+	}
+	return p
+}
+
+// set makes herdr list the worker pane as old is replaced by new in
+// mailAgents, and returns once the waiter has asked herdr twice since.
+func (p *fakePanes) set(old, new string) {
+	p.list.Store(strings.Replace(mailAgents, old, new, 1))
+	n := p.calls.Load()
+	waitFor(p.t, func() bool { return p.calls.Load() >= n+2 })
+}
+
+// goWait starts the waiter of the worker pane and returns its result. The
+// test waits for the waiter to end before it cleans up, so that a waiter
+// of a failed test does not outlive it.
+func goWait(t *testing.T, h *harness, extra ...string) chan hookResult {
+	done, ended := make(chan hookResult, 1), make(chan struct{})
+	in := fixture(t, "stop", nil)
+	go func() {
+		defer close(ended)
+		done <- h.hook(workerPane, "wait", in, extra...)
+	}()
+	t.Cleanup(func() { <-ended })
+	return done
+}
+
+// waitIn is goWait that returns once the waiter holds its lock.
+func waitIn(t *testing.T, h *harness, extra ...string) chan hookResult {
+	done := goWait(t, h, extra...)
+	waitFor(t, func() bool { _, err := os.Stat(h.waiterFile(session)); return err == nil })
+	return done
+}
+
+func assertAsleepFor(t *testing.T, done chan hookResult, why string) {
+	t.Helper()
+	select {
+	case r := <-done:
+		t.Fatalf("%s: %+v", why, r)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func assertWokeFor(t *testing.T, done chan hookResult, role string) hookResult {
+	t.Helper()
+	r := <-done
+	if r.code != ExitRefused || !strings.Contains(r.stderr, "new mail for "+role) {
+		t.Fatalf("the waiter: %+v, want a wake for %s", r, role)
+	}
+	return r
+}
+
+// A waiter follows the herdr agent name of its pane: after a rename from w1
+// to w2 it wakes for mail to w2 and no longer for mail to w1.
+func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	p := followPanes(t, h)
+	done := waitIn(t, h)
+	p.set(`"name":"w1"`, `"name":"w2"`)
+	if got := h.turn("w2"); got != session+"|idle" {
+		t.Fatalf("turn of w2 %q", got)
+	}
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "for the old name")
+	assertAsleepFor(t, done, "woke for mail to the old name")
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "for the new name")
+	assertWokeFor(t, done, "w2")
+	if got := h.turn("w2"); got != session+"|busy" {
+		t.Fatalf("turn of w2 %q", got)
+	}
+}
+
+// A waiter whose pane loses its name keeps waiting and does not wake for
+// mail to the old name; once named again, it wakes.
+func TestAWaiterKeepsWaitingWhenItsPaneLosesItsName(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	p := followPanes(t, h)
+	done := waitIn(t, h)
+	p.set(`"name":"w1"`, `"name":null`)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	assertAsleepFor(t, done, "an unnamed pane woke for mail to its old name")
+	p.list.Store(mailAgents)
+	assertWokeFor(t, done, "w1")
+}
+
+// While herdr does not answer, a waiter keeps the last name it knew. The
+// mail is sent while a turn runs, and the turn ends while herdr is down.
+func TestAWaiterKeepsItsNameWhileHerdrIsDown(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.prompt(workerPane)
+	p := followPanes(t, h)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	done := waitIn(t, h)
+	p.down.Store(true)
+	p.set("", "")
+	// The waiter reads the store meanwhile, so the write tries again.
+	waitFor(t, func() bool {
+		return storetest.TryExec(h.storeRoot(), `UPDATE role_turns SET turn = 'idle' WHERE role = 'w1'`) == nil
+	})
+	assertWokeFor(t, done, "w1")
+}
+
+// A pane that herdr lists under a new ID, as after a move to another
+// workspace, is found again by its session: mail still wakes it, and its
+// limit still rearms it.
+func TestAWaiterFollowsItsPaneToANewID(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	p := followPanes(t, h)
+	done := waitIn(t, h)
+	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`)
+	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+	assertWokeFor(t, done, "w1")
+
+	h = newMailHarness(t)
+	h.start(workerPane)
+	p = followPanes(t, h)
+	done = waitIn(t, h, "--for", "300ms")
+	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`)
+	if r := <-done; r.code != ExitRefused || !strings.Contains(r.stderr, "has reached its time limit") {
+		t.Fatalf("the waiter at its limit: %+v, want a rearm wake", r)
+	}
+}
+
+// A waiter takes the new name over from a session that died mid-turn
+// under it: mail to the new name still wakes this session.
+func TestAWaiterTakesARoleWhoseSessionDiedMidTurn(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	p := followPanes(t, h)
+	other := "00000000-0000-4000-8000-0000000000a2"
+	p.list.Store(strings.Replace(mailAgents, `"name":"lead"`, `"name":"w2"`, 1))
+	h.hook(leadPane, "prompt", h.turnInput(leadPane, "user-prompt-submit", map[string]any{"session_id": other}))
+	if got := h.turn("w2"); got != other+"|busy" {
+		t.Fatalf("turn of w2 %q", got)
+	}
+	p.list.Store(strings.Replace(mailAgents, `"name":"lead"`, `"name":null`, 1))
+	done := waitIn(t, h)
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "the task")
+	p.list.Store(strings.Replace(strings.Replace(mailAgents, `"name":"lead"`, `"name":null`, 1), `"name":"w1"`, `"name":"w2"`, 1))
+	assertWokeFor(t, done, "w2")
+}
+
+// The marks of an Interrupt carry over to the new name: mail that was
+// unread at the Esc does not wake the session after a rename.
+func TestAWaiterKeepsTheInterruptMarkAcrossARename(t *testing.T) {
+	fastWait(t)
+	h := newMailHarness(t)
+	h.start(workerPane)
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "before the Esc")
+	h.prompt(workerPane)
+	h.endTurn(workerPane, "interrupt", nil)
+	p := followPanes(t, h)
+	done := waitIn(t, h)
+	p.set(`"name":"w1"`, `"name":"w2"`)
+	assertAsleepFor(t, done, "woke for mail that the Esc held")
+	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "after the Esc")
+	assertWokeFor(t, done, "w2")
 }

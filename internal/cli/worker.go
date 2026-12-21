@@ -111,7 +111,7 @@ func newWorkerCollectCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&keepOpen, "keep-open", false, "mark the role collected without closing its herdr tab or removing its linked worktree")
 	cmd.Flags().BoolVar(&closePane, "close", false, "close the role's herdr tab or workspace (default for tab roles unless --keep-open)")
 	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "remove a clean linked Git worktree workspace (default for worktree roles unless --keep-open)")
-	cmd.Flags().BoolVar(&force, "force", false, "override open-ask, active-child, and dirty-worktree safety refusals")
+	cmd.Flags().BoolVar(&force, "force", false, "override open-ask and active-child refusals; a worktree with uncommitted changes is never removed (commit or stash first, or use --keep-open)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("keep-open", "close")
 	cmd.MarkFlagsMutuallyExclusive("keep-open", "remove-worktree")
@@ -600,13 +600,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		if o.implementation && ref.WorkspaceID != "" {
-			_ = client.WorktreeRemove(cctx, ref.WorkspaceID, true)
+			_ = client.WorktreeRemove(cctx, ref.WorkspaceID)
 		} else if ref.TabID != "" {
 			_ = client.TabClose(cctx, ref.TabID)
 		}
 	}
 
-	if shellReady, err := startAgent(ctx, client, o, ref.PaneID); err != nil {
+	if shellReady, err := startAgent(ctx, client, o.name, o.kind, ref.PaneID, o.timeout, o.extraArgs); err != nil {
 		cleanupOnFail()
 		f := &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
@@ -696,15 +696,15 @@ var shellPollInterval = 200 * time.Millisecond
 // refuses a busy pane before it writes input, so a start that loses a race
 // with a startup command is retried while the shell wait lasts. shellReady
 // is false when the shell never became available.
-func startAgent(ctx context.Context, client herdr.Client, o workerSpawnOpts, paneID string) (shellReady bool, err error) {
-	shellCtx, cancel := context.WithTimeout(ctx, o.timeout)
+func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, extraArgs []string) (shellReady bool, err error) {
+	shellCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
 		if err := client.WaitShellAvailable(shellCtx, paneID, shellPollInterval); err != nil {
 			return false, err
 		}
-		startCtx, cancelStart := context.WithTimeout(ctx, o.timeout+10*time.Second)
-		err := client.AgentStart(startCtx, o.name, o.kind, paneID, int(o.timeout.Milliseconds()), o.extraArgs)
+		startCtx, cancelStart := context.WithTimeout(ctx, timeout+10*time.Second)
+		err := client.AgentStart(startCtx, name, kind, paneID, int(timeout.Milliseconds()), extraArgs)
 		cancelStart()
 		if !errors.Is(err, herdr.ErrPaneBusy) {
 			return true, err
@@ -851,7 +851,7 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return false, nil
 	}
-	out, err := env.Runner.Run(ctx, "git", "-C", dir, "status", "--porcelain")
+	out, err := env.Runner.Run(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return true, err
 	}
@@ -862,9 +862,10 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 // reports workspace_not_found, it checks whether rl.WorktreePath still exists
 // on disk and falls back to `git -C <repo_root> worktree remove` so an
 // orphaned Git worktree is not leaked while still letting already-removed
-// workspaces transition cleanly to closed.
-func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord, force bool) error {
-	err := client.WorktreeRemove(ctx, rl.WorkspaceID, force)
+// workspaces transition cleanly to closed. It never forces either removal, so
+// herdr and git refuse a worktree with modified or untracked files.
+func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) error {
+	err := client.WorktreeRemove(ctx, rl.WorkspaceID)
 	if err == nil || !errors.Is(err, herdr.ErrNotFound) {
 		return err
 	}
@@ -877,12 +878,7 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 	if rl.RepoRoot == "" {
 		return fmt.Errorf("herdr workspace %s not found and repo_root is unknown for remaining worktree %s", rl.WorkspaceID, rl.WorktreePath)
 	}
-	args := []string{"-C", rl.RepoRoot, "worktree", "remove"}
-	if force {
-		args = append(args, "--force")
-	}
-	args = append(args, "--", rl.WorktreePath)
-	if _, gitErr := env.Runner.Run(ctx, "git", args...); gitErr != nil {
+	if _, gitErr := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "remove", "--", rl.WorktreePath); gitErr != nil {
 		return fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, gitErr)
 	}
 	return nil
@@ -937,19 +933,22 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		}
 	}
 
-	// Always verify worktree cleanliness before collecting a worktree role unless --force.
-	if rec.WorktreePath != "" && !force {
+	// Verify worktree cleanliness before collecting a worktree role. --force
+	// skips the check only when the worktree stays on disk; a worktree with
+	// uncommitted changes (or one whose check fails) is never removed.
+	if rec.WorktreePath != "" && (removeWorktree || !force) {
 		dirty, err := worktreeDirty(ctx, env, rec.WorktreePath)
-		if err != nil {
-			r.failure = &failure{code: "worktree_dirty", scope: "git", exit: ExitRefused,
-				message: fmt.Sprintf("could not verify cleanliness of worktree %s: %v", rec.WorktreePath, err),
-				next:    "Inspect the worktree with git status, or pass --force to override."}
-			return report(env, asJSON, r)
-		}
-		if dirty {
-			r.failure = &failure{code: "worktree_dirty", scope: "git", exit: ExitRefused,
-				message: fmt.Sprintf("worktree %s has uncommitted changes", rec.WorktreePath),
-				next:    "Commit or discard changes in the worktree before collecting, or pass --force."}
+		if err != nil || dirty {
+			msg := fmt.Sprintf("worktree %s has uncommitted changes", rec.WorktreePath)
+			if err != nil {
+				msg = fmt.Sprintf("could not verify cleanliness of worktree %s: %v", rec.WorktreePath, err)
+			}
+			next := "Commit or stash the changes first, or pass --force to collect the role and keep the worktree."
+			if removeWorktree {
+				msg += "; refusing to remove it"
+				next = fmt.Sprintf("Commit or stash the changes in %s first, or pass --keep-open --force to collect the role and keep the worktree.", rec.WorktreePath)
+			}
+			r.failure = &failure{code: "worktree_dirty", scope: "git", exit: ExitRefused, message: msg, next: next}
 			return report(env, asJSON, r)
 		}
 	}
@@ -970,7 +969,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 	client := herdr.Client{Runner: env.Runner}
 	shouldMarkClosed := false
 	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
-		if err := removeWorktreeWithFallback(ctx, env, client, updated, force); err != nil {
+		if err := removeWorktreeWithFallback(ctx, env, client, updated); err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
 				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
