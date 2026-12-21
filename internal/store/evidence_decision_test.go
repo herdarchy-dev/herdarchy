@@ -361,6 +361,9 @@ func TestCheckApprovalByOperation(t *testing.T) {
 	}
 
 	if err := store.Write(ctx, root, seed, base, func(tx *store.Tx) error {
+		if err := seedMergeAsk(tx, "pr-25:merge", "aaaa1111"); err != nil {
+			return err
+		}
 		_, err := tx.RecordDecision(store.DecisionRecord{
 			DecisionKey: "pr-25:merge",
 			Kind:        store.DecisionApproval,
@@ -415,6 +418,9 @@ func TestCheckApprovalByOperation(t *testing.T) {
 
 	// A newer denial for the same (operation, HEAD) invalidates an older approval.
 	if err := store.Write(ctx, root, seed, base.Add(2*time.Minute), func(tx *store.Tx) error {
+		if err := seedMergeAsk(tx, "pr-25:merge:revoked", "aaaa1111"); err != nil {
+			return err
+		}
 		_, err := tx.RecordDecision(store.DecisionRecord{
 			DecisionKey: "pr-25:merge:revoked",
 			Kind:        store.DecisionApproval,

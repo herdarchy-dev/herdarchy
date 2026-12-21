@@ -23,6 +23,7 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `api_reconnecting` | Agent pane | Repeated reconnect loop on the pane |
 | `api_error` | Agent pane | Non-retrying API error stop (transient `Retrying in ...` lines are ignored) |
 | `enforcer_down` | Local role / host | Live role lacks recent hook liveness events, Codex plugin hook trust is missing, or the exact hook approval failure is visible; restart that session |
+| `hook_trust_stale` | Local host | The installed Codex plugin's contents no longer match the `trusted_content_hash` its hooks were approved against (patrol computes the fingerprint the way Codex does), so its hooks fail with "plugin contents changed". Re-approve the hooks, then restart every running Codex session: a running session keeps its old approval |
 | `due_passed` | Configured Lead | Lead's `due` pane metadata token is now or in the past |
 | `invalid_due` | Configured Lead | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `stalled` | Configured Lead | Lead is `idle`, `done`, `blocked`, or `missing` with no valid `due` token |
