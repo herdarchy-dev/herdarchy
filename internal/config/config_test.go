@@ -28,6 +28,29 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadGateChezmoiSources(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `[gate]
+chezmoi_sources = { public = "~/sources/public", private = "~/sources/private" }
+`)
+
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := map[string]string{
+		"public":  "~/sources/public",
+		"private": "~/sources/private",
+	}
+	if !reflect.DeepEqual(cfg.Gate.ChezmoiSources, want) {
+		t.Fatalf("gate.chezmoi_sources = %#v, want %#v", cfg.Gate.ChezmoiSources, want)
+	}
+
+	if got := Default().Gate.ChezmoiSources; len(got) != 0 {
+		t.Fatalf("default gate.chezmoi_sources = %#v, want empty", got)
+	}
+}
+
 func TestPrivateFileOverridesPublicFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, PublicFile, `
@@ -67,16 +90,17 @@ queue_command = "/usr/local/bin/example-queue"
 
 func TestLoadRejectsBadFiles(t *testing.T) {
 	cases := map[string]struct{ text, want string }{
-		"unknown key":     {"[patrol]\nlead = [\"lead-a\"]\n", "unknown keys: patrol.lead"},
-		"bad syntax":      {"[patrol\n", PublicFile},
-		"wrong type":      {"[patrol]\nconfirm_passes = \"two\"\n", "confirm_passes"},
-		"zero passes":     {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
-		"empty lead":      {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
-		"empty due token": {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
-		"waiting_tokens":  {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
-		"empty title":     {"[notify]\ntitle = \"\"\n", "notify.title"},
-		"meta tab ctrl":   {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
-		"meta tab dash":   {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
+		"unknown key":                    {"[patrol]\nlead = [\"lead-a\"]\n", "unknown keys: patrol.lead"},
+		"bad syntax":                     {"[patrol\n", PublicFile},
+		"wrong type":                     {"[patrol]\nconfirm_passes = \"two\"\n", "confirm_passes"},
+		"zero passes":                    {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
+		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
+		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
+		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
+		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
+		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
+		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
+		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

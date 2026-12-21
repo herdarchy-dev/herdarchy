@@ -36,6 +36,7 @@ type Config struct {
 	Spawn     map[string]Spawn `toml:"spawn"`
 	Hierarchy Hierarchy        `toml:"hierarchy"`
 	Lint      Lint             `toml:"lint"`
+	Gate      Gate             `toml:"gate"`
 	Review    Review           `toml:"review"`
 	Handoff   Handoff          `toml:"handoff"`
 
@@ -43,6 +44,11 @@ type Config struct {
 	Deployment *Deployment          `toml:"deployment"`
 	Targets    map[string]Target    `toml:"targets"`
 	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+}
+
+// Gate configures pre-action checks that depend on local command wrappers.
+type Gate struct {
+	ChezmoiSources map[string]string `toml:"chezmoi_sources"`
 }
 
 // Review configures `herdarchy review` and `herdarchy gate pre-push`.
@@ -293,6 +299,11 @@ func (c Config) validate() error {
 	case "warn", "enforce":
 	default:
 		return fmt.Errorf("hierarchy.mode must be warn or enforce, got %q", c.Hierarchy.Mode)
+	}
+	for name, dir := range c.Gate.ChezmoiSources {
+		if strings.TrimSpace(dir) == "" {
+			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
+		}
 	}
 	p := c.Patrol
 	for _, name := range p.Leads {
