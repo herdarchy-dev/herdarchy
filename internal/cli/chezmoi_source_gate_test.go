@@ -11,6 +11,7 @@ import (
 )
 
 func TestGateBashApplyResolvesMappedChezmoiSourceName(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	sourceDir := filepath.Join(home, "sources", "public")
 	head := initChezmoiGateRepo(t, sourceDir)
@@ -27,6 +28,7 @@ chezmoi_sources = { public = "~/sources/public" }
 }
 
 func TestGateBashApplyRefusesUnmappedChezmoiSourceName(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	knownSource := filepath.Join(home, "sources", "known")
 	initChezmoiGateRepo(t, knownSource)
@@ -42,6 +44,7 @@ chezmoi_sources = { known = "~/sources/known" }
 }
 
 func TestGateBashApplyKeepsRelativeChezmoiSourcePath(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	cwd := t.TempDir()
 	pathSource := filepath.Join(cwd, "nested", "source")

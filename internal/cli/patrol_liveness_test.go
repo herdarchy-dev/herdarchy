@@ -15,6 +15,7 @@ import (
 )
 
 func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -125,6 +126,7 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 }
 
 func TestMailSweepNotifyMetaFilesWakingNoteOncePerEpisode(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -206,6 +208,7 @@ func TestMailSweepNotifyMetaFilesWakingNoteOncePerEpisode(t *testing.T) {
 }
 
 func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
@@ -267,6 +270,7 @@ func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
 }
 
 func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -407,6 +411,7 @@ func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t
 }
 
 func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config(soloConfig)
 	h.init("solo")
@@ -560,6 +565,7 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 }
 
 func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
@@ -626,6 +632,7 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 }
 
 func TestAutoCleanupGuardKeepsOpenPRAndAllowsMergedHead(t *testing.T) {
+	t.Parallel()
 	open, merged := "1", "false"
 	runner := &serviceTestRunner{fn: func(name string, args []string) ([]byte, error) {
 		if name == "git" {
