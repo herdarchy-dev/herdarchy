@@ -122,6 +122,8 @@ type preToolUsePayload struct {
 	ToolInput struct {
 		Command     string `json:"command"`
 		CommandLine string `json:"CommandLine"`
+		Cwd         string `json:"Cwd"`
+		CwdLower    string `json:"cwd"`
 	} `json:"tool_input"`
 	// Antigravity camelCase PreToolUse fields.
 	ToolCall struct {
@@ -131,6 +133,8 @@ type preToolUsePayload struct {
 	ToolInputCamel struct {
 		Command     string `json:"command"`
 		CommandLine string `json:"CommandLine"`
+		Cwd         string `json:"Cwd"`
+		CwdLower    string `json:"cwd"`
 	} `json:"toolInput"`
 	Cwd           string `json:"cwd"`
 	WorkspacePath string `json:"workspacePath"`
@@ -156,12 +160,16 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
 			}
 		}
 	}
-	if p.ToolCall.Args != nil {
-		for _, key := range []string{"Cwd", "cwd"} {
-			if v, ok := p.ToolCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
-				cwd = v
-				break
-			}
+	for _, v := range []string{
+		payloadArgString(p.ToolCall.Args, "Cwd", "cwd"),
+		p.ToolInputCamel.Cwd,
+		p.ToolInputCamel.CwdLower,
+		p.ToolInput.Cwd,
+		p.ToolInput.CwdLower,
+	} {
+		if strings.TrimSpace(v) != "" {
+			cwd = v
+			break
 		}
 	}
 	if cwd == "" {
@@ -172,6 +180,15 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
 		}
 	}
 	return cmd, cwd
+}
+
+func payloadArgString(args map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func reportGateBash(env Env, host string, asJSON bool, r reply) int {
@@ -324,7 +341,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 	var gatedOps []gatedOp
 	if refuses(reGHPRMerge) {
-		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
+		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: leadingCdCwd(cmdText, cwd)})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
 		gatedOps = append(gatedOps, gatedOp{

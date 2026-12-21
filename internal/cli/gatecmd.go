@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,6 +32,67 @@ func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
 		return nil, nil, false
 	}
 	return s, call, true
+}
+
+// leadingCdCwd returns the directory selected by an exact leading `cd WORD &&`
+// sequence. The command text itself remains unchanged for all policy checks.
+func leadingCdCwd(text, cwd string) string {
+	if len(text) > maxLiftBytes {
+		return cwd
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return cwd
+	}
+	stmt := f.Stmts[0]
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
+		return cwd
+	}
+	chain, ok := stmt.Cmd.(*syntax.BinaryCmd)
+	if !ok || chain.Op != syntax.AndStmt || !plainCDStmt(chain.X) || containsCD(chain.Y) {
+		return cwd
+	}
+	cd, ok := chain.X.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return cwd
+	}
+	dir, ok := plainWord(cd.Args[1])
+	if !ok || strings.HasPrefix(dir, "-") {
+		return cwd
+	}
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(cwd, dir)
+}
+
+func plainCDStmt(stmt *syntax.Stmt) bool {
+	if stmt == nil || stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
+		return false
+	}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) != 0 || len(call.Args) != 2 {
+		return false
+	}
+	name, ok := plainWord(call.Args[0])
+	if !ok || name != "cd" {
+		return false
+	}
+	_, ok = plainWord(call.Args[1])
+	return ok
+}
+
+func containsCD(node syntax.Node) bool {
+	found := false
+	syntax.Walk(node, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			if name, ok := plainWord(call.Args[0]); ok && name == "cd" {
+				found = true
+			}
+		}
+		return true
+	})
+	return found
 }
 
 // liftsRefusal reports whether a regex match of re can be dismissed: the whole
