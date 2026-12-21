@@ -298,7 +298,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'."}
+				next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH'.\n" +
+					"To compare with origin/main, read it in place: 'git diff origin/main...HEAD' or 'git show origin/main:<path>'.\n" +
+					"To run the old code, use 'git switch --detach origin/main' inside your own clean worktree, then switch back."}
 			return finish()
 		}
 	}
@@ -325,7 +327,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd})
 	}
 	if reChezmoiApply.MatchString(cmdText) {
-		gatedOps = append(gatedOps, gatedOp{op: "apply", dir: extractChezmoiSourceDir(cmdText, cwd)})
+		gatedOps = append(gatedOps, gatedOp{
+			op:  "apply",
+			dir: extractChezmoiSourceDir(cmdText, cwd, cfg.Gate.ChezmoiSources, env.Getenv("HOME")),
+		})
 	}
 	if len(gatedOps) > 0 {
 		d, f := loadDeployment(env)
@@ -337,9 +342,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		for _, gop := range gatedOps {
 			headSHA := resolveGitHead(ctx, env.Runner, gop.dir)
 			if headSHA == "" {
+				where := "the current directory"
+				if gop.dir != "" {
+					where = gop.dir
+				}
 				err := &store.Error{
 					Code: store.CodeApprovalStaleHead,
-					Err:  fmt.Errorf("%s approval requires a resolvable git HEAD SHA", gop.op),
+					Err:  fmt.Errorf("%s approval needs the HEAD of a git checkout, but HEAD could not be resolved in %s", gop.op, where),
+					Next: "Run the command from the repository, or pass --cwd <repo>.",
 				}
 				record(false, err.Error())
 				r.failure = storeFailure(err)
@@ -533,20 +543,35 @@ func extractGitDir(cmdText, subcmd, cwd string) string {
 	return cwd
 }
 
-func extractChezmoiSourceDir(cmdText, cwd string) string {
+func extractChezmoiSourceDir(cmdText, cwd string, sources map[string]string, home string) string {
 	if m := reChezmoiSourceDir.FindStringSubmatch(cmdText); len(m) >= 4 {
-		dir := m[1]
-		if dir == "" {
-			dir = m[2]
+		source := m[1]
+		if source == "" {
+			source = m[2]
 		}
-		if dir == "" {
-			dir = m[3]
+		if source == "" {
+			source = m[3]
 		}
-		if dir != "" {
-			if cwd != "" && !filepath.IsAbs(dir) {
-				return filepath.Join(cwd, dir)
+		if source != "" {
+			if !strings.ContainsAny(source, `/\\`) {
+				if dir, ok := sources[source]; ok {
+					if home != "" {
+						if dir == "~" {
+							dir = home
+						} else if strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+							dir = filepath.Join(home, dir[2:])
+						}
+					}
+					if cwd != "" && !filepath.IsAbs(dir) {
+						return filepath.Join(cwd, dir)
+					}
+					return dir
+				}
 			}
-			return dir
+			if cwd != "" && !filepath.IsAbs(source) {
+				return filepath.Join(cwd, source)
+			}
+			return source
 		}
 	}
 	return cwd
