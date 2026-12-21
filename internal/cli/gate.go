@@ -322,6 +322,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	type gatedOp struct {
 		op          string
 		dir         string
+		command     string
 		approvalKey string
 	}
 	var gatedOps []gatedOp
@@ -330,15 +331,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			if !reGHPRMerge.MatchString(seg) {
 				continue
 			}
-			key, err := mergeApprovalKey(ctx, env.Runner, seg, cwd)
-			if err != nil {
-				msg := fmt.Sprintf("gh pr merge refused: cannot determine approval key: %v", err)
-				record(false, msg)
-				r.failure = &failure{code: store.CodeApprovalRequired, scope: "gate", exit: ExitRefused, message: msg,
-					next: "Pass a PR number and use a git repository with an origin remote, or pass --repo OWNER/REPO."}
-				return finish()
-			}
-			gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd, approvalKey: key})
+			gatedOps = append(gatedOps, gatedOp{op: "merge", dir: cwd, command: seg})
 		}
 	}
 	if reChezmoiApply.MatchString(cmdText) {
@@ -369,6 +362,17 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				record(false, err.Error())
 				r.failure = storeFailure(err)
 				return finish()
+			}
+			if gop.op == "merge" {
+				key, err := mergeApprovalKey(ctx, env.Runner, gop.command, gop.dir)
+				if err != nil {
+					msg := fmt.Sprintf("gh pr merge refused: cannot determine approval key: %v", err)
+					record(false, msg)
+					r.failure = &failure{code: store.CodeApprovalRequired, scope: "gate", exit: ExitRefused, message: msg,
+						next: "Pass a PR number and use a git repository with an origin remote, or pass --repo OWNER/REPO."}
+					return finish()
+				}
+				gop.approvalKey = key
 			}
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
