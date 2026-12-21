@@ -166,7 +166,7 @@ Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude host
     ```
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` when using the Antigravity plugin so hooks do not run twice for one event.
-- **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). Message bodies still travel strictly through hooks, and Claude Code panes are never nudged.
+- **Waking idle sessions**: Neither Codex nor Antigravity has `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a short fixed nudge (`"Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed."`) **only** when `herdr pane read` confirms the input box is empty (no typed text, no multiline draft, no picker/dialog). The mail shown by the Stop hook is the instruction to carry out, and its body still travels strictly through hooks. Claude Code panes are never nudged.
 
 ### How the mail is shown
 

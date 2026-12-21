@@ -106,7 +106,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see [mail.md](mail.md)):
 
 - **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
-- **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short empty-input-guarded nudge (`"Herdarchy: new mail. End this turn without running tools so the Stop hook can show it."`) while message bodies still travel strictly through `--host codex` / `--host agy` hooks.
+- **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short nudge that makes room for the Stop-hook mail and tells the agent to carry it out normally, using tools as needed. The nudge is sent only when the input is empty; message bodies still travel strictly through `--host codex` / `--host agy` hooks.
 - **Cross-machine messaging (decided: SSH relay)**: zero remote daemons (compatible with systemd-less Docker containers). `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` pulls replies/asks addressed to `meta` back to Mac idempotently.
 
 ### D-3: Command set (decided: A)
