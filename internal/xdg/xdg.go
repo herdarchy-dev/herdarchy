@@ -21,6 +21,12 @@ func StateDir(getenv func(string) string) (string, error) {
 	return dir(getenv, "XDG_STATE_HOME", filepath.Join(".local", "state"))
 }
 
+// CacheDir returns $XDG_CACHE_HOME/herdarchy, or $HOME/.cache/herdarchy
+// when XDG_CACHE_HOME is unset or not absolute.
+func CacheDir(getenv func(string) string) (string, error) {
+	return dir(getenv, "XDG_CACHE_HOME", ".cache")
+}
+
 func dir(getenv func(string) string, variable, fallback string) (string, error) {
 	// The XDG spec says relative paths are invalid and must be ignored.
 	if base := getenv(variable); filepath.IsAbs(base) {

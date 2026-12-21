@@ -491,3 +491,38 @@ func TestNotFoundErrorsWrapErrNotFound(t *testing.T) {
 		t.Fatalf("WorktreeRemove other = %v, want ErrUnavailable only", err)
 	}
 }
+
+func TestPaneCurrentAndTabGet(t *testing.T) {
+	fake := &commandtest.Fake{Handle: func(_ string, args []string) ([]byte, error) {
+		switch args[0] + " " + args[1] {
+		case "pane current":
+			return []byte(`{"result":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent":"codex","agent_status":"working","terminal_title_stripped":"Fix tests","agent_session":{"agent":"codex","kind":"id","source":"test","value":"sess-1"}}}}`), nil
+		case "tab get":
+			return []byte(`{"result":{"tab":{"tab_id":"w1:t2","workspace_id":"w1","label":"🚧 Fix tests","number":2,"pane_count":1,"focused":false}}}`), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}}
+	c := Client{Runner: fake}
+	pane, err := c.PaneCurrent(context.Background())
+	if err != nil || pane.PaneID != "w1:p2" || pane.Status != "working" || pane.TerminalTitleStripped != "Fix tests" || pane.AgentSession == nil || pane.AgentSession.Value != "sess-1" {
+		t.Fatalf("PaneCurrent = (%+v, %v)", pane, err)
+	}
+	tab, err := c.TabGet(context.Background(), "w1:t2")
+	if err != nil || tab.TabID != "w1:t2" || tab.Label != "🚧 Fix tests" {
+		t.Fatalf("TabGet = (%+v, %v)", tab, err)
+	}
+	if _, err := c.TabGet(context.Background(), "-bad"); err == nil {
+		t.Fatal("expected TabGet to reject leading '-' tab ID")
+	}
+	calls := fake.Calls()
+	if len(calls) != 2 || !slices.Equal(calls[0].Args, []string{"pane", "current", "--current"}) || !slices.Equal(calls[1].Args, []string{"tab", "get", "w1:t2"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if _, err := (Client{Runner: runnerReturning([]byte(`{"result":{}}`), nil)}).PaneCurrent(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing pane error = %v, want ErrUnavailable", err)
+	}
+	if _, err := (Client{Runner: runnerReturning([]byte(`{"result":{}}`), nil)}).TabGet(context.Background(), "w1:t2"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing tab error = %v, want ErrUnavailable", err)
+	}
+}
