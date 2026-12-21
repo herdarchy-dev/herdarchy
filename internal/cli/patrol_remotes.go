@@ -250,12 +250,18 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				st := normalizeAgentState(ag.Status)
-				if !isLeftoverTrackedRole(st, openAsks[r.Role], activeKids[r.Role], lastActivity[r.Role], now) {
-					continue
+				agentKind := r.AgentKind
+				if ag.Agent == "agy" {
+					agentKind = "agy"
 				}
 				paneID := ag.PaneID
 				if paneID == "" {
 					paneID = r.PaneID
+				}
+				isLeftover, _ := classifyLeftoverTrackedRole(ctx, client, agentKind, paneID,
+					st, openAsks[r.Role], activeKids[r.Role], lastActivity[r.Role], now)
+				if !isLeftover {
+					continue
 				}
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,

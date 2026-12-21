@@ -8,6 +8,7 @@ import (
 // Text output escapes control characters in values from herdr, so a due token
 // cannot add lines or send escape sequences to the terminal.
 func TestPatrolTextEscapesControlCharacters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.config("[patrol]\nleads = [\"lead-a\"]\n")
 	h.answer(`{"result":{"type":"agent_list","agents":[
