@@ -42,6 +42,11 @@ func TestCleanupKeepsUnmessagedWorkerUntilForceOrCollect(t *testing.T) {
 		}); err != nil {
 			return err
 		}
+		if _, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer: "mail-hook-start", Role: "w-adopted-idle", Decision: "allow", CreatedAt: h.now(),
+		}); err != nil {
+			return err
+		}
 		_, err := tx.Send(store.Message{From: store.Meta, To: "w-messaged-done", Kind: store.KindNote, Body: "task assigned"}, "test")
 		return err
 	}); err != nil {
@@ -108,7 +113,8 @@ func TestCleanupKeepsUnmessagedWorkerUntilForceOrCollect(t *testing.T) {
 		t.Fatalf("w-messaged-done item=%v, want low risk", byRole["w-messaged-done"])
 	}
 
-	// 2. Patrol skips unmessaged workers while reporting w-messaged-done.
+	// 2. Patrol skips healthy unmessaged workers while reporting w-messaged-done
+	// and unmessaged enforcer_down w-unmessaged-done.
 	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
 		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
 	}
@@ -122,8 +128,8 @@ func TestCleanupKeepsUnmessagedWorkerUntilForceOrCollect(t *testing.T) {
 			leftovers = append(leftovers, iss.Subject)
 		}
 	}
-	if !slices.Equal(leftovers, []string{"w-messaged-done"}) {
-		t.Fatalf("patrol leftover_tab=%v, want [w-messaged-done]", leftovers)
+	if !slices.Equal(leftovers, []string{"w-messaged-done", "w-unmessaged-done"}) {
+		t.Fatalf("patrol leftover_tab=%v, want [w-messaged-done w-unmessaged-done]", leftovers)
 	}
 
 	// 3. mail sweep --auto-cleanup closes only w-messaged-done.
