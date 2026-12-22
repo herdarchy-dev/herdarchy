@@ -322,6 +322,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, agents)...)
 	}
 	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
+	snap.Issues = append(snap.Issues, emptyShellAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
 	return snap
 }
 
