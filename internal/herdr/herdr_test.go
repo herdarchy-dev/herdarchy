@@ -585,3 +585,51 @@ func TestPaneCurrentAndTabGet(t *testing.T) {
 		t.Fatalf("missing tab error = %v, want ErrUnavailable", err)
 	}
 }
+
+func TestPaneMoveToNewWorkspaceAndIsIdleShell(t *testing.T) {
+	var calls []string
+	var procResp string
+	fake := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch args[0] + " " + args[1] {
+		case "pane move":
+			return []byte(`{"result":{"ok":true}}`), nil
+		case "pane process-info":
+			return []byte(procResp), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}}
+	c := Client{Runner: fake}
+	if err := c.PaneMoveToNewWorkspace(context.Background(), "w1:p2", ""); err != nil {
+		t.Fatalf("PaneMoveToNewWorkspace plain: %v", err)
+	}
+	if err := c.PaneMoveToNewWorkspace(context.Background(), "w1:p2", "team-alpha"); err != nil {
+		t.Fatalf("PaneMoveToNewWorkspace labeled: %v", err)
+	}
+	if err := c.PaneMoveToNewWorkspace(context.Background(), "-bad", ""); err == nil {
+		t.Fatal("expected leading '-' pane rejection")
+	}
+	if err := c.PaneMoveToNewWorkspace(context.Background(), "w1:p2", "-bad"); err == nil {
+		t.Fatal("expected leading '-' label rejection")
+	}
+	if len(calls) != 2 || calls[0] != "herdr pane move w1:p2 --new-workspace --no-focus" || calls[1] != "herdr pane move w1:p2 --new-workspace --no-focus --label team-alpha" {
+		t.Fatalf("calls = %v", calls)
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]}]}}}`, true},
+		{`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"bash","argv":["/bin/bash","-l"]}]}}}`, true},
+		{`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["zsh","-c","sleep 5"]}]}}}`, false},
+		{`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":20,"foreground_processes":[{"pid":20,"name":"caffeinate","argv":["caffeinate","-dimsu"]}]}}}`, false},
+		{`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]},{"pid":11,"name":"cat","argv":["cat"]}]}}}`, false},
+	} {
+		procResp = tc.body
+		got, err := c.PaneIsIdleShell(context.Background(), "w2:p1")
+		if err != nil || got != tc.want {
+			t.Fatalf("PaneIsIdleShell(%s) = (%v, %v), want (%v, nil)", tc.body, got, err, tc.want)
+		}
+	}
+}

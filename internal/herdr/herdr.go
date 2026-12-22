@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
@@ -740,4 +742,81 @@ func (c Client) PaneMoveToWorkspace(ctx context.Context, paneID, workspaceID str
 		return fmt.Errorf("%w: pane move %s -> workspace %s: %v", ErrUnavailable, paneID, workspaceID, err)
 	}
 	return nil
+}
+
+// PaneMoveToNewWorkspace moves paneID into a newly created background workspace without creating a spare shell tab.
+func (c Client) PaneMoveToNewWorkspace(ctx context.Context, paneID, label string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	args := []string{"pane", "move", paneID, "--new-workspace", "--no-focus"}
+	if label != "" {
+		if err := safeArg("label", label); err != nil {
+			return err
+		}
+		args = append(args, "--label", label)
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		return fmt.Errorf("%w: pane move %s --new-workspace: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
+}
+
+// PaneIsIdleShell reports whether paneID owns an idle bare interactive shell
+// (foreground process group is shell_pid, single process matching shell_pid,
+// and command is a bare shell with no -c or script argument).
+func (c Client) PaneIsIdleShell(ctx context.Context, paneID string) (bool, error) {
+	if err := safeArg("pane", paneID); err != nil {
+		return false, err
+	}
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "process-info", "--pane", paneID)
+	if err != nil {
+		return false, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	var resp struct {
+		Result *struct {
+			Info *struct {
+				ShellPID   *uint32 `json:"shell_pid"`
+				Foreground *uint32 `json:"foreground_process_group_id"`
+				Processes  []struct {
+					PID  uint32   `json:"pid"`
+					Name string   `json:"name"`
+					Argv []string `json:"argv"`
+				} `json:"foreground_processes"`
+			} `json:"process_info"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return false, fmt.Errorf("%w: pane process-info %s: %v", ErrUnavailable, paneID, err)
+	}
+	if resp.Result == nil || resp.Result.Info == nil {
+		return false, fmt.Errorf("%w: pane process-info %s: no result.process_info in the output", ErrUnavailable, paneID)
+	}
+	info := resp.Result.Info
+	if info.ShellPID == nil || info.Foreground == nil || *info.Foreground != *info.ShellPID || len(info.Processes) != 1 {
+		return false, nil
+	}
+	p := info.Processes[0]
+	return p.PID == *info.ShellPID && isBareShellProcess(p.Name, p.Argv), nil
+}
+
+func isBareShellProcess(name string, argv []string) bool {
+	cmd := strings.TrimSpace(name)
+	if cmd == "" && len(argv) > 0 {
+		cmd = strings.TrimSpace(argv[0])
+	}
+	base := strings.ToLower(strings.TrimPrefix(filepath.Base(cmd), "-"))
+	switch base {
+	case "sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "tcsh", "csh":
+	default:
+		return false
+	}
+	for _, arg := range argv[min(1, len(argv)):] {
+		switch arg {
+		case "-l", "--login", "-i", "--interactive":
+		default:
+			return false
+		}
+	}
+	return true
 }
