@@ -173,7 +173,7 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 
 See [store.md](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
-- `herdarchy role move ROLE [--workspace WS_ID] [--parent ROLE] [--json]` — moves a live tracked role pane to another `herdr` workspace (`--new-tab --no-focus`), verifies the post-move `workspace_id`/`tab_id`, and/or updates `parent_role` atomically in the local store.
+- `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or directly into a new background workspace (`--new-workspace --no-focus` without creating a spare shell tab), restores the moved tab's title if still generic, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role pause [--role R] --until RFC3339 [--reason TEXT] [--json]` — pauses nudges and `unread`/`silent` sweep alerts for an active role (defaulting to `HERDR_PANE_ID`) until a future UTC timestamp; expired pauses clear automatically on the next `mail sweep` or `mail send`.
 - `herdarchy role rename OLD NEW` — atomically renames a live idle/done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
 - `herdarchy role resume [--role R] [--json]` — clears a role's timed pause immediately and nudges it if eligible.
