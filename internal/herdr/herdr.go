@@ -40,6 +40,8 @@ type Agent struct {
 
 // Process is one foreground process from `herdr pane process-info`.
 type Process struct {
+	PID  int      `json:"pid"`
+	Name string   `json:"name"`
 	Argv []string `json:"argv"`
 }
 
