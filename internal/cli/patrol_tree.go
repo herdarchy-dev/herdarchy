@@ -18,6 +18,12 @@ type launchValues struct{ engine, model, effort string }
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
 	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
 	workspaces, _ := client.WorkspaceList(ctx)
+	tabLabels := map[string]string{}
+	if tabs, terr := client.TabList(ctx, ""); terr == nil {
+		for _, t := range tabs {
+			tabLabels[t.TabID] = t.Label
+		}
+	}
 	metaWS := activeMetaWorkspace(agents, roles)
 	mainWSByRepo := repoMainWorkspaces(workspaces)
 	for _, a := range agents {
@@ -52,7 +58,24 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 	}
 	for _, r := range roles {
 		a, ok := live[r.Role]
-		if r.State != store.RoleActive || r.Role == store.Meta || !ok {
+		if r.State != store.RoleActive || !ok {
+			continue
+		}
+		if r.Tier == store.TierMeta || r.Tier == store.TierLead {
+			tabID := cmp.Or(a.TabID, r.TabID)
+			if lbl, hasTab := tabLabels[tabID]; hasTab && !strings.HasPrefix(strings.TrimSpace(lbl), "🤖") {
+				subject := patrol.Printable(r.Role)
+				issues = append(issues, patrolIssue{
+					Machine: machine,
+					Kind:    "tab_title_missing_prefix",
+					Subject: subject,
+					PaneID:  patrol.Printable(cmp.Or(a.PaneID, r.PaneID)),
+					Title:   fmt.Sprintf("[%s] tab_title_missing_prefix: %s", machine, subject),
+					Detail:  fmt.Sprintf("tab_id=%s label=%q is missing the leading robot prefix; run 'herdarchy role tab-title --herdr-event' to restore.", patrol.Printable(tabID), patrol.Printable(lbl)),
+				})
+			}
+		}
+		if r.Role == store.Meta {
 			continue
 		}
 		if !roleNameMatchesRule(r.Role, r.Tier) {

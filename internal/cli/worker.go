@@ -1135,6 +1135,9 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
+	syncAdoptedTabTitle(ctx, client, d.root, saved)
+	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
+
 	data := workerSpawnJSON{Role: saved, InitialID: initialMsg.ID}
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {

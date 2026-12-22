@@ -248,3 +248,70 @@ func TestPatrolDetectsWorkerMetaCoresidentAndUnnamedAgent(t *testing.T) {
 		t.Fatalf("unnamed pane unregistered missing: %+v", byKey)
 	}
 }
+
+func TestPatrolDetectsLeadTabMissingBotPrefix(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
+				{"name":"lead-num","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"working"},
+				{"name":"lead-bare","agent":"agy","pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3","agent_status":"idle"},
+				{"name":"lead-ok","agent":"claude","pane_id":"w4:p1","tab_id":"w4:t1","workspace_id":"w4","agent_status":"idle"},
+				{"name":"lead-custom","agent":"claude","pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","agent_status":"idle"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w1","label":"meta"},{"workspace_id":"w2","label":"num"},{"workspace_id":"w3","label":"bare"},{"workspace_id":"w4","label":"ok"},{"workspace_id":"w5","label":"custom"}]}}`), nil
+		case "tab list":
+			return []byte(`{"result":{"tabs":[
+				{"tab_id":"w1:t1","workspace_id":"w1","label":"🤖 ✅ meta"},
+				{"tab_id":"w2:t1","workspace_id":"w2","label":"1"},
+				{"tab_id":"w3:t1","workspace_id":"w3","label":"lead-bare"},
+				{"tab_id":"w4:t1","workspace_id":"w4","label":"🤖 ✅ lead-ok"},
+				{"tab_id":"w5:t1","workspace_id":"w5","label":"🤖 Custom Lead"}
+			]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentKind: "claude"},
+			{Role: "lead-num", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", AgentKind: "codex"},
+			{Role: "lead-bare", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w3:p1", TabID: "w3:t1", WorkspaceID: "w3", AgentKind: "agy"},
+			{Role: "lead-ok", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w4:p1", TabID: "w4:t1", WorkspaceID: "w4", AgentKind: "claude"},
+			{Role: "lead-custom", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w5:p1", TabID: "w5:t1", WorkspaceID: "w5", AgentKind: "claude"},
+		} {
+			if _, err := tx.AdoptRole(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.run("patrol", "--local-only", "--dry-run", "--json") != ExitOK {
+		t.Fatalf("patrol: %s", h.stderr.String())
+	}
+	var rep remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, iss := range rep.Issues {
+		if iss.Kind == "tab_title_missing_prefix" {
+			got[iss.Subject] = true
+		}
+	}
+	if len(got) != 2 || !got["lead-num"] || !got["lead-bare"] {
+		t.Fatalf("unexpected tab_title_missing_prefix findings: %+v (all: %+v)", got, rep.Issues)
+	}
+}
