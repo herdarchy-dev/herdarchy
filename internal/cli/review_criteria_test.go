@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -75,4 +77,50 @@ func TestReviewRequiresCriteriaMessageForCaller(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewCriteriaGuardsUndeliveredAndSupersededParentAsks(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	seed, due := store.Seed{Target: "solo", MachineID: "local"}, h.now().Add(time.Hour)
+	var ask store.Message
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w-test:p0", State: store.RoleActive},
+			{Role: "worker-fixture", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-test:p1", State: store.RoleActive},
+		} {
+			if _, err := tx.AdoptRole(r); err != nil {
+				return err
+			}
+		}
+		var err error
+		ask, err = tx.Send(store.Message{From: store.Meta, To: "worker-fixture", Kind: store.KindAsk, Body: "locked criteria", Wakes: true, Due: &due}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.env = map[string]string{"HERDR_PANE_ID": "w-test:p1"}
+	h.answer(`{"result":{"agents":[{"name":"worker-fixture","pane_id":"w-test:p1","agent":"codex","agent_status":"working"}]}}`, nil)
+	check := func(contains string) {
+		t.Helper()
+		code, doc := h.result("review")
+		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+		info := doc["error"].(map[string]any)
+		message, next := info["message"].(string), info["next_action"].(string)
+		if !strings.Contains(message, contains) || !strings.Contains(next, "Stop hook") || !strings.Contains(next, "interactive user-input tools") {
+			t.Errorf("message=%q next=%q", message, next)
+		}
+	}
+	check("undelivered parent ask")
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		if err := tx.SetTurn("worker-fixture", store.RoleTurn{Session: "session-fixture", Turn: store.TurnBusy, Ask: ask.ID, Prompt: "prompt-fixture"}); err != nil {
+			return err
+		}
+		_, err := tx.Close(store.Meta, ask.ID, "superseded", "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("closed or superseded mid-turn")
 }

@@ -1545,7 +1545,7 @@ func TestMailSweepAFailedCommitSaysSoInTheFeed(t *testing.T) {
 		done <- result{code, doc}
 	}()
 	<-asked
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(2 * time.Second)
 	cancel()
 	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)

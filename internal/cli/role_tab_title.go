@@ -119,6 +119,7 @@ func runTabTitleHook(ctx context.Context, env Env) {
 }
 
 func runTabTitleHerdrEvent(ctx context.Context, env Env) {
+	notifyBlockedRolesBestEffort(ctx, env)
 	client := herdr.Client{Runner: env.Runner}
 	panes, err := client.PaneList(ctx, "")
 	if err != nil {

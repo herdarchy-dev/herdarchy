@@ -308,6 +308,7 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 	var isTrackedRole bool
 	var ask store.Message
 	var hasAsk bool
+	var turnAsk *store.Message
 	var role string
 
 	if strings.TrimSpace(env.Getenv("HERDR_PANE_ID")) != "" {
@@ -329,6 +330,14 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 				isTrackedRole = true
 				if r.Tier == store.TierWorker {
 					isTrackedWorker = true
+					if rt, err := s.Turn(role); err != nil {
+						return err
+					} else if rt.Ask != "" {
+						turnAsk, err = s.Message(rt.Ask)
+						if err != nil {
+							return err
+						}
+					}
 					ask, hasAsk, err = s.ActiveAskForRole(role)
 					return err
 				}
@@ -337,6 +346,16 @@ func resolveReviewCriteria(ctx context.Context, env Env, d deployment, fl review
 		return nil
 	}); err != nil {
 		return "", "", storeFailure(err)
+	}
+	refuseMailState := func(message string) (string, string, *failure) {
+		return "", "", &failure{code: store.CodePolicyRefused, scope: "review", exit: ExitRefused, message: message,
+			next: "End the current turn without calling interactive user-input tools. The Stop hook will deliver updated mail; then re-run 'herdarchy review'."}
+	}
+	if isTrackedWorker && turnAsk != nil && turnAsk.State == store.StateClosed {
+		return refuseMailState(fmt.Sprintf("tracked worker %q's current ask (%s) was closed or superseded mid-turn", role, turnAsk.ID))
+	}
+	if isTrackedWorker && hasAsk && ask.State == store.StateSent {
+		return refuseMailState(fmt.Sprintf("tracked worker %q has an undelivered parent ask (%s, state=sent)", role, ask.ID))
 	}
 
 	if isTrackedWorker && hasAsk {

@@ -304,6 +304,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		return report(env, asJSON, r)
 	}
 	if herdrErr == nil {
+		notifyBlockedRolesForAgentsBestEffort(ctx, env, d, agents, false)
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
 	}
 	r.outcome, r.data = OutcomeOK, out

@@ -37,7 +37,7 @@ func TestAgentListDecodesAgents(t *testing.T) {
 		t.Fatalf("got %d agents, want 2", len(agents))
 	}
 	a := agents[0]
-	if a.Name != "lead-a" || a.PaneID != "w1:p1" || a.TabID != "w1:t1" || a.Status != "idle" {
+	if a.Name != "lead-a" || a.PaneID != "w1:p1" || a.TabID != "w1:t1" || a.Status != "idle" || a.Revision != 12 || a.StateChangeSeq != 40 {
 		t.Fatalf("agent 0 = %+v", a)
 	}
 	if a.Tokens["due"] != "2030-01-01T09:00:00Z" || a.Tokens["example-waiting"] != "1" {
