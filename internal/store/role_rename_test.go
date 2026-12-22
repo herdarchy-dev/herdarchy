@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,5 +248,94 @@ func TestSendToRenamedRoleUsesAliasAndNotifiesSender(t *testing.T) {
 		return err
 	}); err == nil {
 		t.Fatal("registered a role under an active alias")
+	}
+}
+
+func TestRenameRoleSupportsRoundTripsAndFlattensAliases(t *testing.T) {
+	for _, steps := range [][]string{
+		{"old-spruce", "new-spruce", "old-spruce"},
+		{"old-spruce", "new-spruce", "final-spruce", "old-spruce"},
+		{"old-spruce", "new-spruce", "final-spruce", "new-spruce"},
+	} {
+		t.Run(strings.Join(steps, "-to-"), func(t *testing.T) {
+			ctx := context.Background()
+			root, seed, now := renameFixture(t)
+			seen := map[string]bool{}
+			for i := 0; i+1 < len(steps); i++ {
+				seen[steps[i]] = true
+				if err := store.RenameRole(ctx, root, seed, now.Add(time.Duration(i)*time.Minute), steps[i], steps[i+1]); err != nil {
+					t.Fatalf("rename %s -> %s: %v", steps[i], steps[i+1], err)
+				}
+			}
+			current := steps[len(steps)-1]
+			seen[current] = true
+			for _, name := range sortedNames(seen) {
+				due := now.Add(time.Hour)
+				if err := store.Write(ctx, root, seed, now.Add(10*time.Minute), func(tx *store.Tx) error {
+					m, err := tx.Send(store.Message{From: "sender-spruce", To: name, Kind: store.KindAsk,
+						Body: "round-trip-" + name, Due: &due}, "test")
+					if err == nil && m.To != current {
+						t.Errorf("Send to %q redirected to %q, want %q", name, m.To, current)
+					}
+					return err
+				}); err != nil {
+					t.Fatalf("Send to %q: %v", name, err)
+				}
+			}
+			if got := storetest.Rows(t, root, `SELECT count(*) FROM role_renames a JOIN role_renames b ON a.new_role=b.old_role WHERE a.state='applied' AND b.state='applied'`); len(got) != 1 || got[0] != "0" {
+				t.Fatalf("alias cycle edges: %v", got)
+			}
+			if got := storetest.Rows(t, root, `SELECT count(*) FROM role_renames WHERE state='applied' AND new_role<>?`, current); len(got) != 1 || got[0] != "0" {
+				t.Fatalf("aliases do not point to current %q: %v", current, got)
+			}
+		})
+	}
+}
+
+func TestRenameRoleRefusesAliasForAnotherLiveRole(t *testing.T) {
+	ctx := context.Background()
+	root, seed, now := renameFixture(t)
+	storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('other-spruce','meta','worker','local','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+	if err := store.RenameRole(ctx, root, seed, now, "other-spruce", "third-spruce"); err != nil {
+		t.Fatal(err)
+	}
+	err := store.RenameRole(ctx, root, seed, now.Add(time.Minute), "old-spruce", "other-spruce")
+	var se *store.Error
+	if !errors.As(err, &se) || se.Code != store.CodeHierarchyRefused {
+		t.Fatalf("rename to another role's alias error = %v", err)
+	}
+}
+
+func sortedNames(names map[string]bool) []string {
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestRenameRoleRefusesInactiveTargetsWithUnrelatedAliases(t *testing.T) {
+	for _, state := range []string{store.RoleClosed, store.RoleCollected} {
+		for _, aliasDirection := range []string{"old", "new"} {
+			t.Run(state+"/alias="+aliasDirection, func(t *testing.T) {
+				root, seed, now := renameFixture(t)
+				storetest.Exec(t, root,
+					`INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','`+state+`','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				if aliasDirection == "old" {
+					storetest.Exec(t, root, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('new-spruce','prior-spruce','applied','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				} else {
+					storetest.Exec(t, root, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('prior-spruce','new-spruce','applied','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				}
+				err := store.RenameRole(context.Background(), root, seed, now, "old-spruce", "new-spruce")
+				var se *store.Error
+				if !errors.As(err, &se) || se.Code != store.CodeHierarchyRefused {
+					t.Fatalf("RenameRole error = %v, want hierarchy_refused", err)
+				}
+				if got := storetest.Rows(t, root, `SELECT state FROM roles WHERE role='new-spruce'`); len(got) != 1 || got[0] != state {
+					t.Fatalf("inactive target changed: %v", got)
+				}
+			})
+		}
 	}
 }

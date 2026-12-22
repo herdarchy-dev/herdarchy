@@ -219,6 +219,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	var hookFailed map[string]bool
 	if herdrErr == nil {
+		syncIdleWorkerModelNames(ctx, env, d, agents)
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
 	}
 	now := env.Now()
@@ -334,6 +335,39 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		return nil
 	}
 	return report(env, asJSON, r)
+}
+
+func syncIdleWorkerModelNames(ctx context.Context, env Env, d deployment, agents []herdr.Agent) {
+	if len(d.cfg.Naming.Engines) == 0 {
+		return
+	}
+	roles := map[string]store.RoleRecord{}
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		list, err := s.Roles()
+		for _, role := range list {
+			if role.State == store.RoleActive && role.Tier == store.TierWorker && role.Machine == d.local.MachineID {
+				roles[role.Role] = role
+			}
+		}
+		return err
+	}); err != nil {
+		return
+	}
+	for i := range agents {
+		a := &agents[i]
+		if a.Name == "" || a.AgentSession == nil || strings.TrimSpace(a.AgentSession.Value) == "" ||
+			(a.Status != "idle" && a.Status != "done") {
+			continue
+		}
+		role, ok := roles[a.Name]
+		if !ok || role.PaneID != a.PaneID {
+			continue
+		}
+		transcript := findSessionTranscript(env.Getenv, a.Agent, a.AgentSession.Value)
+		if renamed := syncWorkerModelRoleNameBestEffort(ctx, env, d, role.Role, role.PaneID, a.Agent, "", transcript, true); renamed != "" {
+			a.Name = renamed
+		}
+	}
 }
 
 // sweepRow is a feed row about the sweep itself. It goes first, so that it
