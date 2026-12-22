@@ -320,6 +320,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			Detail:  fmt.Sprintf("Not tracked in herdarchy store: %s%s. Audit with 'herdarchy cleanup --dry-run'.", strings.Join(sample, ", "), suffix),
 		})
 	}
+	if auditRoles {
+		snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, agents)...)
+	}
 	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
 	return snap
 }
