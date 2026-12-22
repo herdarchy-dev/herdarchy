@@ -77,6 +77,25 @@ func TestRoleRenameRequiresAValidUnusedName(t *testing.T) {
 	}
 }
 
+func TestRoleRenameReusesInactiveTargetsAndRefusesActiveTarget(t *testing.T) {
+	for _, state := range []string{"closed", "collected", "active"} {
+		t.Run(state, func(t *testing.T) {
+			h := roleRenameFixture(t, "idle")
+			storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('worker-codex-maple','meta','worker','local','`+state+`','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
+			if state == "active" {
+				assertRenameRefused(t, h, renameNew, ExitRefused)
+				return
+			}
+			if code := h.run("role", "rename", renameOld, renameNew); code != ExitOK {
+				t.Fatalf("rename %s target exit=%d stderr=%q", state, code, h.stderr.String())
+			}
+			if got := h.rows(`SELECT state FROM roles WHERE role='worker-codex-maple'`); len(got) != 1 || got[0] != "active" {
+				t.Fatalf("reused role state: %v", got)
+			}
+		})
+	}
+}
+
 func TestRoleRenameRollsHerdrBackWhenStoreMoveFails(t *testing.T) {
 	h := roleRenameFixture(t, "idle")
 	storetest.Exec(t, h.storeRoot(), `CREATE TRIGGER reject_role_move BEFORE UPDATE OF role ON roles WHEN NEW.role='worker-codex-maple' BEGIN SELECT RAISE(ABORT,'fixture failure'); END`)

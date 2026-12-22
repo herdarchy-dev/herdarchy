@@ -8,7 +8,53 @@ import (
 	"testing"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
+
+func TestWorkerAdoptRenameReusesInactiveRole(t *testing.T) {
+	for _, state := range []string{"closed", "collected", "active"} {
+		t.Run(state, func(t *testing.T) {
+			h := newHarness(t)
+			h.config(soloConfig)
+			h.init("solo")
+			if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+				_, err := tx.AdoptRole(store.RoleRecord{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", AgentKind: "claude"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('worker-codex-maple','meta','worker','local','`+state+`','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
+			renamed := 0
+			h.runner.Handle = func(_ string, args []string) ([]byte, error) {
+				if len(args) >= 2 {
+					switch args[0] + " " + args[1] {
+					case "agent list":
+						return []byte(`{"result":{"agents":[{"name":"worker-codex-cedar","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"idle"}]}}`), nil
+					case "agent rename":
+						renamed++
+						return []byte(`{"result":{"ok":true}}`), nil
+					case "tab list":
+						return []byte(`{"result":{"tabs":[]}}`), nil
+					}
+				}
+				return nil, nil
+			}
+			code := h.run("worker", "adopt", "worker-codex-cedar", "--as", "worker", "--parent", "meta", "--rename", "worker-codex-maple")
+			if state == "active" {
+				if code != ExitRefused || renamed != 0 {
+					t.Fatalf("active target exit=%d rename calls=%d stderr=%q", code, renamed, h.stderr.String())
+				}
+				return
+			}
+			if code != ExitOK || renamed != 1 {
+				t.Fatalf("%s target exit=%d rename calls=%d stderr=%q", state, code, renamed, h.stderr.String())
+			}
+			if got := h.rows(`SELECT role,state FROM roles WHERE role IN ('worker-codex-cedar','worker-codex-maple') ORDER BY role`); len(got) != 1 || got[0] != "worker-codex-maple|active" {
+				t.Fatalf("adopted roles: %v", got)
+			}
+		})
+	}
+}
 
 func TestWorkerAdoptLeadGuards(t *testing.T) {
 	t.Parallel()

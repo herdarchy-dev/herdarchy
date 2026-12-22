@@ -8,6 +8,16 @@ import (
 	"time"
 )
 
+func hierarchyExec(t *testing.T, root string, seed Seed, now time.Time, query string) {
+	t.Helper()
+	if err := Write(context.Background(), root, seed, now, func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(tx.ctx, query)
+		return classify(err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -128,13 +138,16 @@ func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 		t.Fatalf("collect meta err = %v, want CodeHierarchyRefused", err)
 	}
 
-	// Cannot re-spawn a collected (not yet closed) role.
-	err = Write(ctx, root, seed, now.Add(8*time.Second), func(tx *Tx) error {
-		_, err := tx.RegisterRole(RoleRecord{Role: "sublead-1", ParentRole: "lead-a", Tier: TierLead})
+	// Re-spawn a collected role and clear any stale pause state.
+	hierarchyExec(t, root, seed, now.Add(8*time.Second), `UPDATE roles SET paused_until='2030-01-01T10:00:00Z',pause_reason='stale' WHERE role='sublead-1'`)
+	if err := Write(ctx, root, seed, now.Add(8*time.Second), func(tx *Tx) error {
+		rec, err := tx.RegisterRole(RoleRecord{Role: "sublead-1", ParentRole: "lead-a", Tier: TierLead})
+		if err == nil && (rec.State != RoleActive || rec.PausedUntil != "" || rec.PauseReason != "") {
+			t.Fatalf("respawned collected role retained old state: %+v", rec)
+		}
 		return err
-	})
-	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
-		t.Fatalf("respawn collected role err = %v, want CodeHierarchyRefused", err)
+	}); err != nil {
+		t.Fatalf("respawn collected role: %v", err)
 	}
 
 	// Worker without a parent is refused.
@@ -148,6 +161,7 @@ func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 
 	// Re-spawning a closed role succeeds and updates created_at.
 	later := now.Add(10 * time.Second)
+	hierarchyExec(t, root, seed, later, `UPDATE roles SET paused_until='2030-01-01T10:00:00Z',pause_reason='stale' WHERE role='worker-2'`)
 	if err := Write(ctx, root, seed, later, func(tx *Tx) error {
 		re, err := tx.RegisterRole(RoleRecord{
 			Role: "worker-2", ParentRole: "lead-a", Tier: TierWorker, PaneID: "w1:p99", AgentKind: "codex",
@@ -155,7 +169,7 @@ func TestRoleHierarchyD1OptionAAndCollect(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if re.State != RoleActive || re.CreatedAt != later.UTC().Format(time.RFC3339Nano) {
+		if re.State != RoleActive || re.CreatedAt != later.UTC().Format(time.RFC3339Nano) || re.PausedUntil != "" || re.PauseReason != "" {
 			t.Fatalf("respawned worker-2 = %+v", re)
 		}
 		return nil
@@ -213,6 +227,9 @@ func TestAdoptRoleEdgeCases(t *testing.T) {
 		if err != nil || w.ParentRole != "orch-lead" {
 			t.Fatalf("adopt w-1 = (%+v, %v)", w, err)
 		}
+		if _, err := tx.AdoptRole(RoleRecord{Role: "w-closed", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p3", AgentKind: "codex"}); err != nil {
+			return err
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -257,24 +274,85 @@ func TestAdoptRoleEdgeCases(t *testing.T) {
 		t.Fatalf("re-adopt with changed tier err = %v, want CodeHierarchyRefused", err)
 	}
 
-	// Collect (not closed) w-1: pane w1:p2 remains reserved and w-1 cannot be re-adopted while collected.
+	// A collected pane is reusable, and the collected role can be adopted on a new pane.
 	if err := Write(ctx, root, seed, now.Add(3*time.Second), func(tx *Tx) error {
 		_, err := tx.CollectRole("w-1", false, false)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CollectRole("w-closed", true, false)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	err = Read(ctx, root, func(s *Snapshot) error {
-		return s.CanAdopt(RoleRecord{Role: "w-new", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"})
-	})
-	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
-		t.Fatalf("pane owned by collected role err = %v, want CodeHierarchyRefused", err)
+	hierarchyExec(t, root, seed, now.Add(4*time.Second), `UPDATE roles SET paused_until='2030-01-01T10:00:00Z',pause_reason='stale' WHERE role IN ('w-1','w-closed')`)
+	if err := Write(ctx, root, seed, now.Add(4*time.Second), func(tx *Tx) error {
+		if err := tx.CanAdopt(RoleRecord{Role: "w-new", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"}); err != nil {
+			return err
+		}
+		if _, err := tx.AdoptRole(RoleRecord{Role: "w-new", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"}); err != nil {
+			return err
+		}
+		rec, err := tx.AdoptRole(RoleRecord{Role: "w-1", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p9", AgentKind: "codex"})
+		if err == nil && (rec.State != RoleActive || rec.PausedUntil != "" || rec.PauseReason != "") {
+			t.Fatalf("re-adopted collected role retained old state: %+v", rec)
+		}
+		if err != nil {
+			return err
+		}
+		rec, err = tx.AdoptRole(RoleRecord{Role: "w-closed", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p10", AgentKind: "codex"})
+		if err == nil && (rec.State != RoleActive || rec.PausedUntil != "" || rec.PauseReason != "") {
+			t.Fatalf("re-adopted closed role retained old state: %+v", rec)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("reuse collected pane and role: %v", err)
 	}
-	err = Read(ctx, root, func(s *Snapshot) error {
-		return s.CanAdopt(RoleRecord{Role: "w-1", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p9", AgentKind: "codex"})
-	})
-	if !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
-		t.Fatalf("re-adopt collected role err = %v, want CodeHierarchyRefused", err)
+}
+
+func TestCanSpawnRefusesActiveChildrenAndOpenHandoffs(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	seed := Seed{Target: "lab", MachineID: "local"}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(ctx, root, seed, now, func(tx *Tx) error {
+		if _, err := tx.RegisterRole(RoleRecord{Role: "lead-test", ParentRole: Meta, Tier: TierLead}); err != nil {
+			return err
+		}
+		if _, err := tx.RegisterRole(RoleRecord{Role: "reused-test", ParentRole: "lead-test", Tier: TierWorker}); err != nil {
+			return err
+		}
+		if _, err := tx.CollectRole("reused-test", true, true); err != nil {
+			return err
+		}
+		_, err := tx.tx.ExecContext(ctx, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('active-child','reused-test','worker','local','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		return classify(err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var se *Error
+	if err := Read(ctx, root, func(s *Snapshot) error { return s.CanSpawn("lead-test", "reused-test", TierWorker) }); !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("active child refusal = %v", err)
+	}
+	if err := Write(ctx, root, seed, now.Add(time.Second), func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(ctx, `UPDATE roles SET state='closed' WHERE role='active-child'`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.tx.ExecContext(ctx, `INSERT INTO handoffs(handoff_id,role,target_kind,state,created_at,updated_at) VALUES('handoff-test','reused-test','claude','staged','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		return classify(err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Read(ctx, root, func(s *Snapshot) error { return s.CanSpawn("lead-test", "reused-test", TierWorker) }); !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+		t.Fatalf("open handoff refusal = %v", err)
 	}
 }
 

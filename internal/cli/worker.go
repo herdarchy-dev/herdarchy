@@ -415,10 +415,26 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 			return err
 		}
 		if o.rename != "" {
-			if _, ok, err := s.Role(newRole); err != nil {
-				return err
-			} else if ok && newRole != o.name {
-				return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q already exists", newRole)}
+			if newRole != o.name {
+				if existing, ok, err := s.Role(newRole); err != nil {
+					return err
+				} else if ok {
+					if existing.State != store.RoleClosed && existing.State != store.RoleCollected {
+						return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q already exists as %s", newRole, existing.State)}
+					}
+					children, err := s.ActiveChildren(newRole)
+					if err != nil {
+						return err
+					}
+					if len(children) > 0 {
+						return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q still has active child role(s): %s", newRole, strings.Join(children, ", "))}
+					}
+					if _, open, err := s.OpenHandoffForRole(newRole); err != nil {
+						return err
+					} else if open {
+						return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q has an open handoff", newRole)}
+					}
+				}
 			}
 			if _, open, err := s.OpenHandoffForRole(o.name); err != nil {
 				return err
@@ -452,8 +468,8 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		return report(env, o.asJSON, r)
 	}
 	if o.rename != "" {
-		err := renameHerdrWithRollback(ctx, client, target.PaneID, o.name, newRole, func() error {
-			return store.RenameRole(ctx, d.root, d.seed(), env.Now(), o.name, newRole)
+		err := renameHerdrWithRollback(ctx, client, target.PaneID, o.name, newRole, func(beforeApply func() error) error {
+			return store.RenameRole(ctx, d.root, d.seed(), env.Now(), o.name, newRole, beforeApply)
 		})
 		if err != nil {
 			r.failure = &failure{code: "role_rename_failed", scope: "orchestration", exit: ExitTempFail,
@@ -498,20 +514,23 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 	return report(env, o.asJSON, r)
 }
 
-// renameHerdrWithRollback changes a live name before applying the matching store
-// rename. If the store update fails, it restores the prior herdr name. The role
-// rename command can reuse this boundary around store.RenameRole.
-func renameHerdrWithRollback(ctx context.Context, client herdr.Client, paneID, oldName, newName string, updateStore func() error) error {
-	if err := client.AgentRename(ctx, paneID, newName); err != nil {
-		return err
-	}
-	if err := updateStore(); err != nil {
+// renameHerdrWithRollback supplies the live rename only after the store has
+// reserved the name. If the store move fails, it restores the prior herdr name.
+func renameHerdrWithRollback(ctx context.Context, client herdr.Client, paneID, oldName, newName string, updateStore func(func() error) error) error {
+	renamed := false
+	err := updateStore(func() error {
+		if err := client.AgentRename(ctx, paneID, newName); err != nil {
+			return err
+		}
+		renamed = true
+		return nil
+	})
+	if err != nil && renamed {
 		if rollbackErr := client.AgentRename(ctx, paneID, oldName); rollbackErr != nil {
 			return fmt.Errorf("store role rename failed: %w; herdr rollback failed: %v", err, rollbackErr)
 		}
-		return err
 	}
-	return nil
+	return err
 }
 
 func validAdoptName(name string) error {
