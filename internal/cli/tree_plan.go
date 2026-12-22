@@ -100,31 +100,52 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 	for _, agent := range agents {
 		row := treePlanRow{CurrentName: agent.Name, Agent: agent.Agent, Engine: "unknown", Status: agent.Status,
 			PaneID: agent.PaneID, TabID: agent.TabID, WorkspaceID: agent.WorkspaceID, CWD: agent.CWD,
-			NameValid: policy.ValidName(agent.Name) == nil, PolicyName: "pending"}
+			PolicyName: "pending"}
 		ws, hasWS := wsByID[agent.WorkspaceID]
 		if hasWS {
 			row.WorkspaceLabel = ws.Label
 		}
-		if role, ok := byName[agent.Name]; ok && role.State == store.RoleActive {
+		role, storeUsed := byName[agent.Name]
+		collected := storeUsed && role.State == store.RoleCollected
+		switch {
+		case storeUsed && role.State == store.RoleActive:
 			row.Registered, row.Tier, row.ParentRole = true, role.Tier, role.ParentRole
+			if role.Role == store.Meta || role.Tier == store.TierMeta {
+				row.NameValid = agent.Name == store.Meta
+			} else {
+				row.NameValid = policy.ValidName(agent.Name) == nil && roleNameMatchesRule(agent.Name, role.Tier)
+			}
 			if hasWS && role.WorkspaceID == agent.WorkspaceID && dedicatedWorkspaceMismatch(ws, rolesByWS[agent.WorkspaceID]) {
 				row.WorkspaceLabelMismatch = true
 			}
+		case collected:
+			row.Tier, row.ParentRole = role.Tier, role.ParentRole
+			row.NameValid = policy.ValidName(agent.Name) == nil && roleNameMatchesRule(agent.Name, role.Tier)
+		case agent.Name != "":
+			row.NameValid = policy.ValidName(agent.Name) == nil &&
+				(agent.Name == store.Meta || roleNameMatchesRule(agent.Name, store.TierLead) || roleNameMatchesRule(agent.Name, store.TierWorker))
 		}
-		_, storeUsed := byName[agent.Name]
-		row.NameUnique = counts[agent.Name] == 1 && (!storeUsed || row.Registered)
+		if collected {
+			row.NameUnique = counts[agent.Name] == 1
+		} else {
+			row.NameUnique = counts[agent.Name] == 1 && (!storeUsed || row.Registered)
+		}
 		switch {
 		case agent.Name == "":
 			row.FixCommand = "herdarchy worker adopt <name> --pane " + quoteCommandArg(agent.PaneID) + " --as <tier> [--parent <role>]"
+		case collected:
+			row.FixCommand = "herdarchy cleanup --apply"
 		case !row.NameValid || !row.NameUnique:
 			row.FixCommand = "herdarchy role rename " + quoteCommandArg(agent.Name) + " <unique-policy-name>"
 		case !row.Registered:
 			row.FixCommand = "herdarchy worker adopt " + quoteCommandArg(agent.Name) + " --pane " + quoteCommandArg(agent.PaneID) + " --as <tier> [--parent <role>]"
 		}
-		if row.FixCommand == "" && row.Registered {
-			if drift := detectLeadPlacementDrift(byName[agent.Name], agent, metaWS, mainWSByRepo); len(drift.Reasons) > 0 {
+		if row.Registered {
+			if drift := detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, byName); len(drift.Reasons) > 0 {
 				row.PlacementDrift = drift.Reasons
-				row.FixCommand = drift.FixCommand
+				if row.FixCommand == "" {
+					row.FixCommand = drift.FixCommand
+				}
 			}
 		}
 		rows = append(rows, row)

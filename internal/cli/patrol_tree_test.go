@@ -175,3 +175,76 @@ func TestPatrolDetectsLeadPlacementDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestPatrolDetectsWorkerMetaCoresidentAndUnnamedAgent(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"working"},
+				{"name":"lead-alpha","agent":"codex","pane_id":"w-alpha:p1","workspace_id":"w-alpha","tab_id":"ta1","agent_status":"working"},
+				{"name":"lead-beta","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","tab_id":"tm2","agent_status":"working"},
+				{"name":"worker-codex-alpha-sub","agent":"codex","pane_id":"w-meta:p3","workspace_id":"w-meta","tab_id":"tm3","agent_status":"working"},
+				{"name":"worker-codex-beta-sub","agent":"codex","pane_id":"w-meta:p4","workspace_id":"w-meta","tab_id":"tm4","agent_status":"working"},
+				{"name":"worker-codex-meta-ok","agent":"codex","pane_id":"w-meta:p5","workspace_id":"w-meta","tab_id":"tm5","agent_status":"working"},
+				{"name":"worker-codex-meta-impl","agent":"codex","pane_id":"w-meta:p6","workspace_id":"w-meta","tab_id":"tm6","cwd":"/wt/impl","agent_status":"working"},
+				{"name":"","agent":"codex","pane_id":"w-x:p9","workspace_id":"w-x","agent_status":"idle"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-meta","label":"meta"},{"workspace_id":"w-alpha","label":"alpha"}]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "lead-alpha", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-alpha:p1", TabID: "ta1", WorkspaceID: "w-alpha", AgentKind: "codex"},
+			{Role: "lead-beta", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-meta:p2", TabID: "tm2", WorkspaceID: "w-meta", AgentKind: "codex"},
+			{Role: "worker-codex-alpha-sub", ParentRole: "lead-alpha", Tier: store.TierWorker, Machine: "local", PaneID: "w-meta:p3", TabID: "tm3", WorkspaceID: "w-meta", AgentKind: "codex"},
+			{Role: "worker-codex-beta-sub", ParentRole: "lead-beta", Tier: store.TierWorker, Machine: "local", PaneID: "w-meta:p4", TabID: "tm4", WorkspaceID: "w-meta", AgentKind: "codex"},
+			{Role: "worker-codex-meta-ok", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-meta:p5", TabID: "tm5", WorkspaceID: "w-meta", AgentKind: "codex"},
+			{Role: "worker-codex-meta-impl", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-meta:p6", TabID: "tm6", WorkspaceID: "w-meta", WorktreePath: "/wt/impl", AgentKind: "codex"},
+		} {
+			if _, err := tx.RegisterRole(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.run("patrol", "--local-only", "--dry-run", "--json") != ExitOK {
+		t.Fatalf("patrol: %s", h.stderr.String())
+	}
+	var report remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]patrolIssue{}
+	for _, iss := range report.Issues {
+		byKey[iss.Kind+":"+iss.Subject] = iss
+	}
+	if iss, ok := byKey["misplaced:worker-codex-alpha-sub"]; !ok || !strings.Contains(iss.Detail, "meta_coresident") || !strings.Contains(iss.Detail, "herdarchy role move 'worker-codex-alpha-sub' --workspace 'w-alpha'") {
+		t.Fatalf("alpha-sub misplaced = %+v", byKey)
+	}
+	if iss, ok := byKey["misplaced:worker-codex-beta-sub"]; !ok || !strings.Contains(iss.Detail, "meta_coresident") || !strings.Contains(iss.Detail, "herdarchy role move 'worker-codex-beta-sub' --workspace <ws-id>") {
+		t.Fatalf("beta-sub misplaced = %+v", byKey)
+	}
+	if iss, ok := byKey["misplaced:worker-codex-meta-impl"]; !ok || !strings.Contains(iss.Detail, "meta_coresident") || !strings.Contains(iss.Detail, "herdarchy role move 'worker-codex-meta-impl' --workspace <ws-id>") {
+		t.Fatalf("meta-impl misplaced = %+v", byKey)
+	}
+	if _, bad := byKey["misplaced:worker-codex-meta-ok"]; bad {
+		t.Fatalf("meta-owned non-impl worker must not be flagged meta_coresident: %+v", byKey["misplaced:worker-codex-meta-ok"])
+	}
+	if iss, ok := byKey["unregistered:pane:w-x:p9"]; !ok || iss.PaneID != "w-x:p9" {
+		t.Fatalf("unnamed pane unregistered missing: %+v", byKey)
+	}
+}

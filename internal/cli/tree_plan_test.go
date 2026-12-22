@@ -168,3 +168,63 @@ func TestTreePlanDetectsLeadPlacementDrift(t *testing.T) {
 		t.Fatalf("empty shell workspace must not appear in tree plan: %+v", payload.Agents)
 	}
 }
+
+func TestTreePlanChecksTierNamingCollectedAndWorkerMetaCoresident(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	storetest.Exec(t, h.storeRoot(),
+		`INSERT INTO roles(role,tier,machine,workspace_id,state,created_at,updated_at) VALUES('meta','meta','local','w-meta','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('legacy-lead','meta','lead','local','w-meta:p2','w-meta','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('legacy-worker','meta','worker','local','w-b:p1','w-b','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('lead-valid','meta','lead','local','w-c:p1','w-c','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('worker-codex-sub','lead-valid','worker','local','w-meta:p3','w-meta','active','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`,
+		`INSERT INTO roles(role,parent_role,tier,machine,pane_id,workspace_id,state,created_at,updated_at) VALUES('worker-codex-done','lead-valid','worker','local','w-d:p1','w-d','collected','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"idle"},
+				{"name":"legacy-lead","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","agent_status":"idle"},
+				{"name":"legacy-worker","agent":"codex","pane_id":"w-b:p1","workspace_id":"w-b","agent_status":"idle"},
+				{"name":"lead-valid","agent":"codex","pane_id":"w-c:p1","workspace_id":"w-c","agent_status":"idle"},
+				{"name":"worker-codex-sub","agent":"codex","pane_id":"w-meta:p3","workspace_id":"w-meta","agent_status":"idle"},
+				{"name":"worker-codex-done","agent":"codex","pane_id":"w-d:p1","workspace_id":"w-d","agent_status":"done"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-meta","label":"meta"},{"workspace_id":"w-c","label":"valid"}]}}`), nil
+		}
+		return nil, nil
+	}
+	code, doc := h.result("tree", "plan", "--json")
+	if code != ExitOK {
+		t.Fatalf("tree plan exit=%d doc=%v", code, doc)
+	}
+	raw, _ := json.Marshal(doc["data"])
+	var payload struct {
+		Agents []treePlanRow `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]treePlanRow{}
+	for _, row := range payload.Agents {
+		byName[row.CurrentName] = row
+	}
+	if r := byName["legacy-lead"]; r.NameValid || !strings.HasPrefix(r.FixCommand, "herdarchy role rename ") || !strings.Contains(strings.Join(r.PlacementDrift, ","), "meta_coresident") {
+		t.Fatalf("legacy-lead = %+v", r)
+	}
+	if r := byName["legacy-worker"]; r.NameValid || !strings.HasPrefix(r.FixCommand, "herdarchy role rename ") {
+		t.Fatalf("legacy-worker = %+v", r)
+	}
+	if r := byName["lead-valid"]; !r.NameValid || r.FixCommand != "" {
+		t.Fatalf("lead-valid = %+v", r)
+	}
+	if r := byName["worker-codex-sub"]; !r.NameValid || strings.Join(r.PlacementDrift, ",") != "meta_coresident" || r.FixCommand != "herdarchy role move 'worker-codex-sub' --workspace 'w-c'" {
+		t.Fatalf("worker-codex-sub = %+v", r)
+	}
+	if r := byName["worker-codex-done"]; !r.NameValid || !r.NameUnique || r.FixCommand != "herdarchy cleanup --apply" {
+		t.Fatalf("worker-codex-done = %+v", r)
+	}
+}
