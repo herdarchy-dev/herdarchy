@@ -134,6 +134,7 @@ func runRoleRename(ctx context.Context, env Env, old, new string, asJSON bool) i
 	updated := role
 	updated.Role = new
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, updated)
+	sortWorkspacesQuiet(ctx, env, false)
 	r.outcome, r.data = OutcomeOK, map[string]string{"old_name": old, "new_name": new}
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "renamed %s to %s; sent note %s\n", old, new, note.ID)

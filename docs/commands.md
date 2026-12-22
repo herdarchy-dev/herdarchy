@@ -76,11 +76,13 @@ herdarchy
 │   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and planned fixes
 │   └── plan                  Compare live agents with tracked roles and print proposed fixes
-└── worker                    Manage the Meta -> Lead -> Worker hierarchy
-    ├── adopt                 Register an already-running herdr agent into the local store
-    ├── collect               Collect a finished role and close its tab or clean worktree (--keep-open, --close, --remove-worktree)
-    ├── list                  List tracked roles and live herdr state (--tree, --all)
-    └── spawn                 Spawn a Worker or sub-Lead (tab or --implementation worktree)
+├── worker                    Manage the Meta -> Lead -> Worker hierarchy
+│   ├── adopt                 Register an already-running herdr agent into the local store
+│   ├── collect               Collect a finished role and close its tab or clean worktree (--keep-open, --close, --remove-worktree)
+│   ├── list                  List tracked roles and live herdr state (--tree, --all)
+│   └── spawn                 Spawn a Worker or sub-Lead (tab or --implementation worktree)
+└── workspace                 Sort Herdr sidebar workspaces and saved SSH machines
+    └── sort                  Sort local and remote workspace order (--dry-run, --remotes)
 ```
 
 Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for structured output (see [Exit codes and `--json`](#exit-codes-and---json)).
@@ -209,6 +211,10 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
     `pre_command` runs after the policy checks and must succeed; if it fails, no pane is created and spawn exits 75 (`spawn_pre_command_failed`). `env` is passed to `herdr tab create --env`; for `--implementation`, where `herdr worktree create` takes no environment, the agent starts in a new tab of the worktree workspace that has it, and the workspace's first tab is closed. `extra_args` come right after `--` of `herdr agent start`, ahead of AGENT_ARGS, and the `[worker]` policy checks see both: a conflict in `extra_args` is refused with exit 2, as in AGENT_ARGS. When `extra_args` ends with a flag that has no `=value` and AGENT_ARGS starts with a value (for example `--remote-control` then `hello`), spawn refuses, because the flag could take that value as its own; start AGENT_ARGS with a flag or write `--flag=value`.
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now, checked before the tab opens) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
+
+### Workspaces
+
+- `herdarchy workspace sort [--dry-run] [--remotes | --local-only] [--machines=false] [--herdr-event] [--json]` — pins the active meta workspace, sorts top-level workspaces by label, and places linked worktrees below their repository. It also sorts saved SSH machines; Herdr workspace events trigger local workspace sorting only.
 
 ---
 

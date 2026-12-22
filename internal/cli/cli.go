@@ -145,6 +145,7 @@ func newRoot(env Env) *cobra.Command {
 		newMailCmd(env),
 		newServiceCmd(env),
 		newWorkerCmd(env),
+		newWorkspaceCmd(env),
 		newCleanupCmd(env),
 		newHandoffCmd(env),
 		newEvidenceCmd(env),
