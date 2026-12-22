@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 type patrolRemotesRunner struct {
@@ -315,5 +316,61 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 	}
 	if _, bad := got["w1:p4"]; bad {
 		t.Fatalf("healthy working pane w1:p4 should not trigger api_reconnecting: %+v", snap.Issues)
+	}
+}
+
+func TestPatrolLocalSnapshotAuditsRoleDrift(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"working"},
+				{"name":"legacy-lead","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","tab_id":"t2","agent_status":"working"},
+				{"name":"worker-codex-guest","agent":"codex","pane_id":"w-meta:p3","workspace_id":"w-meta","agent_status":"working"},
+				{"name":"","agent":"codex","pane_id":"w-other:p9","workspace_id":"w-other","agent_status":"idle"}
+			]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-meta","label":"meta"}]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{
+			Role: "legacy-lead", Tier: store.TierLead, Machine: "local",
+			PaneID: "w-meta:p2", TabID: "t2", WorkspaceID: "w-meta", AgentKind: "codex",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+		t.Fatalf("patrol --local-snapshot exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var snap localPatrolSnapshot
+	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {
+		t.Fatalf("decode snapshot: %v (%s)", err, h.stdout.String())
+	}
+	got := map[string]bool{}
+	for _, iss := range snap.Issues {
+		got[iss.Kind+":"+iss.Subject] = true
+	}
+	for _, want := range []string{
+		"misnamed:legacy-lead",
+		"misplaced:legacy-lead",
+		"unregistered:worker-codex-guest",
+		"unregistered:pane:w-other:p9",
+	} {
+		if !got[want] {
+			t.Fatalf("snapshot missing %s; got=%+v", want, snap.Issues)
+		}
 	}
 }

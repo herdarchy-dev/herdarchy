@@ -16,7 +16,7 @@ import (
 type launchValues struct{ engine, model, effort string }
 
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
-	issues, tracked, live := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}
+	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
 	workspaces, _ := client.WorkspaceList(ctx)
 	metaWS := activeMetaWorkspace(agents, roles)
 	mainWSByRepo := repoMainWorkspaces(workspaces)
@@ -26,12 +26,27 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 		}
 	}
 	for _, r := range roles {
+		rolesByName[r.Role] = r
 		if r.State == store.RoleActive || r.State == store.RoleCollected {
 			tracked[r.Role] = true
 		}
 	}
 	for _, a := range agents {
-		if a.Name != "" && a.Name != store.Meta && !tracked[a.Name] {
+		if a.Name == "" {
+			if a.PaneID != "" {
+				subject := "pane:" + patrol.Printable(a.PaneID)
+				issues = append(issues, patrolIssue{
+					Machine: machine,
+					Kind:    "unregistered",
+					Subject: subject,
+					PaneID:  patrol.Printable(a.PaneID),
+					Title:   fmt.Sprintf("Adopt or close %s? [unregistered]", subject),
+					Detail:  "This unnamed agent pane has no role record. Adopt it with 'herdarchy worker adopt' or close it with 'herdarchy cleanup --apply --include-untracked'.",
+				})
+			}
+			continue
+		}
+		if a.Name != store.Meta && !tracked[a.Name] {
 			issues = append(issues, roleQuestion(machine, a, "unregistered", "This named agent has no role record. Adopt it, relaunch through Herdarchy, or keep it outside the role tree?"))
 		}
 	}
@@ -44,14 +59,18 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 			issues = append(issues, roleQuestion(machine, a, "misnamed", "The role name does not match its tier. Rename it, relaunch it, or keep it?"))
 		}
 		locDrift := rolePlacementDrift(r, a)
-		leadDrift := detectLeadPlacementDrift(r, a, metaWS, mainWSByRepo)
-		if locDrift || len(leadDrift.Reasons) > 0 {
+		pDrift := detectRolePlacementDrift(r, a, metaWS, mainWSByRepo, rolesByName)
+		if locDrift || len(pDrift.Reasons) > 0 {
 			var parts []string
 			if locDrift {
 				parts = append(parts, "The live pane location differs from its recorded placement.")
 			}
-			if len(leadDrift.Reasons) > 0 {
-				parts = append(parts, fmt.Sprintf("Lead placement drift (%s): run `%s`.", strings.Join(leadDrift.Reasons, ", "), leadDrift.FixCommand))
+			if len(pDrift.Reasons) > 0 {
+				label := "Role placement drift"
+				if r.Tier == store.TierLead {
+					label = "Lead placement drift"
+				}
+				parts = append(parts, fmt.Sprintf("%s (%s): run `%s`.", label, strings.Join(pDrift.Reasons, ", "), pDrift.FixCommand))
 			}
 			parts = append(parts, "Rename, relaunch, or keep it?")
 			issues = append(issues, roleQuestion(machine, a, "misplaced", strings.Join(parts, " ")))

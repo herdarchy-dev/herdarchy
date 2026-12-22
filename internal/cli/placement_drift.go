@@ -58,12 +58,40 @@ func repoMainWorkspaces(workspaces []herdr.Workspace) map[string][]string {
 // role, and separation from the assigned repository's main workspace, returning
 // a single `herdarchy role move` fix command when any drift holds.
 func detectLeadPlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS string, mainWSByRepo map[string][]string) placementDrift {
-	if role.State != store.RoleActive || role.Tier != store.TierLead {
+	return detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, nil)
+}
+
+// detectRolePlacementDrift detects placement drift for leads and workers:
+// leads checked for meta co-residence, missing parent, and repository main
+// workspace mismatch; workers checked for co-residence in meta's workspace
+// when owned by a non-meta parent or backed by a dedicated worktree.
+func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS string, mainWSByRepo map[string][]string, rolesByName map[string]store.RoleRecord) placementDrift {
+	if role.State != store.RoleActive {
+		return placementDrift{}
+	}
+	liveWS := cmp.Or(agent.WorkspaceID, role.WorkspaceID)
+	metaCoresident := metaWS != "" && liveWS != "" && liveWS == metaWS
+	if role.Tier == store.TierWorker {
+		if !metaCoresident || (role.ParentRole == store.Meta && role.WorktreePath == "") {
+			return placementDrift{}
+		}
+		d := placementDrift{Reasons: []string{"meta_coresident"}}
+		if role.WorktreePath == "" {
+			if parent, ok := rolesByName[role.ParentRole]; ok && parent.State == store.RoleActive && parent.WorkspaceID != "" && parent.WorkspaceID != metaWS {
+				d.TargetWS = parent.WorkspaceID
+			}
+		}
+		target := "<ws-id>"
+		if d.TargetWS != "" {
+			target = quoteCommandArg(d.TargetWS)
+		}
+		d.FixCommand = "herdarchy role move " + quoteCommandArg(role.Role) + " --workspace " + target
+		return d
+	}
+	if role.Tier != store.TierLead {
 		return placementDrift{}
 	}
 	var d placementDrift
-	liveWS := cmp.Or(agent.WorkspaceID, role.WorkspaceID)
-	metaCoresident := metaWS != "" && liveWS != "" && liveWS == metaWS
 	if metaCoresident {
 		d.Reasons = append(d.Reasons, "meta_coresident")
 	}
