@@ -82,6 +82,7 @@ leads = []                # optional agent names to check for due_passed / stall
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
 no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
+ignore_workspaces = []    # workspace labels excluded from patrol findings and cleanup actions
 
 [remote]
 connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH
@@ -103,14 +104,17 @@ herdarchy patrol --remotes --json
 
 # Internal helper executed over SSH on remote hosts
 herdarchy patrol --local-snapshot
+
+# Read-only gate across all hosts (exits 1 if any finding or host error)
+herdarchy patrol --check-clean
 ```
 
-With `--dry-run`, patrol inspects hosts and prints findings without writing `herdarchy-patrol.json` or notifying `meta`.
+With `--dry-run`, patrol inspects hosts and prints findings without writing `herdarchy-patrol.json` or notifying `meta`. `--check-clean` also skips feed writes and `meta` notifications, prints per-host finding counts, and exits `1` when any finding exists or any host check fails. Active Leads in non-git workspaces labeled `lead-*` or `~` are reported as `misplaced` (`lead_workspace_label_drift`).
 
 ## Exit status
 
-| Code | Meaning                                                                                |
-| ---- | -------------------------------------------------------------------------------------- |
-| `0`  | Pass completed (findings, if any, are reported in output and `herdarchy-patrol.json`). |
-| `1`  | Invocation, configuration, or output error.                                            |
-| `75` | Local `herdr` unavailable (when invoked with `--local-snapshot`).                      |
+| Code | Meaning                                                                                                   |
+| ---- | --------------------------------------------------------------------------------------------------------- |
+| `0`  | Pass completed (with `--check-clean`, all hosts healthy and zero findings).                               |
+| `1`  | Invocation, configuration, or output error; or any finding/host error when `--check-clean` is passed.     |
+| `75` | Local `herdr` unavailable (when invoked with `--local-snapshot`).                                         |

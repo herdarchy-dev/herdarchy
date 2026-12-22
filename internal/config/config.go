@@ -218,6 +218,9 @@ type Patrol struct {
 	// NoWaiterAfter is how long mail that wakes a role may stay unread
 	// with no live waiter for the role's session before patrol reports it.
 	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
+	// IgnoreWorkspaces lists herdr workspace labels excluded from patrol
+	// findings and cleanup actions.
+	IgnoreWorkspaces []string `toml:"ignore_workspaces"`
 }
 
 // Remote configures the SSH calls that patrol, mail sweep and mail sync make
@@ -399,6 +402,11 @@ func (c Config) validate() error {
 	for _, name := range p.Leads {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("patrol.leads: names must not be empty")
+		}
+	}
+	for _, label := range p.IgnoreWorkspaces {
+		if strings.TrimSpace(label) == "" {
+			return errors.New("patrol.ignore_workspaces: labels must not be empty")
 		}
 	}
 	if strings.TrimSpace(p.DueToken) == "" {

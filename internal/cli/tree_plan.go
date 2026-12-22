@@ -141,7 +141,7 @@ func runTreePlan(ctx context.Context, env Env, asJSON bool) int {
 			row.FixCommand = "herdarchy worker adopt " + quoteCommandArg(agent.Name) + " --pane " + quoteCommandArg(agent.PaneID) + " --as <tier> [--parent <role>]"
 		}
 		if row.Registered {
-			if drift := detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, byName); len(drift.Reasons) > 0 {
+			if drift := detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, byName, wsByID); len(drift.Reasons) > 0 {
 				row.PlacementDrift = drift.Reasons
 				if row.FixCommand == "" {
 					row.FixCommand = drift.FixCommand

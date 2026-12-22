@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -197,6 +198,16 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			message: err.Error(),
 			next:    "Retry when 'herdr agent list' answers."}
 	}
+	var ignoredWS map[string]bool
+	if len(d.cfg.Patrol.IgnoreWorkspaces) > 0 {
+		workspaces, werr := client.WorkspaceList(ctx)
+		if werr != nil {
+			return nil, 0, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: werr.Error(),
+				next:    "Retry when 'herdr workspace list' answers."}
+		}
+		ignoredWS = ignoredWorkspaceIDs(workspaces, d.cfg.Patrol.IgnoreWorkspaces)
+	}
 	live := herdr.RolesOf(agents)
 	liveAgents := make(map[string]herdr.Agent, len(agents))
 	for _, agent := range agents {
@@ -262,7 +273,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		if rl.State == store.RoleActive || rl.State == store.RoleCollected {
 			trackedNames[rl.Role] = true
 		}
-		if rl.Role == store.Meta || rl.Tier == store.TierMeta {
+		if rl.Role == store.Meta || rl.Tier == store.TierMeta || ignoredWS[cmp.Or(liveAgents[rl.Role].WorkspaceID, rl.WorkspaceID)] {
 			continue
 		}
 		state := live.State(rl.Role)
@@ -447,7 +458,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	// Audit untracked live done/idle agents not in the herdarchy roles table.
 	// Always surfaced in --dry-run; only closed when --apply --include-untracked is set.
 	for _, a := range agents {
-		if a.Name == store.Meta || trackedNames[a.Name] {
+		if a.Name == store.Meta || trackedNames[a.Name] || ignoredWS[a.WorkspaceID] {
 			continue
 		}
 		st := normalizeAgentState(a.Status)
