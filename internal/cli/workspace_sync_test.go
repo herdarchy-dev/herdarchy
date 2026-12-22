@@ -103,34 +103,60 @@ func TestWorkerAdoptSyncsDedicatedLinkedWorkspaceLabel(t *testing.T) {
 	}
 }
 
-func TestPatrolAuditsWorkspaceLabelMismatchAndZombieWorktree(t *testing.T) {
+func TestPatrolAuditsWorkspaceLabelMismatchAndOrphanWorktrees(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
 	h.config(soloConfig)
 	h.init("solo")
+	cleanWT := realTempDir(t)
+	dirtyWT := realTempDir(t)
+	errWT := realTempDir(t)
+	missingWT := filepath.Join(realTempDir(t), "does-not-exist")
+	ownedByPathWT := realTempDir(t)
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-		if _, err := tx.AdoptRole(store.RoleRecord{
-			Role: "meta", Tier: store.TierMeta, Machine: "local",
-			PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentKind: "claude",
-		}); err != nil {
-			return err
+		for _, rec := range []store.RoleRecord{
+			{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentKind: "claude"},
+			{Role: "worker-drift", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", WorktreePath: "/wt/drift", AgentKind: "codex"},
+			{Role: "worker-ok", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w3:p1", TabID: "w3:t1", WorkspaceID: "w3", WorktreePath: "/wt/ok", AgentKind: "codex"},
+			{Role: "worker-role-ws", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w7:p1", TabID: "w7:t1", WorkspaceID: "w7", WorktreePath: "/wt/owned-ws", AgentKind: "codex"},
+			{Role: "worker-role-path", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w8:p1", TabID: "w8:t1", WorkspaceID: "w8-other", WorktreePath: ownedByPathWT, AgentKind: "codex"},
+		} {
+			if _, err := tx.AdoptRole(rec); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.AdoptRole(store.RoleRecord{
-			Role: "worker-drift", ParentRole: "meta", Tier: store.TierWorker, Machine: "local",
-			PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", WorktreePath: "/wt/drift", AgentKind: "codex",
-		}); err != nil {
-			return err
-		}
-		_, err := tx.AdoptRole(store.RoleRecord{
-			Role: "worker-ok", ParentRole: "meta", Tier: store.TierWorker, Machine: "local",
-			PaneID: "w3:p1", TabID: "w3:t1", WorkspaceID: "w3", WorktreePath: "/wt/ok", AgentKind: "codex",
-		})
-		return err
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	workspacesJSON, err := json.Marshal(map[string]any{"result": map[string]any{"workspaces": []map[string]any{
+		{"workspace_id": "w1", "label": "demo-repo", "worktree": map[string]any{"checkout_path": "/repo", "is_linked_worktree": false}},
+		{"workspace_id": "w2", "label": "stale-title", "worktree": map[string]any{"checkout_path": "/wt/drift", "is_linked_worktree": true}},
+		{"workspace_id": "w3", "label": "worker-ok", "worktree": map[string]any{"checkout_path": "/wt/ok", "is_linked_worktree": true}},
+		{"workspace_id": "w4", "label": "clean-orphan", "worktree": map[string]any{"checkout_path": cleanWT, "is_linked_worktree": true}},
+		{"workspace_id": "w5", "label": "dirty-orphan", "worktree": map[string]any{"checkout_path": dirtyWT, "is_linked_worktree": true}},
+		{"workspace_id": "w6", "label": "missing-orphan", "worktree": map[string]any{"checkout_path": missingWT, "is_linked_worktree": true}},
+		{"workspace_id": "w7", "label": "owned-ws", "worktree": map[string]any{"checkout_path": "/wt/owned-ws", "is_linked_worktree": true}},
+		{"workspace_id": "w8", "label": "owned-path", "worktree": map[string]any{"checkout_path": ownedByPathWT, "is_linked_worktree": true}},
+		{"workspace_id": "w9", "label": "git-err", "worktree": map[string]any{"checkout_path": errWT, "is_linked_worktree": true}},
+		{"workspace_id": "w10", "label": "pane-agent", "worktree": map[string]any{"checkout_path": cleanWT, "is_linked_worktree": true}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "git" && len(args) >= 4 && args[0] == "-C" && args[2] == "status" {
+			switch args[1] {
+			case cleanWT:
+				return []byte("## feat/clean...origin/feat/clean\n"), nil
+			case dirtyWT:
+				return []byte("## feat/demo...origin/main\n M a.go\n?? b.go\n"), nil
+			case errWT:
+				return nil, errors.New("git failed")
+			}
+			return nil, errors.New("unexpected git path: " + args[1])
+		}
 		if name != "herdr" || len(args) < 2 {
 			return nil, errors.New("unexpected command: " + name)
 		}
@@ -143,15 +169,12 @@ func TestPatrolAuditsWorkspaceLabelMismatchAndZombieWorktree(t *testing.T) {
 		case "pane read":
 			return []byte("Running...\n"), nil
 		case "workspace list":
-			return []byte(`{"result":{"workspaces":[
-				{"workspace_id":"w1","label":"demo-repo","worktree":{"checkout_path":"/repo","is_linked_worktree":false}},
-				{"workspace_id":"w2","label":"stale-title","worktree":{"checkout_path":"/wt/drift","is_linked_worktree":true}},
-				{"workspace_id":"w3","label":"worker-ok","worktree":{"checkout_path":"/wt/ok","is_linked_worktree":true}},
-				{"workspace_id":"w4","label":"empty-shell-wt","worktree":{"checkout_path":"/wt/zombie","is_linked_worktree":true}}
-			]}}`), nil
+			return workspacesJSON, nil
 		case "pane list":
 			return []byte(`{"result":{"panes":[
-				{"pane_id":"w4:p1","tab_id":"w4:t1","workspace_id":"w4","agent":""}
+				{"pane_id":"w4:p1","tab_id":"w4:t1","workspace_id":"w4","agent":""},
+				{"pane_id":"w5:p2","tab_id":"w5:t1","workspace_id":"w5","agent":""},
+				{"pane_id":"w10:p1","tab_id":"w10:t1","workspace_id":"w10","agent":"codex"}
 			]}}`), nil
 		default:
 			return nil, errors.New("unexpected herdr command: " + args[0] + " " + args[1])
@@ -159,16 +182,14 @@ func TestPatrolAuditsWorkspaceLabelMismatchAndZombieWorktree(t *testing.T) {
 	}
 	var out, errOut bytes.Buffer
 	env := Env{
-		Stdout: &out,
-		Stderr: &errOut,
+		Stdout: &out, Stderr: &errOut,
 		Getenv: func(k string) string {
-			if k == "HOME" {
+			switch k {
+			case "HOME":
 				return filepath.Dir(h.configHome)
-			}
-			if k == "XDG_CONFIG_HOME" {
+			case "XDG_CONFIG_HOME":
 				return h.configHome
-			}
-			if k == "XDG_STATE_HOME" {
+			case "XDG_STATE_HOME":
 				return h.stateHome
 			}
 			return ""
@@ -177,17 +198,56 @@ func TestPatrolAuditsWorkspaceLabelMismatchAndZombieWorktree(t *testing.T) {
 		Now:    func() time.Time { return h.now() },
 	}
 	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false)
-	seen := map[string]bool{}
+	byKey := map[string]patrolIssue{}
 	for _, iss := range snap.Issues {
-		seen[iss.Kind+":"+iss.Subject] = true
+		byKey[iss.Kind+":"+iss.Subject] = iss
 	}
-	if !seen["workspace_label_mismatch:worker-drift"] {
+	if _, ok := byKey["workspace_label_mismatch:worker-drift"]; !ok {
 		t.Fatalf("expected workspace_label_mismatch for worker-drift, got %+v", snap.Issues)
 	}
-	if !seen["zombie_workspace:w4"] {
-		t.Fatalf("expected zombie_workspace for w4, got %+v", snap.Issues)
-	}
-	if seen["workspace_label_mismatch:worker-ok"] {
+	if _, ok := byKey["workspace_label_mismatch:worker-ok"]; ok {
 		t.Fatalf("matching workspace worker-ok should not be flagged: %+v", snap.Issues)
 	}
+	clean, ok := byKey["orphan_worktree:w4"]
+	if !ok || !containsAll(clean.Detail, "workspace_id=w4", "pane_id=w4:p1", "branch=feat/clean", "dirty_files=0", "path="+cleanWT, "herdr worktree remove --workspace w4") {
+		t.Fatalf("clean orphan_worktree mismatch: %+v", clean)
+	}
+	dirty, ok := byKey["dirty_orphan_worktree:w5"]
+	if !ok || !containsAll(dirty.Title, "2 dirty file(s)") || !containsAll(dirty.Detail, "workspace_id=w5", "pane_id=w5:p2", "branch=feat/demo", "dirty_files=2", "path="+dirtyWT) {
+		t.Fatalf("dirty_orphan_worktree mismatch: %+v", dirty)
+	}
+	if containsAny(dirty.Detail, "--force", "rm -rf") {
+		t.Fatalf("dirty_orphan_worktree must never suggest force deletion: %q", dirty.Detail)
+	}
+	if miss, ok := byKey["orphan_worktree:w6"]; !ok || !containsAll(miss.Detail, "path missing") || containsAny(miss.Detail, "herdr worktree remove") {
+		t.Fatalf("missing path orphan_worktree mismatch: %+v", miss)
+	}
+	if ge, ok := byKey["orphan_worktree:w9"]; !ok || !containsAll(ge.Detail, "git status unavailable") || containsAny(ge.Detail, "herdr worktree remove") {
+		t.Fatalf("git error orphan_worktree mismatch: %+v", ge)
+	}
+	for _, skip := range []string{"w1", "w2", "w3", "w7", "w8", "w10"} {
+		for _, k := range []string{"orphan_worktree:" + skip, "dirty_orphan_worktree:" + skip} {
+			if iss, bad := byKey[k]; bad {
+				t.Fatalf("unexpected orphan issue %s: %+v", k, iss)
+			}
+		}
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !bytes.Contains([]byte(s), []byte(sub)) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if bytes.Contains([]byte(s), []byte(sub)) {
+			return true
+		}
+	}
+	return false
 }
