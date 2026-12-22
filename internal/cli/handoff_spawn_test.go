@@ -58,7 +58,8 @@ func TestHandoffSpawnAndCommit(t *testing.T) {
 	for _, c := range r.calls {
 		line := strings.Join(c, " ")
 		shell = shell || strings.Contains(line, "pane process-info")
-		start = start || strings.Contains(line, "agent start "+uniqueHandoffAgentName(id, nil)) && strings.Contains(line, "--model example-model")
+		start = start || strings.Contains(line, "agent start "+uniqueHandoffAgentName(id, nil)) &&
+			strings.Contains(line, "--model example-model") && strings.Contains(line, "--no-daemon")
 		clear = clear || strings.HasSuffix(line, "agent rename w1:p9 --clear")
 	}
 	if !strings.Contains(strings.Join(r.tabArgs, " "), "--workspace w1 --cwd /work --label meta") || !start || !shell || !clear {

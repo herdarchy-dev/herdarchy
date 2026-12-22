@@ -228,6 +228,7 @@ func newHookWaitCmd(env Env, host *string) *cobra.Command {
 // inputs that the hooks read.
 type hookInput struct {
 	SessionID            string  `json:"session_id"`
+	Cwd                  string  `json:"cwd"`
 	PromptID             string  `json:"prompt_id"`
 	TurnID               string  `json:"turn_id"`
 	Prompt               string  `json:"prompt"`
@@ -327,15 +328,18 @@ const unfiledWhy = "the turn it was shown to ended without filing an answer"
 
 // resolveHook returns the role and store of the hook, or errNoHook when the
 // pane does not use Herdarchy: it is not a herdr pane, the machine has no
-// deployment config, or herdr names no agent in the pane. When HERDR_PANE_ID
-// is set but stale (e.g. after moving a pane across workspaces), it falls back
-// to uniquely matching sessionID against live herdr agent_session or recorded
-// role_turns.session_id. Once the deployment config names a local target, a
-// named agent is a role, so a name that is not a role name is a fault.
-func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
+// deployment config, or herdr names no agent in the pane. If the pane is stale
+// or its CWD differs from the hook input, it falls back to the session and then
+// a unique CWD match. Once the deployment config names a local target, a named
+// agent is a role, so a name that is not a role name is a fault.
+func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...string) (hook, error) {
 	pane := env.Getenv("HERDR_PANE_ID")
-	if pane == "" {
+	if pane == "" && sessionID == "" && cwd == "" {
 		return hook{}, errNoHook
+	}
+	host := ""
+	if len(hosts) > 0 {
+		host = hosts[0]
 	}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -349,27 +353,75 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		return hook{}, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
 			next: "Retry when 'herdr agent list' answers."}
 	}
-	for _, a := range agents {
-		if a.PaneID != pane {
-			continue
-		}
-		if a.Name == "" {
-			return hook{}, errNoHook
-		}
+	bind := func(a herdr.Agent) (hook, error) {
 		if err := store.ValidRole(a.Name); err != nil {
 			return hook{}, storeFailure(err)
 		}
 		return registeredHook(ctx, env, d, a, sessionID)
 	}
+	for _, a := range agents {
+		if a.PaneID != pane {
+			continue
+		}
+		if !paneCwdMismatch(a, cwd) {
+			if a.Name == "" {
+				return hook{}, errNoHook
+			}
+			return bind(a)
+		}
+		break
+	}
 	if sessionID != "" {
 		if matched, ok := matchAgentBySession(ctx, d, agents, sessionID); ok {
-			if err := store.ValidRole(matched.Name); err != nil {
-				return hook{}, storeFailure(err)
-			}
-			return registeredHook(ctx, env, d, matched, sessionID)
+			return bind(matched)
 		}
 	}
+	if matched, ok := matchAgentByCwd(agents, cwd, host); ok {
+		return bind(matched)
+	}
 	return hook{}, errNoHook
+}
+
+func paneCwdMismatch(a herdr.Agent, cwd string) bool {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(a.CWD) == "" {
+		return false
+	}
+	cleanCWD := filepath.Clean(cwd)
+	if filepath.Clean(a.CWD) == cleanCWD {
+		return false
+	}
+	return strings.TrimSpace(a.ForegroundCWD) == "" || filepath.Clean(a.ForegroundCWD) != cleanCWD
+}
+
+func agentMatchesCWD(a herdr.Agent, cwd string) bool {
+	if strings.TrimSpace(cwd) == "" {
+		return false
+	}
+	cleanCWD := filepath.Clean(cwd)
+	return (a.CWD != "" && filepath.Clean(a.CWD) == cleanCWD) ||
+		(a.ForegroundCWD != "" && filepath.Clean(a.ForegroundCWD) == cleanCWD)
+}
+
+func matchAgentByCwd(agents []herdr.Agent, cwd, host string) (herdr.Agent, bool) {
+	var matches []herdr.Agent
+	for _, a := range agents {
+		if a.Name != "" && agentMatchesCWD(a, cwd) {
+			matches = append(matches, a)
+		}
+	}
+	if len(matches) > 1 && host != "" {
+		var byHost []herdr.Agent
+		for _, a := range matches {
+			if a.Agent == host {
+				byHost = append(byHost, a)
+			}
+		}
+		matches = byHost
+	}
+	if len(matches) != 1 {
+		return herdr.Agent{}, false
+	}
+	return matches[0], true
 }
 
 func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, sessionID string) (hook, error) {
@@ -491,7 +543,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			return ExitOK
 		}
 		var h hook
-		h, err = resolveHook(ctx, env, in.SessionID)
+		h, err = resolveHook(ctx, env, in.SessionID, in.Cwd, host)
 		h.host = host
 		switch {
 		case err != nil:
@@ -1596,7 +1648,7 @@ func runWaitWithExecutable(
 	defer deadline.Stop()
 	// herdr names the role. A waiter that ended while herdr did not answer
 	// would leave an idle session that no hook wakes, so it asks again.
-	h, err := resolveHook(ctx, env, in.SessionID)
+	h, err := resolveHook(ctx, env, in.SessionID, in.Cwd, hostClaude)
 	for isHerdrDown(err) {
 		select {
 		case <-ctx.Done():
@@ -1608,7 +1660,7 @@ func runWaitWithExecutable(
 		if parentPID() != parent {
 			return ExitOK
 		}
-		h, err = resolveHook(ctx, env, in.SessionID)
+		h, err = resolveHook(ctx, env, in.SessionID, in.Cwd, hostClaude)
 	}
 	if err == nil && in.SessionID == "" {
 		err = errNoSession

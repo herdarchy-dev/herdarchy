@@ -1165,6 +1165,7 @@ var shellPollInterval = 200 * time.Millisecond
 // with a startup command is retried while the shell wait lasts. shellReady
 // is false when the shell never became available.
 func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, extraArgs []string) (shellReady bool, err error) {
+	extraArgs = codexLaunchArgs(kind, extraArgs)
 	shellCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
@@ -1183,6 +1184,51 @@ func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID str
 		case <-time.After(shellPollInterval):
 		}
 	}
+}
+
+func codexLaunchArgs(kind string, args []string) []string {
+	if kind != "codex" || codexDaemonBehaviorConfigured(args) {
+		return args
+	}
+	return append(slices.Clone(args), "--no-daemon")
+}
+
+func codexDaemonBehaviorConfigured(args []string) bool {
+	for i, arg := range args {
+		switch {
+		case arg == "--no-daemon", arg == "--remote" || strings.HasPrefix(arg, "--remote="):
+			return true
+		case arg == "--enable":
+			if i+1 < len(args) && args[i+1] == "daemon_auto_start" {
+				return true
+			}
+		case arg == "--enable=daemon_auto_start":
+			return true
+		case arg == "-c" || arg == "--config":
+			if i+1 < len(args) && codexDaemonAutoStartEnabled(args[i+1]) {
+				return true
+			}
+		case strings.HasPrefix(arg, "--config="):
+			if codexDaemonAutoStartEnabled(strings.TrimPrefix(arg, "--config=")) {
+				return true
+			}
+		case strings.HasPrefix(arg, "-c="):
+			if codexDaemonAutoStartEnabled(strings.TrimPrefix(arg, "-c=")) {
+				return true
+			}
+		case strings.HasPrefix(arg, "-c") && len(arg) > 2:
+			if codexDaemonAutoStartEnabled(strings.TrimPrefix(arg, "-c")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func codexDaemonAutoStartEnabled(setting string) bool {
+	key, value, ok := strings.Cut(setting, "=")
+	return ok && strings.TrimSpace(key) == "features.daemon_auto_start" &&
+		strings.EqualFold(strings.TrimSpace(value), "true")
 }
 
 type workerListRow struct {
