@@ -62,7 +62,7 @@ func dedicatedWorkspaceMismatch(ws herdr.Workspace, roles []store.RoleRecord) bo
 // workspaceAuditIssues reports linked worktree workspaces whose label diverges
 // from their sole active tracked role, and orphan linked worktree workspaces
 // with no active role or running agent.
-func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord) []patrolIssue {
+func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, ignoredWS map[string]bool) []patrolIssue {
 	workspaces, err := client.WorkspaceList(ctx)
 	if err != nil {
 		return nil
@@ -87,7 +87,7 @@ func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel
 	var issues []patrolIssue
 	var candidates []herdr.Workspace
 	for _, ws := range workspaces {
-		if ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
+		if ignoredWS[ws.WorkspaceID] || ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
 			continue
 		}
 		if dedicatedWorkspaceMismatch(ws, rolesByWS[ws.WorkspaceID]) {

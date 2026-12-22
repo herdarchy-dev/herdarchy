@@ -18,6 +18,10 @@ type launchValues struct{ engine, model, effort string }
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
 	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
 	workspaces, _ := client.WorkspaceList(ctx)
+	wsByID := make(map[string]herdr.Workspace, len(workspaces))
+	for _, ws := range workspaces {
+		wsByID[ws.WorkspaceID] = ws
+	}
 	tabLabels := map[string]string{}
 	if tabs, terr := client.TabList(ctx, ""); terr == nil {
 		for _, t := range tabs {
@@ -82,7 +86,7 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 			issues = append(issues, roleQuestion(machine, a, "misnamed", "The role name does not match its tier. Rename it, relaunch it, or keep it?"))
 		}
 		locDrift := rolePlacementDrift(r, a)
-		pDrift := detectRolePlacementDrift(r, a, metaWS, mainWSByRepo, rolesByName)
+		pDrift := detectRolePlacementDrift(r, a, metaWS, mainWSByRepo, rolesByName, wsByID)
 		if locDrift || len(pDrift.Reasons) > 0 {
 			var parts []string
 			if locDrift {

@@ -217,3 +217,22 @@ extra_args = ["--fallback-model", "sonnet"]
 		t.Fatalf("unexpected review.claude config: %+v", cfg.Review)
 	}
 }
+
+func TestPatrolIgnoreWorkspacesConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PublicFile, "[patrol]\nignore_workspaces = [\"consult\", \"scratch\"]\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := []string{"consult", "scratch"}; !reflect.DeepEqual(cfg.Patrol.IgnoreWorkspaces, want) {
+		t.Fatalf("ignore_workspaces = %v, want %v", cfg.Patrol.IgnoreWorkspaces, want)
+	}
+	for _, bad := range []string{`""`, `"   "`} {
+		badDir := t.TempDir()
+		writeFile(t, badDir, PublicFile, "[patrol]\nignore_workspaces = ["+bad+"]\n")
+		if _, err := Load(badDir); err == nil || !strings.Contains(err.Error(), "patrol.ignore_workspaces") {
+			t.Fatalf("expected error for %s, got %v", bad, err)
+		}
+	}
+}

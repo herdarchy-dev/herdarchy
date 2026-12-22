@@ -20,7 +20,7 @@ const maxEmptyShellProbes = 32
 // holding only idle bare-shell panes, and idle bare-shell tabs left beside
 // tracked roles. Non-shell foreground processes and parent repo workspaces
 // owning linked worktrees are excluded.
-func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord) []patrolIssue {
+func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, ignoredWS map[string]bool) []patrolIssue {
 	workspaces, err := client.WorkspaceList(ctx)
 	if err != nil {
 		return nil
@@ -98,7 +98,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 
 	var issues []patrolIssue
 	for _, ws := range workspaces {
-		if ws.Worktree != nil && ws.Worktree.IsLinkedWorktree {
+		if ignoredWS[ws.WorkspaceID] || (ws.Worktree != nil && ws.Worktree.IsLinkedWorktree) {
 			continue
 		}
 		ps := panesByWS[ws.WorkspaceID]

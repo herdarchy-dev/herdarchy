@@ -148,7 +148,7 @@ See [mail.md](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUE
 
 See [patrol.md](patrol.md) for findings, Inbox feed output, and `meta` wake notes.
 
-- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead (including placement drift with `herdarchy role move` hints), blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
+- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--check-clean] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead (including placement drift with `herdarchy role move` hints), blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode. `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
 - `herdarchy patrol --local-snapshot` — internal helper invoked over SSH by `patrol --remotes`.
 
 ### Review (`review`)

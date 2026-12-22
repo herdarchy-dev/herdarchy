@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -54,18 +55,23 @@ func repoMainWorkspaces(workspaces []herdr.Workspace) map[string][]string {
 	return out
 }
 
+func isNonGitWorkspace(ws herdr.Workspace) bool {
+	return ws.Worktree == nil || (ws.Worktree.RepoRoot == "" && ws.Worktree.CheckoutPath == "")
+}
+
 // detectLeadPlacementDrift detects lead co-residence with meta, missing parent
 // role, and separation from the assigned repository's main workspace, returning
 // a single `herdarchy role move` fix command when any drift holds.
 func detectLeadPlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS string, mainWSByRepo map[string][]string) placementDrift {
-	return detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, nil)
+	return detectRolePlacementDrift(role, agent, metaWS, mainWSByRepo, nil, nil)
 }
 
 // detectRolePlacementDrift detects placement drift for leads and workers:
-// leads checked for meta co-residence, missing parent, and repository main
-// workspace mismatch; workers checked for co-residence in meta's workspace
+// leads checked for meta co-residence, missing parent, repository main
+// workspace mismatch, and non-git workspace labels starting with "lead-" or
+// equal to "~"; workers checked for co-residence in meta's workspace
 // when owned by a non-meta parent or backed by a dedicated worktree.
-func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS string, mainWSByRepo map[string][]string, rolesByName map[string]store.RoleRecord) placementDrift {
+func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS string, mainWSByRepo map[string][]string, rolesByName map[string]store.RoleRecord, wsByID map[string]herdr.Workspace) placementDrift {
 	if role.State != store.RoleActive {
 		return placementDrift{}
 	}
@@ -95,6 +101,13 @@ func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS s
 	if metaCoresident {
 		d.Reasons = append(d.Reasons, "meta_coresident")
 	}
+	leadWSLabelDrift := false
+	if ws, ok := wsByID[liveWS]; ok && isNonGitWorkspace(ws) {
+		if lbl := strings.TrimSpace(ws.Label); strings.HasPrefix(lbl, "lead-") || lbl == "~" {
+			leadWSLabelDrift = true
+			d.Reasons = append(d.Reasons, "lead_workspace_label_drift")
+		}
+	}
 	missingParent := role.ParentRole == ""
 	if missingParent {
 		d.Reasons = append(d.Reasons, "missing_parent")
@@ -118,7 +131,7 @@ func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS s
 	switch {
 	case d.TargetWS != "":
 		cmd += " --workspace " + quoteCommandArg(d.TargetWS)
-	case metaCoresident:
+	case metaCoresident || leadWSLabelDrift:
 		cmd += " --workspace <ws-id>"
 	}
 	if missingParent {

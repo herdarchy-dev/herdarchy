@@ -14,10 +14,10 @@ findings as persistent rows to the herdarchy-patrol Inbox feed
 Findings stay visible in Inbox until cleared on a subsequent pass and also
 wake meta once per episode unless --notify-meta=false is passed.
 
-Exit status: 0 done, 1 error, 75 local herdr unavailable (with --local-snapshot).`
+Exit status: 0 done, 1 error (or any finding/host error with --check-clean), 75 local herdr unavailable (with --local-snapshot).`
 
 func newPatrolCmd(env Env) *cobra.Command {
-	var dryRun, asJSON, remotes, localOnly, localSnapshot bool
+	var dryRun, asJSON, remotes, localOnly, localSnapshot, checkClean bool
 	notifyMeta := true
 	var every time.Duration
 	cmd := &cobra.Command{
@@ -30,7 +30,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 				return done(runPatrolLocalSnapshot(cmd.Context(), env))
 			}
 			includeRemotes := remotes && !localOnly
-			return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON, notifyMeta, includeRemotes))
+			return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON, notifyMeta, includeRemotes, checkClean))
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
@@ -44,10 +44,13 @@ func newPatrolCmd(env Env) *cobra.Command {
 		"file one waking note to meta per active patrol episode")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
+	cmd.Flags().BoolVar(&checkClean, "check-clean", false,
+		"inspect local and remote hosts, print per-host finding counts, and exit non-zero if any finding exists")
 	cmd.Flags().BoolVar(&localSnapshot, "local-snapshot", false,
 		"print a JSON health snapshot of the local host for remote patrol aggregation")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "local-snapshot")
 	cmd.MarkFlagsMutuallyExclusive("local-only", "local-snapshot")
+	cmd.MarkFlagsMutuallyExclusive("check-clean", "local-snapshot")
 	return cmd
 }
 

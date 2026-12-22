@@ -75,6 +75,38 @@ func normalizeAgentState(raw string) herdr.State {
 	}
 }
 
+func ignoredWorkspaceIDs(workspaces []herdr.Workspace, labels []string) map[string]bool {
+	if len(labels) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(labels))
+	for _, lbl := range labels {
+		if t := strings.TrimSpace(lbl); t != "" {
+			want[t] = true
+		}
+	}
+	out := map[string]bool{}
+	for _, ws := range workspaces {
+		if ws.WorkspaceID != "" && want[strings.TrimSpace(ws.Label)] {
+			out[ws.WorkspaceID] = true
+		}
+	}
+	return out
+}
+
+func filterIgnoredAgents(agents []herdr.Agent, ignoredWS map[string]bool) []herdr.Agent {
+	if len(ignoredWS) == 0 {
+		return agents
+	}
+	out := make([]herdr.Agent, 0, len(agents))
+	for _, a := range agents {
+		if !ignoredWS[a.WorkspaceID] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles bool) localPatrolSnapshot {
 	now := env.Now().UTC()
 	snap := localPatrolSnapshot{
@@ -106,10 +138,22 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 		return snap
 	}
-	snap.AgentCount = len(agents)
+	var ignoredWS map[string]bool
+	if len(patrolCfg.IgnoreWorkspaces) > 0 {
+		workspaces, _ := client.WorkspaceList(ctx)
+		ignoredWS = ignoredWorkspaceIDs(workspaces, patrolCfg.IgnoreWorkspaces)
+	}
+	patrolAgents := filterIgnoredAgents(agents, ignoredWS)
+	liveWSByRole := map[string]string{}
+	for _, a := range agents {
+		if a.Name != "" && a.WorkspaceID != "" {
+			liveWSByRole[a.Name] = a.WorkspaceID
+		}
+	}
+	snap.AgentCount = len(patrolAgents)
 
 	// Evaluate configured Leads + all blocked agents using patrol.Evaluate.
-	evalRes := patrol.Evaluate(patrolCfg, agents, now)
+	evalRes := patrol.Evaluate(patrolCfg, patrolAgents, now)
 	for _, f := range evalRes.Findings {
 		title := fmt.Sprintf("[%s] %s: %s", machineLabel, f.Kind, patrol.Printable(f.Lead))
 		detail := fmt.Sprintf("status=%s", patrol.Printable(f.Status))
@@ -134,7 +178,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	// hook-approval, and stalled reconnect stops.
 	inspected := 0
 	for _, workingPass := range []bool{false, true} {
-		for _, a := range agents {
+		for _, a := range patrolAgents {
 			if inspected >= maxPaneReadsPerHost {
 				break
 			}
@@ -200,10 +244,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 	trackedKnown := map[string]bool{}
+	ignoredRoles := map[string]bool{}
 	var activeRoles []store.RoleRecord
 	if d, f := loadDeployment(env); f == nil {
-		snap.Issues = append(snap.Issues, noWaiterIssues(ctx, d.root, machineLabel, now,
-			patrolCfg.NoWaiterAfter)...)
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -216,11 +259,15 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			if err != nil {
 				return err
 			}
-			allRoles = roles
 			for _, r := range roles {
 				if r.State == store.RoleActive || r.State == store.RoleCollected {
 					trackedKnown[r.Role] = true
 				}
+				if len(ignoredWS) > 0 && r.Role != store.Meta && ignoredWS[cmp.Or(liveWSByRole[r.Role], r.WorkspaceID)] {
+					ignoredRoles[r.Role] = true
+					continue
+				}
+				allRoles = append(allRoles, r)
 				if r.State != store.RoleActive {
 					continue
 				}
@@ -245,8 +292,13 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
-			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, agents, allRoles, roleCfg)...)
-			enforcerIssues := patrol.CheckLiveRoleEnforcers(agents, tracked, seen, now)
+			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
+				if !ignoredRoles[iss.Subject] {
+					snap.Issues = append(snap.Issues, iss)
+				}
+			}
+			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, patrolAgents, allRoles, roleCfg)...)
+			enforcerIssues := patrol.CheckLiveRoleEnforcers(patrolAgents, tracked, seen, now)
 			enforcerDownRoles := map[string]bool{}
 			for _, li := range enforcerIssues {
 				if li.Kind == "enforcer_down" {
@@ -264,7 +316,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			// P06 leftover tab reconciliation: uses the exact same eligibility
 			// helper as `cleanup` so patrol and cleanup never disagree.
 			liveByName := map[string]herdr.Agent{}
-			for _, a := range agents {
+			for _, a := range patrolAgents {
 				if a.Name != "" {
 					liveByName[a.Name] = a
 				}
@@ -313,7 +365,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 
 	// Aggregate untracked done agents (not in herdarchy active/collected roles) into one summary row.
 	var untrackedDone []string
-	for _, a := range agents {
+	for _, a := range patrolAgents {
 		if a.Name == "" || a.Name == store.Meta || trackedKnown[a.Name] {
 			continue
 		}
@@ -337,9 +389,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			Detail:  fmt.Sprintf("Not tracked in herdarchy store: %s%s. Audit with 'herdarchy cleanup --dry-run'.", strings.Join(sample, ", "), suffix),
 		})
 	}
-	snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, agents)...)
-	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
-	snap.Issues = append(snap.Issues, emptyShellAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
+	snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, patrolAgents)...)
+	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, ignoredWS)...)
+	snap.Issues = append(snap.Issues, emptyShellAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, ignoredWS)...)
 	return snap
 }
 
@@ -358,14 +410,15 @@ func runPatrolLocalSnapshot(ctx context.Context, env Env) int {
 	return ExitOK
 }
 
-func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON, notifyMeta, includeRemotes bool) int {
+func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun, asJSON, notifyMeta, includeRemotes, checkClean bool) int {
 	if every < 0 {
 		return fail(env, ExitError, fmt.Errorf("--every %s must not be negative", every))
 	}
+	effectiveDryRun := dryRun || checkClean
 	now := env.Now().UTC()
 	rep := remotePatrolReport{
 		CheckedAt: now.Format(patrol.DueLayout),
-		DryRun:    dryRun,
+		DryRun:    effectiveDryRun,
 		Hosts:     make([]remotePatrolHostSummary, 0),
 		Issues:    make([]patrolIssue, 0),
 	}
@@ -447,8 +500,8 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		return strings.Compare(a.PaneID, b.PaneID)
 	})
 
-	// 3. Write F2 Inbox feed unless --dry-run.
-	if !dryRun {
+	// 3. Write F2 Inbox feed unless --dry-run or --check-clean.
+	if !effectiveDryRun {
 		feedsDir, err := inboxfeed.Dir(env.Getenv)
 		if err != nil {
 			return fail(env, ExitError, err)
@@ -494,6 +547,13 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		}
 	}
 
+	unclean := len(rep.Issues) > 0
+	for _, h := range rep.Hosts {
+		if !h.OK {
+			unclean = true
+			break
+		}
+	}
 	if asJSON {
 		data, err := json.MarshalIndent(rep, "", "  ")
 		if err != nil {
@@ -502,15 +562,30 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		if _, err := env.Stdout.Write(append(data, '\n')); err != nil {
 			return ExitError
 		}
+		if checkClean && unclean {
+			return ExitError
+		}
 		return ExitOK
 	}
 
-	if len(rep.Issues) == 0 {
+	if checkClean {
+		for _, h := range rep.Hosts {
+			status := "ok"
+			if !h.OK {
+				status = "error" + map[bool]string{true: "(" + h.ErrorCode + ")"}[h.ErrorCode != ""]
+			}
+			fmt.Fprintf(env.Stdout, "%-24s %-18s agents=%-4d findings=%d\n", h.Machine, status, h.AgentCount, h.IssueCount)
+		}
+		fmt.Fprintf(env.Stdout, "total: %d host(s), %d finding(s)\n", len(rep.Hosts), len(rep.Issues))
+	} else if len(rep.Issues) == 0 {
 		fmt.Fprintf(env.Stdout, "patrol ok across %d host(s)\n", len(rep.Hosts))
 		return ExitOK
 	}
 	for _, iss := range rep.Issues {
 		fmt.Fprintf(env.Stdout, "%-24s %-18s %-18s %s\n", iss.Machine, iss.Kind, iss.Subject, iss.Detail)
+	}
+	if checkClean && unclean {
+		return ExitError
 	}
 	return ExitOK
 }
@@ -597,7 +672,7 @@ func sanitizeFeedToken(s string) string {
 func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration, notifyMeta bool) {
 	qEnv := env
 	qEnv.Stdout = io.Discard
-	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta, true)
+	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta, true, false)
 }
 
 func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues []patrolIssue) int {
