@@ -357,3 +357,59 @@ func TestHasReceivedMessage(t *testing.T) {
 	}
 	check("w-ask", true)
 }
+
+func TestMoveRoleAllowsLeadParentMetaWhenAbsent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	now := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+	seed := Seed{Target: "remote", MachineID: "remote"}
+	if _, err := Init(ctx, root, seed, now); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := Write(ctx, root, seed, now, func(tx *Tx) error {
+		if _, err := tx.AdoptRole(RoleRecord{Role: "lead-remote", Tier: TierLead, Machine: "remote", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentKind: "claude"}); err != nil {
+			return err
+		}
+		_, err := tx.RegisterRole(RoleRecord{Role: "worker-codex-sub", ParentRole: "lead-remote", Tier: TierWorker, Machine: "remote", PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", AgentKind: "codex"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Read(ctx, root, func(s *Snapshot) error {
+		if err := s.ValidateRoleParent("lead-remote", Meta); err != nil {
+			return err
+		}
+		var se *Error
+		if err := s.ValidateRoleParent("worker-codex-sub", Meta); !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+			t.Fatalf("worker parent meta err = %v, want %s", err, CodeHierarchyRefused)
+		}
+		se = nil
+		if err := s.ValidateRoleParent("lead-remote", "lead-missing"); !errors.As(err, &se) || se.Code != CodeHierarchyRefused {
+			t.Fatalf("lead missing non-meta parent err = %v, want %s", err, CodeHierarchyRefused)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(ctx, root, seed, now.Add(time.Second), func(tx *Tx) error {
+		moved, err := tx.MoveRole("lead-remote", "", "", "", Meta)
+		if err != nil {
+			return err
+		}
+		if moved.ParentRole != Meta {
+			t.Fatalf("moved parent = %q, want %q", moved.ParentRole, Meta)
+		}
+		metaRec, ok, err := tx.Role(Meta)
+		if err != nil || !ok || metaRec.Tier != TierMeta || metaRec.State != RoleActive {
+			t.Fatalf("seeded meta = (%+v, %v, %v)", metaRec, ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

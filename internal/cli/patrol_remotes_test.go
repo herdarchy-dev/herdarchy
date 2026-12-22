@@ -374,3 +374,131 @@ func TestPatrolLocalSnapshotAuditsRoleDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestPatrolLocalSnapshotReportsConfigDriftAndMissingHookScript(t *testing.T) {
+	h := newHarness(t)
+	home := filepath.Dir(h.configHome)
+	h.env = map[string]string{"HOME": home}
+	h.config(soloConfig)
+	h.init("solo")
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(codexDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := os.Chtimes(cfgPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+	oldStart := now.Add(-1 * time.Hour).Local().Format("Mon Jan _2 15:04:05 2006")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		switch {
+		case name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"w-missing","agent":"codex","pane_id":"w1:p1","agent_status":"idle"}
+			]}}`), nil
+		case name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "pane read":
+			return []byte("Blocked by hook\npython3: can't open file '/tmp/gone.py': [Errno 2] No such file or directory\n"), nil
+		case name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "pane process-info":
+			return []byte(`{"result":{"process_info":{"foreground_processes":[{"pid":42,"name":"codex","argv":["codex"]}]}}}`), nil
+		case name == "env" && slices.Contains(args, "ps"):
+			return []byte("42 " + oldStart + "\n"), nil
+		case name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "machine list":
+			return []byte(`[{"label":"gpu-a","target":"gpu-a","enabled":true}]`), nil
+		case name == "ssh":
+			return []byte(`{"checked_at":"2026-12-22T04:00:00Z","agent_count":1,"issues":[{"machine":"local","kind":"stale_process_config","subject":"w-remote","pane_id":"w2:p1","title":"[local] stale_process_config: w-remote","detail":"older"}]}`), nil
+		}
+		return nil, nil
+	}
+	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+		t.Fatalf("local-snapshot exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var snap localPatrolSnapshot
+	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, iss := range snap.Issues {
+		got[iss.Kind+":"+iss.Subject] = true
+	}
+	if !got["stale_process_config:w-missing"] || !got["enforcer_down:w-missing"] {
+		t.Fatalf("snapshot missing expected issues: %+v", snap.Issues)
+	}
+	if code := h.run("patrol", "--remotes", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("patrol --remotes exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var rep remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	foundRemote := false
+	for _, iss := range rep.Issues {
+		if iss.Machine == "gpu-a" && iss.Kind == "stale_process_config" && iss.Subject == "w-remote" {
+			foundRemote = true
+		}
+	}
+	if !foundRemote {
+		t.Fatalf("remote stale_process_config not forwarded: %+v", rep.Issues)
+	}
+}
+
+func TestPatrolReportsEnforcerDownUnmessagedWorkerAsLeftoverAndProtectsLeadAndWorking(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	created := h.now().Add(-30 * time.Minute)
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, created, func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p0", AgentKind: "claude"},
+			{Role: "lead-keep", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w1:p1", AgentKind: "codex"},
+			{Role: "worker-codex-silent-idle", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", AgentKind: "codex"},
+			{Role: "worker-codex-silent-work", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p3", AgentKind: "codex"},
+			{Role: "worker-codex-healthy-idle", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w1:p4", AgentKind: "codex"},
+		} {
+			if _, err := tx.AdoptRole(r); err != nil {
+				return err
+			}
+		}
+		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer: "mail-hook-start", Role: "worker-codex-healthy-idle", Decision: "allow", CreatedAt: created,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "agent list" {
+			return []byte(`{"result":{"agents":[
+				{"name":"meta","agent":"claude","pane_id":"w1:p0","agent_status":"idle"},
+				{"name":"lead-keep","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},
+				{"name":"worker-codex-silent-idle","agent":"codex","pane_id":"w1:p2","agent_status":"idle"},
+				{"name":"worker-codex-silent-work","agent":"codex","pane_id":"w1:p3","agent_status":"working"},
+				{"name":"worker-codex-healthy-idle","agent":"codex","pane_id":"w1:p4","agent_status":"idle"}
+			]}}`), nil
+		}
+		if name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "pane read" {
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var rep remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	var leftovers []string
+	for _, iss := range rep.Issues {
+		if iss.Kind == "leftover_tab" {
+			leftovers = append(leftovers, iss.Subject)
+		}
+	}
+	if !slices.Equal(leftovers, []string{"worker-codex-silent-idle"}) {
+		t.Fatalf("leftover_tab = %v, want [worker-codex-silent-idle] (all=%+v)", leftovers, rep.Issues)
+	}
+}

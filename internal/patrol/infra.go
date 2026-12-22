@@ -61,6 +61,26 @@ func DetectCodexHookApprovalFailure(paneText string) bool {
 	return false
 }
 
+// DetectCodexHookScriptMissing matches a Codex hook failure line ("Blocked by
+// hook" or "Hook failed") whose nearby output reports a missing or deleted
+// hook script ("can't open file" or "No such file or directory").
+func DetectCodexHookScriptMissing(paneText string) bool {
+	lines := strings.Split(StripANSI(paneText), "\n")
+	for i, raw := range lines {
+		line := strings.ToLower(strings.TrimSpace(raw))
+		if !strings.Contains(line, "blocked by hook") && !strings.Contains(line, "hook failed") {
+			continue
+		}
+		for j := i; j < len(lines) && j <= i+6; j++ {
+			near := strings.ToLower(strings.TrimSpace(lines[j]))
+			if strings.Contains(near, "can't open file") || strings.Contains(near, "no such file or directory") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ClassifySSHError categorizes standard OpenSSH failure text into a stable
 // code, short summary, and generic next action without leaking raw secrets.
 func ClassifySSHError(errText string) (code, summary, nextAction string) {

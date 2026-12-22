@@ -115,3 +115,18 @@ func TestDetectCodexHookApprovalFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectCodexHookScriptMissing(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Blocked by hook\n  python3: can't open file '/tmp/missing.py': [Errno 2] No such file or directory": true,
+		"\x1b[31m• Hook failed\x1b[0m\n  └ sh: /tmp/hook.sh: No such file or directory":                      true,
+		"Blocked by hook\nline1\nline2\nline3\nline4\nline5\ncan't open file '/tmp/late.py'":                 true,
+		"Blocked by hook\n1\n2\n3\n4\n5\n6\nNo such file or directory":                                       false,
+		"ls: /tmp/nope: No such file or directory":                                                           false,
+		"• Hook failed\n  └ plugin contents changed; hook approval required":                                 false,
+	} {
+		if got := DetectCodexHookScriptMissing(text); got != want {
+			t.Errorf("DetectCodexHookScriptMissing(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

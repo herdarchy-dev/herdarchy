@@ -638,6 +638,9 @@ func (s *Snapshot) ValidateRoleParent(roleName, parentRole string) error {
 		return err
 	}
 	if !ok {
+		if rec.Tier == TierLead && parentRole == Meta {
+			return nil
+		}
 		return newError(CodeHierarchyRefused, "active parent role %q not found", parentRole)
 	}
 	if rec.Tier == TierLead && parent.Tier != TierMeta {
@@ -651,6 +654,11 @@ func (tx *Tx) MoveRole(roleName, paneID, workspaceID, tabID, parentRole string) 
 	if parentRole != "" {
 		if err := tx.ValidateRoleParent(roleName, parentRole); err != nil {
 			return RoleRecord{}, err
+		}
+		if parentRole == Meta {
+			if err := tx.ensureParentSeed(Meta, Stamp(tx.now)); err != nil {
+				return RoleRecord{}, err
+			}
 		}
 	}
 	var sets []string

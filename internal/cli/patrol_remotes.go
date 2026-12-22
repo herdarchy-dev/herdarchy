@@ -160,6 +160,16 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					Title:   fmt.Sprintf("[%s] %s's Codex hooks are failing; restart the session", machineLabel, subject),
 					Detail:  "The pane shows the exact `plugin contents changed; hook approval required` failure. Restart this session so its hooks can run.",
 				})
+			} else if a.Agent == "codex" && patrol.DetectCodexHookScriptMissing(raw) {
+				subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
+				snap.Issues = append(snap.Issues, patrolIssue{
+					Machine: machineLabel,
+					Kind:    "enforcer_down",
+					Subject: subject,
+					PaneID:  patrol.Printable(a.PaneID),
+					Title:   fmt.Sprintf("[%s] %s's Codex hooks reference a missing script; restart the session", machineLabel, subject),
+					Detail:  "The pane shows a hook failure referencing a missing or deleted hook script (can't open file / No such file or directory). Restart this session so it loads the current hooks.",
+				})
 			}
 			if code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw); hit {
 				subject := patrol.Printable(a.Name)
@@ -236,7 +246,12 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			return err
 		}); err == nil {
 			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, agents, allRoles, roleCfg)...)
-			for _, li := range patrol.CheckLiveRoleEnforcers(agents, tracked, seen, now) {
+			enforcerIssues := patrol.CheckLiveRoleEnforcers(agents, tracked, seen, now)
+			enforcerDownRoles := map[string]bool{}
+			for _, li := range enforcerIssues {
+				if li.Kind == "enforcer_down" {
+					enforcerDownRoles[li.Subject] = true
+				}
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,
 					Kind:    li.Kind,
@@ -259,7 +274,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				if r.Role == store.Meta || r.Tier == store.TierMeta || r.Tier == store.TierLead {
 					continue
 				}
-				if !hasReceivedMsg[r.Role] {
+				if !hasReceivedMsg[r.Role] && !enforcerDownRoles[r.Role] {
 					continue
 				}
 				ag, live := liveByName[r.Role]
@@ -280,13 +295,17 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				if !isLeftover {
 					continue
 				}
+				detail := fmt.Sprintf("status=%s with 0 open asks and 0 active children; collect with 'herdarchy worker collect %s --close' or 'herdarchy cleanup --apply'", st, patrol.Printable(r.Role))
+				if !hasReceivedMsg[r.Role] {
+					detail = fmt.Sprintf("status=%s with 0 open asks, 0 active children, and 0 hook events (never received a message); collect with 'herdarchy worker collect %s --close' or 'herdarchy cleanup --apply --force'", st, patrol.Printable(r.Role))
+				}
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,
 					Kind:    "leftover_tab",
 					Subject: patrol.Printable(r.Role),
 					PaneID:  patrol.Printable(paneID),
 					Title:   fmt.Sprintf("[%s] leftover_tab: %s", machineLabel, patrol.Printable(r.Role)),
-					Detail:  fmt.Sprintf("status=%s with 0 open asks and 0 active children; collect with 'herdarchy worker collect %s --close' or 'herdarchy cleanup --apply'", st, patrol.Printable(r.Role)),
+					Detail:  detail,
 				})
 			}
 		}
@@ -318,9 +337,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			Detail:  fmt.Sprintf("Not tracked in herdarchy store: %s%s. Audit with 'herdarchy cleanup --dry-run'.", strings.Join(sample, ", "), suffix),
 		})
 	}
-	if auditRoles {
-		snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, agents)...)
-	}
+	snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, agents)...)
 	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, agents, activeRoles)...)
 	return snap
 }
