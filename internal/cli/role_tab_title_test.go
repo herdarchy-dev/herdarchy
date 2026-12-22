@@ -165,3 +165,62 @@ func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 		})
 	}
 }
+
+func TestRoleTabTitleHerdrEventRepairsMetaAndLeadWithoutCache(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentKind: "claude"},
+			{Role: "lead-num", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", AgentKind: "codex"},
+			{Role: "lead-bare", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w3:p1", TabID: "w3:t1", WorkspaceID: "w3", AgentKind: "agy"},
+			{Role: "lead-custom", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w4:p1", TabID: "w4:t1", WorkspaceID: "w4", AgentKind: "claude"},
+			{Role: "lead-manual", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w5:p1", TabID: "w5:t1", WorkspaceID: "w5", AgentKind: "claude"},
+		} {
+			if _, err := tx.AdoptRole(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{
+		"w1:t1": "1",
+		"w2:t1": "1",
+		"w3:t1": "lead-bare",
+		"w4:t1": "🤖 Custom Lead",
+		"w5:t1": "release-prep",
+	}
+	renames := map[string]string{}
+	h.runner.Handle = func(_ string, args []string) ([]byte, error) {
+		switch args[0] + " " + args[1] {
+		case "pane list":
+			return []byte(`{"result":{"panes":[
+				{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},
+				{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"working"},
+				{"pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3","agent_status":"done"},
+				{"pane_id":"w4:p1","tab_id":"w4:t1","workspace_id":"w4","agent_status":"idle"},
+				{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","agent_status":"idle"}
+			]}}`), nil
+		case "tab get":
+			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": args[2], "label": labels[args[2]]}}})
+		case "tab rename":
+			labels[args[2]] = args[3]
+			renames[args[2]] = args[3]
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}
+	envMap := map[string]string{"HOME": filepath.Dir(h.configHome), "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "XDG_CACHE_HOME": filepath.Join(filepath.Dir(h.configHome), ".cache")}
+	env := Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Getenv: func(k string) string { return envMap[k] }, Runner: h.runner, Now: h.now}
+	if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK {
+		t.Fatalf("exit=%d", code)
+	}
+	if renames["w1:t1"] != "🤖 ✅ meta" || renames["w2:t1"] != "🤖 🚧 lead-num" || renames["w3:t1"] != "🤖 ✅ lead-bare" || len(renames) != 3 {
+		t.Fatalf("renames = %v", renames)
+	}
+}

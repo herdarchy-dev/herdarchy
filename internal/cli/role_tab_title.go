@@ -124,8 +124,58 @@ func runTabTitleHerdrEvent(ctx context.Context, env Env) {
 	if err != nil {
 		return
 	}
+	stateRoot, stateErr := xdg.StateDir(env.Getenv)
+	activeLeads := map[string]store.RoleRecord{}
+	if stateErr == nil {
+		if d, f := loadDeployment(env); f == nil {
+			_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
+				roles, rerr := s.Roles()
+				if rerr != nil {
+					return rerr
+				}
+				for _, r := range roles {
+					if r.State == store.RoleActive && (r.Tier == store.TierMeta || r.Tier == store.TierLead) && r.PaneID != "" {
+						activeLeads[r.PaneID] = r
+					}
+				}
+				return nil
+			})
+		}
+	}
 	for _, pane := range panes {
-		if pane.AgentSession == nil || pane.AgentSession.Value == "" {
+		repairedLead := false
+		if rec, ok := activeLeads[pane.PaneID]; ok && pane.TabID != "" {
+			if tab, terr := client.TabGet(ctx, pane.TabID); terr == nil && needsTrackedTabTitleRepair(tab.Label, rec.Role, rec.Tier) {
+				title := roleTitle(rec.Role, "")
+				if data, found, rerr := store.RoleTitleForPane(ctx, stateRoot, pane.PaneID); rerr == nil && found {
+					title = roleTitle(data.Role, data.AskBody)
+				}
+				event := "Stop"
+				if pane.Status == string(herdr.Working) {
+					event = "PostToolUse"
+				}
+				label := tabtitle.FormatLabel(event, pane.Status, title, rec.Tier)
+				if label != tab.Label {
+					if err := client.TabRename(ctx, pane.TabID, label); err == nil {
+						repairedLead = true
+						if pane.AgentSession != nil && pane.AgentSession.Value != "" {
+							if cacheFile, cerr := tabTitleCachePath(env.Getenv, pane.AgentSession.Value, true); cerr == nil {
+								_ = withTabTitleLock(cacheFile, func() error {
+									state := loadTabTitleCache(cacheFile)
+									state.SessionID = pane.AgentSession.Value
+									state.Event = event
+									state.LastLabel = label
+									state.LastActiveTitle = tabtitle.CleanText(title)
+									saveTabTitleCache(cacheFile, state)
+									return nil
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+		if repairedLead || pane.AgentSession == nil || pane.AgentSession.Value == "" {
 			continue
 		}
 		if pane.Status != string(herdr.Blocked) && pane.Status != string(herdr.Working) {

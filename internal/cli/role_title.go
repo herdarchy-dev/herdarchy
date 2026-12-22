@@ -80,17 +80,26 @@ func roleTitle(role, body string) string {
 }
 
 func adoptedTabTitle(ctx context.Context, root string, rec store.RoleRecord) string {
+	return adoptedTabTitleWithStatus(ctx, root, rec, "")
+}
+
+func adoptedTabTitleWithStatus(ctx context.Context, root string, rec store.RoleRecord, status string) string {
 	title := roleTitle(rec.Role, "")
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
 		title = roleTitle(data.Role, data.AskBody)
 	}
-	cleaned := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, title)
-	return strings.TrimSpace(cleaned)
+	event := "Stop"
+	if status == string(herdr.Working) {
+		event = "PostToolUse"
+	}
+	return tabtitle.FormatLabel(event, status, title, rec.Tier)
+}
+
+func needsTrackedTabTitleRepair(label, role, tier string) bool {
+	if tabtitle.IsGenericTabLabel(label) {
+		return true
+	}
+	return (tier == store.TierMeta || tier == store.TierLead) && role != "" && strings.TrimSpace(label) == role
 }
 
 func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, rec store.RoleRecord) {
@@ -110,10 +119,19 @@ func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, 
 			break
 		}
 	}
-	if !found || !tabtitle.IsGenericTabLabel(current) {
+	if !found || !needsTrackedTabTitleRepair(current, rec.Role, rec.Tier) {
 		return
 	}
-	want := adoptedTabTitle(ctx, root, rec)
+	status := ""
+	if agents, aerr := client.AgentList(ctx); aerr == nil {
+		for _, a := range agents {
+			if (rec.PaneID != "" && a.PaneID == rec.PaneID) || (rec.Role != "" && a.Name == rec.Role) {
+				status = a.Status
+				break
+			}
+		}
+	}
+	want := adoptedTabTitleWithStatus(ctx, root, rec, status)
 	if want == "" || want == current {
 		return
 	}
