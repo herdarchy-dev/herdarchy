@@ -1,0 +1,26 @@
+baseURL: "https://herdarchy-dev.github.io/herdarchy/"
+title: herdarchy
+module:
+  hugoVersion: {extended: true, min: "0.146.0"}
+  imports: [{path: github.com/imfing/hextra}]
+outputs: {home: [html, llms], page: [html, markdown], section: [html, rss, markdown]}
+markup:
+  goldmark:
+    renderer: {unsafe: true}
+  highlight: {noClasses: false}
+menu:
+  main:
+    - {name: Docs, pageRef: /docs, weight: 1}
+    - {name: CLI Reference, pageRef: /docs/reference, weight: 2}
+    - name: Search
+      weight: 3
+      params: {type: search}
+    - name: GitHub
+      url: https://github.com/herdarchy-dev/herdarchy
+      weight: 4
+      params: {icon: github}
+params:
+  search: {enable: true, type: flexsearch}
+  editURL: {enable: false}
+  page:
+    contextMenu: {enable: true}

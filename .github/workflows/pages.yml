@@ -1,0 +1,39 @@
+name: Pages
+on:
+  push: {branches: [main]}
+  pull_request:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: {contents: read, pages: write, id-token: write}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      - name: Install Hugo Extended
+        run: |
+          curl -fsSL https://github.com/gohugoio/hugo/releases/download/v0.147.8/hugo_extended_0.147.8_linux-amd64.tar.gz | tar -xz -C "$RUNNER_TEMP" hugo
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build site
+        run: if [ "$GITHUB_EVENT_NAME" = pull_request ]; then make docs-build HUGO_FLAGS='--baseURL https://herdarchy-dev.github.io/herdarchy/'; else make docs-build; fi
+      - name: Check generated pages
+        if: github.event_name == 'pull_request'
+        run: for path in site/public/index.html site/public/llms.txt site/public/docs/guides/mail/index.html site/public/docs/reference/cli/index.html site/public/docs/reference/internal/index.html; do test -s "$path"; done
+      - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
+        with: {path: site/public}
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {pages: write, id-token: write}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
