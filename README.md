@@ -4,7 +4,7 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/herdarchy-dev/herdarchy)](go.mod)
 [![License](https://img.shields.io/github/license/herdarchy-dev/herdarchy)](LICENSE)
 
-*Herd your herds.*
+_Herd your herds._
 
 Herdarchy coordinates coding agents running in [herdr](https://github.com/herdrdev/herdr) panes as one team: a **Meta** that you talk to, a **Task Lead** for each project, and **Workers** that do the work. Agents make the judgment calls, Herdarchy enforces the deterministic checks and mail between them, and herdr owns the terminals and agent processes.
 
@@ -53,6 +53,16 @@ make build                      # writes bin/herdarchy
 bin/herdarchy --help
 bin/herdarchy patrol --dry-run
 ```
+
+### Herdr plugin
+
+Install the Herdr plugin for automatic tab labels and workspace sorting:
+
+```sh
+herdr plugin install herdarchy-dev/herdarchy/plugins/herdr
+```
+
+For a local clone, link the plugin with `herdr plugin link ./plugins/herdr`.
 
 ## Docs
 

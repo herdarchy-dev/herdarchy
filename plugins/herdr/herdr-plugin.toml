@@ -1,0 +1,22 @@
+id = "herdarchy.herdr"
+name = "Herdarchy"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Keep coding-agent tab labels current, surface blocked-agent notices, and keep sidebar workspaces sorted."
+platforms = ["macos", "linux"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "run.sh", "role", "tab-title", "--herdr-event"]
+
+[[events]]
+on = "workspace.created"
+command = ["sh", "run.sh", "workspace", "sort", "--herdr-event"]
+
+[[events]]
+on = "workspace.renamed"
+command = ["sh", "run.sh", "workspace", "sort", "--herdr-event"]
+
+[[events]]
+on = "workspace.closed"
+command = ["sh", "run.sh", "workspace", "sort", "--herdr-event"]
