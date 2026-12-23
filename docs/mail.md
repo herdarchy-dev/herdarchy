@@ -151,6 +151,7 @@ Once `[deployment]` names a local target, the machine is set up for mail. Then a
 Pass `--host codex` or `--host agy` to `herdarchy mail hook` for non-Claude hosts:
 
 - **Codex (`--host codex`)**: uses `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`). `turn_id` maps to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
+  - Codex worker and handoff spawns add `--no-daemon` unless caller arguments explicitly select daemon or remote behavior. Hooks use the input `cwd` to recover a role by unique live-agent CWD when the pane ID is stale or points to a different CWD; ambiguous CWD matches are ignored, with the host used to disambiguate shared directories.
   - This repository also ships a hook-only Codex plugin in [`plugins/codex/`](../plugins/codex/), listed by `.agents/plugins/marketplace.json`. It holds the hooks in [`hooks.json`](../plugins/codex/hooks.json) (referenced by `"hooks": "./hooks.json"`):
 
     ```sh

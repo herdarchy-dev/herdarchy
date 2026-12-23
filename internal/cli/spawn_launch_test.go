@@ -123,8 +123,42 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 			t.Fatalf("codex spawn ran %q", c)
 		}
 	}
-	if got := lastAgentStart(h); !strings.HasSuffix(got, "--timeout 60000 -- --model example-model") {
+	if got := lastAgentStart(h); !strings.HasSuffix(got, "--timeout 60000 -- --model example-model --no-daemon") {
 		t.Fatalf("codex agent start = %q", got)
+	}
+}
+
+func TestCodexWorkerSpawnDaemonArgumentOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		wantNoDaemon int
+	}{
+		{name: "default", wantNoDaemon: 1},
+		{name: "no-daemon", args: []string{"--no-daemon"}, wantNoDaemon: 1},
+		{name: "remote", args: []string{"--remote"}},
+		{name: "remote-value", args: []string{"--remote=server"}},
+		{name: "enable", args: []string{"--enable", "daemon_auto_start"}},
+		{name: "enable-equals", args: []string{"--enable=daemon_auto_start"}},
+		{name: "config", args: []string{"-c", "features.daemon_auto_start=true"}},
+		{name: "long-config", args: []string{"--config", "features.daemon_auto_start=true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failPre := false
+			h := spawnLaunchHarness(t, spawnLaunchConfig, &failPre)
+			args := []string{"--kind", "codex", "--task", "codex", "--allow-policy-override"}
+			if len(tc.args) > 0 {
+				args = append(args, append([]string{"--"}, tc.args...)...)
+			}
+			code, doc := spawnResult(h, args...)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("spawn: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+			}
+			got := strings.Count(lastAgentStart(h), "--no-daemon")
+			if got != tc.wantNoDaemon {
+				t.Fatalf("--no-daemon count=%d, want %d: %q", got, tc.wantNoDaemon, lastAgentStart(h))
+			}
+		})
 	}
 }
 
