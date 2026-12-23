@@ -71,6 +71,9 @@ func TestGateBashAllowsPaneRunDataAndNonAgentCommands(t *testing.T) {
 		"herdr pane run w1:p1 agy_helper",
 		"herdr pane run w1:p1 claudette",
 		"herdr pane send-text w1:p1 'agy'",
+		"herdr pane run w1:p1 'env -u'",
+		"herdr pane run w1:p1 'env --chdir'",
+		"herdr pane run w1:p1 'exec -a'",
 	}
 	for _, command := range allowed {
 		if code, doc := h.result("gate", "bash", "--command", command); code != ExitOK || doc["outcome"] != "ok" {

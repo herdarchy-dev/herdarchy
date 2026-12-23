@@ -157,6 +157,9 @@ func unwrapShellWrappers(args []*syntax.Word) []*syntax.Word {
 				} else if options && strings.HasPrefix(arg, "-") {
 					if arg == "-u" || arg == "--unset" || arg == "-C" || arg == "--chdir" || arg == "-S" || arg == "--split-string" {
 						i += 2
+						if i > len(args) {
+							return nil
+						}
 					} else {
 						i++
 					}
@@ -183,6 +186,9 @@ func unwrapShellWrappers(args []*syntax.Word) []*syntax.Word {
 				}
 				if base == "exec" && (arg == "-a" || arg == "--argv0") {
 					i += 2
+					if i > len(args) {
+						return nil
+					}
 				} else {
 					i++
 				}
