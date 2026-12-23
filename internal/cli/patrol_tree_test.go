@@ -315,3 +315,104 @@ func TestPatrolDetectsLeadTabMissingBotPrefix(t *testing.T) {
 		t.Fatalf("unexpected tab_title_missing_prefix findings: %+v (all: %+v)", got, rep.Issues)
 	}
 }
+
+func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"  ","agent":"claude","pane_id":"w-meta:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-lead:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-worker:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-unknown:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-collected:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-closed:p1","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-remote:p1","agent_status":"idle"}]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		}
+		return nil, nil
+	}
+	roles := []store.RoleRecord{
+		{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w-meta:p1"},
+		{Role: "lead-amber", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-lead:p1"},
+		{Role: "worker-codex-amber-task", ParentRole: "lead-amber", Tier: store.TierWorker, Machine: "local", PaneID: "w-worker:p1"},
+		{Role: "worker-codex-old-collected", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-collected:p1"},
+		{Role: "worker-codex-old-closed", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-closed:p1"},
+		{Role: "worker-codex-remote-task", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "remote", PaneID: "w-remote:p1"},
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, role := range roles {
+			if _, err := tx.AdoptRole(role); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.CollectRole("worker-codex-old-collected", false, false); err != nil {
+			return err
+		}
+		_, err := tx.CollectRole("worker-codex-old-closed", true, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.run("patrol", "--local-only", "--dry-run", "--json") != ExitOK {
+		t.Fatalf("patrol: %s", h.stderr.String())
+	}
+	var report remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	dropped := map[string]patrolIssue{}
+	unregistered := map[string]bool{}
+	for _, issue := range report.Issues {
+		switch issue.Kind {
+		case "name_dropped":
+			dropped[issue.Subject] = issue
+		case "unregistered":
+			unregistered[issue.PaneID] = true
+		}
+	}
+	wantDropped := map[string]string{
+		store.Meta: "w-meta:p1", "lead-amber": "w-lead:p1", "worker-codex-amber-task": "w-worker:p1",
+	}
+	if len(dropped) != len(wantDropped) {
+		t.Fatalf("name_dropped = %+v (all issues: %+v)", dropped, report.Issues)
+	}
+	for role, pane := range wantDropped {
+		issue, ok := dropped[role]
+		command := "herdarchy worker adopt " + shellQuote(role) + " --pane " + shellQuote(pane)
+		if !ok || issue.PaneID != pane || !strings.Contains(issue.Title, "[name_dropped]") ||
+			!strings.Contains(issue.Detail, role) || !strings.Contains(issue.Detail, pane) || !strings.Contains(issue.Detail, command) {
+			t.Errorf("name_dropped for %s = %+v", role, issue)
+		}
+		if unregistered[pane] {
+			t.Errorf("active role pane %s was also reported as unregistered", pane)
+		}
+	}
+	for _, pane := range []string{"w-unknown:p1", "w-collected:p1", "w-closed:p1", "w-remote:p1"} {
+		if !unregistered[pane] {
+			t.Errorf("unnamed unknown or inactive role pane %s was not unregistered: %+v", pane, report.Issues)
+		}
+	}
+	if h.run("patrol", "--local-only", "--every", "2m", "--json") != ExitOK {
+		t.Fatalf("patrol notice pass: %s", h.stderr.String())
+	}
+	feedPath := filepath.Join(filepath.Dir(h.configHome), ".local", "state", "inbox", "feeds", "herdarchy-patrol.json")
+	feed, err := os.ReadFile(feedPath)
+	if err != nil || !strings.Contains(string(feed), "name_dropped") {
+		t.Fatalf("name_dropped missing from patrol feed: err=%v feed=%s", err, feed)
+	}
+	if got := h.rows("SELECT count(*) FROM patrol_notices WHERE kind='name_dropped'"); len(got) != 1 || got[0] != "2" {
+		t.Fatalf("name_dropped patrol notices = %v, want 2", got)
+	}
+}

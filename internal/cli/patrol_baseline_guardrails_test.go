@@ -37,6 +37,7 @@ func TestPatrolIgnoreWorkspacesAndCleanup(t *testing.T) {
 		{Role: "lead-c", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w-c:p1", TabID: "w-c:t1", WorkspaceID: "w-c", AgentKind: "codex"},
 		{Role: "worker-codex-c-old", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p2", TabID: "w-c:t2", WorkspaceID: "w-c", AgentKind: "codex"},
 		{Role: "worker-codex-c-done", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p3", TabID: "w-c:t3", WorkspaceID: "w-c", AgentKind: "codex"},
+		{Role: "worker-codex-c-dropped", ParentRole: "lead-c", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p5", TabID: "w-c:t5", WorkspaceID: "w-c", AgentKind: "codex"},
 	}
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now().Add(-30*time.Minute), func(tx *store.Tx) error {
 		for _, r := range roles {
@@ -63,6 +64,7 @@ func TestPatrolIgnoreWorkspacesAndCleanup(t *testing.T) {
 				{"name":"lead-c","agent":"codex","pane_id":"w-c:p1","tab_id":"w-c:t1","workspace_id":"w-c","agent_status":"idle"},
 				{"name":"worker-codex-c-old","agent":"codex","pane_id":"w-c:p2","tab_id":"w-c:t2","workspace_id":"w-c","agent_status":"idle"},
 				{"name":"worker-codex-c-done","agent":"codex","pane_id":"w-c:p3","tab_id":"w-c:t3","workspace_id":"w-c","agent_status":"done"},
+				{"name":"","agent":"codex","pane_id":"w-c:p5","tab_id":"w-c:t5","workspace_id":"w-c","agent_status":"idle"},
 				{"name":"guest-c","agent":"codex","pane_id":"w-c:p4","tab_id":"w-c:t4","workspace_id":"w-c","agent_status":"done"},
 				{"name":"guest-n","agent":"codex","pane_id":"w-n:p1","tab_id":"w-n:t1","workspace_id":"w-n","agent_status":"done"}]}}`), nil
 		case "workspace list":
@@ -110,7 +112,7 @@ func TestPatrolIgnoreWorkspacesAndCleanup(t *testing.T) {
 		}
 		kinds[iss.Kind] = true
 	}
-	if !kinds["unregistered"] || !kinds["empty_shell_workspace"] {
+	if !kinds["unregistered"] || !kinds["empty_shell_workspace"] || kinds["name_dropped"] {
 		t.Fatalf("expected non-ignored findings, got %+v", rep.Issues)
 	}
 	code, doc := h.result("cleanup", "--dry-run", "--json")
@@ -206,8 +208,24 @@ func TestPatrolCheckClean(t *testing.T) {
 	if code := h.run("patrol", "--local-only", "--check-clean", "--json"); code != ExitOK {
 		t.Fatalf("clean json exit=%d", code)
 	}
-	agentsJSON = `{"result":{"agents":[{"name":"guest","agent":"codex","pane_id":"w1:p1","workspace_id":"w1","agent_status":"idle"}]}}`
-	if code := h.run("patrol", "--local-only", "--check-clean"); code != ExitError || !strings.Contains(h.stdout.String(), "findings=1") || !strings.Contains(h.stdout.String(), "unregistered") {
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, role := range []store.RoleRecord{
+			{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", AgentKind: "codex"},
+			{Role: "worker-codex-check", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w1:p2", AgentKind: "codex"},
+		} {
+			if _, err := tx.AdoptRole(role); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agentsJSON = `{"result":{"agents":[
+		{"name":"meta","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},
+		{"name":"","agent":"codex","pane_id":"w1:p2","agent_status":"idle"},
+		{"name":"guest","agent":"codex","pane_id":"w1:p3","workspace_id":"w1","agent_status":"idle"}]}}`
+	if code := h.run("patrol", "--local-only", "--check-clean"); code != ExitError || !strings.Contains(h.stdout.String(), "name_dropped") || !strings.Contains(h.stdout.String(), "unregistered") {
 		t.Fatalf("dirty exit=%d out=%s", code, h.stdout.String())
 	}
 	if code := h.run("patrol", "--local-only", "--check-clean", "--json"); code != ExitError {

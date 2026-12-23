@@ -15,8 +15,9 @@ import (
 
 type launchValues struct{ engine, model, effort string }
 
-func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
+func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineID string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
 	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
+	activeRolesByPane := map[string]store.RoleRecord{}
 	workspaces, _ := client.WorkspaceList(ctx)
 	wsByID := make(map[string]herdr.Workspace, len(workspaces))
 	for _, ws := range workspaces {
@@ -40,10 +41,27 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine string, a
 		if r.State == store.RoleActive || r.State == store.RoleCollected {
 			tracked[r.Role] = true
 		}
+		if r.State == store.RoleActive && r.PaneID != "" && r.Machine == machineID {
+			activeRolesByPane[r.PaneID] = r
+		}
 	}
 	for _, a := range agents {
-		if a.Name == "" {
+		if strings.TrimSpace(a.Name) == "" {
 			if a.PaneID != "" {
+				if r, ok := activeRolesByPane[a.PaneID]; ok {
+					role := patrol.Printable(r.Role)
+					pane := patrol.Printable(a.PaneID)
+					command := fmt.Sprintf("herdarchy worker adopt %s --pane %s", shellQuote(r.Role), shellQuote(a.PaneID))
+					issues = append(issues, patrolIssue{
+						Machine: machine,
+						Kind:    "name_dropped",
+						Subject: role,
+						PaneID:  pane,
+						Title:   fmt.Sprintf("[%s] Re-adopt tracked role %s on pane %s? [name_dropped]", machine, role, pane),
+						Detail:  fmt.Sprintf("The Herdr name is empty for tracked active role %s on pane %s; this is a known role pane, not an unknown pane. Restore the name with '%s'.", role, pane, command),
+					})
+					continue
+				}
 				subject := "pane:" + patrol.Printable(a.PaneID)
 				issues = append(issues, patrolIssue{
 					Machine: machine,
