@@ -131,6 +131,22 @@ type Client struct {
 	Runner command.Runner
 }
 
+// NotificationShow displays a Herdr notification with optional body and sound.
+func (c Client) NotificationShow(ctx context.Context, title, body, sound string) error {
+	args := []string{"notification", "show"}
+	if sound != "" {
+		args = append(args, "--sound", sound)
+	}
+	if body != "" {
+		args = append(args, "--body", body)
+	}
+	args = append(args, title)
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		return fmt.Errorf("%w: notification show: %v", ErrUnavailable, err)
+	}
+	return nil
+}
+
 // AgentList returns the agents of the current herdr server.
 // Every failure wraps ErrUnavailable.
 func (c Client) AgentList(ctx context.Context) ([]Agent, error) {

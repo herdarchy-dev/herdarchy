@@ -219,6 +219,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	items := make([]cleanupItem, 0)
 	failures := 0
 	guard := &autoCleanupGuard{env: env, repos: map[string]*autoCleanupRepo{}}
+	actor := closeNoticeActor(ctx, env, d)
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
 		if autoCleanup && it.Action == "remove_worktree" {
@@ -230,14 +231,20 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			}
 		}
 		var actionErr error
+		var closedSurface bool
+		surface, target := "", ""
 		switch it.Action {
 		case "remove_worktree":
-			actionErr = removeWorktreeWithFallback(ctx, env, client, rl)
+			surface, target = "worktree", rl.WorktreePath
+			closedSurface, actionErr = removeWorktreeWithFallback(ctx, env, client, rl)
 		case "close_tab":
 			if rl.TabID != "" {
+				surface, target = "tab", rl.TabID
 				actionErr = client.TabClose(ctx, rl.TabID)
 				if errors.Is(actionErr, herdr.ErrNotFound) {
 					actionErr = nil
+				} else if actionErr == nil {
+					closedSurface = true
 				}
 			}
 		case "mark_closed":
@@ -253,6 +260,15 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			return
 		}
 		it.Applied = true
+		if closedSurface {
+			source := "cleanup"
+			if autoCleanup {
+				source = "auto-cleanup"
+			}
+			notifySurfaceCloseBestEffort(ctx, env, d, client, surfaceCloseNotice{
+				Source: source, Surface: surface, Target: target, Role: rl.Role, Actor: actor, Reason: it.Reason,
+			})
+		}
 	}
 
 	// applyHighRisk applies a high-risk item only with --apply --force, and
@@ -479,11 +495,23 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			if a.TabID == "" {
 				it.Error = "missing tab_id for untracked agent"
 				failures++
-			} else if err := client.TabClose(ctx, a.TabID); err != nil && !errors.Is(err, herdr.ErrNotFound) {
-				it.Error = err.Error()
-				failures++
 			} else {
-				it.Applied = true
+				closeErr := client.TabClose(ctx, a.TabID)
+				closedSurface := closeErr == nil
+				if errors.Is(closeErr, herdr.ErrNotFound) {
+					closeErr = nil
+				}
+				if closeErr != nil {
+					it.Error = closeErr.Error()
+					failures++
+				} else {
+					it.Applied = true
+					if closedSurface {
+						notifySurfaceCloseBestEffort(ctx, env, d, client, surfaceCloseNotice{
+							Source: "cleanup", Surface: "tab", Target: a.TabID, Actor: actor, Reason: it.Reason,
+						})
+					}
+				}
 			}
 		}
 		items = append(items, it)
