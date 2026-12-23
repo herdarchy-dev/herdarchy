@@ -117,7 +117,7 @@ for the mail left.
                starts. It exits 0 when the store names another session of
                the role; one that SessionStart starts first waits up to
                30 seconds for the start hook to record its session. It exits
-               76 with the restart nudge if its executable was replaced or
+               76 with the waiter-restart notice if its executable was replaced or
                the store schema is newer; the Claude hook maps 76 to 2 to
                wake the session and start a waiter with the installed binary.
 
@@ -1608,10 +1608,15 @@ const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this t
 const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limit. " +
 	"This turn only starts a new one: end it.\n"
 
+// waitRestartNotice is what wait prints when the executable was replaced or
+// the store schema is newer than this build.
+const waitRestartNotice = "Herdarchy: the mail waiter is restarting because the herdarchy executable or store schema was updated. " +
+	"This turn only restarts the mail waiter; there is no new mail. End this turn.\n"
+
 // runWait waits until no turn of its session runs and the role has unread
 // mail that wakes it, then prints wakeNotice on standard error and returns
 // ExitRefused, which tells Claude Code to wake the session. On a newer store
-// schema or replaced executable, it prints nudgeText and returns
+// schema or replaced executable, it prints waitRestartNotice and returns
 // ExitWaitRestart, which the plugin maps to ExitRefused. At limit it wakes an
 // idle session in the same way with rearmNotice. It returns ExitOK
 // at once when another waiter holds its session, and without waking on a
@@ -1752,7 +1757,7 @@ func executableChanged(started, current os.FileInfo) bool {
 
 func restartWaiter(env Env, release func()) int {
 	release()
-	_, _ = fmt.Fprintln(env.Stderr, nudgeText)
+	_, _ = fmt.Fprint(env.Stderr, waitRestartNotice)
 	return ExitWaitRestart
 }
 
