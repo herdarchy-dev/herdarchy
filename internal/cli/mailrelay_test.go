@@ -12,20 +12,24 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 type relayEnvPair struct {
-	mac          *replay
-	remote       *replay
-	now          time.Time
-	failSSH      bool
-	failAck      bool
-	badAckJSON   bool
-	customExport string
-	stdin        string
-	macAgents    string
-	remoteAgents string
-	sshCalls     []string
+	mac              *replay
+	remote           *replay
+	now              time.Time
+	failSSH          bool
+	failAck          bool
+	badAckJSON       bool
+	customExport     string
+	stdin            string
+	macAgents        string
+	remoteAgents     string
+	sshCalls         []string
+	agentListCalls   int
+	agentPromptCalls int
 }
 
 func (p *relayEnvPair) runLocal(rep *replay, paneID, agents string, args ...string) (int, string, string) {
@@ -63,12 +67,18 @@ func (r *pairRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	if name == "herdr" && len(args) >= 2 {
 		switch args[0] + " " + args[1] {
 		case "agent list":
+			if r.isMac {
+				r.pair.agentListCalls++
+			}
 			return []byte(r.agents), nil
 		case "machine list":
 			return []byte(`[{"label":"worker-box","target":"worker-box.internal","enabled":true}]`), nil
 		case "pane read":
 			return []byte(""), nil
 		case "agent prompt":
+			if r.isMac {
+				r.pair.agentPromptCalls++
+			}
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
 	}
@@ -324,6 +334,91 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	code, out, errOut = pair.runLocal(pair.remote, "", pair.remoteAgents, "mail", "receive-relay", "--payload-stdin", "--json")
 	if code != ExitOK || !strings.Contains(out, `"duplicate":false`) {
 		t.Fatalf("receive-relay --payload-stdin exit=%d out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestMailSyncRemotesImportsAndAcksPatrolNoteWithoutWakingMeta(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
+	pair := &relayEnvPair{
+		mac:    newReplay(t, clock, clock),
+		remote: newReplay(t, clock, clock),
+		now:    t0,
+		macAgents: `{"result":{"agents":[
+			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"}
+		]}}`,
+		remoteAgents: `{"result":{"agents":[]}}`,
+	}
+
+	remoteSeed := store.Seed{Target: "solo", MachineID: "local"}
+	var remoteMessage store.Message
+	if err := store.Write(context.Background(), pair.remote.storeRoot(), remoteSeed, t0, func(tx *store.Tx) error {
+		var err error
+		remoteMessage, err = tx.Send(store.Message{
+			From: store.Patrol, To: store.Meta, Kind: store.KindNote,
+			Body: "Patrol relay note fixture.", Wakes: false,
+		}, store.Patrol)
+		return err
+	}); err != nil {
+		t.Fatalf("seed remote patrol note: %v", err)
+	}
+
+	code, out, errOut := pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+	if code != ExitOK {
+		t.Fatalf("sync-remotes exit=%d, stderr=%s, out=%s", code, errOut, out)
+	}
+	var syncResp struct {
+		Data syncRemotesJSON `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &syncResp); err != nil {
+		t.Fatalf("decode sync-remotes: %v (%s)", err, out)
+	}
+	if len(syncResp.Data.Machines) != 1 {
+		t.Fatalf("machines = %+v, want 1", syncResp.Data.Machines)
+	}
+	result := syncResp.Data.Machines[0]
+	if result.Imported != 1 || result.Duplicates != 0 || result.Acked != 1 || result.Error != "" {
+		t.Fatalf("sync result = %+v, want one imported and acked note with no errors", result)
+	}
+	if pair.agentListCalls != 0 || pair.agentPromptCalls != 0 {
+		t.Fatalf("wake path called agent list %d times and prompt %d times", pair.agentListCalls, pair.agentPromptCalls)
+	}
+	if got := pair.mac.rows(`SELECT sender || '|' || recipient || '|' || kind || '|' || wakes || '|' || state || '|' || body
+		FROM messages WHERE sender = 'patrol' AND recipient = 'meta'`); len(got) != 1 ||
+		got[0] != "patrol|meta|note|0|sent|Patrol relay note fixture." {
+		t.Fatalf("locally imported patrol note = %v", got)
+	}
+	if got := pair.remote.rows(`SELECT state FROM messages WHERE message_id = ?`, remoteMessage.ID); len(got) != 1 || got[0] != "closed" {
+		t.Fatalf("remote patrol note state = %v, want closed after ack", got)
+	}
+	if got := pair.remote.rows(`SELECT state || '|' || remote_role FROM remote_relays
+		WHERE direction = 'outbound' AND local_message_id = ?`, remoteMessage.ID); len(got) != 1 || got[0] != "acked|meta" {
+		t.Fatalf("remote ack ledger = %v, want acked|meta", got)
+	}
+	ackCalled := false
+	for _, call := range pair.sshCalls {
+		if strings.Contains(call, "mail ack-relay") && strings.Contains(call, remoteMessage.ID) {
+			ackCalled = true
+			break
+		}
+	}
+	if !ackCalled {
+		t.Fatalf("sync did not call ack-relay with remote message ID %q: %v", remoteMessage.ID, pair.sshCalls)
+	}
+
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
+	if code != ExitOK {
+		t.Fatalf("second sync-remotes exit=%d, stderr=%s, out=%s", code, errOut, out)
+	}
+	if err := json.Unmarshal([]byte(out), &syncResp); err != nil {
+		t.Fatalf("decode second sync-remotes: %v (%s)", err, out)
+	}
+	if len(syncResp.Data.Machines) != 1 {
+		t.Fatalf("second sync machines = %+v, want 1", syncResp.Data.Machines)
+	}
+	result = syncResp.Data.Machines[0]
+	if result.FlushedOutbound != 0 || result.Imported != 0 || result.Duplicates != 0 || result.Acked != 0 || result.Error != "" {
+		t.Fatalf("second sync = %+v, want no backlog and no errors", result)
 	}
 }
 
