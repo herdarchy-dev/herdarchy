@@ -25,9 +25,10 @@ func TestWaiterExitsWhenStoreSchemaIsNewer(t *testing.T) {
 		store.SchemaVersion+1, store.SchemaVersion))
 
 	r := h.hook(workerPane, "wait", fixture(t, "stop", nil))
-	if r.code != ExitWaitRestart || r.stderr != nudgeText+"\n" {
-		t.Fatalf("got %+v, want exit 76 with the restart nudge", r)
+	if r.code != ExitWaitRestart {
+		t.Fatalf("got exit %d, want exit %d", r.code, ExitWaitRestart)
 	}
+	assertWaitRestartNotice(t, r.stderr)
 }
 
 func TestWaiterExitsWhenExecutableIsReplaced(t *testing.T) {
@@ -73,9 +74,25 @@ func TestWaiterExitsWhenExecutableIsReplaced(t *testing.T) {
 		Now:    h.now,
 	}
 	code := runWaitWithExecutable(t.Context(), env, time.Second, executableInfo)
-	if code != ExitWaitRestart || stderr.String() != nudgeText+"\n" {
-		t.Fatalf("got exit %d, stderr %q; want exit %d with the restart nudge",
-			code, stderr.String(), ExitWaitRestart)
+	if code != ExitWaitRestart {
+		t.Fatalf("got exit %d, want exit %d", code, ExitWaitRestart)
+	}
+	assertWaitRestartNotice(t, stderr.String())
+}
+
+func assertWaitRestartNotice(t *testing.T, stderr string) {
+	t.Helper()
+	if stderr != waitRestartNotice {
+		t.Fatalf("got stderr %q, want %q", stderr, waitRestartNotice)
+	}
+	if strings.Contains(stderr, "new mail is waiting") || strings.Contains(stderr, "new mail for") {
+		t.Fatalf("wait restart notice looks like a new-mail prompt: %q", stderr)
+	}
+	if !strings.Contains(stderr, "restarting") || !strings.Contains(stderr, "no new mail") {
+		t.Fatalf("wait restart notice does not explain the restart and lack of new mail: %q", stderr)
+	}
+	if isUserPrompt(waitRestartNotice) {
+		t.Fatalf("wait restart notice was classified as user input: %q", waitRestartNotice)
 	}
 }
 

@@ -287,7 +287,7 @@ Herdarchy: new mail for worker-a. It is shown by the end of this turn or of a la
 
 The notice shows no mail: the hooks of the woken turn show it, one ask per turn. When the turn that takes the wake in can show no more, because it filed its end or is past its 8th Stop, the next turn shows it, and `wait` wakes that turn too. With several asks unread, each is shown in a woken turn of its own, which gets a notice of its own.
 
-If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints the fixed restart nudge and exits 76. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
+If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints a dedicated waiter-restart notice and exits 76. The notice says that this turn only restarts the waiter and that there is no new mail. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
 
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
 - `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as [patrol.md](patrol.md#no-waiter) describes.
@@ -304,7 +304,7 @@ If the running executable has been replaced or the store schema is newer than th
 - While herdr does not answer at its start, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
 - While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
 - A store fault on its first read, other than a busy store or a newer schema, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
-- A newer store schema and a replaced executable end the waiter with exit 76 and the restart nudge; the Claude plugin maps that status to wake exit 2.
+- A newer store schema and a replaced executable end the waiter with exit 76 and the dedicated waiter-restart notice; the Claude plugin maps that status to wake exit 2.
 
 ### Faults
 
