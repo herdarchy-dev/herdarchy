@@ -28,16 +28,18 @@ type AgentSession struct {
 // Agent is one entry of `herdr agent list`.
 // Name is empty for agents that were started without a name.
 type Agent struct {
-	Name          string            `json:"name"`
-	Agent         string            `json:"agent"`
-	PaneID        string            `json:"pane_id"`
-	TabID         string            `json:"tab_id"`
-	WorkspaceID   string            `json:"workspace_id"`
-	CWD           string            `json:"cwd"`
-	ForegroundCWD string            `json:"foreground_cwd"`
-	Status        string            `json:"agent_status"`
-	Tokens        map[string]string `json:"tokens"`
-	AgentSession  *AgentSession     `json:"agent_session,omitempty"`
+	Name           string            `json:"name"`
+	Agent          string            `json:"agent"`
+	PaneID         string            `json:"pane_id"`
+	Revision       int64             `json:"revision"`
+	StateChangeSeq int64             `json:"state_change_seq"`
+	TabID          string            `json:"tab_id"`
+	WorkspaceID    string            `json:"workspace_id"`
+	CWD            string            `json:"cwd"`
+	ForegroundCWD  string            `json:"foreground_cwd"`
+	Status         string            `json:"agent_status"`
+	Tokens         map[string]string `json:"tokens"`
+	AgentSession   *AgentSession     `json:"agent_session,omitempty"`
 }
 
 // Process is one foreground process from `herdr pane process-info`.
@@ -175,6 +177,18 @@ func (c Client) WorkspaceList(ctx context.Context) ([]Workspace, error) {
 // Every failure wraps ErrUnavailable.
 func (c Client) PaneRead(ctx context.Context, paneID string) (string, error) {
 	out, err := c.Runner.Run(ctx, "herdr", "pane", "read", "--source", "visible", "--raw", paneID)
+	if err != nil {
+		return "", fmt.Errorf("%w: pane read %s: %v", ErrUnavailable, paneID, err)
+	}
+	return string(out), nil
+}
+
+// PaneReadVisibleTail returns up to 25 lines from the visible pane output.
+func (c Client) PaneReadVisibleTail(ctx context.Context, paneID string) (string, error) {
+	if err := safeArg("pane", paneID); err != nil {
+		return "", err
+	}
+	out, err := c.Runner.Run(ctx, "herdr", "pane", "read", paneID, "--source", "visible", "--lines", "25")
 	if err != nil {
 		return "", fmt.Errorf("%w: pane read %s: %v", ErrUnavailable, paneID, err)
 	}

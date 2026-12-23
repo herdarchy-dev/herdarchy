@@ -191,6 +191,9 @@ settings_file = "` + settingsPath + `"
 		}
 		due := h.now().Add(30 * time.Minute)
 		_, err := tx.Send(store.Message{From: "meta", To: "w-rev", Kind: store.KindAsk, Due: &due, Body: "Locked parent criteria from meta"}, "meta")
+		if err == nil {
+			_, err = tx.Deliver("w-rev", "test")
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
