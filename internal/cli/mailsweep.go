@@ -190,6 +190,7 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 	if opts.withPatrol {
 		patrolRemotesQuiet(ctx, env, opts.every, opts.notifyMeta)
 	}
+	sortWorkspacesQuiet(ctx, env, opts.remotes)
 	return code
 }
 

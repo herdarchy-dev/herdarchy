@@ -195,6 +195,7 @@ func runRoleMove(ctx context.Context, env Env, roleName, wsID, label, parent str
 		data["tab_title"] = restoredTitle
 	}
 	r.outcome, r.data = OutcomeOK, data
+	sortWorkspacesQuiet(ctx, env, false)
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "moved %s workspace=%s tab=%s parent=%s\n", updated.Role, updated.WorkspaceID, updated.TabID, updated.ParentRole)
 		return err
