@@ -57,7 +57,7 @@ func newWorkspaceSortCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&remotes, "remotes", false, "sort enabled remote workspaces over SSH")
 	cmd.Flags().BoolVar(&localOnly, "local-only", false, "sort only the local Herdr host")
 	cmd.Flags().BoolVar(&machines, "machines", true, "sort saved SSH machines in endpoints.json")
-	cmd.Flags().BoolVar(&herdrEvent, "herdr-event", false, "read a workspace event from stdin")
+	cmd.Flags().BoolVar(&herdrEvent, "herdr-event", false, "handle a workspace event from stdin or HERDR_PLUGIN_EVENT")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("remotes", "local-only")
 	return writesResult(cmd)
@@ -66,9 +66,9 @@ func newWorkspaceSortCmd(env Env) *cobra.Command {
 func runWorkspaceSort(ctx context.Context, env Env, dryRun, remotes, localOnly, machines, herdrEvent, asJSON bool) int {
 	r := reply{command: "workspace sort", outcome: OutcomeError}
 	if herdrEvent {
-		ok, err := workspaceSortEvent(env.Stdin)
+		ok, err := workspaceSortEvent(env.Stdin, env.Getenv)
 		if err != nil {
-			r.failure = &failure{code: "invalid_event", scope: "stdin", message: err.Error(), next: "Pass a Herdr workspace event as JSON."}
+			r.failure = &failure{code: "invalid_event", scope: "stdin", message: err.Error(), next: "Pass a Herdr workspace event as JSON or set HERDR_PLUGIN_EVENT."}
 			return report(env, asJSON, r)
 		}
 		if !ok {
@@ -144,18 +144,25 @@ func runWorkspaceSort(ctx context.Context, env Env, dryRun, remotes, localOnly, 
 	return report(env, asJSON, r)
 }
 
-func workspaceSortEvent(input io.Reader) (bool, error) {
-	if input == nil {
-		return false, nil
-	}
-	b, err := io.ReadAll(io.LimitReader(input, 1<<20+1))
-	if err != nil {
-		return false, err
-	}
-	if len(b) > 1<<20 {
-		return false, fmt.Errorf("event exceeds size limit")
+func workspaceSortEvent(input io.Reader, getenv func(string) string) (bool, error) {
+	var b []byte
+	if input != nil {
+		var err error
+		b, err = io.ReadAll(io.LimitReader(input, 1<<20+1))
+		if err != nil {
+			return false, err
+		}
+		if len(b) > 1<<20 {
+			return false, fmt.Errorf("event exceeds size limit")
+		}
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
+		if getenv != nil {
+			switch getenv("HERDR_PLUGIN_EVENT") {
+			case "workspace.created", "workspace.renamed", "workspace.closed":
+				return true, nil
+			}
+		}
 		return false, nil
 	}
 	var event struct {

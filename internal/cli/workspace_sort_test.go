@@ -124,10 +124,26 @@ func TestSortHerdrEndpointsPreservesFieldsAndWritesPrivateFile(t *testing.T) {
 }
 
 func TestWorkspaceSortEventAndRemoteDryRun(t *testing.T) {
-	for _, event := range []string{"workspace.created", "workspace.renamed", "workspace.closed", "tab.created", ""} {
-		t.Run(event, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, pluginEvent string
+		wantSort, wantError      bool
+	}{
+		{"created JSON", `{"type":"workspace.created"}`, "", true, false},
+		{"renamed JSON", `{"type":"workspace.renamed"}`, "", true, false},
+		{"closed JSON", `{"type":"workspace.closed"}`, "", true, false},
+		{"empty env created", "", "workspace.created", true, false},
+		{"empty env renamed", "", "workspace.renamed", true, false},
+		{"empty env closed", "", "workspace.closed", true, false},
+		{"whitespace env event", " \t\n", "workspace.created", true, false},
+		{"unknown env event", "", "tab.created", false, false},
+		{"empty env event", "", "", false, false},
+		{"JSON takes precedence", `{"type":"tab.created"}`, "workspace.created", false, false},
+		{"invalid JSON", `{`, "workspace.created", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.stdin = map[bool]string{true: `{"type":"` + event + `"}`}[event != ""]
+			h.stdin = tc.input
+			h.env = map[string]string{"HERDR_PLUGIN_EVENT": tc.pluginEvent}
 			var lists int
 			h.runner.Handle = func(name string, args []string) ([]byte, error) {
 				if name == "herdr" {
@@ -141,17 +157,33 @@ func TestWorkspaceSortEventAndRemoteDryRun(t *testing.T) {
 				}
 				return nil, nil
 			}
-			if code := h.run("workspace", "sort", "--herdr-event"); code != ExitOK {
+			code := h.run("workspace", "sort", "--herdr-event")
+			if tc.wantError {
+				if !strings.Contains(h.stderr.String(), "unexpected end of JSON input") {
+					t.Fatalf("exit=%d stderr=%s", code, h.stderr.String())
+				}
+				return
+			}
+			if code != ExitOK {
 				t.Fatalf("exit=%d stderr=%s", code, h.stderr.String())
 			}
 			want := 0
-			if event == "workspace.created" || event == "workspace.renamed" || event == "workspace.closed" {
+			if tc.wantSort {
 				want = 1
 			}
 			if lists != want {
 				t.Fatalf("workspace list calls=%d want %d", lists, want)
 			}
 		})
+	}
+	if got, err := workspaceSortEvent(nil, func(string) string { return "workspace.closed" }); err != nil || !got {
+		t.Fatalf("nil stdin fallback = %t, %v", got, err)
+	}
+	if got, err := workspaceSortEvent(nil, nil); err != nil || got {
+		t.Fatalf("nil stdin without environment = %t, %v", got, err)
+	}
+	if _, err := workspaceSortEvent(strings.NewReader("{"), func(string) string { return "workspace.created" }); err == nil {
+		t.Fatal("invalid non-empty JSON did not return an error")
 	}
 	h := newHarness(t)
 	h.config(soloConfig)

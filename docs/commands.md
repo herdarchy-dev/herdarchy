@@ -193,6 +193,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy worker collect NAME [--keep-open] [--close] [--remove-worktree] [--force]` — collects a finished role and by default closes its tab or removes its clean linked worktree (pass `--keep-open` to leave the pane/worktree open); refuses when open asks or active children remain unless `--force` is given, and refuses (exit 2) when the linked worktree has uncommitted changes (tracked, staged, or untracked non-ignored files) or its `git status` check fails. `--force` never removes such a worktree: commit or stash first, or pass `--keep-open --force` to collect the role and keep the worktree. Worktree removal never passes `--force` to `herdr` or `git`, so they also refuse a dirty worktree. If `herdr` reports `workspace_not_found` for a worktree role whose directory still exists on disk, falls back to `git -C <repo_root> worktree remove`.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker spawn NAME --kind claude|codex|agy [--as worker|lead]`
+
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
   - Enforces `[worker]` policy defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
@@ -209,12 +210,15 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
     ```
 
     `pre_command` runs after the policy checks and must succeed; if it fails, no pane is created and spawn exits 75 (`spawn_pre_command_failed`). `env` is passed to `herdr tab create --env`; for `--implementation`, where `herdr worktree create` takes no environment, the agent starts in a new tab of the worktree workspace that has it, and the workspace's first tab is closed. `extra_args` come right after `--` of `herdr agent start`, ahead of AGENT_ARGS, and the `[worker]` policy checks see both: a conflict in `extra_args` is refused with exit 2, as in AGENT_ARGS. When `extra_args` ends with a flag that has no `=value` and AGENT_ARGS starts with a value (for example `--remote-control` then `hello`), spawn refuses, because the flag could take that value as its own; start AGENT_ARGS with a flag or write `--flag=value`.
+
   - Optionally pass `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours from now, checked before the tab opens) and `--task` to file the initial ask immediately after startup.
   - Before `herdr agent start`, waits up to `--timeout` (default 60s) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`). `agent_pane_busy` retries within the same wait; on timeout, the new tab or worktree workspace is removed.
 
 ### Workspaces
 
 - `herdarchy workspace sort [--dry-run] [--remotes | --local-only] [--machines=false] [--herdr-event] [--json]` — pins the active meta workspace, sorts top-level workspaces by label, and places linked worktrees below their repository. It also sorts saved SSH machines; Herdr workspace events trigger local workspace sorting only.
+
+Install the Herdr plugin for automatic tab labels and workspace sorting with `herdr plugin install herdarchy-dev/herdarchy/plugins/herdr`. For a local clone, use `herdr plugin link ./plugins/herdr`.
 
 ---
 
