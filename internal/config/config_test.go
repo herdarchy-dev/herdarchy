@@ -27,6 +27,9 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 || cfg.Patrol.NoWaiterAfter != 10*time.Minute {
 		t.Fatalf("defaults = %+v", cfg.Patrol)
 	}
+	if cfg.Mail.EffectiveTransientRetryMax() != 2 || cfg.Mail.EffectiveTransientRetryCooldown() != 5*time.Second {
+		t.Fatalf("mail retry defaults = (%d, %s)", cfg.Mail.EffectiveTransientRetryMax(), cfg.Mail.EffectiveTransientRetryCooldown())
+	}
 }
 
 func TestLoadGateChezmoiSources(t *testing.T) {
@@ -62,6 +65,10 @@ no_waiter_after = "7m"
 
 [notify]
 title = "public title"
+
+[mail]
+transient_retry_max = 0
+transient_retry_cooldown_seconds = 0
 `)
 	writeFile(t, dir, PrivateFile, `
 [patrol]
@@ -82,6 +89,7 @@ queue_command = "/usr/local/bin/example-queue"
 			NoWaiterAfter: 7 * time.Minute,
 		},
 		Notify:    Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
+		Mail:      Mail{TransientRetryMax: intPointer(0), TransientRetryCooldownSeconds: intPointer(0)},
 		Worker:    Worker{DiffBudget: 400},
 		Hierarchy: Hierarchy{Mode: "warn"},
 		Review:    Default().Review,
@@ -114,6 +122,10 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
 		"zero connect":                   {"[remote]\nconnect_timeout_seconds = 0\n", "remote.connect_timeout_seconds"},
+		"retry max too low":              {"[mail]\ntransient_retry_max = -1\n", "must be between 0 and 5"},
+		"retry max too high":             {"[mail]\ntransient_retry_max = 6\n", "must be between 0 and 5"},
+		"retry cooldown too low":         {"[mail]\ntransient_retry_cooldown_seconds = -1\n", "must be between 0 and 300"},
+		"retry cooldown too high":        {"[mail]\ntransient_retry_cooldown_seconds = 301\n", "must be between 0 and 300"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

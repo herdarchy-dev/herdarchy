@@ -256,6 +256,8 @@ Each StopFailure or Interrupt also marks the agent's unread mail. A StopFailure 
 
 Only the first StopFailure since the agent's last Stop, or since its session started, sends a note that wakes its recipient. Later ones send notes that wake nobody. An Interrupt between them does not change this.
 
+Transient stream disconnects may be retried up to `[mail] transient_retry_max` times (default `2`; `0` disables retries), with `[mail] transient_retry_cooldown_seconds` between attempts (default `5`). A retry requires `server_error` and a listed connection-loss phrase in structured StopFailure details or the last assistant message; rate limits, authentication, billing, model and request errors are not retried. The hook records a due retry in SQLite and exits; `mail sweep` sends it only to a unique idle or done session with a recognized empty input prompt. This also covers direct conversations with no open ask. Classification uses structured hook input and SQLite state, never visible screen text; pane reads only guard dispatch against typed or modal input. The bounded retry does not add a hook loop and leaves regular Claude mail on `asyncRewake`, consistent with the design non-goal against unbounded hooks and screen-text-driven decisions.
+
 A set-aside ask is not made unread at once, which would wake the session and undo the user's Esc. It comes back as the previous section describes: after a later `DONE`, or at the first Stop of a later turn. One that waits on an answer comes back only with that answer.
 
 A Stop, StopFailure or Interrupt with another `prompt_id` than the turn that holds an ask means that the turn ended without filing an answer. The ask goes back to unread, and its asker gets a note that wakes nobody. A Stop then shows it again.
