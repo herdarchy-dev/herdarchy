@@ -214,7 +214,7 @@ func TestMailSweepNotifyMetaFilesWakingNoteOncePerEpisode(t *testing.T) {
 }
 
 func TestMailHookRecordsEnforcerEventAndStatusShowsEnforcers(t *testing.T) {
-	t.Parallel()
+	// Keep the short best-effort event write out of parallel race-test load.
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{

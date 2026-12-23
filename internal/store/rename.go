@@ -34,12 +34,38 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 		if err := tx.validateRenameTarget(new); err != nil {
 			return err
 		}
-		var reserved bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE (old_role IN (?,?) OR new_role=?) AND state IN ('applying','applied'))`, old, new, new).Scan(&reserved); err != nil {
+		var oldReserved bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE old_role=? AND state IN ('applying','applied'))`, old).Scan(&oldReserved); err != nil {
 			return classify(err)
 		}
-		if reserved {
-			return newError(CodeHierarchyRefused, "role name is already reserved by an alias")
+		if oldReserved {
+			return newError(CodeHierarchyRefused, "old role name is already reserved by an alias")
+		}
+		var newAliasState string
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT state FROM role_renames WHERE old_role=? AND state IN ('applying','applied')`, new).Scan(&newAliasState)
+		if err != nil && err != sql.ErrNoRows {
+			return classify(err)
+		}
+		newIsCurrentAlias := false
+		switch newAliasState {
+		case "applying":
+			return newError(CodeHierarchyRefused, "new role name is reserved by an applying alias")
+		case "applied":
+			target, _, err := tx.resolveRoleAlias(new)
+			if err != nil {
+				return err
+			}
+			if target != old {
+				return newError(CodeHierarchyRefused, "new role name is an alias for another role")
+			}
+			newIsCurrentAlias = true
+		}
+		var targetReserved bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE new_role=? AND state='applied')`, new).Scan(&targetReserved); err != nil {
+			return classify(err)
+		}
+		if targetReserved && !newIsCurrentAlias {
+			return newError(CodeHierarchyRefused, "new role name is already the target of another applied alias")
 		}
 		_, err = tx.tx.ExecContext(tx.ctx, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES(?,?,'applying',?,?)`, old, new, Stamp(now), Stamp(now))
 		return classify(err)
@@ -99,6 +125,12 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 			return classify(err)
 		}
 		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE capture_candidates SET role=?,updated_at=? WHERE role=?`, new, Stamp(now), old); err != nil {
+			return classify(err)
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM role_renames WHERE old_role=? AND state='applied'`, new); err != nil {
+			return classify(err)
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE role_renames SET new_role=?,updated_at=? WHERE new_role=? AND state='applied' AND old_role<>?`, new, Stamp(now), old, new); err != nil {
 			return classify(err)
 		}
 		res, err := tx.tx.ExecContext(tx.ctx, `UPDATE role_renames SET state='applied',updated_at=? WHERE old_role=? AND new_role=? AND state='applying'`, Stamp(now), old, new)

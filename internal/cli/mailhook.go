@@ -238,6 +238,7 @@ type hookInput struct {
 	ErrorDetails         any     `json:"error_details"`
 	Source               string  `json:"source"`
 	Reason               string  `json:"reason"`
+	Model                string  `json:"model"`
 	Via                  string  `json:"via"`
 	Status               string  `json:"status"`
 	StopHookActive       bool    `json:"stop_hook_active"`
@@ -558,6 +559,10 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
+			if err == nil && (step.name == "start" || step.name == "stop" || step.name == "model-request") {
+				syncWorkerModelRoleNameBestEffort(ctx, env, h.d, h.role, h.paneID, h.host,
+					in.Model, in.TranscriptPath, false)
+			}
 		}
 	}
 	return hookExit(env, step.name, err)
