@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -81,8 +82,20 @@ func runRoleRename(ctx context.Context, env Env, old, new string, asJSON bool) i
 		}
 		if existing, found, err := s.Role(new); err != nil {
 			return err
-		} else if found {
+		} else if found && existing.State != store.RoleClosed && existing.State != store.RoleCollected {
 			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("new role name %q is already used by a %s role", new, existing.State)}
+		}
+		children, err := s.ActiveChildren(new)
+		if err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("new role name %q still has active child role(s): %s", new, strings.Join(children, ", "))}
+		}
+		if _, open, err := s.OpenHandoffForRole(new); err != nil {
+			return err
+		} else if open {
+			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("new role name %q has an open handoff", new)}
 		}
 		if handoff, open, err := s.OpenHandoffForRole(old); err != nil {
 			return err

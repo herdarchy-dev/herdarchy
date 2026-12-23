@@ -128,7 +128,7 @@ func (tx *Tx) ensureParentSeed(parentRole, ts string) error {
 
 // CanSpawn enforces D-1 Option A: Meta and Leads may spawn Leads or Workers;
 // Workers may never spawn children. Refuses spawning reserved roles,
-// duplicating active/collected roles, or introducing hierarchy cycles.
+// duplicating active roles, or introducing hierarchy cycles.
 func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if err := ValidRole(childRole); err != nil {
 		return err
@@ -143,6 +143,11 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if alias {
 		return newError(CodeHierarchyRefused, "role %q is reserved by an alias", childRole)
 	}
+	if _, open, err := s.OpenHandoffForRole(childRole); err != nil {
+		return err
+	} else if open {
+		return newError(CodeHierarchyRefused, "role %q has an open handoff", childRole)
+	}
 	if childTier != TierLead && childTier != TierWorker {
 		return newError(CodeHierarchyRefused, "spawn tier must be lead or worker, got %q", childTier)
 	}
@@ -155,7 +160,7 @@ func (s *Snapshot) CanSpawn(parentRole, childRole, childTier string) error {
 	if existing, ok, err := s.Role(childRole); err != nil {
 		return err
 	} else if ok {
-		if existing.State != RoleClosed {
+		if existing.State != RoleClosed && existing.State != RoleCollected {
 			return newError(CodeHierarchyRefused,
 				"role %q is still %s; close/clean it up before re-spawning", childRole, existing.State)
 		}
@@ -464,8 +469,8 @@ func (s *Snapshot) CanAdopt(rec RoleRecord) error {
 	}
 	var owner string
 	err := s.tx.QueryRowContext(s.ctx,
-		`SELECT role FROM roles WHERE pane_id = ? AND state != ? AND role != ? LIMIT 1`,
-		rec.PaneID, RoleClosed, rec.Role,
+		`SELECT role FROM roles WHERE pane_id = ? AND state = ? AND role != ? LIMIT 1`,
+		rec.PaneID, RoleActive, rec.Role,
 	).Scan(&owner)
 	if err == nil {
 		return newError(CodeHierarchyRefused, "pane %s is already owned by unclosed role %q", rec.PaneID, owner)
@@ -477,8 +482,8 @@ func (s *Snapshot) CanAdopt(rec RoleRecord) error {
 	if err != nil {
 		return err
 	}
-	if exists && existing.State != RoleClosed {
-		if existing.State == RoleActive && existing.PaneID == rec.PaneID {
+	if exists && existing.State == RoleActive {
+		if existing.PaneID == rec.PaneID {
 			if rec.Tier != existing.Tier {
 				return newError(CodeHierarchyRefused,
 					"role %q is already active on pane %s with tier %q, cannot re-adopt as %q",
@@ -604,8 +609,8 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			project = excluded.project,
 			agent_kind = excluded.agent_kind,
 			state = excluded.state,
-			paused_until = CASE WHEN roles.state <> 'active' OR roles.pane_id <> excluded.pane_id THEN NULL ELSE roles.paused_until END,
-			pause_reason = CASE WHEN roles.state <> 'active' OR roles.pane_id <> excluded.pane_id THEN '' ELSE roles.pause_reason END,
+			paused_until = NULL,
+			pause_reason = '',
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,

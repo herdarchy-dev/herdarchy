@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -60,6 +61,120 @@ func TestRenameRoleMovesLiveRowsAndKeepsClosedHistory(t *testing.T) {
 	}
 	if got := storetest.Rows(t, root, `SELECT state FROM role_renames`); len(got) != 1 || got[0] != "applied" {
 		t.Fatalf("rename: %v", got)
+	}
+}
+
+func TestRenameRoleReusesInactiveTargetsAndPreservesHistory(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{store.RoleClosed, store.RoleCollected} {
+		for _, withChild := range []bool{false, true} {
+			t.Run(state+"/child="+map[bool]string{false: "no", true: "yes"}[withChild], func(t *testing.T) {
+				root, seed, now := renameFixture(t)
+				storetest.Exec(t, root,
+					`INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','`+state+`','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`,
+					`INSERT INTO messages(message_id,sender,recipient,kind,body,wakes,due,state,sent_at) VALUES('history-new','new-spruce','dest-spruce','ask','kept',1,'2026-12-20T13:00:00Z','closed','2026-12-20T12:00:00Z')`,
+					`INSERT INTO evidence(evidence_id,role,kind,status,summary,created_at) VALUES('history-new','new-spruce','run','pass','kept','2026-12-20T12:00:00Z')`,
+					`INSERT INTO handoffs(handoff_id,role,target_kind,state,created_at,updated_at) VALUES('history-new','new-spruce','claude','committed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`,
+					`INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('new-spruce','prior-spruce','aborted','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`,
+					`INSERT INTO role_turns(role,session,turn,changed_at) VALUES('new-spruce','stale-session','busy','2026-12-20T12:00:00Z')`,
+					`INSERT INTO capture_candidates(candidate_id,role,source_span,summary,status,created_at,updated_at) VALUES('candidate-target','new-spruce','span-dup','kept','open','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),('candidate-old-dup','old-spruce','span-dup','duplicate','open','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),('candidate-old','old-spruce','span-old','moved','open','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				if withChild {
+					storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('child-new','new-spruce','worker','local','closed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				}
+				if err := store.RenameRole(ctx, root, seed, now.Add(time.Minute), "old-spruce", "new-spruce"); err != nil {
+					t.Fatal(err)
+				}
+				if got := storetest.Rows(t, root, `SELECT state FROM roles WHERE role='new-spruce'`); len(got) != 1 || got[0] != store.RoleActive {
+					t.Fatalf("target role: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT sender,recipient,body,state FROM messages WHERE message_id='history-new'`); len(got) != 1 || got[0] != "new-spruce|dest-spruce|kept|closed" {
+					t.Fatalf("target message: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT role,summary FROM evidence WHERE evidence_id='history-new'`); len(got) != 1 || got[0] != "new-spruce|kept" {
+					t.Fatalf("target evidence: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT role,state,updated_at FROM handoffs WHERE handoff_id='history-new'`); len(got) != 1 || got[0] != "new-spruce|committed|2026-12-20T12:00:00Z" {
+					t.Fatalf("target handoff: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT old_role,new_role,state FROM role_renames WHERE old_role='new-spruce'`); len(got) != 1 || got[0] != "new-spruce|prior-spruce|aborted" {
+					t.Fatalf("target rename history: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT session FROM role_turns WHERE role='new-spruce'`); len(got) != 1 || got[0] != "session-spruce" {
+					t.Fatalf("role turns: %v", got)
+				}
+				if got := storetest.Rows(t, root, `SELECT role,source_span FROM capture_candidates WHERE role='new-spruce' ORDER BY candidate_id`); len(got) != 2 || got[0] != "new-spruce|span-old" || got[1] != "new-spruce|span-dup" {
+					t.Fatalf("capture candidates: %v", got)
+				}
+				if withChild {
+					if got := storetest.Rows(t, root, `SELECT parent_role,state FROM roles WHERE role='child-new'`); len(got) != 1 || got[0] != "new-spruce|closed" {
+						t.Fatalf("historical child: %v", got)
+					}
+				}
+				if got := storetest.Rows(t, root, `PRAGMA foreign_key_check`); len(got) != 0 {
+					t.Fatalf("foreign key check: %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRenameRoleRefusesUnsafeTargetsBeforeCallback(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, string)
+	}{
+		{"active", func(t *testing.T, root string) {
+			storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+		{"active child", func(t *testing.T, root string) {
+			storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','closed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),('child-new','new-spruce','worker','local','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+		{"open handoff", func(t *testing.T, root string) {
+			storetest.Exec(t, root,
+				`INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','collected','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`,
+				`INSERT INTO handoffs(handoff_id,role,target_kind,state,created_at,updated_at) VALUES('open-new','new-spruce','claude','preparing','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+		{"old alias", func(t *testing.T, root string) {
+			storetest.Exec(t, root, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('old-spruce','prior-spruce','applied','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+		{"target old alias", func(t *testing.T, root string) {
+			storetest.Exec(t, root, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('new-spruce','prior-spruce','applying','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+		{"target new alias", func(t *testing.T, root string) {
+			storetest.Exec(t, root, `INSERT INTO role_renames(old_role,new_role,state,created_at,updated_at) VALUES('prior-spruce','new-spruce','applied','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, seed, now := renameFixture(t)
+			tc.setup(t, root)
+			called := false
+			err := store.RenameRole(context.Background(), root, seed, now, "old-spruce", "new-spruce", func() error { called = true; return nil })
+			var se *store.Error
+			if !errors.As(err, &se) || se.Code != store.CodeHierarchyRefused || called {
+				t.Fatalf("RenameRole error=%v callback=%v", err, called)
+			}
+		})
+	}
+}
+
+func TestRenameRoleRechecksTargetBeforeMoving(t *testing.T) {
+	for _, child := range []bool{false, true} {
+		t.Run(map[bool]string{false: "active", true: "active child"}[child], func(t *testing.T) {
+			root, seed, now := renameFixture(t)
+			storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('new-spruce','meta','lead','local','closed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+			err := store.RenameRole(context.Background(), root, seed, now, "old-spruce", "new-spruce", func() error {
+				if child {
+					storetest.Exec(t, root, `INSERT INTO roles(role,parent_role,tier,machine,state,created_at,updated_at) VALUES('child-new','new-spruce','worker','local','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+				} else {
+					storetest.Exec(t, root, `UPDATE roles SET state='active' WHERE role='new-spruce'`)
+				}
+				return nil
+			})
+			var se *store.Error
+			if !errors.As(err, &se) || se.Code != store.CodeHierarchyRefused {
+				t.Fatalf("RenameRole error=%v", err)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -30,13 +31,11 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 		if !ok || role.State != RoleActive {
 			return newError(CodeRoleNotFound, "active role %q not found", old)
 		}
-		if _, ok, err := tx.Role(new); err != nil {
+		if err := tx.validateRenameTarget(new); err != nil {
 			return err
-		} else if ok {
-			return newError(CodeHierarchyRefused, "role %q already exists", new)
 		}
 		var reserved bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE (old_role=? OR old_role=?) AND state IN ('applying','applied'))`, old, new).Scan(&reserved); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM role_renames WHERE (old_role IN (?,?) OR new_role=?) AND state IN ('applying','applied'))`, old, new, new).Scan(&reserved); err != nil {
 			return classify(err)
 		}
 		if reserved {
@@ -69,22 +68,38 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 		if _, err := tx.tx.ExecContext(tx.ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
 			return err
 		}
+		if err := tx.validateRenameTarget(new); err != nil {
+			return err
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM role_turns WHERE role=?`, new); err != nil {
+			return classify(err)
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE role_turns SET role=? WHERE role=?`, new, old); err != nil {
+			return classify(err)
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM roles WHERE role=? AND state IN (?,?)`, new, RoleClosed, RoleCollected); err != nil {
+			return classify(err)
+		}
 		updates := []struct {
 			query string
 			args  []any
 		}{
 			{`UPDATE roles SET parent_role=? WHERE parent_role=?`, []any{new, old}},
 			{`UPDATE roles SET role=? WHERE role=?`, []any{new, old}},
-			{`UPDATE role_turns SET role=? WHERE role=?`, []any{new, old}},
 			{`UPDATE messages SET sender=CASE WHEN sender=? THEN ? ELSE sender END, recipient=CASE WHEN recipient=? THEN ? ELSE recipient END WHERE state IN ('sent','delivered') AND (sender=? OR recipient=?)`, []any{old, new, old, new, old, old}},
 			{`UPDATE handoffs SET role=?,updated_at=? WHERE role=? AND state IN ('preparing','staged')`, []any{new, Stamp(now), old}},
 			{`UPDATE evidence SET role=? WHERE role=?`, []any{new, old}},
-			{`UPDATE capture_candidates SET role=?,updated_at=? WHERE role=?`, []any{new, Stamp(now), old}},
 		}
 		for _, u := range updates {
 			if _, err := tx.tx.ExecContext(tx.ctx, u.query, u.args...); err != nil {
 				return classify(err)
 			}
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM capture_candidates WHERE role=? AND source_span<>'' AND EXISTS (SELECT 1 FROM capture_candidates AS existing WHERE existing.role=? AND existing.source_span=capture_candidates.source_span)`, old, new); err != nil {
+			return classify(err)
+		}
+		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE capture_candidates SET role=?,updated_at=? WHERE role=?`, new, Stamp(now), old); err != nil {
+			return classify(err)
 		}
 		res, err := tx.tx.ExecContext(tx.ctx, `UPDATE role_renames SET state='applied',updated_at=? WHERE old_role=? AND new_role=? AND state='applying'`, Stamp(now), old, new)
 		if err != nil {
@@ -99,6 +114,29 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 		return nil
 	}
 	return markAborted(err)
+}
+
+func (tx *Tx) validateRenameTarget(name string) error {
+	role, exists, err := tx.Role(name)
+	if err != nil {
+		return err
+	}
+	if exists && role.State != RoleClosed && role.State != RoleCollected {
+		return newError(CodeHierarchyRefused, "role %q is still %s", name, role.State)
+	}
+	children, err := tx.ActiveChildren(name)
+	if err != nil {
+		return err
+	}
+	if len(children) > 0 {
+		return newError(CodeHierarchyRefused, "role %q still has active child role(s): %s", name, strings.Join(children, ", "))
+	}
+	if _, open, err := tx.OpenHandoffForRole(name); err != nil {
+		return err
+	} else if open {
+		return newError(CodeHierarchyRefused, "role %q has an open handoff", name)
+	}
+	return nil
 }
 
 func (t *Tx) resolveRoleAlias(role string) (string, bool, error) {
