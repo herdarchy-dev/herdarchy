@@ -67,6 +67,32 @@ func TestAgentListUnavailable(t *testing.T) {
 	}
 }
 
+func TestNotificationShowArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		title string
+		body  string
+		sound string
+		want  []string
+	}{
+		{name: "without optional flags", title: "Closed tab", want: []string{"notification", "show", "Closed tab"}},
+		{name: "with optional flags", title: "Closed tab", body: "Reason: finished", sound: "none", want: []string{"notification", "show", "--sound", "none", "--body", "Reason: finished", "Closed tab"}},
+		{name: "body only", title: "Closed tab", body: "Reason: finished", want: []string{"notification", "show", "--body", "Reason: finished", "Closed tab"}},
+		{name: "sound only", title: "Closed tab", sound: "done", want: []string{"notification", "show", "--sound", "done", "Closed tab"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := runnerReturning(nil, nil)
+			if err := (Client{Runner: fake}).NotificationShow(context.Background(), tc.title, tc.body, tc.sound); err != nil {
+				t.Fatalf("NotificationShow: %v", err)
+			}
+			calls := fake.Calls()
+			if len(calls) != 1 || calls[0].Name != "herdr" || !slices.Equal(calls[0].Args, tc.want) {
+				t.Fatalf("calls = %+v, want one herdr %v", calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkspaceList(t *testing.T) {
 	for _, tc := range []struct {
 		out    string

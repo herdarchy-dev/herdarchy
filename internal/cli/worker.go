@@ -1352,24 +1352,27 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 // orphaned Git worktree is not leaked while still letting already-removed
 // workspaces transition cleanly to closed. It never forces either removal, so
 // herdr and git refuse a worktree with modified or untracked files.
-func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) error {
+func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
 	err := client.WorktreeRemove(ctx, rl.WorkspaceID)
-	if err == nil || !errors.Is(err, herdr.ErrNotFound) {
-		return err
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, herdr.ErrNotFound) {
+		return false, err
 	}
 	if rl.WorktreePath == "" {
-		return nil
+		return false, nil
 	}
 	if _, statErr := os.Stat(rl.WorktreePath); os.IsNotExist(statErr) {
-		return nil
+		return false, nil
 	}
 	if rl.RepoRoot == "" {
-		return fmt.Errorf("herdr workspace %s not found and repo_root is unknown for remaining worktree %s", rl.WorkspaceID, rl.WorktreePath)
+		return false, fmt.Errorf("herdr workspace %s not found and repo_root is unknown for remaining worktree %s", rl.WorkspaceID, rl.WorktreePath)
 	}
 	if _, gitErr := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "remove", "--", rl.WorktreePath); gitErr != nil {
-		return fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, gitErr)
+		return false, fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, gitErr)
 	}
-	return nil
+	return true, nil
 }
 
 func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, closePane, removeWorktree, force, asJSON bool) int {
@@ -1401,6 +1404,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
+	actor := closeNoticeActor(ctx, env, d)
 
 	if removeWorktree && rec.WorktreePath == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
@@ -1457,29 +1461,44 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 	client := herdr.Client{Runner: env.Runner}
 	shouldMarkClosed := false
 	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
-		if err := removeWorktreeWithFallback(ctx, env, client, updated); err != nil {
+		closedSurface, err := removeWorktreeWithFallback(ctx, env, client, updated)
+		if err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
 				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
 			return report(env, asJSON, r)
 		}
+		if closedSurface {
+			notifySurfaceCloseBestEffort(ctx, env, d, client, surfaceCloseNotice{
+				Source: "worker collect", Surface: "worktree", Target: updated.WorktreePath,
+				Role: updated.Role, Actor: actor, Reason: "collected worker; removed clean worktree",
+			})
+		}
 		shouldMarkClosed = true
 	} else if closePane {
 		var closeErr error
+		var closedSurface bool
+		surface, target, reason := "", "", ""
 		if updated.WorktreePath != "" && updated.WorkspaceID != "" {
 			// WorkspaceClose closes the UI workspace but leaves the Git worktree on disk,
 			// so keep state=collected for later cleanup --apply / --remove-worktree.
 			closeErr = client.WorkspaceClose(ctx, updated.WorkspaceID)
 			if errors.Is(closeErr, herdr.ErrNotFound) {
 				closeErr = nil
+			} else if closeErr == nil {
+				closedSurface = true
 			}
+			surface, target, reason = "workspace", updated.WorkspaceID, "collected worker; closed workspace"
 		} else {
 			if updated.TabID != "" {
 				closeErr = client.TabClose(ctx, updated.TabID)
 				if errors.Is(closeErr, herdr.ErrNotFound) {
 					closeErr = nil
+				} else if closeErr == nil {
+					closedSurface = true
 				}
 			}
+			surface, target, reason = "tab", updated.TabID, "collected worker; closed tab"
 			if closeErr == nil {
 				shouldMarkClosed = true
 			}
@@ -1489,6 +1508,12 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 				message: closeErr.Error(),
 				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to finish closing."}
 			return report(env, asJSON, r)
+		}
+		if closedSurface {
+			notifySurfaceCloseBestEffort(ctx, env, d, client, surfaceCloseNotice{
+				Source: "worker collect", Surface: surface, Target: target,
+				Role: updated.Role, Actor: actor, Reason: reason,
+			})
 		}
 	}
 
