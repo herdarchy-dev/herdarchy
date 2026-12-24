@@ -612,6 +612,8 @@ type Pane struct {
 	PaneID                string            `json:"pane_id"`
 	TabID                 string            `json:"tab_id"`
 	WorkspaceID           string            `json:"workspace_id"`
+	CWD                   string            `json:"cwd"`
+	ForegroundCWD         string            `json:"foreground_cwd"`
 	Agent                 string            `json:"agent"`
 	Status                string            `json:"agent_status"`
 	TerminalTitleStripped string            `json:"terminal_title_stripped"`

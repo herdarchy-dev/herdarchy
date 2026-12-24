@@ -46,19 +46,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 			roleTabs[r.TabID] = true
 		}
 		if r.WorktreePath != "" {
-			activePaths[filepath.Clean(r.WorktreePath)] = true
-		}
-	}
-	parentRoots, parentKeys := map[string]bool{}, map[string]bool{}
-	for _, ws := range workspaces {
-		if ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
-			continue
-		}
-		if ws.Worktree.RepoRoot != "" {
-			parentRoots[filepath.Clean(ws.Worktree.RepoRoot)] = true
-		}
-		if ws.Worktree.RepoKey != "" {
-			parentKeys[ws.Worktree.RepoKey] = true
+			activePaths[canonicalPath(r.WorktreePath)] = true
 		}
 	}
 	panesByWS := map[string][]herdr.Pane{}
@@ -71,6 +59,18 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 		slices.SortFunc(panesByWS[wsID], func(a, b herdr.Pane) int {
 			return strings.Compare(a.PaneID, b.PaneID)
 		})
+	}
+	parentWorkspaces := map[string]bool{}
+	for _, parent := range workspaces {
+		if parent.Worktree != nil && parent.Worktree.IsLinkedWorktree {
+			continue
+		}
+		for _, child := range workspaces {
+			if linkedWorktreeBelongsToParent(parent, child, panesByWS[parent.WorkspaceID]) {
+				parentWorkspaces[parent.WorkspaceID] = true
+				break
+			}
+		}
 	}
 
 	probes := 0
@@ -122,6 +122,9 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 				if !allIdleBareShell(tps) {
 					continue
 				}
+				if isSoleRepoAnchorTab(ws, tabID, ps, tps) {
+					continue
+				}
 				issues = append(issues, patrolIssue{
 					Machine: machineLabel,
 					Kind:    "empty_shell_tab",
@@ -133,18 +136,11 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 			}
 			continue
 		}
-		if consult.workspaces[ws.WorkspaceID] {
+		if consult.workspaces[ws.WorkspaceID] || agentsByWS[ws.WorkspaceID] > 0 || len(rolesByWS[ws.WorkspaceID]) > 0 || parentWorkspaces[ws.WorkspaceID] {
 			continue
 		}
-		if agentsByWS[ws.WorkspaceID] > 0 {
+		if ws.Worktree != nil && ws.Worktree.CheckoutPath != "" && activePaths[canonicalPath(ws.Worktree.CheckoutPath)] {
 			continue
-		}
-		if ws.Worktree != nil {
-			if (ws.Worktree.RepoRoot != "" && parentRoots[filepath.Clean(ws.Worktree.RepoRoot)]) ||
-				(ws.Worktree.RepoKey != "" && parentKeys[ws.Worktree.RepoKey]) ||
-				(ws.Worktree.CheckoutPath != "" && activePaths[filepath.Clean(ws.Worktree.CheckoutPath)]) {
-				continue
-			}
 		}
 		if !allIdleBareShell(ps) {
 			continue
@@ -159,6 +155,67 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 		})
 	}
 	return issues
+}
+
+func isSoleRepoAnchorTab(ws herdr.Workspace, tabID string, workspacePanes, tabPanes []herdr.Pane) bool {
+	if ws.Worktree == nil || ws.Worktree.IsLinkedWorktree {
+		return false
+	}
+	roots := repoPathIdentities(ws.Worktree.RepoRoot, ws.Worktree.CheckoutPath)
+	if len(roots) == 0 || !panesHaveRepoCWD(tabPanes, roots) {
+		return false
+	}
+	for _, pane := range workspacePanes {
+		if pane.TabID != "" && pane.TabID != tabID && paneHasRepoCWD(pane, roots) {
+			return false
+		}
+	}
+	return true
+}
+
+func panesHaveRepoCWD(panes []herdr.Pane, roots []string) bool {
+	for _, pane := range panes {
+		if paneHasRepoCWD(pane, roots) {
+			return true
+		}
+	}
+	return false
+}
+
+func paneHasRepoCWD(pane herdr.Pane, roots []string) bool {
+	for _, root := range roots {
+		if pathWithin(root, pane.CWD) {
+			return true
+		}
+	}
+	return false
+}
+
+func linkedWorktreeBelongsToParent(parent, child herdr.Workspace, parentPanes []herdr.Pane) bool {
+	if parent.Worktree != nil && parent.Worktree.IsLinkedWorktree ||
+		child.Worktree == nil || !child.Worktree.IsLinkedWorktree {
+		return false
+	}
+	childRoot := canonicalPath(child.Worktree.RepoRoot)
+	if parent.Worktree != nil {
+		for _, parentRoot := range repoPathIdentities(parent.Worktree.RepoRoot, parent.Worktree.CheckoutPath) {
+			if childRoot != "" && parentRoot == childRoot {
+				return true
+			}
+		}
+		parentKey, childKey := repoKeyIdentity(parent.Worktree.RepoKey), repoKeyIdentity(child.Worktree.RepoKey)
+		if parentKey != "" && childKey != "" && parentKey == childKey {
+			return true
+		}
+	}
+	if childRoot != "" {
+		for _, pane := range parentPanes {
+			if pathWithin(childRoot, pane.CWD) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func paneIsIdleBareShell(ctx context.Context, runner command.Runner, paneID string) bool {

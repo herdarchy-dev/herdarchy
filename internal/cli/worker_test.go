@@ -268,6 +268,32 @@ func TestPrimaryWorkspaceSelection(t *testing.T) {
 	}
 }
 
+func TestPrimaryWorkspaceMatchesSymlinkedRepoArgument(t *testing.T) {
+	realRepo := t.TempDir()
+	aliasRoot := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(realRepo, aliasRoot); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	workspacesJSON, err := json.Marshal(struct {
+		Result struct {
+			Workspaces []herdr.Workspace `json:"workspaces"`
+		} `json:"result"`
+	}{Result: struct {
+		Workspaces []herdr.Workspace `json:"workspaces"`
+	}{Workspaces: []herdr.Workspace{{
+		WorkspaceID: "w-main",
+		Worktree:    &herdr.WorkspaceWorktree{RepoRoot: realRepo, CheckoutPath: realRepo},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &leadPlacementRunner{workspaces: string(workspacesJSON)}
+	got, create, err := primaryWorkspace(context.Background(), herdr.Client{Runner: runner}, aliasRoot, "")
+	if err != nil || create || got != "w-main" {
+		t.Fatalf("primaryWorkspace = (%q, %v, %v), want existing workspace w-main", got, create, err)
+	}
+}
+
 func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
 	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
 	shellPollInterval = time.Millisecond
