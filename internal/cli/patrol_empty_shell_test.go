@@ -163,14 +163,14 @@ func TestEmptyShellFlagsRepoTabWhenAnotherTabAnchorsRepository(t *testing.T) {
 		Worktree:    &herdr.WorkspaceWorktree{RepoRoot: "/repo/demo", CheckoutPath: "/repo/demo"},
 	}}
 	panes := []herdr.Pane{
-		{PaneID: "w-lead:p1", TabID: "w-lead:t1", WorkspaceID: "w-lead", CWD: "/repo/demo/src", Agent: "codex"},
-		{PaneID: "w-lead:p2", TabID: "w-lead:t2", WorkspaceID: "w-lead", CWD: "/repo/demo"},
+		{PaneID: "w-lead:p1", TabID: "w-lead:t1", WorkspaceID: "w-lead", CWD: "/repo/demo"},
+		{PaneID: "w-lead:p2", TabID: "w-lead:t2", WorkspaceID: "w-lead", CWD: "/repo/demo/src", Agent: "codex"},
 	}
-	agents := []herdr.Agent{{Name: "lead-test", TabID: "w-lead:t1", WorkspaceID: "w-lead", Agent: "codex"}}
-	roles := []store.RoleRecord{{Role: "lead-test", WorkspaceID: "w-lead", TabID: "w-lead:t1", State: store.RoleActive}}
+	agents := []herdr.Agent{{Name: "lead-test", TabID: "w-lead:t2", WorkspaceID: "w-lead", Agent: "codex"}}
+	roles := []store.RoleRecord{{Role: "lead-test", WorkspaceID: "w-lead", TabID: "w-lead:t2", State: store.RoleActive}}
 	issues := runEmptyShellAudit(t, workspaces, panes, agents, roles)
-	if len(issues) != 1 || issues[0].Kind != "empty_shell_tab" || issues[0].Subject != "w-lead:t2" {
-		t.Fatalf("empty shell issues = %+v, want redundant repo-cwd tab w-lead:t2", issues)
+	if len(issues) != 1 || issues[0].Kind != "empty_shell_tab" || issues[0].Subject != "w-lead:t1" {
+		t.Fatalf("empty shell issues = %+v, want redundant repo-cwd tab w-lead:t1", issues)
 	}
 }
 

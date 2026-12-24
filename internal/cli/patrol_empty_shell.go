@@ -105,7 +105,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 			byTab := map[string][]herdr.Pane{}
 			var tabIDs []string
 			for _, p := range ps {
-				if p.TabID == "" || consult.tabs[p.TabID] || agentTabs[p.TabID] || roleTabs[p.TabID] {
+				if p.TabID == "" {
 					continue
 				}
 				if _, ok := byTab[p.TabID]; !ok {
@@ -114,12 +114,15 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 				byTab[p.TabID] = append(byTab[p.TabID], p)
 			}
 			slices.Sort(tabIDs)
+			idleShellTabs := map[string]bool{}
+			for _, tabID := range tabIDs {
+				if !consult.tabs[tabID] && !agentTabs[tabID] && !roleTabs[tabID] && allIdleBareShell(byTab[tabID]) {
+					idleShellTabs[tabID] = true
+				}
+			}
 			for _, tabID := range tabIDs {
 				tps := byTab[tabID]
-				if !allIdleBareShell(tps) {
-					continue
-				}
-				if keepRepoAnchorTab(ws, tabID, ps, tps) {
+				if !idleShellTabs[tabID] || keepRepoAnchorTab(ws, tabID, ps, idleShellTabs) {
 					continue
 				}
 				issues = append(issues, patrolIssue{
@@ -154,17 +157,20 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 	return issues
 }
 
-func keepRepoAnchorTab(ws herdr.Workspace, tabID string, workspacePanes, tabPanes []herdr.Pane) bool {
+func keepRepoAnchorTab(ws herdr.Workspace, tabID string, workspacePanes []herdr.Pane, idleShellTabs map[string]bool) bool {
 	if ws.Worktree == nil {
 		return false
 	}
 	roots := repoPathIdentities(ws.Worktree.RepoRoot, ws.Worktree.CheckoutPath)
-	if len(roots) == 0 || !slices.ContainsFunc(tabPanes, func(p herdr.Pane) bool { return paneHasRepoCWD(p, roots) }) {
-		return false
-	}
 	anchorTab := ""
 	for _, pane := range workspacePanes {
-		if pane.TabID != "" && paneHasRepoCWD(pane, roots) && (anchorTab == "" || pane.TabID < anchorTab) {
+		if pane.TabID == "" || !paneHasRepoCWD(pane, roots) {
+			continue
+		}
+		if !idleShellTabs[pane.TabID] {
+			return false
+		}
+		if anchorTab == "" || pane.TabID < anchorTab {
 			anchorTab = pane.TabID
 		}
 	}

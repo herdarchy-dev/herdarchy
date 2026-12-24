@@ -662,11 +662,8 @@ func primaryWorkspace(ctx context.Context, client herdr.Client, repo, requested 
 		if workspace.Worktree == nil || workspace.Worktree.IsLinkedWorktree {
 			continue
 		}
-		for _, root := range repoPathIdentities(workspace.Worktree.RepoRoot, workspace.Worktree.CheckoutPath) {
-			if root == canonicalPath(repo) {
-				matches = append(matches, workspace)
-				break
-			}
+		if slices.Contains(repoPathIdentities(workspace.Worktree.RepoRoot, workspace.Worktree.CheckoutPath), canonicalPath(repo)) {
+			matches = append(matches, workspace)
 		}
 	}
 	if requested != "" {
