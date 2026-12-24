@@ -189,6 +189,86 @@ func TestCrossHostRelayRoundTripAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestReceiveInboundRelayAcceptsOnlyPatrolMetaNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "state")
+	seed := Seed{Target: "mac", MachineID: "mac"}
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	if _, err := Init(ctx, root, seed, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		from string
+		to   string
+		kind string
+	}{
+		{name: "patrol ask", id: "patrol-ask", from: Patrol, to: Meta, kind: KindAsk},
+		{name: "patrol forward", id: "patrol-forward", from: Patrol, to: Meta, kind: KindForward},
+		{name: "patrol reply", id: "patrol-reply", from: Patrol, to: Meta, kind: KindReply},
+		{name: "patrol note to another role", id: "patrol-other-note", from: Patrol, to: "worker", kind: KindNote},
+		{name: "user note", id: "user-note", from: User, to: Meta, kind: KindNote},
+		{name: "user ask", id: "user-ask", from: User, to: Meta, kind: KindAsk},
+		{name: "user reply", id: "user-reply", from: User, to: Meta, kind: KindReply},
+	} {
+		err := Write(ctx, root, seed, t0, func(tx *Tx) error {
+			_, _, err := tx.ReceiveInboundRelay(InboundRelayInput{
+				RemoteMachine: "remote-a", RemoteMessageID: "rejected-" + tc.id,
+				From: tc.from, To: tc.to, Kind: tc.kind, Body: "Rejected relay fixture.",
+			}, "mail sync-remotes")
+			return err
+		})
+		var storeErr *Error
+		if !errors.As(err, &storeErr) || storeErr.Code != CodeMailRole {
+			t.Errorf("%s error = %v, want %s", tc.name, err, CodeMailRole)
+		}
+	}
+
+	in := InboundRelayInput{
+		RemoteMachine: "remote-a", RemoteMessageID: "patrol-note-1",
+		From: Patrol, To: Meta, Kind: KindNote, Body: "Patrol relay note fixture.",
+	}
+	var accepted, duplicate Message
+	var firstDuplicate, redeliveredDuplicate bool
+	if err := Write(ctx, root, seed, t0.Add(time.Second), func(tx *Tx) error {
+		var err error
+		accepted, firstDuplicate, err = tx.ReceiveInboundRelay(in, "mail sync-remotes")
+		if err != nil {
+			return err
+		}
+		duplicate, redeliveredDuplicate, err = tx.ReceiveInboundRelay(in, "mail sync-remotes")
+		return err
+	}); err != nil {
+		t.Fatalf("receive patrol note: %v", err)
+	}
+	if firstDuplicate || accepted.Wakes || accepted.From != Patrol || accepted.To != Meta || accepted.Kind != KindNote {
+		t.Fatalf("first patrol note = %+v, duplicate=%v; want accepted non-waking patrol note", accepted, firstDuplicate)
+	}
+	if !redeliveredDuplicate || duplicate.ID != accepted.ID || duplicate.Wakes {
+		t.Fatalf("redelivered patrol note = %+v, duplicate=%v; want same stored non-waking note", duplicate, redeliveredDuplicate)
+	}
+	var remoteRole string
+	if err := Read(ctx, root, func(s *Snapshot) error {
+		return s.tx.QueryRowContext(s.ctx, `
+			SELECT remote_role FROM remote_relays
+			WHERE direction = ? AND remote_machine = ? AND remote_message_id = ?`,
+			RelayInbound, in.RemoteMachine, in.RemoteMessageID,
+		).Scan(&remoteRole)
+	}); err != nil {
+		t.Fatalf("read inbound relay role: %v", err)
+	}
+	if remoteRole != Patrol {
+		t.Fatalf("remote_role = %q, want %q", remoteRole, Patrol)
+	}
+}
+
 func TestRelaySafetyMismatchedReplyDedupAndOrphanFallback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

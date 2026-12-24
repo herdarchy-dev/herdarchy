@@ -188,8 +188,11 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 	if in.RemoteMessageID == "" {
 		return Message{}, false, newError(CodeMailRe, "remote_message_id must not be empty")
 	}
-	if err := ValidRole(in.From); err != nil {
-		return Message{}, false, err
+	patrolNote := in.From == Patrol && in.To == Meta && in.Kind == KindNote
+	if !patrolNote {
+		if err := ValidRole(in.From); err != nil {
+			return Message{}, false, err
+		}
 	}
 	if err := ValidRole(in.To); err != nil {
 		return Message{}, false, err
@@ -303,6 +306,10 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 			Wakes:  true,
 		}, actor)
 	case KindNote:
+		noteActor := actor
+		if patrolNote {
+			noteActor = Patrol
+		}
 		stored, err = t.Send(Message{
 			From:   in.From,
 			To:     in.To,
@@ -310,7 +317,7 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 			TaskID: in.TaskID,
 			Body:   in.Body,
 			Wakes:  false,
-		}, actor)
+		}, noteActor)
 	default:
 		return Message{}, false, newError(CodeMailBody, "unsupported relay message kind %q", in.Kind)
 	}
