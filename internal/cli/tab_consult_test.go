@@ -224,6 +224,19 @@ func TestTabConsultRejectsAgentArgsWithoutDoubleDash(t *testing.T) {
 	}
 }
 
+func TestTabConsultRejectsAmbiguousConfiguredArgumentBoundary(t *testing.T) {
+	h := newTabConsultHarness(t)
+	h.config(`[spawn.codex]
+extra_args = ["--remote-control"]
+`)
+	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--", "resume"); code != ExitError {
+		t.Fatalf("exit=%d, want ambiguous argument refusal; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "could take agent argument") || len(h.runner.Calls()) != 0 {
+		t.Fatalf("configured flag could consume the caller argument: stdout=%s stderr=%s calls=%+v", h.stdout.String(), h.stderr.String(), h.runner.Calls())
+	}
+}
+
 func TestTabConsultClosesNewTabWhenAgentStartFails(t *testing.T) {
 	h := newTabConsultHarness(t)
 	var closed []string
@@ -266,6 +279,7 @@ func TestTabConsultPermissionBoundary(t *testing.T) {
 		role    string
 		paneID  bool
 		tracked bool
+		closed  bool
 		want    int
 	}{
 		{name: "operator shell", want: ExitOK},
@@ -274,6 +288,7 @@ func TestTabConsultPermissionBoundary(t *testing.T) {
 		{name: "lead refused", role: "lead-sample", paneID: true, want: ExitRefused},
 		{name: "worker refused", role: "worker-codex-sample", paneID: true, want: ExitRefused},
 		{name: "tracked worker without live agent refused", paneID: true, tracked: true, want: ExitRefused},
+		{name: "closed role does not block operator shell", paneID: true, tracked: true, closed: true, want: ExitOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTabConsultHarness(t)
@@ -284,11 +299,18 @@ func TestTabConsultPermissionBoundary(t *testing.T) {
 			}
 			if tc.tracked {
 				if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-					_, err := tx.AdoptRole(store.RoleRecord{
+					role := store.RoleRecord{
 						Role: "worker-codex-tracked", ParentRole: store.Meta, Tier: store.TierWorker,
 						Machine: "local", PaneID: "w-demo:p9",
-					})
-					return err
+					}
+					if _, err := tx.AdoptRole(role); err != nil {
+						return err
+					}
+					if tc.closed {
+						_, err := tx.CollectRole(role.Role, true, false)
+						return err
+					}
+					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}

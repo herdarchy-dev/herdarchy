@@ -106,7 +106,18 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 		return snap
 	}
-	panes, _ := client.PaneList(ctx, "")
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		snap.Error = patrol.Printable(err.Error())
+		snap.Issues = append(snap.Issues, patrolIssue{
+			Machine: machineLabel,
+			Kind:    "herdr_unavailable",
+			Subject: machineLabel,
+			Title:   fmt.Sprintf("[%s] herdr pane list unavailable", machineLabel),
+			Detail:  patrol.Printable(err.Error()),
+		})
+		return snap
+	}
 	consult := indexConsultPanes(agents, panes)
 	patrolAgents := filterConsultAgents(agents, consult)
 	snap.AgentCount = len(patrolAgents)

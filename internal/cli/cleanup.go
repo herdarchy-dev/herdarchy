@@ -312,7 +312,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		if agent.TabID != "" {
 			tabID = agent.TabID
 		}
-		if consult.protectsCleanup(paneID, tabID, rl.Role) {
+		if consult.protectsCleanup(paneID, tabID, rl.Role) || consult.protectsCleanup(rl.PaneID, rl.TabID, rl.Role) {
 			continue
 		}
 		state := live.State(rl.Role)

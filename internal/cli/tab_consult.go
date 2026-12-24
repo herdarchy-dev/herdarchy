@@ -146,6 +146,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		launch = cfg.Spawn.For(o.kind)
 		args = append(slices.Clone(launch.ExtraArgs), o.extraArgs...)
 	}
+	if !o.launcherSet && len(launch.ExtraArgs) > 0 && len(o.extraArgs) > 0 {
+		last := launch.ExtraArgs[len(launch.ExtraArgs)-1]
+		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
+			r.failure = invalidTabArg(fmt.Sprintf("spawn.%s.extra_args ends with %s, which could take agent argument %q as its own", o.kind, last, o.extraArgs[0]))
+			return report(env, o.asJSON, r)
+		}
+	}
 	paneEnv := make([]string, 0, len(launch.Env))
 	for key, value := range launch.Env {
 		paneEnv = append(paneEnv, key+"="+value)
@@ -313,7 +320,7 @@ func authorizeTabConsult(ctx context.Context, env Env) *failure {
 	if f != nil {
 		return f
 	}
-	var trackedRole, trackedMeta bool
+	var trackedRole bool
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -323,12 +330,10 @@ func authorizeTabConsult(ctx context.Context, env Env) *failure {
 			return err
 		}
 		for _, role := range roles {
-			if role.PaneID != paneID {
+			if role.PaneID != paneID || role.Role == store.Meta || role.Tier == store.TierMeta {
 				continue
 			}
-			if role.Role == store.Meta || role.Tier == store.TierMeta {
-				trackedMeta = true
-			} else {
+			if role.State == store.RoleActive || role.State == store.RoleCollected {
 				trackedRole = true
 			}
 		}
@@ -338,9 +343,6 @@ func authorizeTabConsult(ctx context.Context, env Env) *failure {
 	}
 	if trackedRole {
 		return refused("tracked role panes cannot open or relaunch consultation agents")
-	}
-	if trackedMeta {
-		return nil
 	}
 	return nil
 }

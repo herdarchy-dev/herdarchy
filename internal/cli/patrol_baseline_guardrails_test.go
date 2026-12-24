@@ -205,6 +205,10 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 		Role: "worker-codex-collected", ParentRole: store.Meta, Tier: store.TierWorker,
 		Machine: "local", PaneID: "w-demo:p2", TabID: "w-demo:t2", WorkspaceID: "w-demo", AgentKind: "codex",
 	}
+	recordedTab := store.RoleRecord{
+		Role: "worker-codex-recorded-tab", ParentRole: store.Meta, Tier: store.TierWorker,
+		Machine: "local", PaneID: "w-demo:p3", TabID: "w-demo:t3", WorkspaceID: "w-demo", AgentKind: "codex",
+	}
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
 		if _, err := tx.AdoptRole(marked); err != nil {
 			return err
@@ -212,7 +216,13 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 		if _, err := tx.AdoptRole(collected); err != nil {
 			return err
 		}
-		_, err := tx.CollectRole(collected.Role, false, false)
+		if _, err := tx.CollectRole(collected.Role, false, false); err != nil {
+			return err
+		}
+		if _, err := tx.AdoptRole(recordedTab); err != nil {
+			return err
+		}
+		_, err := tx.CollectRole(recordedTab.Role, false, false)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -226,11 +236,14 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 		case "agent list":
 			return []byte(`{"result":{"agents":[
 				{"name":"worker-codex-consult","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","agent_status":"idle"},
-				{"name":"worker-codex-collected","agent":"codex","pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","agent_status":"done"}]}}`), nil
+				{"name":"worker-codex-collected","agent":"codex","pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","agent_status":"done"},
+				{"name":"worker-codex-recorded-tab","agent":"codex","pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo","agent_status":"done"}]}}`), nil
 		case "pane list":
 			return []byte(`{"result":{"panes":[
 				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
-				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo"}]}}`), nil
+				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo"},
+				{"pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo"},
+				{"pane_id":"w-demo:p5","tab_id":"w-demo:t3","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}}]}}`), nil
 		case "tab close":
 			closed = append(closed, args[len(args)-1])
 			return []byte(`{"result":{"ok":true}}`), nil
@@ -246,17 +259,22 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 	if !slices.Equal(closed, []string{"w-demo:t2"}) {
 		t.Fatalf("cleanup closed tabs %v; want only the unmarked pane's tab", closed)
 	}
-	if err := store.Read(context.Background(), h.storeRoot(), func(s *store.Snapshot) error {
-		role, _, err := s.Role(marked.Role)
-		if err != nil {
-			return err
+	for _, tc := range []struct {
+		role string
+		want string
+	}{{marked.Role, store.RoleActive}, {recordedTab.Role, store.RoleCollected}} {
+		if err := store.Read(context.Background(), h.storeRoot(), func(s *store.Snapshot) error {
+			role, _, err := s.Role(tc.role)
+			if err != nil {
+				return err
+			}
+			if role.State != tc.want {
+				t.Errorf("pane-marked role %s state=%q, want %q", tc.role, role.State, tc.want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		if role.State != store.RoleActive {
-			t.Errorf("pane-marked role state=%q, want active", role.State)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -346,6 +364,33 @@ func TestCleanupFailsClosedWhenPaneListIsUnavailable(t *testing.T) {
 	}
 	if len(closed) != 0 {
 		t.Fatalf("cleanup acted before reading pane metadata: closed=%v", closed)
+	}
+}
+
+func TestPatrolFailsClosedWhenPaneListIsUnavailable(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[{"name":"guest","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","agent_status":"done"}]}}`), nil
+		case "pane list":
+			return nil, errors.New("synthetic pane list failure")
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+	}
+	if code := h.run("patrol", "--local-snapshot"); code != ExitTempFail {
+		t.Fatalf("patrol exit=%d, want Herdr unavailable; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	var snapshot localPatrolSnapshot
+	if err := json.Unmarshal(h.stdout.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Error == "" || len(snapshot.Issues) != 1 || snapshot.Issues[0].Kind != "herdr_unavailable" {
+		t.Fatalf("patrol should skip findings until pane metadata is available: %+v", snapshot)
 	}
 }
 

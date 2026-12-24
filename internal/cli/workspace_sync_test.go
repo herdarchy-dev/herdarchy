@@ -10,8 +10,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
+
+func TestConsultPaneDoesNotHideTrackedWorkspaceLabelMismatch(t *testing.T) {
+	client := herdr.Client{Runner: &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"workspace", "list"}) {
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-linked","label":"old-label","worktree":{"checkout_path":"/worktree/sample","is_linked_worktree":true}}]}}`), nil
+		}
+		return nil, errors.New("unexpected command")
+	}}}
+	consult := indexConsultPanes(nil, []herdr.Pane{{
+		PaneID: "w-linked:p2", TabID: "w-linked:t2", WorkspaceID: "w-linked",
+		Tokens: map[string]string{consultToken: "1"},
+	}})
+	roles := []store.RoleRecord{{
+		Role: "worker-codex-live", Tier: store.TierWorker, WorkspaceID: "w-linked",
+		WorktreePath: "/worktree/sample",
+	}}
+	issues := workspaceAuditIssues(context.Background(), client, "local", nil, roles, consult)
+	if len(issues) != 1 || issues[0].Kind != "workspace_label_mismatch" || issues[0].Subject != "worker-codex-live" {
+		t.Fatalf("consult pane should suppress only orphan detection, not the unmarked role's label mismatch: %+v", issues)
+	}
+}
 
 func TestWorkerAdoptSyncsDedicatedLinkedWorkspaceLabel(t *testing.T) {
 	t.Parallel()
