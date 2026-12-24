@@ -36,6 +36,8 @@ func (r *patrolRemotesRunner) Run(_ context.Context, name string, args ...string
 		switch args[0] + " " + args[1] {
 		case "agent list":
 			return []byte(r.localAgents), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[]}}`), nil
 		case "machine list":
 			return []byte(r.machines), nil
 		case "pane read":
@@ -274,6 +276,8 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 			switch args[0] + " " + args[1] {
 			case "agent list":
 				return rawAgents, nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "pane read":
 				paneID := args[len(args)-1]
 				readOrder = append(readOrder, paneID)

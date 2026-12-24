@@ -55,6 +55,8 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 					`{"name":"meta","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},` +
 					`{"name":"w-1","agent":"codex","pane_id":"w1:p2","agent_status":"` + st + `"}` +
 					`]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "machine list":
 				return []byte(`[{"label":"gpu-down","target":"gpu-down","enabled":true}]`), nil
 			case "pane read":
