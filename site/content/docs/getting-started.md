@@ -122,11 +122,12 @@ Check the result with `herdarchy worker list --tree`.
 An agent spawns its own children, because Herdarchy takes the parent from the pane that runs the command. So ask Meta to start a Lead for your project. Meta runs:
 
 ```sh
-herdarchy worker spawn --kind claude --as lead --repo ~/src/example \
+herdarchy worker spawn --kind claude --as lead \
+  --project example --repo ~/src/example \
   --ask "Fix the login bug and report the result." --due +1h
 ```
 
-The Lead is named after the repository, here `lead-example`. It opens in the repository's main herdr workspace. When the task needs a code change, the Lead starts a Worker in a Git worktree of its own:
+`--project` names the Lead, here `lead-example`. Always pass it from Meta: without it, the name comes from the directory that Meta runs in, not from `--repo`. The Lead opens in the repository's main herdr workspace. When the task needs a code change, the Lead starts a Worker in a Git worktree of its own:
 
 ```sh
 herdarchy worker spawn --kind claude --engine claude --task fix-login \
