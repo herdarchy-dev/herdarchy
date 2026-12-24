@@ -123,7 +123,11 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	snap.AgentCount = len(patrolAgents)
 
 	// Evaluate configured Leads + all blocked agents using patrol.Evaluate.
-	evalRes := patrol.Evaluate(patrolCfg, patrolAgents, now)
+	evalCfg := patrolCfg
+	evalCfg.Leads = slices.DeleteFunc(slices.Clone(patrolCfg.Leads), func(lead string) bool {
+		return consult.roles[lead]
+	})
+	evalRes := patrol.Evaluate(evalCfg, patrolAgents, now)
 	for _, f := range evalRes.Findings {
 		title := fmt.Sprintf("[%s] %s: %s", machineLabel, f.Kind, patrol.Printable(f.Lead))
 		detail := fmt.Sprintf("status=%s", patrol.Printable(f.Status))

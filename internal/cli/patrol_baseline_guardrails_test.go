@@ -81,7 +81,7 @@ func TestPatrolAndCleanupExcludeConsultPanesAndKeepUnmarkedUnregistered(t *testi
 
 func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 	h := newPatrolHarness(t, "")
-	h.config(soloConfig + "\n[spawn.codex]\nextra_args = [\"--model\", \"required-model\"]\n[worker]\ndefault_model = \"required-model\"\n")
+	h.config(soloConfig + "\n[spawn.codex]\nextra_args = [\"--model\", \"required-model\"]\n[worker]\ndefault_model = \"required-model\"\n[patrol]\nleads = [\"lead-marked\"]\n")
 	procStart := h.now().Add(-10 * time.Minute)
 	hooksPath := filepath.Join(filepath.Dir(h.configHome), ".codex", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {
@@ -160,6 +160,9 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 	kinds := map[string]bool{}
 	for _, issue := range snap.Issues {
 		kinds[issue.Kind] = true
+		if issue.Subject == "lead-marked" {
+			t.Errorf("marked configured Lead must not produce a patrol finding: %+v", issue)
+		}
 	}
 	for _, excluded := range []string{"name_dropped", "launch_drift", "tab_title_missing_prefix", "leftover_tab", "stale_process_config"} {
 		if kinds[excluded] {
