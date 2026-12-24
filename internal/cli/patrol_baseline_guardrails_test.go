@@ -29,29 +29,8 @@ func newPatrolHarness(t *testing.T, publicTOML string) *harness {
 	return h
 }
 
-func TestPatrolIgnoreWorkspacesAndCleanup(t *testing.T) {
-	t.Parallel()
-	h := newPatrolHarness(t, "[patrol]\nignore_workspaces = [\"consult\"]\n[worker]\ndefault_model = \"model-a\"\n")
-	roles := []store.RoleRecord{
-		{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w-m:p1", TabID: "w-m:t1", WorkspaceID: "w-m", AgentKind: "claude"},
-		{Role: "lead-c", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w-c:p1", TabID: "w-c:t1", WorkspaceID: "w-c", AgentKind: "codex"},
-		{Role: "worker-codex-c-old", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p2", TabID: "w-c:t2", WorkspaceID: "w-c", AgentKind: "codex"},
-		{Role: "worker-codex-c-done", ParentRole: "meta", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p3", TabID: "w-c:t3", WorkspaceID: "w-c", AgentKind: "codex"},
-		{Role: "worker-codex-c-dropped", ParentRole: "lead-c", Tier: store.TierWorker, Machine: "local", PaneID: "w-c:p5", TabID: "w-c:t5", WorkspaceID: "w-c", AgentKind: "codex"},
-	}
-	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now().Add(-30*time.Minute), func(tx *store.Tx) error {
-		for _, r := range roles {
-			if _, err := tx.AdoptRole(r); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Send(store.Message{From: store.Meta, To: "worker-codex-c-done", Kind: store.KindNote, Body: "synthetic note"}, "test")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	wsListErr := false
+func TestPatrolAndCleanupExcludeConsultPanesAndKeepUnmarkedUnregistered(t *testing.T) {
+	h := newPatrolHarness(t, "")
 	var closed []string
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name != "herdr" || len(args) < 2 {
@@ -60,73 +39,169 @@ func TestPatrolIgnoreWorkspacesAndCleanup(t *testing.T) {
 		switch args[0] + " " + args[1] {
 		case "agent list":
 			return []byte(`{"result":{"agents":[
-				{"name":"meta","agent":"claude","pane_id":"w-m:p1","tab_id":"w-m:t1","workspace_id":"w-m","agent_status":"idle"},
-				{"name":"lead-c","agent":"codex","pane_id":"w-c:p1","tab_id":"w-c:t1","workspace_id":"w-c","agent_status":"idle"},
-				{"name":"worker-codex-c-old","agent":"codex","pane_id":"w-c:p2","tab_id":"w-c:t2","workspace_id":"w-c","agent_status":"idle"},
-				{"name":"worker-codex-c-done","agent":"codex","pane_id":"w-c:p3","tab_id":"w-c:t3","workspace_id":"w-c","agent_status":"done"},
-				{"name":"","agent":"codex","pane_id":"w-c:p5","tab_id":"w-c:t5","workspace_id":"w-c","agent_status":"idle"},
-				{"name":"guest-c","agent":"codex","pane_id":"w-c:p4","tab_id":"w-c:t4","workspace_id":"w-c","agent_status":"done"},
-				{"name":"guest-n","agent":"codex","pane_id":"w-n:p1","tab_id":"w-n:t1","workspace_id":"w-n","agent_status":"done"}]}}`), nil
-		case "workspace list":
-			if wsListErr {
-				return nil, errors.New("workspace list down")
-			}
-			return []byte(`{"result":{"workspaces":[
-				{"workspace_id":"w-m","label":"meta"},{"workspace_id":"w-c","label":"consult"},
-				{"workspace_id":"w-c2","label":"consult"},{"workspace_id":"w-n","label":"work"},{"workspace_id":"w-s","label":"spare"}]}}`), nil
-		case "tab list":
-			return []byte(`{"result":{"tabs":[{"tab_id":"w-m:t1","workspace_id":"w-m","label":"🤖 ✅ meta"},{"tab_id":"w-c:t1","workspace_id":"w-c","label":"lead-c"}]}}`), nil
+				{"name":"guest-consult","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","agent_status":"done"},
+				{"name":"","agent":"","pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","agent_status":"idle"}]}}`), nil
 		case "pane list":
 			return []byte(`{"result":{"panes":[
-				{"pane_id":"w-c:p9","tab_id":"w-c:t9","workspace_id":"w-c","agent":""},
-				{"pane_id":"w-c2:p1","tab_id":"w-c2:t1","workspace_id":"w-c2","agent":""},
-				{"pane_id":"w-s:p1","tab_id":"w-s:t1","workspace_id":"w-s","agent":""}]}}`), nil
-		case "pane read":
-			if slices.Contains(args, "w-c:p2") {
-				return []byte("plugin contents changed\nhook approval required\n"), nil
-			}
-			return []byte(""), nil
-		case "pane process-info":
-			if args[len(args)-1] == "w-c:p2" {
-				return []byte(`{"result":{"process_info":{"foreground_processes":[{"pid":2,"name":"codex","argv":["codex","--model","model-b"]}]}}}`), nil
-			}
-			return []byte(`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]}]}}}`), nil
+				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo"}]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+		case "tab list":
+			return []byte(`{"result":{"tabs":[]}}`), nil
 		case "tab close":
 			closed = append(closed, args[len(args)-1])
 			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
 		}
-		return nil, nil
 	}
 
-	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
-		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
+	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+		t.Fatalf("patrol local snapshot exit=%d stderr=%s", code, h.stderr.String())
 	}
-	var rep remotePatrolReport
-	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+	var snap localPatrolSnapshot
+	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Issues) != 1 || snap.Issues[0].Kind != "unregistered" || snap.Issues[0].PaneID != "w-demo:p2" {
+		t.Fatalf("patrol should report only the unmarked unknown pane: issues=%+v agent_count=%d error=%s calls=%v", snap.Issues, snap.AgentCount, snap.Error, h.commands())
+	}
+
+	code, doc := h.result("cleanup", "--apply", "--include-untracked", "--json")
+	raw, _ := json.Marshal(doc["data"])
+	var cleaned cleanupJSON
+	if code != ExitOK || json.Unmarshal(raw, &cleaned) != nil || len(cleaned.Items) != 1 || cleaned.Items[0].Role != "pane:w-demo:p2" || !cleaned.Items[0].Applied {
+		t.Fatalf("cleanup should retain the marked tab and close only the unmarked tab: code=%d items=%+v stderr=%s", code, cleaned.Items, h.stderr.String())
+	}
+	if !slices.Equal(closed, []string{"w-demo:t2"}) {
+		t.Fatalf("closed tabs = %v, want only the unmarked tab", closed)
+	}
+}
+
+func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	h.config(soloConfig + "\n[spawn.codex]\nextra_args = [\"--model\", \"required-model\"]\n[worker]\ndefault_model = \"required-model\"\n")
+	roles := []store.RoleRecord{
+		{Role: "lead-marked", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-demo:p1", TabID: "w-demo:t1", WorkspaceID: "w-demo", AgentKind: "codex"},
+		{Role: "worker-codex-dropped", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-demo:p2", TabID: "w-demo:t2", WorkspaceID: "w-demo", AgentKind: "codex"},
+		{Role: "worker-codex-leftover", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-demo:p3", TabID: "w-demo:t3", WorkspaceID: "w-demo", AgentKind: "codex"},
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now().Add(-30*time.Minute), func(tx *store.Tx) error {
+		for _, role := range roles {
+			if _, err := tx.AdoptRole(role); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Send(store.Message{From: store.Meta, To: "worker-codex-leftover", Kind: store.KindNote, Body: "synthetic task"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var processInfoPanes []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"lead-marked","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","agent_status":"idle"},
+				{"name":"","agent":"codex","pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","agent_status":"idle"},
+				{"name":"worker-codex-leftover","agent":"codex","pane_id":"w-demo:p3","tab_id":"w-demo:t3","workspace_id":"w-demo","agent_status":"done"},
+				{"name":"","agent":"","pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo","agent_status":"idle"}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[
+				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p3","tab_id":"w-demo:t3","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo"}]}}`), nil
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+		case "tab list":
+			return []byte(`{"result":{"tabs":[{"tab_id":"w-demo:t1","workspace_id":"w-demo","label":"lead-marked"}]}}`), nil
+		case "pane process-info":
+			processInfoPanes = append(processInfoPanes, args[len(args)-1])
+			return []byte(`{"result":{"process_info":{"foreground_processes":[{"pid":22,"name":"codex","argv":["codex","--model","other-model"]}]}}`), nil
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+	}
+
+	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+		t.Fatalf("patrol local snapshot exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var snap localPatrolSnapshot
+	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
 	kinds := map[string]bool{}
-	for _, iss := range rep.Issues {
-		if blob := iss.Subject + " " + iss.PaneID + " " + iss.Detail; strings.Contains(blob, "w-c") || strings.Contains(blob, "lead-c") || strings.Contains(blob, "guest-c") || strings.Contains(blob, "worker-codex-c-") {
-			t.Fatalf("ignored workspace leaked into patrol: %+v", iss)
+	for _, issue := range snap.Issues {
+		kinds[issue.Kind] = true
+	}
+	for _, excluded := range []string{"name_dropped", "launch_drift", "tab_title_missing_prefix", "leftover_tab", "stale_process_config"} {
+		if kinds[excluded] {
+			t.Errorf("marked panes must not produce %s: %+v", excluded, snap.Issues)
 		}
-		kinds[iss.Kind] = true
 	}
-	if !kinds["unregistered"] || !kinds["empty_shell_workspace"] || kinds["name_dropped"] {
-		t.Fatalf("expected non-ignored findings, got %+v", rep.Issues)
+	if !kinds["unregistered"] {
+		t.Fatalf("the unmarked unnamed pane must keep [unregistered]: issues=%+v agent_count=%d calls=%v", snap.Issues, snap.AgentCount, h.commands())
 	}
-	code, doc := h.result("cleanup", "--dry-run", "--json")
-	raw, _ := json.Marshal(doc["data"])
-	var cj cleanupJSON
-	if code != ExitOK || json.Unmarshal(raw, &cj) != nil || len(cj.Items) != 1 || cj.Items[0].Role != "guest-n" {
-		t.Fatalf("cleanup dry-run code=%d items=%+v", code, cj.Items)
+	if len(processInfoPanes) != 0 {
+		t.Fatalf("process-info inspected marked pane(s): %v", processInfoPanes)
 	}
-	if code := h.run("cleanup", "--apply", "--force", "--include-untracked"); code != ExitOK || !slices.Equal(closed, []string{"w-n:t1"}) {
-		t.Fatalf("cleanup apply exit=%d closed=%v stderr=%s", code, closed, h.stderr.String())
+}
+
+func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	marked := store.RoleRecord{
+		Role: "worker-codex-consult", ParentRole: store.Meta, Tier: store.TierWorker,
+		Machine: "local", PaneID: "w-demo:p1", TabID: "w-demo:t1", WorkspaceID: "w-demo", AgentKind: "codex",
 	}
-	wsListErr, closed = true, nil
-	if code := h.run("cleanup", "--apply", "--force", "--include-untracked", "--json"); code == ExitOK || len(closed) != 0 {
-		t.Fatalf("expected fail-closed cleanup on workspace list error: code=%d closed=%v", code, closed)
+	collected := store.RoleRecord{
+		Role: "worker-codex-collected", ParentRole: store.Meta, Tier: store.TierWorker,
+		Machine: "local", PaneID: "w-demo:p2", TabID: "w-demo:t2", WorkspaceID: "w-demo", AgentKind: "codex",
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(marked); err != nil {
+			return err
+		}
+		if _, err := tx.AdoptRole(collected); err != nil {
+			return err
+		}
+		_, err := tx.CollectRole(collected.Role, false, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closed []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"worker-codex-consult","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","agent_status":"idle"},
+				{"name":"worker-codex-collected","agent":"codex","pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","agent_status":"done"}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[
+				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo"}]}}`), nil
+		case "tab close":
+			closed = append(closed, args[len(args)-1])
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+	}
+
+	code, doc := h.result("cleanup", "--apply", "--json")
+	if code != ExitOK {
+		t.Fatalf("cleanup exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+	}
+	if !slices.Equal(closed, []string{"w-demo:t2"}) {
+		t.Fatalf("cleanup closed tabs %v; want only the unmarked pane's tab", closed)
 	}
 }
 

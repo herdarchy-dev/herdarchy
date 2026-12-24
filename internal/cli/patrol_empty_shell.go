@@ -20,13 +20,12 @@ const maxEmptyShellProbes = 32
 // holding only idle bare-shell panes, and idle bare-shell tabs left beside
 // tracked roles. Non-shell foreground processes and parent repo workspaces
 // owning linked worktrees are excluded.
-func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, ignoredWS map[string]bool) []patrolIssue {
+func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, panes []herdr.Pane, consult consultPaneIndex) []patrolIssue {
 	workspaces, err := client.WorkspaceList(ctx)
 	if err != nil {
 		return nil
 	}
-	panes, err := client.PaneList(ctx, "")
-	if err != nil || len(panes) == 0 {
+	if len(panes) == 0 {
 		return nil
 	}
 	agentsByWS, agentTabs := map[string]int{}, map[string]bool{}
@@ -98,7 +97,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 
 	var issues []patrolIssue
 	for _, ws := range workspaces {
-		if ignoredWS[ws.WorkspaceID] || (ws.Worktree != nil && ws.Worktree.IsLinkedWorktree) {
+		if ws.Worktree != nil && ws.Worktree.IsLinkedWorktree {
 			continue
 		}
 		ps := panesByWS[ws.WorkspaceID]
@@ -109,7 +108,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 			byTab := map[string][]herdr.Pane{}
 			var tabIDs []string
 			for _, p := range ps {
-				if p.TabID == "" || agentTabs[p.TabID] || roleTabs[p.TabID] {
+				if p.TabID == "" || consult.tabs[p.TabID] || agentTabs[p.TabID] || roleTabs[p.TabID] {
 					continue
 				}
 				if _, ok := byTab[p.TabID]; !ok {
@@ -132,6 +131,9 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 					Detail:  fmt.Sprintf("workspace_id=%s tab_id=%s pane_id=%s contains only idle bare shell pane(s); close with 'herdr tab close %s' if unused.", patrol.Printable(ws.WorkspaceID), patrol.Printable(tabID), patrol.Printable(tps[0].PaneID), patrol.Printable(tabID)),
 				})
 			}
+			continue
+		}
+		if consult.workspaces[ws.WorkspaceID] {
 			continue
 		}
 		if agentsByWS[ws.WorkspaceID] > 0 {

@@ -70,6 +70,8 @@ func TestCleanupKeepsUnmessagedWorkerUntilForceOrCollect(t *testing.T) {
 					list = append(list, `{"name":"w-messaged-done","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}`)
 				}
 				return []byte(`{"result":{"agents":[` + strings.Join(list, ",") + `]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "tab close":
 				tid := args[len(args)-1]
 				open[tid] = false
@@ -197,10 +199,15 @@ func TestCleanupKeepsUnmessagedWorkerDirtyWorktreeEvenWithForce(t *testing.T) {
 	}
 
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
-		if name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "agent list" {
-			return []byte(`{"result":{"agents":[` +
-				`{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},` +
-				`{"name":"w-dirty-unmessaged","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"}]}}`), nil
+		if name == "herdr" && len(args) >= 2 {
+			switch args[0] + " " + args[1] {
+			case "agent list":
+				return []byte(`{"result":{"agents":[` +
+					`{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},` +
+					`{"name":"w-dirty-unmessaged","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"}]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
+			}
 		}
 		if name == "git" {
 			return []byte(" M file.txt\n"), nil

@@ -73,6 +73,8 @@ herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --clear-token due
 
 Patrol reads the token from the Lead's entry in `herdr agent list`. An empty value counts as no due token.
 
+Panes marked with `herdarchy-consult=1` are excluded from patrol findings and cleanup actions. Use `herdarchy tab consult --mark <pane_id>` to mark a manually opened pane and `--mark <pane_id> --clear` to remove the mark.
+
 ## Configure
 
 Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`), overridden by `private.toml` in the same directory.
@@ -83,7 +85,6 @@ leads = []                # optional agent names to check for due_passed / stall
 due_token = "due"         # pane metadata token that holds the due time
 confirm_passes = 2        # retained for config compatibility
 no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
-ignore_workspaces = []    # workspace labels excluded from patrol findings and cleanup actions
 
 [remote]
 connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH

@@ -57,6 +57,8 @@ func TestCleanupKeepsResidentLeadButCleansWorker(t *testing.T) {
 					list = append(list, `{"name":"w-done","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}`)
 				}
 				return []byte(`{"result":{"agents":[` + strings.Join(list, ",") + `]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "pane read":
 				return []byte("ok\n"), nil
 			case "tab close":

@@ -72,7 +72,8 @@ herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
-├── tab                       Manage non-agent shell tabs in herdr
+├── tab                       Manage human-facing tabs in herdr
+│   ├── consult               Open, relaunch, mark, or clear a consultation pane
 │   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and planned fixes
 │   └── plan                  Compare live agents with tracked roles and print proposed fixes
@@ -94,6 +95,15 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 ### Cleanup (`cleanup`)
 
 - `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Active workers that have never received a message/ask are classified `high` risk and kept by `cleanup --apply` and `mail sweep --auto-cleanup` (close via `herdarchy worker collect` or `herdarchy cleanup --apply --force`). Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (open asks, active children) require `--apply --force`. Dirty worktrees are never removed, even with `--force`, and are reported as `kept` (`keep_worktree`). Active `lead` roles are resident: `cleanup` (with or without `--force`) and `mail sweep --auto-cleanup` never close their tabs, remove their worktrees, or mark them closed; they are listed as `keep` with reason `lead (resident)`. Close a lead only with `herdarchy worker collect`.
+
+### Tab (`tab`)
+
+- `herdarchy tab create [--workspace ID] [--cwd DIR] [--label TITLE]` — opens a background shell tab.
+- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — opens a consultation tab and marks its pane `herdarchy-consult=1`. Workspace labels resolve when unique; an omitted workspace uses `HERDR_WORKSPACE_ID`. Without `--launcher`, it applies `[spawn.<kind>]` settings. An explicit `--launcher` skips those settings and runs that path with the supplied arguments.
+- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — marks and relaunches an existing shell pane.
+- `herdarchy tab consult --mark PANE_ID [--clear]` — sets or clears the consultation mark without launching an agent. Only an operator shell or `meta` pane may use `consult`; `lead-*` and `worker-*` callers are refused.
+
+Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), including untracked tabs selected by `cleanup --include-untracked`.
 
 ### Decision, evidence, and gate (`decision`, `evidence`, `gate`)
 
