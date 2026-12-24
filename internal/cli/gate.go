@@ -335,6 +335,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
+		if refusesHerdrPaneRunAgent(cmdText) {
+			msg := "direct agent CLI launch via 'herdr pane run' is refused"
+			record(false, msg)
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+				next: "Use 'herdarchy worker spawn' for workers and leads, or 'herdarchy review' for isolated read-only reviews."}
+			return finish()
+		}
 		if refuses(reGitWorktreeAdd) {
 			msg := "direct 'git worktree add' is refused; use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' so herdr manages the worktree lifecycle"
 			record(false, msg)

@@ -16,6 +16,206 @@ const maxLiftBytes = 16 << 10
 
 type textSpan struct{ a, b int }
 
+const maxShellCommandDepth = 24
+
+func refusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
+
+func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
+	if depth > maxShellCommandDepth {
+		return true
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(f, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if ok && (herdrPaneRunLaunchesAgent(call.Args, depth) || commandPayload && commandLaunchesAgent(call.Args, depth)) {
+			found = true
+			return false
+		}
+		return !found
+	})
+	return found
+}
+
+func herdrPaneRunLaunchesAgent(args []*syntax.Word, depth int) bool {
+	args = unwrapShellWrappers(args)
+	if len(args) == 0 {
+		return false
+	}
+	name, ok := resolveShellWord(args[0])
+	if !ok || filepath.Base(name) != "herdr" {
+		return false
+	}
+	i := skipShellFlags(args, 1, true)
+	if i >= len(args) || !wordIs(args[i], "pane") {
+		return false
+	}
+	i = skipShellFlags(args, i+1, false)
+	if i >= len(args) || !wordIs(args[i], "run") {
+		return false
+	}
+	i = skipShellFlags(args, i+1, false) // options, then PANE_ID
+	if i >= len(args) {
+		return false
+	}
+	i++
+	if i < len(args) && wordIs(args[i], "--") {
+		i++
+	}
+	if i >= len(args) {
+		return false
+	}
+	if len(args[i:]) == 1 {
+		command, ok := resolveShellWord(args[i])
+		return ok && shellTextHasAgent(command, depth+1, true)
+	}
+	return commandLaunchesAgent(args[i:], depth)
+}
+
+func skipShellFlags(args []*syntax.Word, i int, herdr bool) int {
+	for i < len(args) {
+		arg, ok := resolveShellWord(args[i])
+		if !ok || !strings.HasPrefix(arg, "-") {
+			return i
+		}
+		if arg == "--" {
+			return i + 1
+		}
+		name, _, hasValue := strings.Cut(arg, "=")
+		if herdr && !hasValue && (name == "--session" || name == "--machine" || name == "--remote" || name == "--remote-keybindings") {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return i
+}
+
+func wordIs(word *syntax.Word, value string) bool {
+	got, ok := resolveShellWord(word)
+	return ok && got == value
+}
+
+func commandLaunchesAgent(args []*syntax.Word, depth int) bool {
+	args = unwrapShellWrappers(args)
+	if len(args) == 0 {
+		return false
+	}
+	name, ok := resolveShellWord(args[0])
+	if !ok {
+		return false
+	}
+	base := filepath.Base(name)
+	if base == "agy" || base == "codex" || base == "claude" || strings.HasPrefix(base, "agy-") && len(base) > 4 {
+		return true
+	}
+	if base == "sh" || base == "bash" || base == "zsh" {
+		for i := 1; i+1 < len(args); i++ {
+			flag, ok := resolveShellWord(args[i])
+			if !ok || flag == "--" || !strings.HasPrefix(flag, "-") {
+				break
+			}
+			if !strings.HasPrefix(flag, "--") && strings.Contains(flag[1:], "c") {
+				command, ok := resolveShellWord(args[i+1])
+				return ok && shellTextHasAgent(command, depth+1, true)
+			}
+		}
+	}
+	return false
+}
+
+func unwrapShellWrappers(args []*syntax.Word) []*syntax.Word {
+	for depth := 0; depth < 16 && len(args) > 0; depth++ {
+		word, ok := resolveShellWord(args[0])
+		if ok && isShellAssignment(word) || !ok && isShellAssignment(leadingShellLiteral(args[0])) {
+			args = args[1:]
+			continue
+		}
+		if !ok {
+			return args
+		}
+		base := filepath.Base(word)
+		if base == "env" {
+			i, options := 1, true
+			for i < len(args) {
+				arg, literal := resolveShellWord(args[i])
+				if !literal && isShellAssignment(leadingShellLiteral(args[i])) {
+					i++
+					continue
+				}
+				if !literal {
+					break
+				}
+				if arg == "--" {
+					i++
+					options = false
+				} else if isShellAssignment(arg) {
+					i++
+				} else if options && strings.HasPrefix(arg, "-") {
+					if arg == "-u" || arg == "--unset" || arg == "-C" || arg == "--chdir" || arg == "-S" || arg == "--split-string" {
+						i += 2
+						if i > len(args) {
+							return nil
+						}
+					} else {
+						i++
+					}
+				} else {
+					break
+				}
+			}
+			args = args[i:]
+			continue
+		}
+		if base == "command" || base == "exec" || base == "nohup" {
+			i := 1
+			for i < len(args) {
+				arg, literal := resolveShellWord(args[i])
+				if !literal || !strings.HasPrefix(arg, "-") {
+					break
+				}
+				if arg == "--" {
+					i++
+					break
+				}
+				if base == "command" && (arg == "-v" || arg == "-V") {
+					return nil
+				}
+				if base == "exec" && (arg == "-a" || arg == "--argv0") {
+					i += 2
+					if i > len(args) {
+						return nil
+					}
+				} else {
+					i++
+				}
+			}
+			args = args[i:]
+			continue
+		}
+		return args
+	}
+	return args
+}
+
+func isShellAssignment(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	if !ok || name == "" || !isShellNameStart(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if !isShellNameStart(name[i]) && (name[i] < '0' || name[i] > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellNameStart(c byte) bool { return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
 // parseSimple parses text that is exactly one simple command and nothing else:
 // no list, pipe, background job, coprocess, group or function.
 func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
