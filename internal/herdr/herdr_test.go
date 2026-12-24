@@ -437,6 +437,22 @@ func TestAgentStartReportsABusyPane(t *testing.T) {
 	}
 }
 
+func TestAgentStartWithEnvArguments(t *testing.T) {
+	fake := runnerReturning([]byte(`{"result":{"ok":true}}`), nil)
+	err := (Client{Runner: fake}).AgentStartWithEnv(context.Background(), "consult-one", "codex", "w1:p1", 30000, []string{"CONSULT_MODE=human"}, []string{"--resume"})
+	if err != nil {
+		t.Fatalf("AgentStartWithEnv: %v", err)
+	}
+	calls := fake.Calls()
+	want := []string{"agent", "start", "consult-one", "--kind", "codex", "--pane", "w1:p1", "--timeout", "30000", "--env", "CONSULT_MODE=human", "--", "--resume"}
+	if len(calls) != 1 || !slices.Equal(calls[0].Args, want) {
+		t.Fatalf("calls = %+v, want herdr %v", calls, want)
+	}
+	if err := (Client{Runner: fake}).AgentStartWithEnv(context.Background(), "consult-one", "codex", "w1:p1", 30000, []string{"=invalid"}, nil); err == nil {
+		t.Fatal("expected malformed environment assignment to be rejected")
+	}
+}
+
 func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	var calls []string
 	runner := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {

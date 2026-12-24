@@ -205,6 +205,95 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 	}
 }
 
+func TestCleanupKeepsConsultWorkspaceFromWorktreeRemoval(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	worktree := t.TempDir()
+	role := store.RoleRecord{
+		Role: "worker-codex-finished", ParentRole: store.Meta, Tier: store.TierWorker,
+		Machine: "local", PaneID: "w-linked:p2", TabID: "w-linked:t2", WorkspaceID: "w-linked",
+		WorktreePath: worktree, RepoRoot: "/workspace/repo", AgentKind: "codex",
+	}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(role); err != nil {
+			return err
+		}
+		_, err := tx.CollectRole(role.Role, false, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var worktreeRemoveCalls int
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "git" {
+			return nil, nil
+		}
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w-meta:p1","tab_id":"w-meta:t1","workspace_id":"w-meta","agent_status":"idle"}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w-linked:p2","tab_id":"w-linked:t2","workspace_id":"w-linked"},{"pane_id":"w-linked:p3","tab_id":"w-linked:t3","workspace_id":"w-linked","tokens":{"herdarchy-consult":"1"}}]}}`), nil
+		case "worktree remove":
+			worktreeRemoveCalls++
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+	}
+
+	code, doc := h.result("cleanup", "--apply", "--json")
+	if code != ExitOK {
+		t.Fatalf("cleanup exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+	}
+	items := doc["data"].(map[string]any)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("cleanup items=%v, want one retained worktree", items)
+	}
+	item := items[0].(map[string]any)
+	if item["action"] != "keep_worktree" || item["applied"] != false || !strings.Contains(item["reason"].(string), "consultation pane") {
+		t.Fatalf("cleanup item=%v, want retained worktree due to the marked pane in another tab", item)
+	}
+	if worktreeRemoveCalls != 0 {
+		t.Fatalf("cleanup removed consultation workspace %d time(s)", worktreeRemoveCalls)
+	}
+
+	if code := h.run("mail", "sweep", "--auto-cleanup"); code != ExitOK {
+		t.Fatalf("mail sweep --auto-cleanup exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if worktreeRemoveCalls != 0 {
+		t.Fatalf("auto-cleanup removed consultation workspace %d time(s)", worktreeRemoveCalls)
+	}
+}
+
+func TestCleanupFailsClosedWhenPaneListIsUnavailable(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	var closed []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[{"name":"guest","agent":"codex","pane_id":"w-demo:p1","tab_id":"w-demo:t1","agent_status":"done"}]}}`), nil
+		case "pane list":
+			return nil, errors.New("synthetic pane list failure")
+		case "tab close":
+			closed = append(closed, args[len(args)-1])
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+	}
+	if code := h.run("cleanup", "--apply", "--include-untracked", "--json"); code != ExitTempFail {
+		t.Fatalf("cleanup exit=%d, want Herdr unavailable; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if len(closed) != 0 {
+		t.Fatalf("cleanup acted before reading pane metadata: closed=%v", closed)
+	}
+}
+
 func TestPatrolLeadNonGitWorkspaceLabelDrift(t *testing.T) {
 	t.Parallel()
 	h := newPatrolHarness(t, "")

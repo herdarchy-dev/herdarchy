@@ -32,6 +32,15 @@ type cleanupItem struct {
 	WorktreePath string `json:"worktree_path,omitempty"`
 }
 
+func retainConsultWorktree(it *cleanupItem, rl store.RoleRecord, consult consultPaneIndex) bool {
+	if it.Action != "remove_worktree" || !consult.protectsWorkspace(rl.WorkspaceID) {
+		return false
+	}
+	it.Action = "keep_worktree"
+	it.Reason = "kept because this workspace contains a marked consultation pane"
+	return true
+}
+
 type cleanupJSON struct {
 	Items []cleanupItem `json:"items"`
 }
@@ -219,6 +228,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	actor := closeNoticeActor(ctx, env, d)
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
+		if retainConsultWorktree(it, rl, consult) {
+			return
+		}
 		if autoCleanup && it.Action == "remove_worktree" {
 			if safe, reason := guard.canRemove(ctx, rl); !safe {
 				it.Risk = RiskHigh
@@ -393,6 +405,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
+			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 
 		case rl.State == store.RoleActive && state == herdr.Gone:
@@ -427,6 +440,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
+			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 
 		case rl.State == store.RoleCollected:
@@ -470,6 +484,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
+			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 		}
 	}

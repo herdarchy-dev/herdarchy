@@ -420,6 +420,12 @@ func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, labe
 
 // AgentStart launches kind in paneID as name and waits for readiness.
 func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeoutMs int, extraArgs []string) error {
+	return c.AgentStartWithEnv(ctx, name, kind, paneID, timeoutMs, nil, extraArgs)
+}
+
+// AgentStartWithEnv launches kind in paneID with extra environment values and
+// waits for readiness. Each env entry must be a KEY=VALUE assignment.
+func (c Client) AgentStartWithEnv(ctx context.Context, name, kind, paneID string, timeoutMs int, env, extraArgs []string) error {
 	if err := safeArg("name", name); err != nil {
 		return err
 	}
@@ -432,6 +438,12 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 	args := []string{"agent", "start", name, "--kind", kind, "--pane", paneID}
 	if timeoutMs > 0 {
 		args = append(args, "--timeout", fmt.Sprintf("%d", timeoutMs))
+	}
+	for _, entry := range env {
+		if err := safeArg("environment", entry); err != nil || !strings.Contains(entry, "=") || strings.HasPrefix(entry, "=") {
+			return fmt.Errorf("unsafe environment assignment %q", entry)
+		}
+		args = append(args, "--env", entry)
 	}
 	if len(extraArgs) > 0 {
 		args = append(args, "--")

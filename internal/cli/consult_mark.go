@@ -54,6 +54,10 @@ func (i consultPaneIndex) protectsCleanup(paneID, tabID, role string) bool {
 	return i.marksRole(role, paneID) || i.tabs[tabID]
 }
 
+func (i consultPaneIndex) protectsWorkspace(workspaceID string) bool {
+	return workspaceID != "" && i.workspaces[workspaceID]
+}
+
 func filterConsultAgents(agents []herdr.Agent, index consultPaneIndex) []herdr.Agent {
 	filtered := make([]herdr.Agent, 0, len(agents))
 	for _, agent := range agents {

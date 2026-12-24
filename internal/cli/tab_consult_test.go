@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -137,11 +138,8 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 	calls := h.runner.Calls()
 	assertConsultCall(t, calls, 0, "prepare", "--ensure")
 	assertConsultCall(t, calls, 1, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8")
-	if !slices.ContainsFunc(calls, func(call commandtest.Call) bool {
-		return call.Name == "herdr" && slices.Equal(call.Args[:2], []string{"agent", "start"}) && slices.Contains(call.Args, "w-demo:p8")
-	}) {
-		t.Fatalf("pane relaunch did not start selected agent: %+v", calls)
-	}
+	assertConsultCall(t, calls, 2, "herdr", "pane", "process-info", "--pane", "w-demo:p8")
+	assertConsultCall(t, calls, 3, "herdr", "agent", "start", consultAgentName("w-demo:p8"), "--kind", "codex", "--pane", "w-demo:p8", "--timeout", "60000", "--env", "CONSULT_ENV=ready", "--", "--configured", "value", "--no-daemon")
 
 	for _, tc := range []struct {
 		args []string
@@ -157,6 +155,52 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 			t.Fatalf("args=%v exit=%d stdout=%s stderr=%s", tc.args, code, h.stdout.String(), h.stderr.String())
 		}
 		assertConsultCall(t, h.runner.Calls(), 0, tc.want...)
+	}
+}
+
+func TestTabConsultRejectsAgentArgsWithoutDoubleDash(t *testing.T) {
+	h := newTabConsultHarness(t)
+	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "resume"); code != ExitError {
+		t.Fatalf("exit=%d, want invalid-argument refusal; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "agent arguments must follow --") || len(h.runner.Calls()) != 0 {
+		t.Fatalf("unexpected positional argument was not refused before Herdr calls: stdout=%s stderr=%s calls=%+v", h.stdout.String(), h.stderr.String(), h.runner.Calls())
+	}
+}
+
+func TestTabConsultClosesNewTabWhenAgentStartFails(t *testing.T) {
+	h := newTabConsultHarness(t)
+	var closed []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "prepare" {
+			return nil, nil
+		}
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+		case "tab create":
+			return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
+		case "pane report-metadata":
+			return []byte(`{"result":{"ok":true}}`), nil
+		case "pane process-info":
+			return []byte(consultShellReady), nil
+		case "agent start":
+			return nil, errors.New("synthetic agent start failure")
+		case "tab close":
+			closed = append(closed, args[len(args)-1])
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, nil
+		}
+	}
+	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex"); code != ExitTempFail {
+		t.Fatalf("exit=%d, want startup failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if !slices.Equal(closed, []string{"w-demo:t1"}) {
+		t.Fatalf("failed launch left consultation tab open: closed=%v calls=%+v", closed, h.runner.Calls())
 	}
 }
 

@@ -34,6 +34,7 @@ type tabConsultOptions struct {
 	clear       bool
 	asJSON      bool
 	extraArgs   []string
+	parseError  string
 }
 
 type tabConsultJSON struct {
@@ -52,7 +53,11 @@ func newTabConsultCmd(env Env) *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.launcherSet = cmd.Flags().Changed("launcher")
-			if dashAt := cmd.Flags().ArgsLenAtDash(); dashAt >= 0 {
+			if dashAt := cmd.Flags().ArgsLenAtDash(); dashAt > 0 {
+				o.parseError = "agent arguments must follow --"
+			} else if dashAt < 0 && len(args) > 0 {
+				o.parseError = "agent arguments must follow --"
+			} else if dashAt >= 0 {
 				o.extraArgs = slices.Clone(args[dashAt:])
 			}
 			return done(runTabConsult(cmd.Context(), env, o))
@@ -108,14 +113,12 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	cwd := strings.TrimSpace(o.cwd)
 	workspaceID := ""
 	if mode == "new" {
-		if cwd != "" {
-			abs, err := filepath.Abs(cwd)
-			if err != nil {
-				r.failure = invalidTabArg(fmt.Sprintf("resolve --cwd %q: %v", cwd, err))
-				return report(env, o.asJSON, r)
-			}
-			cwd = abs
+		abs, err := filepath.Abs(cwd)
+		if err != nil {
+			r.failure = invalidTabArg(fmt.Sprintf("resolve --cwd %q: %v", cwd, err))
+			return report(env, o.asJSON, r)
 		}
+		cwd = abs
 		var err error
 		workspaceID, err = resolveConsultWorkspace(ctx, env, client, o.workspace)
 		if err != nil {
@@ -144,6 +147,11 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		launch = cfg.Spawn.For(o.kind)
 		args = append(slices.Clone(launch.ExtraArgs), o.extraArgs...)
 	}
+	paneEnv := make([]string, 0, len(launch.Env))
+	for key, value := range launch.Env {
+		paneEnv = append(paneEnv, key+"="+value)
+	}
+	slices.Sort(paneEnv)
 	for _, arg := range args {
 		if strings.ContainsFunc(arg, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			r.failure = invalidTabArg("agent arguments must not contain control characters")
@@ -166,11 +174,6 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	paneID := strings.TrimSpace(o.pane)
 	tabID := ""
 	if mode == "new" {
-		paneEnv := make([]string, 0, len(launch.Env))
-		for key, value := range launch.Env {
-			paneEnv = append(paneEnv, key+"="+value)
-		}
-		slices.Sort(paneEnv)
 		ref, createErr := client.TabCreate(ctx, workspaceID, cwd, strings.TrimSpace(o.label), paneEnv)
 		if createErr != nil {
 			r.failure = tabConsultHerdrFailure("tab create", createErr)
@@ -178,8 +181,19 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		}
 		paneID, tabID = ref.PaneID, ref.TabID
 	}
+	cleanupNewTab := func() {
+		if mode != "new" || tabID == "" {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err := client.TabClose(cleanupCtx, tabID); err != nil && r.failure != nil {
+			r.failure.message += "; closing the new consultation tab also failed: " + err.Error()
+		}
+	}
 	if err := client.PaneReportMetadata(ctx, paneID, consultToken, "1"); err != nil {
 		r.failure = tabConsultHerdrFailure("pane metadata", err)
+		cleanupNewTab()
 		return report(env, o.asJSON, r)
 	}
 
@@ -188,6 +202,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	if o.launcherSet {
 		if err := client.WaitShellAvailable(launchCtx, paneID, shellPollInterval); err != nil {
 			r.failure = tabConsultHerdrFailure("wait for shell", err)
+			cleanupNewTab()
 			return report(env, o.asJSON, r)
 		}
 		parts := make([]string, 0, len(args)+1)
@@ -197,11 +212,19 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		}
 		if err := client.PaneRun(launchCtx, paneID, strings.Join(parts, " ")); err != nil {
 			r.failure = tabConsultHerdrFailure("explicit launcher", err)
+			cleanupNewTab()
 			return report(env, o.asJSON, r)
 		}
-	} else if _, err := startAgent(launchCtx, client, consultAgentName(paneID), o.kind, paneID, consultStartupTimeout, args); err != nil {
-		r.failure = tabConsultHerdrFailure("agent start", err)
-		return report(env, o.asJSON, r)
+	} else {
+		startEnv := paneEnv
+		if mode == "new" {
+			startEnv = nil
+		}
+		if _, err := startAgentWithEnv(launchCtx, client, consultAgentName(paneID), o.kind, paneID, consultStartupTimeout, startEnv, args); err != nil {
+			r.failure = tabConsultHerdrFailure("agent start", err)
+			cleanupNewTab()
+			return report(env, o.asJSON, r)
+		}
 	}
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}
@@ -209,13 +232,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 }
 
 func validateTabConsultOptions(o tabConsultOptions, mode string) error {
+	if o.parseError != "" {
+		return errors.New(o.parseError)
+	}
 	kindValid := o.kind == "agy" || o.kind == "claude" || o.kind == "codex"
 	if mode == "mark" {
 		if strings.TrimSpace(o.mark) == "" || o.pane != "" || o.workspace != "" || o.cwd != "" || o.kind != "" || o.label != "" || o.launcherSet || len(o.extraArgs) > 0 {
 			return errors.New("--mark accepts only a pane ID and optional --clear")
-		}
-		if o.clear && strings.TrimSpace(o.mark) == "" {
-			return errors.New("--clear requires --mark <pane_id>")
 		}
 		return nil
 	}
@@ -234,9 +257,6 @@ func validateTabConsultOptions(o tabConsultOptions, mode string) error {
 	}
 	if o.launcherSet && strings.TrimSpace(o.launcher) == "" {
 		return errors.New("--launcher requires a path")
-	}
-	if strings.ContainsFunc(o.launcher, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return errors.New("--launcher must not contain control characters")
 	}
 	for _, value := range []string{o.workspace, o.cwd, o.label, o.pane, o.mark, o.launcher} {
 		if strings.HasPrefix(strings.TrimSpace(value), "-") || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
@@ -264,11 +284,6 @@ func authorizeTabConsult(ctx context.Context, env Env) *failure {
 		}
 		if agent.Name == store.Meta {
 			return nil
-		}
-		if strings.HasPrefix(agent.Name, "lead-") || strings.HasPrefix(agent.Name, "worker-") {
-			return &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
-				message: fmt.Sprintf("role %q cannot open or relaunch consultation agents", agent.Name),
-				next:    "Run this command from an operator shell or the meta pane."}
 		}
 		return &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
 			message: "only an operator shell or meta may open or relaunch consultation agents",

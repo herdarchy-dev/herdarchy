@@ -1185,6 +1185,10 @@ var shellPollInterval = 200 * time.Millisecond
 // with a startup command is retried while the shell wait lasts. shellReady
 // is false when the shell never became available.
 func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, extraArgs []string) (shellReady bool, err error) {
+	return startAgentWithEnv(ctx, client, name, kind, paneID, timeout, nil, extraArgs)
+}
+
+func startAgentWithEnv(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, env, extraArgs []string) (shellReady bool, err error) {
 	extraArgs = codexLaunchArgs(kind, extraArgs)
 	shellCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -1193,7 +1197,7 @@ func startAgent(ctx context.Context, client herdr.Client, name, kind, paneID str
 			return false, err
 		}
 		startCtx, cancelStart := context.WithTimeout(ctx, timeout+10*time.Second)
-		err := client.AgentStart(startCtx, name, kind, paneID, int(timeout.Milliseconds()), extraArgs)
+		err := client.AgentStartWithEnv(startCtx, name, kind, paneID, int(timeout.Milliseconds()), env, extraArgs)
 		cancelStart()
 		if !errors.Is(err, herdr.ErrPaneBusy) {
 			return true, err
