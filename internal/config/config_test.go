@@ -96,6 +96,7 @@ queue_command = "/usr/local/bin/example-queue"
 func TestLoadRejectsBadFiles(t *testing.T) {
 	cases := map[string]struct{ text, want string }{
 		"unknown key":                    {"[patrol]\nlead = [\"lead-a\"]\n", "unknown keys: patrol.lead"},
+		"removed ignore_workspaces key":  {"[patrol]\nignore_workspaces = [\"consult\"]\n", "unknown keys: patrol.ignore_workspaces"},
 		"bad syntax":                     {"[patrol\n", PublicFile},
 		"wrong type":                     {"[patrol]\nconfirm_passes = \"two\"\n", "confirm_passes"},
 		"zero passes":                    {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
@@ -215,24 +216,5 @@ extra_args = ["--fallback-model", "sonnet"]
 	}
 	if cfg.Review.DefaultBackend != "claude" || cfg.Review.Claude.Model != "opus" || cfg.Review.Claude.Effort != "high" {
 		t.Fatalf("unexpected review.claude config: %+v", cfg.Review)
-	}
-}
-
-func TestPatrolIgnoreWorkspacesConfig(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, PublicFile, "[patrol]\nignore_workspaces = [\"consult\", \"scratch\"]\n")
-	cfg, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if want := []string{"consult", "scratch"}; !reflect.DeepEqual(cfg.Patrol.IgnoreWorkspaces, want) {
-		t.Fatalf("ignore_workspaces = %v, want %v", cfg.Patrol.IgnoreWorkspaces, want)
-	}
-	for _, bad := range []string{`""`, `"   "`} {
-		badDir := t.TempDir()
-		writeFile(t, badDir, PublicFile, "[patrol]\nignore_workspaces = ["+bad+"]\n")
-		if _, err := Load(badDir); err == nil || !strings.Contains(err.Error(), "patrol.ignore_workspaces") {
-			t.Fatalf("expected error for %s, got %v", bad, err)
-		}
 	}
 }

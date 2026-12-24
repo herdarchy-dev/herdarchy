@@ -437,6 +437,22 @@ func TestAgentStartReportsABusyPane(t *testing.T) {
 	}
 }
 
+func TestAgentStartWithEnvArguments(t *testing.T) {
+	fake := runnerReturning([]byte(`{"result":{"ok":true}}`), nil)
+	err := (Client{Runner: fake}).AgentStartWithEnv(context.Background(), "consult-one", "codex", "w1:p1", 30000, []string{"CONSULT_MODE=human"}, []string{"--resume"})
+	if err != nil {
+		t.Fatalf("AgentStartWithEnv: %v", err)
+	}
+	calls := fake.Calls()
+	want := []string{"agent", "start", "consult-one", "--kind", "codex", "--pane", "w1:p1", "--timeout", "30000", "--env", "CONSULT_MODE=human", "--", "--resume"}
+	if len(calls) != 1 || !slices.Equal(calls[0].Args, want) {
+		t.Fatalf("calls = %+v, want herdr %v", calls, want)
+	}
+	if err := (Client{Runner: fake}).AgentStartWithEnv(context.Background(), "consult-one", "codex", "w1:p1", 30000, []string{"=invalid"}, nil); err == nil {
+		t.Fatal("expected malformed environment assignment to be rejected")
+	}
+}
+
 func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	var calls []string
 	runner := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
@@ -445,7 +461,7 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 		case "tab list":
 			return []byte(`{"result":{"tabs":[{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":1,"pane_count":1,"focused":true}]}}`), nil
 		case "pane list":
-			return []byte(`{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude"}]}}`), nil
+			return []byte(`{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude","tokens":{"herdarchy-consult":"1"}}]}}`), nil
 		case "tab rename", "pane move":
 			return []byte(`{"result":{"ok":true}}`), nil
 		default:
@@ -458,7 +474,7 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 		t.Fatalf("TabList = (%+v, %v)", tabs, err)
 	}
 	panes, err := c.PaneList(context.Background(), "w1")
-	if err != nil || len(panes) != 1 || panes[0].PaneID != "w1:p1" {
+	if err != nil || len(panes) != 1 || panes[0].PaneID != "w1:p1" || panes[0].Tokens["herdarchy-consult"] != "1" {
 		t.Fatalf("PaneList = (%+v, %v)", panes, err)
 	}
 	if err := c.TabRename(context.Background(), "w1:t1", "🤖 Meta"); err != nil {
@@ -496,6 +512,38 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	}
 	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", ""); err == nil {
 		t.Fatal("expected PaneMoveToTab to require a split")
+	}
+}
+
+func TestPaneMetadataAndRunArguments(t *testing.T) {
+	var calls [][]string
+	fake := &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		return []byte(`{"result":{"ok":true}}`), nil
+	}}
+	client := Client{Runner: fake}
+	if err := client.PaneReportMetadata(context.Background(), "w1:p1", "herdarchy-consult", "1"); err != nil {
+		t.Fatalf("set PaneReportMetadata: %v", err)
+	}
+	if err := client.PaneReportMetadata(context.Background(), "w1:p1", "herdarchy-consult", ""); err != nil {
+		t.Fatalf("clear PaneReportMetadata: %v", err)
+	}
+	if err := client.PaneRun(context.Background(), "w1:p1", "'/opt/agent' '--flag'"); err != nil {
+		t.Fatalf("PaneRun: %v", err)
+	}
+	want := [][]string{
+		{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w1:p1"},
+		{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--clear-token", "herdarchy-consult", "w1:p1"},
+		{"herdr", "pane", "run", "w1:p1", "'/opt/agent' '--flag'"},
+	}
+	if got := fake.Calls(); len(got) != len(want) {
+		t.Fatalf("calls = %+v, want %d", got, len(want))
+	} else {
+		for i := range want {
+			if !slices.Equal(append([]string{got[i].Name}, got[i].Args...), want[i]) {
+				t.Fatalf("call %d = %+v, want %v", i, got[i], want[i])
+			}
+		}
 	}
 }
 

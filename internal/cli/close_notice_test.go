@@ -62,6 +62,8 @@ func setCloseNoticeRunner(h *harness, agents string, notificationErr error) {
 		switch args[0] + " " + args[1] {
 		case "agent list":
 			return []byte(agents), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[]}}`), nil
 		case "notification show":
 			return nil, notificationErr
 		default:

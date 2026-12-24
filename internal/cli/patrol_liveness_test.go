@@ -55,6 +55,8 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 					`{"name":"meta","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},` +
 					`{"name":"w-1","agent":"codex","pane_id":"w1:p2","agent_status":"` + st + `"}` +
 					`]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "machine list":
 				return []byte(`[{"label":"gpu-down","target":"gpu-down","enabled":true}]`), nil
 			case "pane read":
@@ -360,6 +362,8 @@ func TestPatrolDetectsAuthExpiredLeftoverAndUntrackedTabsAndCleanupHandlesThem(t
 					`{"name":"w-recent-idle","agent":"codex","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"idle"}`,
 				)
 				return []byte(`{"result":{"agents":[` + strings.Join(list, ",") + `]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "pane read":
 				if args[len(args)-1] == "w1:p3" {
 					return []byte("Login reached its time limit · Please run /login\n"), nil
@@ -467,6 +471,8 @@ func TestAgyTimerAndUnreadablePaneAreKeptByPatrolAndCleanup(t *testing.T) {
 				`{"name":"worker-d","agent":"codex","pane_id":"w1:p5","tab_id":"w1:t5","agent_status":"done"},` +
 				`{"name":"worker-e","agent":"claude","pane_id":"w1:p6","tab_id":"w1:t6","agent_status":"done"},` +
 				`{"name":"worker-f","agent":"agy","pane_id":"w1:p7","tab_id":"w1:t7","agent_status":"done"}]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[]}}`), nil
 		case "pane read":
 			switch args[len(args)-1] {
 			case "w1:p2":
@@ -622,6 +628,8 @@ func TestMailSweepAutoCleanupSafeOnly(t *testing.T) {
 					{"name":"w-open-ask","agent":"codex","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"done"},
 					{"name":"untracked-done","agent":"codex","pane_id":"w1:p4","tab_id":"w1:t4","agent_status":"done"}
 				]}}`), nil
+			case "pane list":
+				return []byte(`{"result":{"panes":[]}}`), nil
 			case "tab close":
 				closedTabs = append(closedTabs, args[len(args)-1])
 				return []byte(`{"result":{"ok":true}}`), nil

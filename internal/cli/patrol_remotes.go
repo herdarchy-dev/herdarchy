@@ -75,38 +75,6 @@ func normalizeAgentState(raw string) herdr.State {
 	}
 }
 
-func ignoredWorkspaceIDs(workspaces []herdr.Workspace, labels []string) map[string]bool {
-	if len(labels) == 0 {
-		return nil
-	}
-	want := make(map[string]bool, len(labels))
-	for _, lbl := range labels {
-		if t := strings.TrimSpace(lbl); t != "" {
-			want[t] = true
-		}
-	}
-	out := map[string]bool{}
-	for _, ws := range workspaces {
-		if ws.WorkspaceID != "" && want[strings.TrimSpace(ws.Label)] {
-			out[ws.WorkspaceID] = true
-		}
-	}
-	return out
-}
-
-func filterIgnoredAgents(agents []herdr.Agent, ignoredWS map[string]bool) []herdr.Agent {
-	if len(ignoredWS) == 0 {
-		return agents
-	}
-	out := make([]herdr.Agent, 0, len(agents))
-	for _, a := range agents {
-		if !ignoredWS[a.WorkspaceID] {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
 func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles bool) localPatrolSnapshot {
 	now := env.Now().UTC()
 	snap := localPatrolSnapshot{
@@ -138,22 +106,28 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 		return snap
 	}
-	var ignoredWS map[string]bool
-	if len(patrolCfg.IgnoreWorkspaces) > 0 {
-		workspaces, _ := client.WorkspaceList(ctx)
-		ignoredWS = ignoredWorkspaceIDs(workspaces, patrolCfg.IgnoreWorkspaces)
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		snap.Error = patrol.Printable(err.Error())
+		snap.Issues = append(snap.Issues, patrolIssue{
+			Machine: machineLabel,
+			Kind:    "herdr_unavailable",
+			Subject: machineLabel,
+			Title:   fmt.Sprintf("[%s] herdr pane list unavailable", machineLabel),
+			Detail:  patrol.Printable(err.Error()),
+		})
+		return snap
 	}
-	patrolAgents := filterIgnoredAgents(agents, ignoredWS)
-	liveWSByRole := map[string]string{}
-	for _, a := range agents {
-		if a.Name != "" && a.WorkspaceID != "" {
-			liveWSByRole[a.Name] = a.WorkspaceID
-		}
-	}
+	consult := indexConsultPanes(agents, panes)
+	patrolAgents := filterConsultAgents(agents, consult)
 	snap.AgentCount = len(patrolAgents)
 
 	// Evaluate configured Leads + all blocked agents using patrol.Evaluate.
-	evalRes := patrol.Evaluate(patrolCfg, patrolAgents, now)
+	evalCfg := patrolCfg
+	evalCfg.Leads = slices.DeleteFunc(slices.Clone(patrolCfg.Leads), func(lead string) bool {
+		return consult.roles[lead]
+	})
+	evalRes := patrol.Evaluate(evalCfg, patrolAgents, now)
 	for _, f := range evalRes.Findings {
 		title := fmt.Sprintf("[%s] %s: %s", machineLabel, f.Kind, patrol.Printable(f.Lead))
 		detail := fmt.Sprintf("status=%s", patrol.Printable(f.Status))
@@ -244,7 +218,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 	trackedKnown := map[string]bool{}
-	ignoredRoles := map[string]bool{}
+	consultRoles := map[string]bool{}
 	var activeRoles []store.RoleRecord
 	if d, f := loadDeployment(env); f == nil {
 		var tracked []patrol.TrackedRoleLiveness
@@ -263,8 +237,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				if r.State == store.RoleActive || r.State == store.RoleCollected {
 					trackedKnown[r.Role] = true
 				}
-				if len(ignoredWS) > 0 && r.Role != store.Meta && ignoredWS[cmp.Or(liveWSByRole[r.Role], r.WorkspaceID)] {
-					ignoredRoles[r.Role] = true
+				if consult.marksRole(r.Role, r.PaneID) {
+					consultRoles[r.Role] = true
 					continue
 				}
 				allRoles = append(allRoles, r)
@@ -293,7 +267,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			return err
 		}); err == nil {
 			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
-				if !ignoredRoles[iss.Subject] {
+				if !consultRoles[iss.Subject] {
 					snap.Issues = append(snap.Issues, iss)
 				}
 			}
@@ -390,8 +364,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		})
 	}
 	snap.Issues = append(snap.Issues, localConfigDriftIssues(ctx, env, client, machineLabel, patrolAgents)...)
-	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, ignoredWS)...)
-	snap.Issues = append(snap.Issues, emptyShellAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, ignoredWS)...)
+	snap.Issues = append(snap.Issues, workspaceAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, consult)...)
+	snap.Issues = append(snap.Issues, emptyShellAuditIssues(ctx, client, machineLabel, patrolAgents, activeRoles, panes, consult)...)
 	return snap
 }
 

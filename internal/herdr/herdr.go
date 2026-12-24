@@ -420,6 +420,12 @@ func (c Client) WorktreeCreate(ctx context.Context, repoPath, branch, base, labe
 
 // AgentStart launches kind in paneID as name and waits for readiness.
 func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeoutMs int, extraArgs []string) error {
+	return c.AgentStartWithEnv(ctx, name, kind, paneID, timeoutMs, nil, extraArgs)
+}
+
+// AgentStartWithEnv launches kind in paneID with extra environment values and
+// waits for readiness. Each env entry must be a KEY=VALUE assignment.
+func (c Client) AgentStartWithEnv(ctx context.Context, name, kind, paneID string, timeoutMs int, env, extraArgs []string) error {
 	if err := safeArg("name", name); err != nil {
 		return err
 	}
@@ -432,6 +438,12 @@ func (c Client) AgentStart(ctx context.Context, name, kind, paneID string, timeo
 	args := []string{"agent", "start", name, "--kind", kind, "--pane", paneID}
 	if timeoutMs > 0 {
 		args = append(args, "--timeout", fmt.Sprintf("%d", timeoutMs))
+	}
+	for _, entry := range env {
+		if err := safeArg("environment", entry); err != nil || !strings.Contains(entry, "=") || strings.HasPrefix(entry, "=") {
+			return fmt.Errorf("unsafe environment assignment %q", entry)
+		}
+		args = append(args, "--env", entry)
 	}
 	if len(extraArgs) > 0 {
 		args = append(args, "--")
@@ -597,13 +609,14 @@ type Tab struct {
 
 // Pane is one entry of `herdr pane list` or `herdr pane current`.
 type Pane struct {
-	PaneID                string        `json:"pane_id"`
-	TabID                 string        `json:"tab_id"`
-	WorkspaceID           string        `json:"workspace_id"`
-	Agent                 string        `json:"agent"`
-	Status                string        `json:"agent_status"`
-	TerminalTitleStripped string        `json:"terminal_title_stripped"`
-	AgentSession          *AgentSession `json:"agent_session,omitempty"`
+	PaneID                string            `json:"pane_id"`
+	TabID                 string            `json:"tab_id"`
+	WorkspaceID           string            `json:"workspace_id"`
+	Agent                 string            `json:"agent"`
+	Status                string            `json:"agent_status"`
+	TerminalTitleStripped string            `json:"terminal_title_stripped"`
+	Tokens                map[string]string `json:"tokens,omitempty"`
+	AgentSession          *AgentSession     `json:"agent_session,omitempty"`
 }
 
 // PaneCurrent returns the calling pane from `herdr pane current --current`.
@@ -701,6 +714,54 @@ func (c Client) PaneList(ctx context.Context, workspaceID string) ([]Pane, error
 		return nil, fmt.Errorf("%w: pane list: no result.panes in the output", ErrUnavailable)
 	}
 	return *resp.Result.Panes, nil
+}
+
+// PaneReportMetadata sets or clears one pane metadata token from the Herdarchy
+// source. Empty value clears the token.
+func (c Client) PaneReportMetadata(ctx context.Context, paneID, token, value string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if err := safeArg("token", token); err != nil {
+		return err
+	}
+	args := []string{"pane", "report-metadata", "--source", "herdarchy"}
+	if value == "" {
+		args = append(args, "--clear-token", token, paneID)
+	} else {
+		if err := safeArg("token value", value); err != nil {
+			return err
+		}
+		args = append(args, "--token", token+"="+value, paneID)
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: pane report-metadata %s: %v", ErrUnavailable, ErrNotFound, paneID, err)
+		}
+		return fmt.Errorf("%w: pane report-metadata %s: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
+}
+
+// PaneRun submits a shell command to paneID. Callers must verify that the pane
+// is an available shell before using this escape hatch for a selected launcher.
+func (c Client) PaneRun(ctx context.Context, paneID, shellCommand string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if err := safeArg("command", shellCommand); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "run", paneID, shellCommand); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: pane run %s: %v", ErrUnavailable, ErrNotFound, paneID, err)
+		}
+		if errorCode(err) == "agent_pane_busy" {
+			return fmt.Errorf("%w: %w: pane run %s: %v", ErrUnavailable, ErrPaneBusy, paneID, err)
+		}
+		return fmt.Errorf("%w: pane run %s: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
 }
 
 // TabRename sets the label of tabID via `herdr tab rename`.

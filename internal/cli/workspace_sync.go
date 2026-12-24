@@ -62,7 +62,7 @@ func dedicatedWorkspaceMismatch(ws herdr.Workspace, roles []store.RoleRecord) bo
 // workspaceAuditIssues reports linked worktree workspaces whose label diverges
 // from their sole active tracked role, and orphan linked worktree workspaces
 // with no active role or running agent.
-func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, ignoredWS map[string]bool) []patrolIssue {
+func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel string, agents []herdr.Agent, activeRoles []store.RoleRecord, consult consultPaneIndex) []patrolIssue {
 	workspaces, err := client.WorkspaceList(ctx)
 	if err != nil {
 		return nil
@@ -87,7 +87,7 @@ func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel
 	var issues []patrolIssue
 	var candidates []herdr.Workspace
 	for _, ws := range workspaces {
-		if ignoredWS[ws.WorkspaceID] || ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
+		if ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree {
 			continue
 		}
 		if dedicatedWorkspaceMismatch(ws, rolesByWS[ws.WorkspaceID]) {
@@ -101,7 +101,7 @@ func workspaceAuditIssues(ctx context.Context, client herdr.Client, machineLabel
 				Detail:  fmt.Sprintf("linked worktree workspace %s is labeled %q instead of %q", patrol.Printable(ws.WorkspaceID), patrol.Printable(ws.Label), patrol.Printable(r.Role)),
 			})
 		}
-		if agentsByWS[ws.WorkspaceID] > 0 || len(rolesByWS[ws.WorkspaceID]) > 0 {
+		if consult.workspaces[ws.WorkspaceID] || agentsByWS[ws.WorkspaceID] > 0 || len(rolesByWS[ws.WorkspaceID]) > 0 {
 			continue
 		}
 		if ws.Worktree.CheckoutPath != "" && activePaths[filepath.Clean(ws.Worktree.CheckoutPath)] {

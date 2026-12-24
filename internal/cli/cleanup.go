@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +30,15 @@ type cleanupItem struct {
 	Applied      bool   `json:"applied"`
 	Error        string `json:"error,omitempty"`
 	WorktreePath string `json:"worktree_path,omitempty"`
+}
+
+func retainConsultWorktree(it *cleanupItem, rl store.RoleRecord, consult consultPaneIndex) bool {
+	if it.Action != "remove_worktree" || !consult.protectsWorkspace(rl.WorkspaceID) {
+		return false
+	}
+	it.Action = "keep_worktree"
+	it.Reason = "kept because this workspace contains a marked consultation pane"
+	return true
 }
 
 type cleanupJSON struct {
@@ -198,19 +206,17 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			message: err.Error(),
 			next:    "Retry when 'herdr agent list' answers."}
 	}
-	var ignoredWS map[string]bool
-	if len(d.cfg.Patrol.IgnoreWorkspaces) > 0 {
-		workspaces, werr := client.WorkspaceList(ctx)
-		if werr != nil {
-			return nil, 0, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
-				message: werr.Error(),
-				next:    "Retry when 'herdr workspace list' answers."}
-		}
-		ignoredWS = ignoredWorkspaceIDs(workspaces, d.cfg.Patrol.IgnoreWorkspaces)
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return nil, 0, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+			message: err.Error(),
+			next:    "Retry when 'herdr pane list' answers."}
 	}
-	live := herdr.RolesOf(agents)
-	liveAgents := make(map[string]herdr.Agent, len(agents))
-	for _, agent := range agents {
+	consult := indexConsultPanes(agents, panes)
+	cleanupAgents := filterConsultAgents(agents, consult)
+	live := herdr.RolesOf(cleanupAgents)
+	liveAgents := make(map[string]herdr.Agent, len(cleanupAgents))
+	for _, agent := range cleanupAgents {
 		if agent.Name != "" {
 			liveAgents[agent.Name] = agent
 		}
@@ -222,6 +228,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	actor := closeNoticeActor(ctx, env, d)
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
+		if it.Action == "keep_worktree" {
+			return
+		}
 		if autoCleanup && it.Action == "remove_worktree" {
 			if safe, reason := guard.canRemove(ctx, rl); !safe {
 				it.Risk = RiskHigh
@@ -274,6 +283,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	// applyHighRisk applies a high-risk item only with --apply --force, and
 	// never removes a dirty worktree: it reports that item as kept instead.
 	applyHighRisk := func(it *cleanupItem, rl store.RoleRecord, dirty bool) {
+		if retainConsultWorktree(it, rl, consult) {
+			return
+		}
 		if dirty && it.Action == "remove_worktree" {
 			it.Action = "keep_worktree"
 			it.Reason += "; commit or stash the changes before it can be removed"
@@ -289,7 +301,18 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		if rl.State == store.RoleActive || rl.State == store.RoleCollected {
 			trackedNames[rl.Role] = true
 		}
-		if rl.Role == store.Meta || rl.Tier == store.TierMeta || ignoredWS[cmp.Or(liveAgents[rl.Role].WorkspaceID, rl.WorkspaceID)] {
+		if rl.Role == store.Meta || rl.Tier == store.TierMeta {
+			continue
+		}
+		agent := liveAgents[rl.Role]
+		paneID, tabID := rl.PaneID, rl.TabID
+		if agent.PaneID != "" {
+			paneID = agent.PaneID
+		}
+		if agent.TabID != "" {
+			tabID = agent.TabID
+		}
+		if consult.protectsCleanup(paneID, tabID, rl.Role) || consult.protectsCleanup(rl.PaneID, rl.TabID, rl.Role) {
 			continue
 		}
 		state := live.State(rl.Role)
@@ -300,14 +323,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		hasWorktree := rl.WorktreePath != "" && rl.WorkspaceID != ""
 		reasons := highRiskReasons(openAsks[rl.Role], activeKids[rl.Role], dirty)
 
-		agent := liveAgents[rl.Role]
 		agentKind := rl.AgentKind
 		if agent.Agent == "agy" {
 			agentKind = "agy"
-		}
-		paneID := agent.PaneID
-		if paneID == "" {
-			paneID = rl.PaneID
 		}
 		isLeftover, keepReason := classifyLeftoverTrackedRole(ctx, client, agentKind, paneID,
 			state, openAsks[rl.Role], activeKids[rl.Role], lastActivity[rl.Role], env.Now())
@@ -370,6 +388,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, 0 active children, and clean worktree", state),
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -411,6 +430,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "pane is gone with clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -447,6 +467,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "collected role has clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -473,8 +494,8 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 
 	// Audit untracked live done/idle agents not in the herdarchy roles table.
 	// Always surfaced in --dry-run; only closed when --apply --include-untracked is set.
-	for _, a := range agents {
-		if a.Name == store.Meta || trackedNames[a.Name] || ignoredWS[a.WorkspaceID] {
+	for _, a := range cleanupAgents {
+		if a.Name == store.Meta || trackedNames[a.Name] || consult.tabs[a.TabID] {
 			continue
 		}
 		st := normalizeAgentState(a.Status)

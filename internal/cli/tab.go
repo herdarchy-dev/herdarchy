@@ -22,8 +22,9 @@ type tabCreateJSON struct {
 func newTabCmd(env Env) *cobra.Command {
 	return newParent(
 		"tab",
-		"Manage non-agent shell tabs in herdr",
+		"Manage human-facing tabs in herdr",
 		newTabCreateCmd(env),
+		newTabConsultCmd(env),
 	)
 }
 

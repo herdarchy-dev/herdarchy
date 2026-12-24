@@ -58,6 +58,8 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 	switch args[0] + " " + args[1] {
 	case "agent list":
 		return []byte(r.agents), nil
+	case "pane list":
+		return []byte(`{"result":{"panes":[]}}`), nil
 	case "workspace list":
 		return []byte(`{"result":{"workspaces":[{"workspace_id":"w1"},{"workspace_id":"w2"}]}}`), nil
 	case "worktree create":

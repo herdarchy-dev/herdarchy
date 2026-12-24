@@ -48,6 +48,22 @@ type harness struct {
 	at time.Time
 }
 
+// harnessRunner gives unconfigured Herdr pane listings an empty fixture. Tests
+// that exercise pane metadata can override it with explicit pane data.
+type harnessRunner struct {
+	delegate interface {
+		Run(context.Context, string, ...string) ([]byte, error)
+	}
+}
+
+func (r harnessRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := r.delegate.Run(ctx, name, args...)
+	if err == nil && out == nil && name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+		return []byte(`{"result":{"panes":[]}}`), nil
+	}
+	return out, err
+}
+
 // now returns the CLI's clock.
 func (h *harness) now() time.Time {
 	if h.at.IsZero() {
@@ -113,7 +129,7 @@ func (h *harness) run(args ...string) int {
 		Stdout: stdout,
 		Stderr: &h.stderr,
 		Getenv: func(k string) string { return env[k] },
-		Runner: h.runner,
+		Runner: harnessRunner{delegate: h.runner},
 		Now:    h.now,
 	})
 }

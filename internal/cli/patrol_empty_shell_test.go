@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -99,5 +100,34 @@ func TestPatrolEmptyShellWorkspaceAndTabAudit(t *testing.T) {
 	}
 	if !snapGot["empty_shell_workspace:w-empty"] || !snapGot["empty_shell_tab:w-lead:t2"] {
 		t.Fatalf("local-snapshot missing empty shell findings: %+v", snap.Issues)
+	}
+}
+
+func TestPatrolEmptyShellTabSkipsMarkedConsultPane(t *testing.T) {
+	h := newHarness(t)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, errors.New("unexpected command")
+		}
+		switch args[0] + " " + args[1] {
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+		case "pane process-info":
+			return []byte(`{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]}]}}}`), nil
+		default:
+			return nil, errors.New("unexpected Herdr operation")
+		}
+	}
+	agents := []herdr.Agent{{Name: "lead-alpha", WorkspaceID: "w-demo", TabID: "w-demo:t1"}}
+	roles := []store.RoleRecord{{Role: "lead-alpha", Tier: store.TierLead, WorkspaceID: "w-demo", TabID: "w-demo:t1"}}
+	panes := []herdr.Pane{
+		{PaneID: "w-demo:p1", TabID: "w-demo:t1", WorkspaceID: "w-demo", Agent: "codex"},
+		{PaneID: "w-demo:p2", TabID: "w-demo:t2", WorkspaceID: "w-demo", Tokens: map[string]string{consultToken: "1"}},
+		{PaneID: "w-demo:p3", TabID: "w-demo:t3", WorkspaceID: "w-demo"},
+	}
+	consult := indexConsultPanes(agents, panes)
+	issues := emptyShellAuditIssues(context.Background(), herdr.Client{Runner: h.runner}, "local", agents, roles, panes, consult)
+	if len(issues) != 1 || issues[0].Kind != "empty_shell_tab" || issues[0].Subject != "w-demo:t3" {
+		t.Fatalf("issues = %+v, want only the unmarked empty shell tab", issues)
 	}
 }

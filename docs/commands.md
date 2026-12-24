@@ -72,7 +72,8 @@ herdarchy
 ├── store                     Local SQLite store setup (docs/store.md)
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
-├── tab                       Manage non-agent shell tabs in herdr
+├── tab                       Manage human-facing tabs in herdr
+│   ├── consult               Open, relaunch, mark, or clear a consultation pane
 │   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and planned fixes
 │   └── plan                  Compare live agents with tracked roles and print proposed fixes
@@ -168,6 +169,11 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 ### Shell tabs (`tab`)
 
 - `herdarchy tab create [--workspace ID] [--cwd PATH] [--label LABEL] [--json]` — opens a background non-agent shell tab via `herdr tab create --no-focus` without starting a coding agent or registering a role in the store. Safe to use under `[hierarchy] mode = enforce`; defaults `--workspace` to `HERDR_WORKSPACE_ID` when omitted and returns `workspace_id`, `tab_id`, and `pane_id`.
+- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — opens and marks a consultation pane. Workspace labels resolve when unique; an omitted workspace uses `HERDR_WORKSPACE_ID`. Without `--launcher`, it applies `[spawn.<kind>]` settings. An explicit `--launcher` skips those settings and runs that path with the supplied arguments.
+- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — marks and relaunches an existing shell pane.
+- `herdarchy tab consult --mark PANE_ID [--clear]` — sets or clears the consultation mark without launching an agent. An operator shell with no tracked role, or `meta`, may use `consult`; `lead-*` and `worker-*` callers are refused.
+
+Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), including untracked tabs selected by `cleanup --include-untracked`.
 
 ### Status, store & tree
 
