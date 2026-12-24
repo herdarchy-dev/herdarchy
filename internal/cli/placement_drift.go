@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -32,21 +31,17 @@ func activeMetaWorkspace(agents []herdr.Agent, roles []store.RoleRecord) string 
 	return ""
 }
 
-// repoMainWorkspaces maps cleaned repository roots to sorted, deduplicated
-// non-linked main workspace IDs.
+// repoMainWorkspaces maps canonical repository paths to non-linked main workspaces.
 func repoMainWorkspaces(workspaces []herdr.Workspace) map[string][]string {
 	out := map[string][]string{}
 	for _, ws := range workspaces {
 		if ws.WorkspaceID == "" || ws.Worktree == nil || ws.Worktree.IsLinkedWorktree {
 			continue
 		}
-		root := cmp.Or(ws.Worktree.RepoRoot, ws.Worktree.CheckoutPath)
-		if root == "" {
-			continue
-		}
-		key := filepath.Clean(root)
-		if !slices.Contains(out[key], ws.WorkspaceID) {
-			out[key] = append(out[key], ws.WorkspaceID)
+		for _, key := range repoPathIdentities(ws.Worktree.RepoRoot, ws.Worktree.CheckoutPath) {
+			if !slices.Contains(out[key], ws.WorkspaceID) {
+				out[key] = append(out[key], ws.WorkspaceID)
+			}
 		}
 	}
 	for k := range out {
@@ -114,7 +109,7 @@ func detectRolePlacementDrift(role store.RoleRecord, agent herdr.Agent, metaWS s
 	}
 	if role.RepoRoot != "" {
 		var candidates []string
-		for _, wsID := range mainWSByRepo[filepath.Clean(role.RepoRoot)] {
+		for _, wsID := range mainWSByRepo[canonicalPath(role.RepoRoot)] {
 			if wsID != metaWS {
 				candidates = append(candidates, wsID)
 			}

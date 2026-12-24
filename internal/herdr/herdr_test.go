@@ -461,7 +461,7 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 		case "tab list":
 			return []byte(`{"result":{"tabs":[{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":1,"pane_count":1,"focused":true}]}}`), nil
 		case "pane list":
-			return []byte(`{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude","tokens":{"herdarchy-consult":"1"}}]}}`), nil
+			return []byte(`{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/repo/demo","foreground_cwd":"/repo/demo/cmd","agent":"claude","tokens":{"herdarchy-consult":"1"}}]}}`), nil
 		case "tab rename", "pane move":
 			return []byte(`{"result":{"ok":true}}`), nil
 		default:
@@ -474,7 +474,7 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 		t.Fatalf("TabList = (%+v, %v)", tabs, err)
 	}
 	panes, err := c.PaneList(context.Background(), "w1")
-	if err != nil || len(panes) != 1 || panes[0].PaneID != "w1:p1" || panes[0].Tokens["herdarchy-consult"] != "1" {
+	if err != nil || len(panes) != 1 || panes[0].PaneID != "w1:p1" || panes[0].CWD != "/repo/demo" || panes[0].ForegroundCWD != "/repo/demo/cmd" || panes[0].Tokens["herdarchy-consult"] != "1" {
 		t.Fatalf("PaneList = (%+v, %v)", panes, err)
 	}
 	if err := c.TabRename(context.Background(), "w1:t1", "🤖 Meta"); err != nil {
