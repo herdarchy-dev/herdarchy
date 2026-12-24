@@ -119,7 +119,6 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 		cwd = abs
-		var err error
 		workspaceID, err = resolveConsultWorkspace(ctx, env, client, o.workspace)
 		if err != nil {
 			if errors.Is(err, herdr.ErrUnavailable) {
