@@ -28,6 +28,11 @@ func indexConsultPanes(agents []herdr.Agent, panes []herdr.Pane) consultPaneInde
 			i.add(p.PaneID, p.TabID, p.WorkspaceID, "")
 		}
 	}
+	for _, a := range agents {
+		if i.panes[a.PaneID] && a.Name != "" {
+			i.roles[a.Name] = true
+		}
+	}
 	return i
 }
 
@@ -61,7 +66,7 @@ func (i consultPaneIndex) protectsWorkspace(workspaceID string) bool {
 func filterConsultAgents(agents []herdr.Agent, index consultPaneIndex) []herdr.Agent {
 	filtered := make([]herdr.Agent, 0, len(agents))
 	for _, agent := range agents {
-		if agent.Tokens[consultToken] == "1" || index.panes[agent.PaneID] {
+		if index.panes[agent.PaneID] {
 			continue
 		}
 		filtered = append(filtered, agent)

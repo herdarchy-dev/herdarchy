@@ -82,6 +82,19 @@ func TestPatrolAndCleanupExcludeConsultPanesAndKeepUnmarkedUnregistered(t *testi
 func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 	h := newPatrolHarness(t, "")
 	h.config(soloConfig + "\n[spawn.codex]\nextra_args = [\"--model\", \"required-model\"]\n[worker]\ndefault_model = \"required-model\"\n")
+	procStart := h.now().Add(-10 * time.Minute)
+	hooksPath := filepath.Join(filepath.Dir(h.configHome), ".codex", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hookMod := procStart.Add(5 * time.Minute)
+	if err := os.Chtimes(hooksPath, hookMod, hookMod); err != nil {
+		t.Fatal(err)
+	}
+	marked := true
 	roles := []store.RoleRecord{
 		{Role: "lead-marked", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w-demo:p1", TabID: "w-demo:t1", WorkspaceID: "w-demo", AgentKind: "codex"},
 		{Role: "worker-codex-dropped", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-demo:p2", TabID: "w-demo:t2", WorkspaceID: "w-demo", AgentKind: "codex"},
@@ -100,6 +113,9 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 	}
 	var processInfoPanes []string
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "env" {
+			return []byte("22 " + procStart.Format("Mon Jan _2 15:04:05 2006") + "\n"), nil
+		}
 		if name != "herdr" || len(args) < 2 {
 			return nil, nil
 		}
@@ -111,10 +127,16 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 				{"name":"worker-codex-leftover","agent":"codex","pane_id":"w-demo:p3","tab_id":"w-demo:t3","workspace_id":"w-demo","agent_status":"done"},
 				{"name":"","agent":"","pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo","agent_status":"idle"}]}}`), nil
 		case "pane list":
+			tokens := func() string {
+				if marked {
+					return `,"tokens":{"herdarchy-consult":"1"}`
+				}
+				return ""
+			}
 			return []byte(`{"result":{"panes":[
-				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
-				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
-				{"pane_id":"w-demo:p3","tab_id":"w-demo:t3","workspace_id":"w-demo","tokens":{"herdarchy-consult":"1"}},
+				{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"` + tokens() + `},
+				{"pane_id":"w-demo:p2","tab_id":"w-demo:t2","workspace_id":"w-demo"` + tokens() + `},
+				{"pane_id":"w-demo:p3","tab_id":"w-demo:t3","workspace_id":"w-demo"` + tokens() + `},
 				{"pane_id":"w-demo:p4","tab_id":"w-demo:t4","workspace_id":"w-demo"}]}}`), nil
 		case "workspace list":
 			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
@@ -122,7 +144,7 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 			return []byte(`{"result":{"tabs":[{"tab_id":"w-demo:t1","workspace_id":"w-demo","label":"lead-marked"}]}}`), nil
 		case "pane process-info":
 			processInfoPanes = append(processInfoPanes, args[len(args)-1])
-			return []byte(`{"result":{"process_info":{"foreground_processes":[{"pid":22,"name":"codex","argv":["codex","--model","other-model"]}]}}`), nil
+			return []byte(`{"result":{"process_info":{"foreground_processes":[{"pid":22,"name":"codex","argv":["codex","--model","other-model"]}]}}}`), nil
 		default:
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
@@ -150,13 +172,34 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 	if len(processInfoPanes) != 0 {
 		t.Fatalf("process-info inspected marked pane(s): %v", processInfoPanes)
 	}
+
+	marked = false
+	processInfoPanes = nil
+	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+		t.Fatalf("unmarked control patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	kinds = map[string]bool{}
+	for _, issue := range snap.Issues {
+		kinds[issue.Kind] = true
+	}
+	for _, expected := range []string{"name_dropped", "launch_drift", "tab_title_missing_prefix", "leftover_tab", "stale_process_config", "unregistered"} {
+		if !kinds[expected] {
+			t.Errorf("same unmarked fixture should produce %s: issues=%+v agent_count=%d", expected, snap.Issues, snap.AgentCount)
+		}
+	}
+	if len(processInfoPanes) == 0 {
+		t.Fatal("unmarked control did not parse the foreground process-info fixture")
+	}
 }
 
 func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 	h := newPatrolHarness(t, "")
 	marked := store.RoleRecord{
 		Role: "worker-codex-consult", ParentRole: store.Meta, Tier: store.TierWorker,
-		Machine: "local", PaneID: "w-demo:p1", TabID: "w-demo:t1", WorkspaceID: "w-demo", AgentKind: "codex",
+		Machine: "local", PaneID: "w-demo:p-stale", TabID: "w-demo:t-stale", WorkspaceID: "w-demo", AgentKind: "codex",
 	}
 	collected := store.RoleRecord{
 		Role: "worker-codex-collected", ParentRole: store.Meta, Tier: store.TierWorker,
@@ -202,6 +245,18 @@ func TestCleanupConsultMarkIsPaneScopedForTrackedRoles(t *testing.T) {
 	}
 	if !slices.Equal(closed, []string{"w-demo:t2"}) {
 		t.Fatalf("cleanup closed tabs %v; want only the unmarked pane's tab", closed)
+	}
+	if err := store.Read(context.Background(), h.storeRoot(), func(s *store.Snapshot) error {
+		role, _, err := s.Role(marked.Role)
+		if err != nil {
+			return err
+		}
+		if role.State != store.RoleActive {
+			t.Errorf("pane-marked role state=%q, want active", role.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

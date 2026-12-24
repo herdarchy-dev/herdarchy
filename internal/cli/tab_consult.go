@@ -180,19 +180,37 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		}
 		paneID, tabID = ref.PaneID, ref.TabID
 	}
-	cleanupNewTab := func() {
-		if mode != "new" || tabID == "" {
-			return
+	consultWasMarked := false
+	if mode == "relaunch" {
+		panes, err := client.PaneList(ctx, "")
+		if err != nil {
+			r.failure = tabConsultHerdrFailure("pane list", err)
+			return report(env, o.asJSON, r)
 		}
+		for _, pane := range panes {
+			if pane.PaneID == paneID {
+				consultWasMarked = pane.Tokens[consultToken] == "1"
+				break
+			}
+		}
+	}
+	rollbackLaunch := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		if err := client.TabClose(cleanupCtx, tabID); err != nil && r.failure != nil {
-			r.failure.message += "; closing the new consultation tab also failed: " + err.Error()
+		switch {
+		case mode == "new" && tabID != "":
+			if err := client.TabClose(cleanupCtx, tabID); err != nil && r.failure != nil {
+				r.failure.message += "; closing the new consultation tab also failed: " + err.Error()
+			}
+		case mode == "relaunch" && !consultWasMarked:
+			if err := client.PaneReportMetadata(cleanupCtx, paneID, consultToken, ""); err != nil && r.failure != nil {
+				r.failure.message += "; clearing the consultation mark also failed: " + err.Error()
+			}
 		}
 	}
 	if err := client.PaneReportMetadata(ctx, paneID, consultToken, "1"); err != nil {
 		r.failure = tabConsultHerdrFailure("pane metadata", err)
-		cleanupNewTab()
+		rollbackLaunch()
 		return report(env, o.asJSON, r)
 	}
 
@@ -201,7 +219,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	if o.launcherSet {
 		if err := client.WaitShellAvailable(launchCtx, paneID, shellPollInterval); err != nil {
 			r.failure = tabConsultHerdrFailure("wait for shell", err)
-			cleanupNewTab()
+			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}
 		parts := make([]string, 0, len(args)+1)
@@ -211,7 +229,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		}
 		if err := client.PaneRun(launchCtx, paneID, strings.Join(parts, " ")); err != nil {
 			r.failure = tabConsultHerdrFailure("explicit launcher", err)
-			cleanupNewTab()
+			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}
 	} else {
@@ -221,7 +239,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		}
 		if _, err := startAgentWithEnv(launchCtx, client, consultAgentName(paneID), o.kind, paneID, consultStartupTimeout, startEnv, args); err != nil {
 			r.failure = tabConsultHerdrFailure("agent start", err)
-			cleanupNewTab()
+			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}
 	}
@@ -266,6 +284,11 @@ func validateTabConsultOptions(o tabConsultOptions, mode string) error {
 }
 
 func authorizeTabConsult(ctx context.Context, env Env) *failure {
+	refused := func(message string) *failure {
+		return &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
+			message: message,
+			next:    "Run this command from an operator shell or the meta pane."}
+	}
 	paneID := ""
 	if env.Getenv != nil {
 		paneID = strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
@@ -284,13 +307,42 @@ func authorizeTabConsult(ctx context.Context, env Env) *failure {
 		if agent.Name == store.Meta {
 			return nil
 		}
-		return &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
-			message: "only an operator shell or meta may open or relaunch consultation agents",
-			next:    "Run this command from an operator shell or the meta pane."}
+		return refused("only an operator shell or meta may open or relaunch consultation agents")
 	}
-	return &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
-		message: "HERDR_PANE_ID does not identify an allowed meta pane",
-		next:    "Run this command from an operator shell or the meta pane."}
+	d, f := loadDeployment(env)
+	if f != nil {
+		return f
+	}
+	var trackedRole, trackedMeta bool
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(d.seed()); err != nil {
+			return err
+		}
+		roles, err := s.Roles()
+		if err != nil {
+			return err
+		}
+		for _, role := range roles {
+			if role.PaneID != paneID {
+				continue
+			}
+			if role.Role == store.Meta || role.Tier == store.TierMeta {
+				trackedMeta = true
+			} else {
+				trackedRole = true
+			}
+		}
+		return nil
+	}); err != nil {
+		return storeFailure(err)
+	}
+	if trackedRole {
+		return refused("tracked role panes cannot open or relaunch consultation agents")
+	}
+	if trackedMeta {
+		return nil
+	}
+	return nil
 }
 
 func resolveConsultWorkspace(ctx context.Context, env Env, client herdr.Client, requested string) (string, error) {

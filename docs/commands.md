@@ -96,15 +96,6 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 - `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — audits orphaned roles, worktrees, finished/long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs across risk tiers (`--dry-run` is the default). Safe tracked leftover tabs (`done` immediately with 0 open asks and 0 active children; `idle` after 15 minutes since last turn change) are closed by `--apply`. Active workers that have never received a message/ask are classified `high` risk and kept by `cleanup --apply` and `mail sweep --auto-cleanup` (close via `herdarchy worker collect` or `herdarchy cleanup --apply --force`). Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`. High-risk tracked items (open asks, active children) require `--apply --force`. Dirty worktrees are never removed, even with `--force`, and are reported as `kept` (`keep_worktree`). Active `lead` roles are resident: `cleanup` (with or without `--force`) and `mail sweep --auto-cleanup` never close their tabs, remove their worktrees, or mark them closed; they are listed as `keep` with reason `lead (resident)`. Close a lead only with `herdarchy worker collect`.
 
-### Tab (`tab`)
-
-- `herdarchy tab create [--workspace ID] [--cwd DIR] [--label TITLE]` — opens a background shell tab.
-- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — opens a consultation tab and marks its pane `herdarchy-consult=1`. Workspace labels resolve when unique; an omitted workspace uses `HERDR_WORKSPACE_ID`. Without `--launcher`, it applies `[spawn.<kind>]` settings. An explicit `--launcher` skips those settings and runs that path with the supplied arguments.
-- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — marks and relaunches an existing shell pane.
-- `herdarchy tab consult --mark PANE_ID [--clear]` — sets or clears the consultation mark without launching an agent. Only an operator shell or `meta` pane may use `consult`; `lead-*` and `worker-*` callers are refused.
-
-Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), including untracked tabs selected by `cleanup --include-untracked`.
-
 ### Decision, evidence, and gate (`decision`, `evidence`, `gate`)
 
 - `herdarchy decision ask|record|check|list` — registers user questions and approval asks (`ask` refuses re-asking an already-answered decision unless `--supersede` is supplied, updates an existing open decision in place, and refuses merge asks without passing `evidence pr` and an `ACCEPT` review for current HEAD), records answers/approvals bound to HEAD (`record`; for `--operation merge` it is refused with exit 2 unless a successful `ask` left the key open for the same HEAD, so run `ask` first, except that a denying answer is always recorded; operations whose `ask` checks nothing, such as `large_diff`, can be recorded directly), and verifies HEAD-exact approval before merge/publish actions (`check`).
@@ -178,6 +169,11 @@ macOS LaunchAgent wrapper around `herdarchy mail sweep`:
 ### Shell tabs (`tab`)
 
 - `herdarchy tab create [--workspace ID] [--cwd PATH] [--label LABEL] [--json]` — opens a background non-agent shell tab via `herdr tab create --no-focus` without starting a coding agent or registering a role in the store. Safe to use under `[hierarchy] mode = enforce`; defaults `--workspace` to `HERDR_WORKSPACE_ID` when omitted and returns `workspace_id`, `tab_id`, and `pane_id`.
+- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — opens and marks a consultation pane. Workspace labels resolve when unique; an omitted workspace uses `HERDR_WORKSPACE_ID`. Without `--launcher`, it applies `[spawn.<kind>]` settings. An explicit `--launcher` skips those settings and runs that path with the supplied arguments.
+- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — marks and relaunches an existing shell pane.
+- `herdarchy tab consult --mark PANE_ID [--clear]` — sets or clears the consultation mark without launching an agent. An operator shell with no tracked role, or `meta`, may use `consult`; `lead-*` and `worker-*` callers are refused.
+
+Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), including untracked tabs selected by `cleanup --include-untracked`.
 
 ### Status, store & tree
 

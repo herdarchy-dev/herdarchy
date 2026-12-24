@@ -228,7 +228,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	actor := closeNoticeActor(ctx, env, d)
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
-		if retainConsultWorktree(it, rl, consult) {
+		if it.Action == "keep_worktree" {
 			return
 		}
 		if autoCleanup && it.Action == "remove_worktree" {
@@ -283,6 +283,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	// applyHighRisk applies a high-risk item only with --apply --force, and
 	// never removes a dirty worktree: it reports that item as kept instead.
 	applyHighRisk := func(it *cleanupItem, rl store.RoleRecord, dirty bool) {
+		if retainConsultWorktree(it, rl, consult) {
+			return
+		}
 		if dirty && it.Action == "remove_worktree" {
 			it.Action = "keep_worktree"
 			it.Reason += "; commit or stash the changes before it can be removed"
@@ -385,6 +388,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, 0 active children, and clean worktree", state),
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -405,7 +409,6 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
-			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 
 		case rl.State == store.RoleActive && state == herdr.Gone:
@@ -427,6 +430,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "pane is gone with clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -440,7 +444,6 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
-			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 
 		case rl.State == store.RoleCollected:
@@ -464,6 +467,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "collected role has clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
+				retainConsultWorktree(&item, rl, consult)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -484,7 +488,6 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					applyAction(&item, rl, false)
 				}
 			}
-			retainConsultWorktree(&item, rl, consult)
 			items = append(items, item)
 		}
 	}

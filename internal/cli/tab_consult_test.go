@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 const consultShellReady = `{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]}]}}}`
@@ -33,6 +35,8 @@ extra_args = ["--safe-mode"]
 		switch args[0] + " " + args[1] {
 		case "agent list":
 			return []byte(`{"result":{"agents":[]}}`), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w-demo:p8","tab_id":"w-demo:t8","workspace_id":"w-demo"}]}}`), nil
 		case "workspace list":
 			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"},{"workspace_id":"w-other","label":"Other"}]}}`), nil
 		case "tab create":
@@ -137,9 +141,10 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 	}
 	calls := h.runner.Calls()
 	assertConsultCall(t, calls, 0, "prepare", "--ensure")
-	assertConsultCall(t, calls, 1, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8")
-	assertConsultCall(t, calls, 2, "herdr", "pane", "process-info", "--pane", "w-demo:p8")
-	assertConsultCall(t, calls, 3, "herdr", "agent", "start", consultAgentName("w-demo:p8"), "--kind", "codex", "--pane", "w-demo:p8", "--timeout", "60000", "--env", "CONSULT_ENV=ready", "--", "--configured", "value", "--no-daemon")
+	assertConsultCall(t, calls, 1, "herdr", "pane", "list")
+	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8")
+	assertConsultCall(t, calls, 3, "herdr", "pane", "process-info", "--pane", "w-demo:p8")
+	assertConsultCall(t, calls, 4, "herdr", "agent", "start", consultAgentName("w-demo:p8"), "--kind", "codex", "--pane", "w-demo:p8", "--timeout", "60000", "--env", "CONSULT_ENV=ready", "--", "--configured", "value", "--no-daemon")
 
 	for _, tc := range []struct {
 		args []string
@@ -155,6 +160,57 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 			t.Fatalf("args=%v exit=%d stdout=%s stderr=%s", tc.args, code, h.stdout.String(), h.stderr.String())
 		}
 		assertConsultCall(t, h.runner.Calls(), 0, tc.want...)
+	}
+}
+
+func TestTabConsultRelaunchFailureRollsBackNewMark(t *testing.T) {
+	for _, initiallyMarked := range []bool{false, true} {
+		name := "clear a newly added mark"
+		if initiallyMarked {
+			name = "preserve an existing mark"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newTabConsultHarness(t)
+			var metadataCalls [][]string
+			h.runner.Handle = func(name string, args []string) ([]byte, error) {
+				if name == "prepare" {
+					return nil, nil
+				}
+				if name != "herdr" || len(args) < 2 {
+					return nil, nil
+				}
+				switch args[0] + " " + args[1] {
+				case "pane list":
+					tokens := ""
+					if initiallyMarked {
+						tokens = `,"tokens":{"herdarchy-consult":"1"}`
+					}
+					return []byte(`{"result":{"panes":[{"pane_id":"w-demo:p8","tab_id":"w-demo:t8","workspace_id":"w-demo"` + tokens + `}]}}`), nil
+				case "pane report-metadata":
+					metadataCalls = append(metadataCalls, slices.Clone(args))
+					return []byte(`{"result":{"ok":true}}`), nil
+				case "pane process-info":
+					return []byte(consultShellReady), nil
+				case "agent start":
+					return nil, errors.New("synthetic agent start failure")
+				default:
+					return nil, nil
+				}
+			}
+			if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex"); code != ExitTempFail {
+				t.Fatalf("exit=%d, want agent start failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+			}
+			if len(metadataCalls) == 0 || !slices.Equal(metadataCalls[0], []string{"pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8"}) {
+				t.Fatalf("consultation mark was not set before relaunch: %v", metadataCalls)
+			}
+			if initiallyMarked {
+				if len(metadataCalls) != 1 {
+					t.Fatalf("failed relaunch cleared a pre-existing mark: %v", metadataCalls)
+				}
+			} else if len(metadataCalls) != 2 || !slices.Equal(metadataCalls[1], []string{"pane", "report-metadata", "--source", "herdarchy", "--clear-token", "herdarchy-consult", "w-demo:p8"}) {
+				t.Fatalf("failed relaunch did not clear its new mark: %v", metadataCalls)
+			}
+		})
 	}
 }
 
@@ -206,22 +262,42 @@ func TestTabConsultClosesNewTabWhenAgentStartFails(t *testing.T) {
 
 func TestTabConsultPermissionBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		role string
-		want int
+		name    string
+		role    string
+		paneID  bool
+		tracked bool
+		want    int
 	}{
 		{name: "operator shell", want: ExitOK},
-		{name: "meta", role: "meta", want: ExitOK},
-		{name: "lead refused", role: "lead-sample", want: ExitRefused},
-		{name: "worker refused", role: "worker-codex-sample", want: ExitRefused},
+		{name: "operator shell in untracked pane", paneID: true, want: ExitOK},
+		{name: "meta", role: "meta", paneID: true, want: ExitOK},
+		{name: "lead refused", role: "lead-sample", paneID: true, want: ExitRefused},
+		{name: "worker refused", role: "worker-codex-sample", paneID: true, want: ExitRefused},
+		{name: "tracked worker without live agent refused", paneID: true, tracked: true, want: ExitRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTabConsultHarness(t)
-			if tc.role != "" {
+			if tc.paneID {
 				h.env["HERDR_PANE_ID"] = "w-demo:p9"
+				h.config(soloConfig)
+				h.init("solo")
+			}
+			if tc.tracked {
+				if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+					_, err := tx.AdoptRole(store.RoleRecord{
+						Role: "worker-codex-tracked", ParentRole: store.Meta, Tier: store.TierWorker,
+						Machine: "local", PaneID: "w-demo:p9",
+					})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			h.runner.Handle = func(name string, args []string) ([]byte, error) {
 				if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+					if tc.role == "" {
+						return []byte(`{"result":{"agents":[]}}`), nil
+					}
 					return []byte(`{"result":{"agents":[{"name":"` + tc.role + `","pane_id":"w-demo:p9"}]}}`), nil
 				}
 				return []byte(`{"result":{"ok":true}}`), nil
