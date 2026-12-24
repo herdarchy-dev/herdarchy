@@ -1,0 +1,14 @@
+{{- /* Replaces the theme's template, which cuts page summaries at 100 characters and omits section pages. */ -}}
+# {{ site.Title }}
+
+> {{ site.Params.description }}
+{{ range site.Sections.ByWeight }}
+## {{ .Title }}
+{{ template "llms-pages" (dict "pages" .Pages.ByWeight "indent" "") }}
+{{ end }}
+{{- define "llms-pages" }}
+{{- range .pages }}
+{{ $.indent }}- [{{ .Title }}]({{ .Permalink }}): {{ .Description }}
+{{- if .IsSection }}{{ template "llms-pages" (dict "pages" .Pages.ByWeight "indent" (print $.indent "  ")) }}{{ end }}
+{{- end }}
+{{- end }}

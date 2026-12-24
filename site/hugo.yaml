@@ -3,24 +3,33 @@ title: herdarchy
 module:
   hugoVersion: {extended: true, min: "0.146.0"}
   imports: [{path: github.com/imfing/hextra}]
-outputs: {home: [html, llms], page: [html, markdown], section: [html, rss, markdown]}
+disableKinds: [taxonomy, term]
+outputs: {home: [html, llms], page: [html, markdown], section: [html, markdown]}
 markup:
   goldmark:
+    extensions:
+      # The typographer turns the -- of a flag in prose into a dash.
+      typographer: {disable: true}
     renderer: {unsafe: true}
   highlight: {noClasses: false}
 menu:
   main:
-    - {name: Docs, pageRef: /docs, weight: 1}
-    - {name: CLI Reference, pageRef: /docs/reference, weight: 2}
+    - {name: Getting Started, pageRef: /docs/getting-started, weight: 1}
+    - {name: Guides, pageRef: /docs/guides, weight: 2}
+    - {name: Reference, pageRef: /docs/reference, weight: 3}
     - name: Search
-      weight: 3
+      weight: 4
       params: {type: search}
     - name: GitHub
       url: https://github.com/herdarchy-dev/herdarchy
-      weight: 4
+      weight: 5
       params: {icon: github}
 params:
+  description: Herdarchy coordinates Claude Code, Codex and Antigravity agents in herdr panes as one team, with enforced task handoffs, mail, reviews and cleanup.
+  navbar: {displayLogo: false}
   search: {enable: true, type: flexsearch}
+  # The theme defaults to mermaid@latest.
+  mermaid: {base: "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist"}
   editURL: {enable: false}
   page:
     contextMenu: {enable: true}

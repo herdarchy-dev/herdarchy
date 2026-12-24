@@ -4,5 +4,10 @@
 site/public/
 site/resources/
 site/.hugo_build.lock
-site/content/docs/guides/
+# Written by cmd/docgen
+site/content/docs/guides/commands.md
+site/content/docs/guides/design.md
+site/content/docs/guides/mail.md
+site/content/docs/guides/patrol.md
+site/content/docs/guides/store.md
 site/content/docs/reference/
