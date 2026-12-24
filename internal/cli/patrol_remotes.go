@@ -297,7 +297,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					snap.Issues = append(snap.Issues, iss)
 				}
 			}
-			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, patrolAgents, allRoles, roleCfg)...)
+			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, d.local.MachineID, patrolAgents, allRoles, roleCfg)...)
 			enforcerIssues := patrol.CheckLiveRoleEnforcers(patrolAgents, tracked, seen, now)
 			enforcerDownRoles := map[string]bool{}
 			for _, li := range enforcerIssues {
