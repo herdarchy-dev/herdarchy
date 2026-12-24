@@ -174,6 +174,24 @@ func TestEmptyShellFlagsRepoTabWhenAnotherTabAnchorsRepository(t *testing.T) {
 	}
 }
 
+func TestEmptyShellPreservesOneOfMultipleRepoAnchorTabs(t *testing.T) {
+	workspaces := []herdr.Workspace{{
+		WorkspaceID: "w-lead",
+		Worktree:    &herdr.WorkspaceWorktree{RepoRoot: "/repo/demo", CheckoutPath: "/repo/demo"},
+	}}
+	panes := []herdr.Pane{
+		{PaneID: "w-lead:p1", TabID: "w-lead:t1", WorkspaceID: "w-lead", CWD: "/state/leads/demo", Agent: "codex"},
+		{PaneID: "w-lead:p2", TabID: "w-lead:t2", WorkspaceID: "w-lead", CWD: "/repo/demo"},
+		{PaneID: "w-lead:p3", TabID: "w-lead:t3", WorkspaceID: "w-lead", CWD: "/repo/demo"},
+	}
+	agents := []herdr.Agent{{Name: "lead-test", TabID: "w-lead:t1", WorkspaceID: "w-lead", Agent: "codex"}}
+	roles := []store.RoleRecord{{Role: "lead-test", WorkspaceID: "w-lead", TabID: "w-lead:t1", State: store.RoleActive}}
+	issues := runEmptyShellAudit(t, workspaces, panes, agents, roles)
+	if len(issues) != 1 || issues[0].Kind != "empty_shell_tab" || issues[0].Subject != "w-lead:t3" {
+		t.Fatalf("empty shell issues = %+v, want redundant repo-cwd tab w-lead:t3", issues)
+	}
+}
+
 func TestEmptyShellParentWorkspaceDetection(t *testing.T) {
 	realRepo := t.TempDir()
 	aliasRoot := filepath.Join(t.TempDir(), "repo-alias")
@@ -188,11 +206,11 @@ func TestEmptyShellParentWorkspaceDetection(t *testing.T) {
 		role      bool
 		want      int
 	}{
-		{"repo root", "/repo/demo", shellAuditWS("w-parent", "/repo/demo", "/repo/demo", "/repo/demo/.git", false), shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "/repo/demo/.git", true), false, 0},
-		{"checkout path", "/repo/demo", shellAuditWS("w-parent", "", "/repo/demo", "", false), shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "", true), false, 0},
+		{"repo root", "/outside", shellAuditWS("w-parent", "/repo/demo", "/repo/demo", "/repo/demo/.git", false), shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "/repo/demo/.git", true), false, 0},
+		{"checkout path", "/outside", shellAuditWS("w-parent", "", "/repo/demo", "", false), shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "", true), false, 0},
 		{"repo key", "/repo/parent", shellAuditWS("w-parent", "/repo/parent", "", "/git/common/demo.git", false), shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "/git/common/demo.git", true), false, 0},
-		{"symlink-resolved path", realRepo, shellAuditWS("w-parent", "", realRepo, "", false), shellAuditWS("w-child", aliasRoot, "/worktrees/demo", "", true), false, 0},
-		{"pane cwd under child root", "/repo/demo/src", herdr.Workspace{WorkspaceID: "w-parent"}, shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "", true), true, 0},
+		{"symlink-resolved path", "/outside", shellAuditWS("w-parent", "", realRepo, "", false), shellAuditWS("w-child", aliasRoot, "/worktrees/demo", "", true), false, 0},
+		{"pane cwd under child root", "/repo/demo/src", herdr.Workspace{WorkspaceID: "w-parent"}, shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "", true), false, 0},
 		{"active role", "/tmp/lead-shell", herdr.Workspace{WorkspaceID: "w-parent"}, herdr.Workspace{}, true, 0},
 		{"outside child root", "/repo/demo-other", herdr.Workspace{WorkspaceID: "w-parent"}, shellAuditWS("w-child", "/repo/demo", "/worktrees/demo", "", true), false, 1},
 		{"standalone", "/tmp/standalone", herdr.Workspace{WorkspaceID: "w-standalone"}, herdr.Workspace{}, false, 1},

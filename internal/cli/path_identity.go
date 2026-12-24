@@ -20,10 +20,6 @@ func canonicalPath(path string) string {
 	return filepath.Clean(abs)
 }
 
-func repoKeyIdentity(key string) string {
-	return canonicalPath(key)
-}
-
 func repoPathIdentities(repoRoot, checkoutPath string) []string {
 	seen := map[string]bool{}
 	var paths []string

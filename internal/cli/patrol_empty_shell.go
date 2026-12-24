@@ -62,9 +62,6 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 	}
 	parentWorkspaces := map[string]bool{}
 	for _, parent := range workspaces {
-		if parent.Worktree != nil && parent.Worktree.IsLinkedWorktree {
-			continue
-		}
 		for _, child := range workspaces {
 			if linkedWorktreeBelongsToParent(parent, child, panesByWS[parent.WorkspaceID]) {
 				parentWorkspaces[parent.WorkspaceID] = true
@@ -122,7 +119,7 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 				if !allIdleBareShell(tps) {
 					continue
 				}
-				if isSoleRepoAnchorTab(ws, tabID, ps, tps) {
+				if keepRepoAnchorTab(ws, tabID, ps, tps) {
 					continue
 				}
 				issues = append(issues, patrolIssue{
@@ -157,29 +154,21 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 	return issues
 }
 
-func isSoleRepoAnchorTab(ws herdr.Workspace, tabID string, workspacePanes, tabPanes []herdr.Pane) bool {
-	if ws.Worktree == nil || ws.Worktree.IsLinkedWorktree {
+func keepRepoAnchorTab(ws herdr.Workspace, tabID string, workspacePanes, tabPanes []herdr.Pane) bool {
+	if ws.Worktree == nil {
 		return false
 	}
 	roots := repoPathIdentities(ws.Worktree.RepoRoot, ws.Worktree.CheckoutPath)
-	if len(roots) == 0 || !panesHaveRepoCWD(tabPanes, roots) {
+	if len(roots) == 0 || !slices.ContainsFunc(tabPanes, func(p herdr.Pane) bool { return paneHasRepoCWD(p, roots) }) {
 		return false
 	}
+	anchorTab := ""
 	for _, pane := range workspacePanes {
-		if pane.TabID != "" && pane.TabID != tabID && paneHasRepoCWD(pane, roots) {
-			return false
+		if pane.TabID != "" && paneHasRepoCWD(pane, roots) && (anchorTab == "" || pane.TabID < anchorTab) {
+			anchorTab = pane.TabID
 		}
 	}
-	return true
-}
-
-func panesHaveRepoCWD(panes []herdr.Pane, roots []string) bool {
-	for _, pane := range panes {
-		if paneHasRepoCWD(pane, roots) {
-			return true
-		}
-	}
-	return false
+	return tabID == anchorTab
 }
 
 func paneHasRepoCWD(pane herdr.Pane, roots []string) bool {
@@ -203,7 +192,7 @@ func linkedWorktreeBelongsToParent(parent, child herdr.Workspace, parentPanes []
 				return true
 			}
 		}
-		parentKey, childKey := repoKeyIdentity(parent.Worktree.RepoKey), repoKeyIdentity(child.Worktree.RepoKey)
+		parentKey, childKey := canonicalPath(parent.Worktree.RepoKey), canonicalPath(child.Worktree.RepoKey)
 		if parentKey != "" && childKey != "" && parentKey == childKey {
 			return true
 		}
