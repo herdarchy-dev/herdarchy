@@ -492,6 +492,28 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 			return report(env, o.asJSON, r)
 		}
 	}
+	if d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead {
+		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, saved.PaneID, saved.TabID, saved.WorkspaceID, true, "")
+		tabID, workspaceID := arranged.TabID, arranged.WorkspaceID
+		if tabID == "" {
+			tabID = saved.TabID
+		}
+		if workspaceID == "" {
+			workspaceID = saved.WorkspaceID
+		}
+		if tabID != saved.TabID || workspaceID != saved.WorkspaceID {
+			if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+				return tx.RebindRolePane(saved.Role, saved.PaneID, tabID, workspaceID, saved.AgentKind)
+			}); err != nil {
+				r.failure = storeFailure(err)
+				return report(env, o.asJSON, r)
+			}
+			saved.TabID, saved.WorkspaceID = tabID, workspaceID
+		}
+		if arrangeErr != nil {
+			warnings = append(warnings, fmt.Sprintf("lead %q first-tab layout warning: %v", saved.Role, arrangeErr))
+		}
+	}
 
 	syncAdoptedTabTitle(ctx, client, d.root, saved)
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)

@@ -757,7 +757,7 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		return h.writeContext(env.Stdout, appendRoleBrief(out.String(), brief))
 	})
 	if err == nil {
-		arrangeMetaOnStart(ctx, env, h)
+		arrangeRoleOnStart(ctx, env, h)
 	}
 	return err
 }

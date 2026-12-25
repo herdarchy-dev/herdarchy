@@ -668,6 +668,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	}
 
 	finalTabID := target.TabID
+	finalWorkspaceID := target.WorkspaceID
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
 		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
@@ -675,6 +676,28 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		}
 		if arrErr != nil && env.Stderr != nil {
 			_, _ = fmt.Fprintf(env.Stderr, "handoff commit: meta tab layout warning: %v\n", arrErr)
+		}
+	} else if current.Role != store.Meta && d.cfg.Handoff.LeadFirstTab {
+		var activeLead bool
+		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			role, ok, err := s.Role(current.Role)
+			activeLead = ok && role.State == store.RoleActive && role.Tier == store.TierLead
+			return err
+		}); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, asJSON, r)
+		}
+		if activeLead {
+			arr, arrErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, "")
+			if arr.TabID != "" {
+				finalTabID = arr.TabID
+			}
+			if arr.WorkspaceID != "" {
+				finalWorkspaceID = arr.WorkspaceID
+			}
+			if arrErr != nil && env.Stderr != nil {
+				_, _ = fmt.Fprintf(env.Stderr, "handoff commit: lead tab layout warning: %v\n", arrErr)
+			}
 		}
 	}
 
@@ -685,7 +708,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		if target.AgentSession != nil {
 			keep = target.AgentSession.Value
 		}
-		committed, werr = tx.CommitHandoff(id, finalTabID, target.WorkspaceID, keep)
+		committed, werr = tx.CommitHandoff(id, finalTabID, finalWorkspaceID, keep)
 		return werr
 	}); err != nil {
 		r.failure = storeFailure(err)
@@ -1000,11 +1023,28 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 	return res, nil
 }
 
-func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
-	if h.role != store.Meta {
-		return
+func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
+	roleName := h.role
+	enforceFirstTab := false
+	label := ""
+	if roleName == store.Meta {
+		enforceFirstTab = h.d.cfg.Handoff.MetaFirstTab
+		label = h.d.cfg.Handoff.MetaTabLabel
+	} else {
+		if !h.d.cfg.Handoff.LeadFirstTab {
+			return
+		}
+		var activeLead bool
+		if err := store.Read(ctx, h.d.root, func(s *store.Snapshot) error {
+			role, ok, err := s.Role(roleName)
+			activeLead = ok && role.State == store.RoleActive && role.Tier == store.TierLead
+			return err
+		}); err != nil || !activeLead {
+			return
+		}
+		enforceFirstTab = true
 	}
-	if !h.d.cfg.Handoff.MetaFirstTab && strings.TrimSpace(h.d.cfg.Handoff.MetaTabLabel) == "" {
+	if !enforceFirstTab && strings.TrimSpace(label) == "" {
 		return
 	}
 	paneID := strings.TrimSpace(h.paneID)
@@ -1030,14 +1070,17 @@ func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
 	if target == nil {
 		return
 	}
-	res, err := arrangeMetaTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, h.d.cfg.Handoff.MetaFirstTab, h.d.cfg.Handoff.MetaTabLabel)
+	res, err := arrangeRoleTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, enforceFirstTab, label)
 	if (err != nil && !res.Moved) || res.TabID == "" {
 		return
 	}
 	_ = h.write(mctx, env, func(tx *store.Tx) error {
-		cur, ok, rerr := tx.Role(store.Meta)
+		cur, ok, rerr := tx.Role(roleName)
 		if rerr != nil {
 			return rerr
+		}
+		if roleName != store.Meta && (!ok || cur.State != store.RoleActive || cur.Tier != store.TierLead) {
+			return nil
 		}
 		if ok && cur.PaneID == res.PaneID && cur.TabID == res.TabID && cur.WorkspaceID == res.WorkspaceID {
 			return nil
@@ -1046,6 +1089,6 @@ func arrangeMetaOnStart(ctx context.Context, env Env, h hook) {
 		if agentKind == "" && ok {
 			agentKind = cur.AgentKind
 		}
-		return tx.RebindRolePane(store.Meta, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
+		return tx.RebindRolePane(roleName, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
 	})
 }
