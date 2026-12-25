@@ -108,6 +108,97 @@ func TestRoleTabTitleHookLifecycleAndGuards(t *testing.T) {
 	}
 }
 
+func newModelRequestTitleTest(t *testing.T) (*harness, Env, hook, *string, *[]string) {
+	t.Helper()
+	h := newMailHarness(t)
+	label := "zsh"
+	var renamed []string
+	h.runner.Handle = func(_ string, args []string) ([]byte, error) {
+		if len(args) < 2 {
+			return nil, errors.New("unexpected herdr call")
+		}
+		switch args[0] + " " + args[1] {
+		case "pane current":
+			return json.Marshal(map[string]any{"result": map[string]any{"pane": map[string]any{
+				"pane_id": workerPane, "tab_id": "w1:t2", "workspace_id": "w1", "agent_status": "working",
+				"agent_session": map[string]string{"value": "codex-s1"}, "terminal_title_stripped": "codex",
+			}}})
+		case "tab get":
+			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{
+				"tab_id": "w1:t2", "workspace_id": "w1", "label": label,
+			}}})
+		case "tab rename":
+			label = args[3]
+			renamed = append(renamed, label)
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected herdr call")
+		}
+	}
+	envMap := map[string]string{
+		"HOME": h.home(), "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome,
+		"XDG_CACHE_HOME": filepath.Join(filepath.Dir(h.stateHome), "cache"),
+		"HERDR_ENV":      "1", "HERDR_PANE_ID": workerPane,
+	}
+	env := Env{Getenv: func(k string) string { return envMap[k] }, Runner: h.runner, Now: h.now}
+	d, f := loadDeployment(env)
+	if f != nil {
+		t.Fatal(f)
+	}
+	return h, env, hook{d: d, role: "w1", paneID: workerPane, host: hostCodex}, &label, &renamed
+}
+
+func TestModelRequestClearsCachedAPIErrorTabTitle(t *testing.T) {
+	t.Parallel()
+	_, env, h, label, renamed := newModelRequestTitleTest(t)
+	in := hookInput{SessionID: "codex-s1", PromptID: "turn-1", Status: "failed", Error: "temporary failure"}
+	if err := modelRequestHook(context.Background(), env, h, in); err != nil || !strings.HasPrefix(*label, "🚨 ") {
+		t.Fatalf("failed request: label=%q err=%v", *label, err)
+	}
+	failedLabel, renameCount := *label, len(*renamed)
+	in.Status = "completed"
+	if err := modelRequestHook(context.Background(), env, h, in); err != nil || *label != strings.Replace(failedLabel, "🚨 ", "🚧 ", 1) || len(*renamed) != renameCount+1 {
+		t.Fatalf("successful retry: label=%q renames=%v err=%v", *label, *renamed, err)
+	}
+
+	in.PromptID, in.Status = "turn-2", "failed"
+	if err := modelRequestHook(context.Background(), env, h, in); err != nil {
+		t.Fatal(err)
+	}
+	*label = "manual label"
+	renameCount = len(*renamed)
+	in.Status = "completed"
+	if err := modelRequestHook(context.Background(), env, h, in); err != nil || *label != "manual label" || len(*renamed) != renameCount {
+		t.Fatalf("manual rename was replaced: label=%q renames=%v err=%v", *label, *renamed, err)
+	}
+}
+
+func TestModelRequestSuccessSkipsHerdrWithoutCachedAPIError(t *testing.T) {
+	for _, event := range []string{"", "UserPromptSubmit"} {
+		name := "other event"
+		if event == "" {
+			name = "no cache"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, env, hk, _, _ := newModelRequestTitleTest(t)
+			if event != "" {
+				path, err := tabTitleCachePath(env.Getenv, "codex-s1", true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saveTabTitleCache(path, tabTitleCache{SessionID: "codex-s1", Event: event})
+			}
+			before := len(h.runner.Calls())
+			if err := modelRequestHook(context.Background(), env, hk, hookInput{SessionID: "codex-s1", Status: "completed"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(h.runner.Calls()); got != before {
+				t.Fatalf("successful request made %d herdr calls", got-before)
+			}
+		})
+	}
+}
+
 func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ role, tier, label, want string }{

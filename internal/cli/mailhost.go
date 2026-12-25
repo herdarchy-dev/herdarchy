@@ -208,6 +208,7 @@ func scanAgyTranscript(path string, targetLine int) (lineNo int, content string,
 // it records at most one non-waking note per turn without ending the turn.
 func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.Status != "failed" {
+		clearTabTitleAPIErrorBestEffort(ctx, env, in.SessionID)
 		return nil
 	}
 	actor := "hook:model-request:" + h.role + ":" + in.SessionID
