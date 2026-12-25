@@ -798,7 +798,8 @@ const (
 	maxRoleBriefSize = 2 * 1024
 )
 
-func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
+func roleBrief(s *store.Snapshot, role string, env Env) (brief string, err error) {
+	defer func() { brief = appendRoleBrief(brief, leadRepoGuidance(s, role)) }()
 	var tier string
 	if role == store.Meta {
 		tier = "meta"
@@ -838,7 +839,7 @@ func roleBrief(s *store.Snapshot, role string, env Env) (string, error) {
 	if err != nil {
 		return genericRoleBrief, nil
 	}
-	brief := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+	brief = strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
 	if brief == "" {
 		return genericRoleBrief, nil
 	}
