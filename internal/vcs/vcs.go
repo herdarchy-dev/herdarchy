@@ -193,7 +193,7 @@ func GitHubSlug(remote string) string {
 	return remote
 }
 
-func PRViewArgs(ctx context.Context, runner command.Runner, cwd, prRef, repo, fields string) []string {
+func prViewArgs(ctx context.Context, runner command.Runner, cwd, prRef, repo, fields string) []string {
 	args := []string{"pr", "view", prRef, "--json", fields}
 	if repo == "" && strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") && runner != nil {
 		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
@@ -212,7 +212,7 @@ func PRView(ctx context.Context, runner command.Runner, cwd, prRef, repo, fields
 	if runner == nil {
 		return nil, errors.New("command runner unavailable")
 	}
-	return runner.Run(ctx, "gh", PRViewArgs(ctx, runner, cwd, prRef, repo, fields)...)
+	return runner.Run(ctx, "gh", prViewArgs(ctx, runner, cwd, prRef, repo, fields)...)
 }
 
 func PRList(ctx context.Context, runner command.Runner, repo string, args ...string) ([]byte, error) {
