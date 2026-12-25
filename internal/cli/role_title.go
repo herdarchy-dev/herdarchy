@@ -88,18 +88,15 @@ func adoptedTabTitleWithStatus(ctx context.Context, root string, rec store.RoleR
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
 		title = roleTitle(data.Role, data.AskBody)
 	}
-	event := "Stop"
-	if status == string(herdr.Working) {
-		event = "PostToolUse"
+	event := ""
+	if status == "" {
+		event = "Stop"
 	}
 	return tabtitle.FormatLabel(event, status, title, rec.Tier)
 }
 
 func needsTrackedTabTitleRepair(label, role, tier string) bool {
-	if tabtitle.IsGenericTabLabel(label) {
-		return true
-	}
-	return (tier == store.TierMeta || tier == store.TierLead) && role != "" && strings.TrimSpace(label) == role
+	return tabtitle.CanReplace(label, "", role, tier)
 }
 
 func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, rec store.RoleRecord) {

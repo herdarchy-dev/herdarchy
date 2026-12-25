@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -27,11 +28,15 @@ type tabTitleCache struct {
 }
 
 type tabTitleHookPayload struct {
-	HookEventName string `json:"hook_event_name"`
-	SessionID     string `json:"session_id"`
-	AgentID       string `json:"agent_id"`
-	Prompt        string `json:"prompt"`
-	CWD           string `json:"cwd"`
+	HookEventName    string `json:"hook_event_name"`
+	SessionID        string `json:"session_id"`
+	AgentID          string `json:"agent_id"`
+	Prompt           string `json:"prompt"`
+	CWD              string `json:"cwd"`
+	InvocationNum    int    `json:"invocationNum"`
+	ConversationID   string `json:"conversationId"`
+	AgyHookEventName string `json:"hookEventName"`
+	LastUserInput    string `json:"lastUserInput"`
 }
 
 func newRoleTabTitleCmd(env Env) *cobra.Command {
@@ -65,11 +70,27 @@ func runTabTitleHook(ctx context.Context, env Env) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return
 	}
+	if payload.SessionID == "" {
+		payload.SessionID = payload.ConversationID
+	}
+	if payload.HookEventName == "" {
+		payload.HookEventName = payload.AgyHookEventName
+	}
+	if payload.Prompt == "" {
+		payload.Prompt = payload.LastUserInput
+	}
+	syncTabTitleHook(ctx, env, payload)
+}
+
+func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload) {
 	if payload.AgentID != "" || payload.SessionID == "" {
 		return
 	}
+	if payload.HookEventName == "PreInvocation" && payload.InvocationNum > 0 {
+		return
+	}
 	switch payload.HookEventName {
-	case "UserPromptSubmit", "PostToolUse", "Stop":
+	case "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop", "StopFailure", "APIError":
 	default:
 		return
 	}
@@ -79,7 +100,8 @@ func runTabTitleHook(ctx context.Context, env Env) {
 	}
 	_ = withTabTitleLock(cacheFile, func() error {
 		state := loadTabTitleCache(cacheFile)
-		if payload.HookEventName == "PostToolUse" && state.Event == "Stop" {
+		if payload.HookEventName == "PostToolUse" &&
+			(state.Event == "Stop" || state.Event == "StopFailure" || state.Event == "APIError") {
 			return nil
 		}
 		client := herdr.Client{Runner: env.Runner}
@@ -98,6 +120,9 @@ func runTabTitleHook(ctx context.Context, env Env) {
 				roleTier = data.Tier
 				roleTitleText = roleTitle(data.Role, data.AskBody)
 			}
+		}
+		if pane.Tokens[consultToken] == "1" {
+			roleName, roleTier, roleTitleText = "", "consult", ""
 		}
 		if !tabtitle.CanReplace(tab.Label, state.LastLabel, roleName, roleTier) {
 			return nil
@@ -118,15 +143,72 @@ func runTabTitleHook(ctx context.Context, env Env) {
 	})
 }
 
+func syncTabTitleBestEffort(ctx context.Context, env Env, sessionID, event string) {
+	if env.Getenv == nil || env.Getenv("HERDR_ENV") != "1" || env.Getenv("HERDR_PANE_ID") == "" {
+		return
+	}
+	syncTabTitleHook(ctx, env, tabTitleHookPayload{HookEventName: event, SessionID: sessionID})
+}
+
+func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool) {
+	client := herdr.Client{Runner: env.Runner}
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return
+	}
+	var pane herdr.Pane
+	for _, candidate := range panes {
+		if candidate.PaneID == paneID {
+			pane = candidate
+			break
+		}
+	}
+	if pane.PaneID == "" || pane.TabID == "" {
+		return
+	}
+	tab, err := client.TabGet(ctx, pane.TabID)
+	if err != nil {
+		return
+	}
+	if clear {
+		if strings.HasPrefix(tab.Label, "💬 ") && tabtitle.CanReplace(tab.Label, "", "", "consult") {
+			_ = client.TabRename(ctx, pane.TabID, strings.TrimPrefix(tab.Label, "💬 "))
+		}
+		return
+	}
+	if !tabtitle.CanReplace(tab.Label, "", "", "consult") {
+		return
+	}
+	title := tabtitle.ResolveTitle("", pane.TerminalTitleStripped, tabtitle.UsefulTerminalTitle(tab.Label), "", "", pane.CWD)
+	status := pane.Status
+	if status == "" || status == string(herdr.Unknown) {
+		status = string(herdr.Idle)
+	}
+	label := tabtitle.FormatLabel("", status, title, "consult")
+	if tab.Label != label {
+		_ = client.TabRename(ctx, pane.TabID, label)
+	}
+}
+
+type trackedTabTitle struct {
+	record   store.RoleRecord
+	apiError bool
+	session  string
+}
+
 func runTabTitleHerdrEvent(ctx context.Context, env Env) {
 	notifyBlockedRolesBestEffort(ctx, env)
+	syncTabTitleHerdrEvent(ctx, env)
+}
+
+func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 	client := herdr.Client{Runner: env.Runner}
 	panes, err := client.PaneList(ctx, "")
 	if err != nil {
 		return
 	}
 	stateRoot, stateErr := xdg.StateDir(env.Getenv)
-	activeLeads := map[string]store.RoleRecord{}
+	tracked := map[string]trackedTabTitle{}
 	if stateErr == nil {
 		if d, f := loadDeployment(env); f == nil {
 			_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -135,78 +217,101 @@ func runTabTitleHerdrEvent(ctx context.Context, env Env) {
 					return rerr
 				}
 				for _, r := range roles {
-					if r.State == store.RoleActive && (r.Tier == store.TierMeta || r.Tier == store.TierLead) && r.PaneID != "" {
-						activeLeads[r.PaneID] = r
+					if r.PaneID == "" ||
+						(r.State != store.RoleActive && r.State != store.RoleCollected && r.State != store.RoleClosed) {
+						continue
 					}
+					if old, ok := tracked[r.PaneID]; ok && (old.record.State == store.RoleActive || old.record.State == store.RoleCollected && r.State == store.RoleClosed) {
+						continue
+					}
+					rt, terr := s.Turn(r.Role)
+					tracked[r.PaneID] = trackedTabTitle{record: r, apiError: terr == nil && rt.APIError, session: rt.Session}
 				}
 				return nil
 			})
 		}
 	}
 	for _, pane := range panes {
-		repairedLead := false
-		if rec, ok := activeLeads[pane.PaneID]; ok && pane.TabID != "" {
-			if tab, terr := client.TabGet(ctx, pane.TabID); terr == nil && needsTrackedTabTitleRepair(tab.Label, rec.Role, rec.Tier) {
-				title := roleTitle(rec.Role, "")
+		if pane.TabID == "" || pane.PaneID == "" {
+			continue
+		}
+		sessionID := ""
+		if pane.AgentSession != nil {
+			sessionID = pane.AgentSession.Value
+		}
+		cacheFile := ""
+		if sessionID != "" {
+			cacheFile, err = tabTitleCachePath(env.Getenv, sessionID, true)
+			if err != nil {
+				continue
+			}
+		}
+		apply := func() {
+			state := tabTitleCache{}
+			if cacheFile != "" {
+				state = loadTabTitleCache(cacheFile)
+			}
+			tab, terr := client.TabGet(ctx, pane.TabID)
+			if terr != nil {
+				return
+			}
+			tier, roleName, roleTitleText := "", "", ""
+			rec, isTracked := tracked[pane.PaneID]
+			if isTracked {
+				roleName, tier = rec.record.Role, rec.record.Tier
+				roleTitleText = roleTitle(rec.record.Role, "")
 				if data, found, rerr := store.RoleTitleForPane(ctx, stateRoot, pane.PaneID); rerr == nil && found {
-					title = roleTitle(data.Role, data.AskBody)
-				}
-				event := "Stop"
-				if pane.Status == string(herdr.Working) {
-					event = "PostToolUse"
-				}
-				label := tabtitle.FormatLabel(event, pane.Status, title, rec.Tier)
-				if label != tab.Label {
-					if err := client.TabRename(ctx, pane.TabID, label); err == nil {
-						repairedLead = true
-						if pane.AgentSession != nil && pane.AgentSession.Value != "" {
-							if cacheFile, cerr := tabTitleCachePath(env.Getenv, pane.AgentSession.Value, true); cerr == nil {
-								_ = withTabTitleLock(cacheFile, func() error {
-									state := loadTabTitleCache(cacheFile)
-									state.SessionID = pane.AgentSession.Value
-									state.Event = event
-									state.LastLabel = label
-									state.LastActiveTitle = tabtitle.CleanText(title)
-									saveTabTitleCache(cacheFile, state)
-									return nil
-								})
-							}
-						}
-					}
+					roleTitleText = roleTitle(data.Role, data.AskBody)
 				}
 			}
-		}
-		if repairedLead || pane.AgentSession == nil || pane.AgentSession.Value == "" {
-			continue
-		}
-		if pane.Status != string(herdr.Blocked) && pane.Status != string(herdr.Working) {
-			continue
-		}
-		sessionID := pane.AgentSession.Value
-		cacheFile, err := tabTitleCachePath(env.Getenv, sessionID, false)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(cacheFile); err != nil {
-			continue
-		}
-		_ = withTabTitleLock(cacheFile, func() error {
-			state := loadTabTitleCache(cacheFile)
-			label := tabtitle.LifecycleLabel(pane.Status, state.LastLabel, state.LastActiveTitle)
+			if pane.Tokens[consultToken] == "1" {
+				tier, roleName, roleTitleText = "consult", "", ""
+			}
+			if !tabtitle.CanReplace(tab.Label, state.LastLabel, roleName, tier) {
+				return
+			}
+			cachedTitle := state.LastActiveTitle
+			if cachedTitle == "" {
+				cachedTitle = tabtitle.UsefulTerminalTitle(tab.Label)
+			}
+			title := tabtitle.ResolveTitle(roleTitleText, pane.TerminalTitleStripped, cachedTitle, "", "", pane.CWD)
+			status := pane.Status
+			if (state.Event == "UserPromptSubmit" || state.Event == "PreInvocation") && (status == string(herdr.Idle) || status == string(herdr.Done)) {
+				status = string(herdr.Working)
+			}
+			if rec, ok := tracked[pane.PaneID]; ok {
+				if (rec.record.State == store.RoleCollected || rec.record.State == store.RoleClosed) && status != string(herdr.Working) {
+					status = "gone"
+				}
+				if rec.apiError && rec.session == sessionID && status != string(herdr.Working) &&
+					status != string(herdr.Blocked) && status != "gone" && state.Event != "UserPromptSubmit" && state.Event != "PreInvocation" {
+					status = "error"
+				}
+			}
+			previous := state.LastLabel
+			if previous == "" {
+				previous = tab.Label
+			}
+			label := tabtitle.LifecycleLabelForTier(status, previous, title, tier)
 			if label == "" {
-				return nil
+				return
 			}
-			tab, err := client.TabGet(ctx, pane.TabID)
-			if err != nil || !tabtitle.CanReplace(tab.Label, state.LastLabel, "", "") || tab.Label == label {
-				return nil
+			if tab.Label != label {
+				if client.TabRename(ctx, pane.TabID, label) != nil {
+					return
+				}
 			}
-			if err := client.TabRename(ctx, pane.TabID, label); err != nil {
-				return nil
+			state.SessionID, state.Event = sessionID, status
+			state.LastLabel, state.LastActiveTitle = label, title
+			if cacheFile != "" {
+				saveTabTitleCache(cacheFile, state)
 			}
-			state.LastLabel = label
-			saveTabTitleCache(cacheFile, state)
-			return nil
-		})
+		}
+		if cacheFile == "" {
+			apply()
+		} else {
+			_ = withTabTitleLock(cacheFile, func() error { apply(); return nil })
+		}
 	}
 }
 

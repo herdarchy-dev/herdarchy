@@ -22,6 +22,11 @@ var (
 	reGenericTabLabel = regexp.MustCompile(`^tab(?:[\s\-_#]*[0-9]+)?$`)
 	reHostPathTitle   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:`)
 	reAbsPathTitle    = regexp.MustCompile(`^/(?:[^/\s]+/)+`)
+	reShellEnv        = regexp.MustCompile(`^env(?:\s|$)`)
+	reShellCD         = regexp.MustCompile(`^cd(?:\s|$)`)
+	reShellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\s]+(?:\s|$)`)
+	reShellFlag       = regexp.MustCompile(`\s-[A-Za-z0-9]`)
+	reShellOperator   = regexp.MustCompile(`&&|\|\||[;|]`)
 )
 
 var genericTabLabels = map[string]bool{
@@ -38,7 +43,7 @@ var genericTabLabels = map[string]bool{
 	"pi": true, "cursor": true, "aider": true,
 }
 
-var leadingPrefixes = []string{"🚧", "⛔", "✅", "🤖"}
+var leadingPrefixes = []string{"🚧", "✋", "⛔", "✅", "💤", "🚨", "🏁", "🤖", "💬"}
 
 // IsGenericTabLabel reports whether label is blank, numeric, a default tab name,
 // or a generic shell/terminal/agent title rather than a manual human label.
@@ -116,7 +121,12 @@ func looksLikeShellPathOrCommand(s string) bool {
 		strings.HasPrefix(s, "./") ||
 		strings.HasPrefix(s, "../") ||
 		strings.Contains(s, " --") ||
-		reHostPathTitle.MatchString(s)
+		reHostPathTitle.MatchString(s) ||
+		reShellEnv.MatchString(s) ||
+		reShellCD.MatchString(s) ||
+		reShellAssignment.MatchString(s) ||
+		reShellFlag.MatchString(s) ||
+		reShellOperator.MatchString(s)
 }
 
 // FirstNonEmptyLine returns the first non-empty trimmed line of value,
@@ -163,17 +173,46 @@ func ResolveTitle(roleTitle, terminalTitle, cachedTitle, event, prompt, cwd stri
 // FormatLabel maps a hook event, agent status, title, and role tier to a tab label.
 func FormatLabel(event, agentStatus, title, tier string) string {
 	active := CleanText(title)
-	prefix := ""
-	if tier == "meta" || tier == "lead" {
-		prefix = "🤖 "
+	prefix := rolePrefix(tier)
+	if strings.EqualFold(agentStatus, "blocked") {
+		return prefix + "✋ " + BlockedTitle
 	}
-	if agentStatus == "blocked" {
-		return prefix + "⛔ " + BlockedTitle
+	return prefix + statusEmoji(event, agentStatus) + " " + active
+}
+
+func rolePrefix(tier string) string {
+	switch tier {
+	case "meta", "lead":
+		return "🤖 "
+	case "consult":
+		return "💬 "
+	default:
+		return ""
 	}
-	if event == "Stop" {
-		return prefix + "✅ " + active
+}
+
+func statusEmoji(event, status string) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	switch status {
+	case "gone", "collected", "closed":
+		return "🏁"
+	case "blocked":
+		return "✋"
 	}
-	return prefix + "🚧 " + active
+	if event == "StopFailure" || event == "APIError" || status == "error" || status == "api_error" ||
+		status == "failed" || status == "failure" || strings.Contains(status, "429") || strings.Contains(status, "403") {
+		return "🚨"
+	}
+	if event == "UserPromptSubmit" || event == "PreInvocation" {
+		return "🚧"
+	}
+	if event == "Stop" || status == "done" {
+		return "✅"
+	}
+	if status == "idle" {
+		return "💤"
+	}
+	return "🚧"
 }
 
 // CanReplace protects manual tab renames: once previousLabel is known, only
@@ -183,34 +222,74 @@ func CanReplace(currentLabel, previousLabel, role, tier string) bool {
 	if previousLabel != "" {
 		return currentLabel == previousLabel
 	}
-	if strings.HasPrefix(currentLabel, "🤖") {
-		if tier != "meta" && tier != "lead" {
-			return false
-		}
-		return (role != "" && currentLabel == role) ||
-			(tier == "meta" && currentLabel == "🤖 Meta") ||
-			strings.HasPrefix(currentLabel, "🤖 🚧 ") ||
-			strings.HasPrefix(currentLabel, "🤖 ⛔ ") ||
-			strings.HasPrefix(currentLabel, "🤖 ✅ ")
-	}
+	_, status := managedLabelParts(currentLabel)
 	return IsGenericTabLabel(currentLabel) ||
-		strings.HasPrefix(currentLabel, "🚧 ") ||
-		strings.HasPrefix(currentLabel, "⛔ ") ||
-		strings.HasPrefix(currentLabel, "✅ ") ||
-		(role != "" && currentLabel == role)
+		(role != "" && currentLabel == role) ||
+		(tier == "meta" && currentLabel == "🤖 Meta") ||
+		status != ""
 }
 
 // LifecycleLabel maps Herdr pane lifecycle status changes onto a cached label.
 func LifecycleLabel(agentStatus, previousLabel, cachedTitle string) string {
-	prefix := ""
-	if strings.HasPrefix(previousLabel, "🤖 ") {
-		prefix = "🤖 "
+	prefix, previousStatus := managedLabelParts(previousLabel)
+	status := strings.ToLower(strings.TrimSpace(agentStatus))
+	if previousStatus == "🏁" && status != "working" {
+		return previousLabel
 	}
-	if agentStatus == "blocked" && strings.HasPrefix(previousLabel, prefix+"🚧") {
-		return prefix + "⛔ " + BlockedTitle
+	if previousStatus == "🚨" && (status == "idle" || status == "done") {
+		return previousLabel
 	}
-	if agentStatus == "working" && previousLabel == prefix+"⛔ "+BlockedTitle {
-		return prefix + "🚧 " + CleanText(cachedTitle)
+	emoji := statusEmoji("", status)
+	if status != "working" && status != "idle" && status != "done" && status != "blocked" &&
+		status != "error" && status != "api_error" && status != "failed" && status != "failure" &&
+		status != "gone" && status != "collected" && status != "closed" && !strings.Contains(status, "429") && !strings.Contains(status, "403") {
+		return ""
 	}
-	return ""
+	if cachedTitle == "" {
+		cachedTitle = labelTitle(previousLabel, prefix)
+	}
+	if emoji == "✋" {
+		return prefix + emoji + " " + BlockedTitle
+	}
+	return prefix + emoji + " " + CleanText(cachedTitle)
+}
+
+// LifecycleLabelForTier applies the current role or consultation prefix to a
+// lifecycle label, including when replacing a legacy or different prefix.
+func LifecycleLabelForTier(agentStatus, previousLabel, cachedTitle, tier string) string {
+	label := LifecycleLabel(agentStatus, previousLabel, cachedTitle)
+	if label == "" {
+		return ""
+	}
+	previousPrefix, _ := managedLabelParts(previousLabel)
+	prefix := rolePrefix(tier)
+	if prefix == "" {
+		prefix = previousPrefix
+	}
+	return prefix + strings.TrimPrefix(label, previousPrefix)
+}
+
+func managedLabelParts(label string) (prefix, status string) {
+	s := strings.TrimSpace(label)
+	for _, p := range []string{"🤖 ", "💬 "} {
+		if strings.HasPrefix(s, p) {
+			prefix, s = p, strings.TrimSpace(strings.TrimPrefix(s, p))
+			break
+		}
+	}
+	for _, p := range []string{"🚧", "✋", "⛔", "✅", "💤", "🚨", "🏁"} {
+		if strings.HasPrefix(s, p) {
+			return prefix, p
+		}
+	}
+	return prefix, ""
+}
+
+func labelTitle(label, prefix string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(label), prefix))
+	_, status := managedLabelParts(label)
+	if status != "" {
+		s = strings.TrimSpace(strings.TrimPrefix(s, status))
+	}
+	return CleanText(s)
 }

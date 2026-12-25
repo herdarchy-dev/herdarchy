@@ -559,6 +559,22 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
+			if err == nil {
+				switch step.name {
+				case "prompt":
+					if h.host != hostAgy || in.InvocationNum == 0 {
+						event := "UserPromptSubmit"
+						if h.host == hostAgy {
+							event = "PreInvocation"
+						}
+						syncTabTitleBestEffort(ctx, env, in.SessionID, event)
+					}
+				case "stop":
+					if h.host != hostAgy || in.TerminationReason != "ERROR" {
+						syncTabTitleBestEffort(ctx, env, in.SessionID, "Stop")
+					}
+				}
+			}
 			if err == nil && (step.name == "start" || step.name == "stop" || step.name == "model-request") {
 				syncWorkerModelRoleNameBestEffort(ctx, env, h.d, h.role, h.paneID, h.host,
 					in.Model, in.TranscriptPath, false)
@@ -1378,7 +1394,11 @@ func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	if in.LastAssistantMessage != nil && *in.LastAssistantMessage != "" {
 		body += "\nLast message: " + *in.LastAssistantMessage
 	}
-	return endTurn(ctx, env, h, in, body, true, "hook:stopfailure")
+	err := endTurn(ctx, env, h, in, body, true, "hook:stopfailure")
+	if err == nil {
+		syncTabTitleBestEffort(ctx, env, in.SessionID, "StopFailure")
+	}
+	return err
 }
 
 // silencedNote tells the asker that the mail that the role had not read at

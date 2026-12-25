@@ -1506,6 +1506,9 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
+	if keepOpen && env.Getenv != nil && env.Getenv("HERDR_ENV") == "1" {
+		syncTabTitleHerdrEvent(ctx, env)
+	}
 
 	// Step 2: execute requested herdr teardown using the freshly updated record,
 	// then mark closed only when no unremoved worktree remains on disk.

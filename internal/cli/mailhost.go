@@ -226,7 +226,7 @@ func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error 
 		}
 		body += "\nDetails: " + details
 	}
-	return h.write(ctx, env, func(tx *store.Tx) error {
+	err := h.write(ctx, env, func(tx *store.Tx) error {
 		if h.role == store.Meta {
 			return nil
 		}
@@ -252,4 +252,8 @@ func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error 
 		_, err = tx.Send(m, actor)
 		return err
 	})
+	if err == nil {
+		syncTabTitleBestEffort(ctx, env, in.SessionID, "APIError")
+	}
+	return err
 }
