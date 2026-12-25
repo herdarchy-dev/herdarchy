@@ -59,10 +59,7 @@ func ResolveSymbolicBranch(ctx context.Context, runner command.Runner, dir strin
 }
 
 func ResolveGitCommonDir(ctx context.Context, runner command.Runner, repoDir string) (string, error) {
-	if runner == nil {
-		return "", errors.New("command runner unavailable")
-	}
-	out, err := runner.Run(ctx, "git", gitArgs(repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")...)
+	out, err := runGit(ctx, runner, repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err == nil {
 		raw := strings.TrimSpace(string(out))
 		if raw == "" {
@@ -74,7 +71,7 @@ func ResolveGitCommonDir(ctx context.Context, runner command.Runner, repoDir str
 		return raw, nil
 	}
 	// Fall back for Git versions that do not support --path-format=absolute.
-	out, err = runner.Run(ctx, "git", gitArgs(repoDir, "rev-parse", "--git-common-dir")...)
+	out, err = runGit(ctx, runner, repoDir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("resolve git common dir: %w", err)
 	}
