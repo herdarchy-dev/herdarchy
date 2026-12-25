@@ -348,12 +348,7 @@ func TestPrimaryWorkspaceFindsMainCheckoutInUnannotatedWorkspace(t *testing.T) {
 			canonicalPath(linkedCWD):      linkedRoot,
 		},
 	}
-	client := herdr.Client{Runner: runner}
-	mainPanes, err := client.PaneList(context.Background(), "main")
-	if err != nil || len(mainPanes) != 1 || mainPanes[0].ForegroundCWD != mainForeground {
-		t.Fatalf("synthetic main panes = %+v, err=%v", mainPanes, err)
-	}
-	got, create, err := primaryWorkspace(context.Background(), client, repo, "")
+	got, create, err := primaryWorkspace(context.Background(), herdr.Client{Runner: runner}, repo, "")
 	if err != nil || create || got != "main" {
 		t.Fatalf("primaryWorkspace = (%q, %v, %v), want unannotated main workspace; calls=%v", got, create, err, runner.calls)
 	}

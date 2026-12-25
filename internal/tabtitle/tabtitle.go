@@ -127,11 +127,7 @@ func looksLikeShellPathOrCommand(s string) bool {
 			}
 		}
 	}
-	return reAbsPathTitle.MatchString(s) ||
-		strings.HasPrefix(s, "~/") ||
-		strings.HasPrefix(s, "./") ||
-		strings.HasPrefix(s, "../") ||
-		strings.Contains(s, " --") ||
+	return strings.Contains(s, " --") ||
 		reHostPathTitle.MatchString(s) ||
 		reShellEnv.MatchString(s) ||
 		reShellCD.MatchString(s) ||
