@@ -6,7 +6,7 @@ prev: docs/guides/mail
 next: docs/guides/handoffs
 ---
 
-An agent's report that tests pass is not proof. Herdarchy records proof in the store, binds it to the exact commit, and refuses certain actions without it. When the commit changes, the proof no longer counts.
+An agent's claim that tests passed is not proof. Herdarchy records verifiable proof in the local store, binds each record to an exact commit hash, and refuses gated actions without it. Whenever the commit changes, previous proof no longer counts.
 
 | Record   | Made by              | Needed for                                                          |
 | -------- | -------------------- | ------------------------------------------------------------------- |
@@ -16,15 +16,15 @@ An agent's report that tests pass is not proof. Herdarchy records proof in the s
 
 ## Evidence
 
+Record verifiable check results for the current commit with `herdarchy evidence`. The `evidence run` subcommand executes a command and stores its pass or fail outcome for HEAD, `evidence pr` records live GitHub pull request check statuses, and `evidence list` displays stored records; [`evidence deploy`](/docs/reference/cli/evidence/deploy/) and [`evidence render`](/docs/reference/cli/evidence/render/) cover deployment and visual checks:
+
 ```sh
 herdarchy evidence run -- make test
 herdarchy evidence pr 42
 herdarchy evidence list
 ```
 
-`evidence run` runs the command and records its result for the current HEAD. `evidence pr` checks the live GitHub checks of a pull request. There are also [`evidence deploy`](/docs/reference/cli/evidence/deploy/) and [`evidence render`](/docs/reference/cli/evidence/render/).
-
-A Worker spawned with `--implementation` cannot end a turn with `DONE` until its HEAD has passing evidence. When a change has nothing to run, record why:
+A Worker spawned with `--implementation` cannot end its turn with `DONE` until its current HEAD has passing evidence. When a change has no runnable check, record an explicit waiver explaining why:
 
 ```sh
 herdarchy evidence waiver --reason "Comment-only change"
@@ -32,20 +32,24 @@ herdarchy evidence waiver --reason "Comment-only change"
 
 ## Independent review
 
+Run `herdarchy review` to launch a fresh, read-only reviewer agent and inspect its stored verdict with `herdarchy review check`. The reviewer receives only the diff, the acceptance criteria, and the evidence for HEAD—never the implementation conversation—and returns `ACCEPT` or `REJECT`:
+
 ```sh
 herdarchy review --pr 42 --pr-body body.md
 herdarchy review check
 ```
 
-`review` starts a new agent that can only read the repository. It gets the diff, the acceptance criteria and the evidence for HEAD, but no history of the work. It returns `ACCEPT` or `REJECT`.
+Keep these rules in mind when running or configuring independent reviews:
 
-- For a tracked Worker, the criteria are the text of its open ask, and the Worker cannot replace them. In other sessions, pass `--criteria` or `--criteria-text`.
-- The standing criteria treat material copy-pasted logic or configuration, and unsubstantiated or redundant configuration bloat, as blockers. Pure style preferences and minor nits are advisory.
-- An `ACCEPT` carries over a rebase only when `git range-diff` shows that the commits did not change.
-- `--pr-body` also binds the pull request text, so that a different text is refused when the pull request is created on a public repository.
-- The default reviewer is Antigravity. Pass `--backend`, or set `default_backend` in the `[review]` table of `private.toml`.
+- For a tracked Worker, the acceptance criteria come from its open ask, and the Worker cannot replace them. In other sessions, supply `--criteria` or `--criteria-text`.
+- Standing review criteria treat material copy-pasted logic or configuration, as well as unsubstantiated or redundant configuration bloat, as blockers. Pure style preferences and minor nits are advisory.
+- An `ACCEPT` verdict carries across a rebase only when `git range-diff` confirms that the commits themselves did not change.
+- Passing `--pr-body` binds the pull request body text to the review, so a different body is refused when creating a pull request on a public repository.
+- Antigravity is the default reviewer backend. Override it per run with `--backend`, or permanently by setting `default_backend` in the `[review]` table of `private.toml`.
 
 ## Decisions and approvals
+
+Use `herdarchy decision` to request, record, and verify human approvals bound to the current commit:
 
 ```sh
 herdarchy decision ask --key owner/repo:pr-42:merge --kind approval --operation merge "Merge PR 42?"
@@ -53,36 +57,34 @@ herdarchy decision record --key owner/repo:pr-42:merge "approved"
 herdarchy decision check --key owner/repo:pr-42:merge
 ```
 
-`decision ask` refuses a question that already has an answer, unless you pass `--supersede` with a reason. It refuses a merge ask until HEAD has passing `evidence pr` and an `ACCEPT` review. The recorded approval holds for that HEAD only.
+The `decision ask` command refuses a key that already has an answer unless you pass `--supersede` with a reason. For a merge operation, `decision ask` also requires passing `evidence pr` and an `ACCEPT` review on HEAD. Any recorded approval applies strictly to that exact commit hash.
 
 ## The command gate
 
-The agent plugins run [`gate bash`](/docs/reference/cli/gate/bash/) before each shell command. A refused command does not run, and the agent is told what to do instead.
+The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before every shell command. When a command is blocked, it never executes and the agent receives the sanctioned replacement:
 
-| Refused                                                                                                     | Use instead                                                            |
-| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Starting an agent with `herdr agent start`                                                                  | `herdarchy worker spawn`                                               |
-| Starting `claude`, `codex` or `agy` with `herdr pane run`, also through `sh -c`, `env` or a similar wrapper | `herdarchy worker spawn`, or `herdarchy review` for a read-only review |
-| `git worktree add`                                                                                          | `herdarchy worker spawn --implementation`                              |
-| `herdr tab rename` and `herdr tab set-title`                                                                | Nothing; the hooks manage tab labels                                   |
-| Skipping Git hooks, for example with `--no-verify` or `core.hooksPath`                                      | Fix what the hook reports                                              |
-| `gh pr merge` without `--match-head-commit`, an approval and an `ACCEPT` review for HEAD                    | `herdarchy decision` and `herdarchy review`                            |
-| Pull request, issue, release or commit text that fails the lint rules                                       | Correct the text; check it with `herdarchy gate text`                  |
+| Refused                                                                                                                                    | Use instead                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| Starting an agent with `herdr agent start`                                                                                                 | `herdarchy worker spawn`                                               |
+| Starting `claude`, `codex`, or `agy` with `herdr pane run` (including through `sh -c`, `env`, or similar wrappers); other `herdr pane run` commands remain allowed | `herdarchy worker spawn`, or `herdarchy review` for a read-only review |
+| `git worktree add`                                                                                                                         | `herdarchy worker spawn --implementation`                              |
+| `herdr tab rename` and `herdr tab set-title`                                                                                               | Nothing; the hooks manage tab labels                                   |
+| Skipping Git hooks, for example with `--no-verify` or `core.hooksPath`                                                                     | Fix what the hook reports                                              |
+| `gh pr merge` without `--match-head-commit`, an approval, and an `ACCEPT` review for HEAD                                                  | `herdarchy decision` and `herdarchy review`                            |
+| Pull request, issue, release, or commit text that fails the lint rules                                                                     | Correct the text; check it with `herdarchy gate text`                  |
 
-With `mode = "enforce"` in the `[hierarchy]` table, the gate also refuses direct `herdr` commands that create, rename or move tabs, workspaces and agents. Use `herdarchy tab create`, `role rename` and `role move`. The default mode is `warn`.
-
-`herdr pane run` remains available for other commands; the gate refuses it when it would launch an agent.
+By default, `[hierarchy] mode` is set to `"warn"`. Setting `mode = "enforce"` in the `[hierarchy]` table also causes the command gate to refuse direct `herdr` commands that create, rename, or move tabs, workspaces, and agents, requiring `herdarchy tab create`, `role rename`, and `role move` instead.
 
 ## The push gate
 
-[`gate pre-push`](/docs/reference/cli/gate/pre-push/) is meant to run from a Git `pre-push` hook. It checks pushes that an agent makes and lets your own through. It refuses:
+Install [`gate pre-push`](/docs/reference/cli/gate/pre-push/) in a Git `pre-push` hook to guard pushes initiated by agents while letting your own manual pushes proceed. The push gate refuses a push in four cases:
 
 1. a push to the default branch;
-2. commits in which gitleaks finds a secret;
-3. more added lines than the budget in `[worker] diff_budget` or `[lint] max_diff_lines`, unless a `large_diff` approval exists for HEAD;
-4. a push to a public repository without an `ACCEPT` review. In the `[review]` table, `private_repo_rules` and `public_repo_rules` classify repositories. The more specific match wins, and a tie counts as public. So does a repository that no rule matches.
+2. commits in which `gitleaks` finds a secret;
+3. changes that exceed the added-line budget in `[worker] diff_budget` or `[lint] max_diff_lines`, unless a `large_diff` approval exists for HEAD;
+4. a push to a public repository without an `ACCEPT` review. In the `[review]` table, `private_repo_rules` and `public_repo_rules` classify repositories; the more specific match wins, and both ties and unmatched repositories count as public.
 
-A `pre-push` hook that calls the gate can be this short. Git passes the pushed refs on standard input:
+Configure `.git/hooks/pre-push` with the script below so Git passes the pushed refs to the gate on standard input:
 
 ```sh
 #!/bin/sh

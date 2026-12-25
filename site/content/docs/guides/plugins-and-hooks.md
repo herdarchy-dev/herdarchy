@@ -6,7 +6,9 @@ prev: docs/getting-started
 next: docs/guides/mail
 ---
 
-Herdarchy runs no daemon. Agent hooks and Herdr events call the `herdarchy` CLI at the right moments, and four small plugins register them.
+Herdarchy runs no background daemon. Instead, four lightweight plugins wire agent CLI hooks and Herdr lifecycle events directly to the `herdarchy` CLI at the moments when mail, gates, or UI state need attention. See [Getting Started](/docs/getting-started/#install-the-plugins) for installation commands, and note that the separate [agent skill](https://github.com/herdarchy-dev/herdarchy/blob/main/skills/herdarchy/SKILL.md) teaches agents when to run each command.
+
+The table below lists each plugin, its repository directory, and the integrations it registers:
 
 | Plugin      | Directory                                                                                          | Registers                                              |
 | ----------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
@@ -15,9 +17,9 @@ Herdarchy runs no daemon. Agent hooks and Herdr events call the `herdarchy` CLI 
 | Antigravity | [`plugins/antigravity/`](https://github.com/herdarchy-dev/herdarchy/tree/main/plugins/antigravity) | Mail hooks and the command gate                        |
 | Herdr       | [`plugins/herdr/`](https://github.com/herdarchy-dev/herdarchy/tree/main/plugins/herdr)             | Tab labels, blocked-agent notices, and workspace order |
 
-[Getting Started](/docs/getting-started/#install-the-plugins) has the install commands. The [agent skill](https://github.com/herdarchy-dev/herdarchy/blob/main/skills/herdarchy/SKILL.md) is separate from the plugins; it teaches an agent when to use which command.
-
 ## Agent hooks
+
+Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks and shell command gate. The mail hooks exit without doing anything in panes that have no registered agent name or on machines without a `[deployment]` configuration table:
 
 | Moment                        | Claude Code        | Codex              | Antigravity     | Command                                                                        |
 | ----------------------------- | ------------------ | ------------------ | --------------- | ------------------------------------------------------------------------------ |
@@ -29,30 +31,30 @@ Herdarchy runs no daemon. Agent hooks and Herdr events call the `herdarchy` CLI 
 | Model request fails           | none               | `PostModelRequest` | none            | [`mail hook model-request`](/docs/reference/internal/mail-hook/model-request/) |
 | Shell command is about to run | `PreToolUse`       | `PreToolUse`       | `PreToolUse`    | [`gate bash`](/docs/reference/cli/gate/bash/)                                  |
 
-An idle Claude Code session is woken for mail by [`mail hook wait`](/docs/reference/internal/mail-hook/wait/), which runs in the background. Codex and Antigravity have no such hook, so `mail send` and `mail sweep` type a short nudge into their pane, and only when its input box is empty. The [Mail guide](/docs/guides/mail/#the-hooks) explains how each host wakes; [Mail Internals](/docs/architecture/mail-internals/) covers turns, verdicts and faults.
-
-The mail hooks do nothing in a pane that has no agent name or on a machine with no `[deployment]` table.
+How an idle session wakes for incoming mail depends on the agent CLI. Claude Code runs [`mail hook wait`](/docs/reference/internal/mail-hook/wait/) in the background so idle sessions wake automatically when new mail arrives. Codex and Antigravity have no equivalent wait hook, so `mail send` and `mail sweep` type a short nudge into their pane only when its input box is empty. See the [Mail guide](/docs/guides/mail/#the-hooks) for host wake behavior and [Mail Internals](/docs/architecture/mail-internals/) for turns, verdicts, and faults.
 
 ## Herdr plugin
 
-The Herdr plugin forwards lifecycle events to the CLI:
+The Herdr plugin subscribes to terminal lifecycle events and invokes `herdarchy` to keep tab labels accurate and the workspace sidebar sorted:
 
 | Herdr event                                                  | Command                                                      | Effect                                           |
 | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------ |
 | `pane.agent_status_changed`                                  | [`role tab-title`](/docs/reference/internal/role-tab-title/) | Updates the tab label and reports blocked agents |
 | `workspace.created`, `workspace.renamed`, `workspace.closed` | [`workspace sort`](/docs/reference/cli/workspace/sort/)      | Sorts the local sidebar                          |
 
-It looks for `herdarchy` on `PATH`, then in `~/.local/bin`, and does nothing when neither has it. To run the plugin from a local clone, use `herdr plugin link ./plugins/herdr`.
+When a Herdr event fires, the plugin searches for `herdarchy` on `PATH` and then in `~/.local/bin`, doing nothing if neither location has the binary. To load the plugin from a local repository clone during development, run `herdr plugin link ./plugins/herdr`.
 
 ### Tab labels
 
-The agent hooks and the Herdr plugin keep each agent's tab label in the form `prefix status title`, for example `🤖 🚧 lead-example: Fix the login bug`.
+Agent hooks and the Herdr plugin format each managed tab label as `prefix status title`—for example, `🤖 🚧 lead-example: Fix the login bug`. The prefix identifies whether the pane holds a top-level role, a consultation session, or a Worker:
 
 | Prefix | Tab                                                                                                                    |
 | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | 🤖     | Meta or a Lead                                                                                                         |
 | 💬     | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
 | none   | A Worker or any other agent                                                                                            |
+
+The status emoji reflects the agent's current turn or lifecycle state:
 
 | Status | Meaning                                                                                                                                |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -63,25 +65,27 @@ The agent hooks and the Herdr plugin keep each agent's tab label in the form `pr
 | 🚨     | An API error ended the turn, such as a 429 or 403 response. A successful model request retry clears it and restores the working status |
 | 🏁     | Finished: the role was collected with `worker collect --keep-open`, or its record is closed                                            |
 
-The title of a tracked role is its name and the first line of its ask. Titles are cut at 32 characters. Other tabs use the first of these that is useful:
+Herdarchy derives the title segment from the role record or terminal metadata and truncates every title at 32 characters. For a tracked role, the title combines the role's name with the first line of its open ask. For untracked tabs, Herdarchy uses the first useful value from this fallback order:
 
 1. the terminal title;
 2. the last title that the tab had;
 3. the first line of the prompt;
 4. the name of the working directory.
 
-A terminal title that looks like a path, a shell prompt or a command line is skipped. That covers text that starts with `env`, `cd` or `KEY=VALUE`, and text with flags (`-x`, `--name`) or shell operators (`&&`, `||`, `;`, `|`).
+To prevent noisy tab bars, Herdarchy skips terminal titles that look like file paths, shell prompts, or raw command lines. Specifically, a terminal title is ignored when it starts with `env`, `cd`, or `KEY=VALUE`, or when it contains flags (`-x`, `--name`) or shell operators (`&&`, `||`, `;`, `|`).
 
-A tab that you rename yourself keeps your label. Herdarchy replaces only the label it set last. Before it has set one, it replaces only default names, the role's own name, and labels that already carry a status emoji.
+Manual tab renames are preserved so Herdarchy never overwrites labels you choose yourself. Once Herdarchy has set a tab's label, it only updates that label if the current text still matches what Herdarchy last wrote. Before setting a label for the first time, Herdarchy replaces only default names, the role's own name, or labels that already carry a status emoji.
 
 ## Worker names follow the model
 
-A Worker's name carries its engine, as in `worker-claude-fix-login`. When a Worker switches to a model that `[naming.engines]` maps to another engine, Herdarchy renames the role in herdr and in the store at the next hook or mail sweep. It leaves the name alone when the new name is taken or the role has an open handoff.
+A Worker's name embeds its engine, such as `worker-claude-fix-login`. If a Worker switches to a model that `[naming.engines]` maps to a different engine, Herdarchy renames the role in both herdr and the local store during the next hook or mail sweep. Herdarchy leaves the existing name unchanged if the target name is already taken or if the role has an open handoff.
 
 ## Check that hooks run
+
+Verify that hooks and gates are firing properly by running the enforcer status check:
 
 ```sh
 herdarchy status --enforcers
 ```
 
-This lists recent hook and gate events, and whether Codex still trusts the installed hooks. Codex asks you to approve the hooks again after they change. A session that was running at that time keeps its old approval, so restart it. Patrol reports these cases as `enforcer_down` and `hook_trust_stale`.
+The output lists recent hook and gate events and reports whether Codex still trusts your installed plugin hooks. Whenever Codex hooks change, Codex prompts you to approve them again; any Codex session that was already running retains its previous approval and must be restarted. Patrol reports missing liveness or outdated trust as `enforcer_down` and `hook_trust_stale`.

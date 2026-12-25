@@ -9,7 +9,7 @@ Run your coding agents as one team
 
 <div class="hx:mt-6 hx:mb-8">
 {{< hextra/hero-subtitle >}}
-Herdarchy coordinates Claude Code, Codex and Antigravity agents in [herdr](https://github.com/herdrdev/herdr) panes. Agents make the judgment calls; Herdarchy enforces the hierarchy, mail, reviews and cleanup between them.
+Herdarchy coordinates Claude Code, Codex, and Antigravity agents in [herdr](https://github.com/herdrdev/herdr) panes. Agents make the judgment calls while Herdarchy enforces the role hierarchy, mail delivery, independent reviews, and workspace cleanup between them.
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -22,7 +22,7 @@ Herdarchy coordinates Claude Code, Codex and Antigravity agents in [herdr](https
 
 {{< hextra/hero-section >}}How it fits together{{< /hextra/hero-section >}}
 
-You talk to Meta. Meta hands each project to a Lead, and the Lead hands scoped tasks to Workers.
+You talk directly to Meta, which delegates each project to a Lead, and each Lead delegates scoped tasks to Workers. Agent hooks invoke the `herdarchy` CLI to track roles, route mail, and enforce gates in a local SQLite store.
 
 <div class="hx:w-full hx:mb-12">
 
@@ -43,10 +43,10 @@ flowchart LR
 </div>
 
 {{< hextra/feature-grid >}}
-{{< hextra/feature-card icon="mail" title="Mail that gets answered" subtitle="Hooks deliver each ask and file the reply. A sweep reports the asks that no agent is acting on." link="docs/guides/mail/" >}}
-{{< hextra/feature-card icon="shield-check" title="Proof before done" subtitle="Evidence, reviews and approvals are bound to the exact commit, and gates refuse the action without them." link="docs/guides/gates-and-evidence/" >}}
-{{< hextra/feature-card icon="switch-horizontal" title="Handoffs without lost work" subtitle="Rotate Meta or move a Lead to another agent engine while its open asks stay in place." link="docs/guides/handoffs/" >}}
-{{< hextra/feature-card icon="eye" title="Patrol for stalled agents" subtitle="One pass finds blocked agents, expired sign-ins, quota stops and unreachable hosts." link="docs/guides/patrol/" >}}
-{{< hextra/feature-card icon="server" title="Multiple machines" subtitle="Relay mail and patrol findings over SSH. Remote hosts run no daemon." link="docs/guides/multiple-machines/" >}}
-{{< hextra/feature-card icon="puzzle" title="Plugins for three agents" subtitle="Hook plugins for Claude Code, Codex and Antigravity, plus a Herdr plugin for tab labels and workspace order." link="docs/guides/plugins-and-hooks/" >}}
+{{< hextra/feature-card icon="mail" title="Mail that gets answered" subtitle="Hooks deliver each ask to the right pane and file the reply automatically. A scheduled sweep surfaces asks that no agent is acting on." link="docs/guides/mail/" >}}
+{{< hextra/feature-card icon="shield-check" title="Proof before done" subtitle="Evidence, independent reviews, and approvals bind to the exact commit, and gates refuse completion or merges without them." link="docs/guides/gates-and-evidence/" >}}
+{{< hextra/feature-card icon="switch-horizontal" title="Handoffs without lost work" subtitle="Rotate Meta into a fresh session or move a Lead to another agent engine while keeping its children and open asks intact." link="docs/guides/handoffs/" >}}
+{{< hextra/feature-card icon="eye" title="Patrol for stalled agents" subtitle="A single pass detects blocked panes, expired sign-ins, quota stops, and unreachable remote hosts." link="docs/guides/patrol/" >}}
+{{< hextra/feature-card icon="server" title="Multiple machines" subtitle="Relay mail and patrol findings across remote Herdr hosts over SSH without running a daemon on remote machines." link="docs/guides/multiple-machines/" >}}
+{{< hextra/feature-card icon="puzzle" title="Plugins for three agents" subtitle="Hook plugins for Claude Code, Codex, and Antigravity, plus a Herdr plugin for tab labels and workspace order." link="docs/guides/plugins-and-hooks/" >}}
 {{< /hextra/feature-grid >}}

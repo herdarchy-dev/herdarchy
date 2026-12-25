@@ -6,17 +6,19 @@ prev: docs/guides/handoffs
 next: docs/guides/patrol
 ---
 
-One machine, the coordinator, runs Meta. Leads and Workers can run on any host that the coordinator reaches over SSH. Remote hosts run no Herdarchy daemon: the coordinator pulls from them and pushes to them.
+In a multi-machine setup, one coordinator machine runs Meta while Leads and Workers run on any remote host the coordinator can reach over SSH. Remote hosts run no Herdarchy daemon; the coordinator pushes outgoing mail to each host and pulls replies and patrol findings back over SSH.
 
 ## Add a host
 
-1. On the host, install `herdarchy`, create its store, and install the agent plugins, as in [Getting Started](/docs/getting-started/). The coordinator looks for `herdarchy` in the host's mise shims, in `~/.local/bin`, and on `PATH`.
+Prepare the remote host, register it in herdr on the coordinator, and verify non-interactive SSH connectivity:
 
-2. On the coordinator, save the host in herdr. `herdr machine add --help` lists the arguments. Herdarchy uses every machine that `herdr machine list` shows as enabled.
+1. On the remote host, install `herdarchy`, initialize its local store, and install the agent plugins as described in [Getting Started](/docs/getting-started/). The coordinator searches for `herdarchy` in the host's mise shims, in `~/.local/bin`, and on `PATH`.
 
-3. Check that SSH works without a prompt. Herdarchy connects in batch mode, so it cannot use a host that asks for a password or a passphrase.
+2. On the coordinator, register the host in herdr; run `herdr machine add --help` to see the required arguments. Herdarchy includes every machine that `herdr machine list` reports as enabled.
 
-4. Check the host:
+3. Confirm that SSH connects without interactive prompts. Herdarchy runs SSH in batch mode, so it cannot reach a host that prompts for a password or passphrase.
+
+4. Verify coordinator-to-host connectivity with a dry-run patrol pass:
 
    ```sh
    herdarchy patrol --dry-run
@@ -24,48 +26,50 @@ One machine, the coordinator, runs Meta. Leads and Workers can run on any host t
 
 ## Mail between machines
 
-Only Meta sends mail to another machine:
+Only Meta can send mail across machines, using `--machine` to address a role on a remote host:
 
 ```sh
 herdarchy mail send --machine build-host --to lead-example --ask --due +1h "Run the benchmark."
 ```
 
-If the host cannot be reached, the message stays queued. Mail to Meta waits on the remote host until the coordinator pulls it. The scheduled `mail sweep --remotes` does both, and you can do it at once:
+If the target host cannot be reached, Herdarchy queues the outgoing message locally until connectivity returns, while replies and notes addressed to Meta wait on the remote host until the coordinator pulls them. The scheduled `mail sweep --remotes` command relays both directions automatically, or you can synchronize immediately:
 
 ```sh
 herdarchy mail sync-remotes
 ```
 
-A note that patrol filed for Meta on a remote host is pulled in the same way and still shows `patrol` as its sender. [Mail Internals](/docs/architecture/mail-internals/#mail-between-machines) describes delivery and retries.
+Patrol notes filed for Meta on a remote host travel through the same relay and keep `patrol` as their sender. See [Mail Internals](/docs/architecture/mail-internals/#mail-between-machines) for delivery guarantees and retry behavior.
 
 ## Patrol across hosts
 
-`herdarchy patrol` checks every enabled host unless you pass `--local-only`. It separates a host that it cannot reach (`ssh_unreachable`, `ssh_timeout`, `ssh_auth_failed`, `ssh_cert_expired`) from one that answers but has a problem.
-
-Raise the connection timeout for a slow or heavily loaded host:
+By default, `herdarchy patrol` inspects every enabled remote host unless you pass `--local-only`. Patrol distinguishes hosts it cannot reach (`ssh_unreachable`, `ssh_timeout`, `ssh_auth_failed`, `ssh_cert_expired`) from hosts that respond with agent or workspace problems. For a slow or heavily loaded host, raise the SSH connection timeout in `herdarchy.toml` or `private.toml`:
 
 ```toml
 [remote]
 connect_timeout_seconds = 30
 ```
 
-One finding needs a command from you. `name_dropped` means that a role still occupies its pane but its herdr name is empty, so its mail cannot be delivered. Give the name back on the machine where the role runs:
+One finding requires direct intervention on the host where the role runs: `name_dropped` means a tracked role still occupies its pane, but its herdr name is empty and mail cannot be delivered to it. Restore the role name on that machine with:
 
 ```sh
 herdarchy worker adopt ROLE --pane PANE_ID
 ```
 
-The [Patrol guide](/docs/guides/patrol/#findings) lists every finding.
+Re-adopting the pane reconnects the role in herdr so pending mail can be delivered. See the [Patrol guide](/docs/guides/patrol/#findings) for the full list of local and remote findings.
 
 ## Workspace order
+
+Herdarchy keeps the herdr workspace sidebar in a predictable order on both local and remote hosts. Preview or apply that order manually with `herdarchy workspace sort`:
 
 ```sh
 herdarchy workspace sort --dry-run
 herdarchy workspace sort --remotes
 ```
 
-The active Meta workspace and its linked worktrees come first. Other home workspaces labeled `~` follow, each with its linked worktrees; remaining workspaces follow by label with their linked worktrees. If Meta is in a `~` workspace, it appears only once. The command also sorts saved SSH machines unless you pass `--machines=false`. `--remotes` sorts the workspaces on enabled hosts as well. Patrol exempts `~` from `empty_shell_workspace`, keeps its smallest idle bare-shell tab as an anchor, and reports later idle shell tabs as `empty_shell_tab`.
+The sort places the active Meta workspace and its linked worktrees first, followed by any other home workspaces labeled `~` with their linked worktrees, and finally the remaining workspaces alphabetically by label with their linked worktrees. If Meta runs inside a `~` workspace, that workspace appears only once. By default, `herdarchy workspace sort` also sorts saved SSH machines (pass `--machines=false` to skip them), and `--remotes` sorts workspaces on every enabled remote host as well.
 
-You rarely need to run it. The [Herdr plugin](/docs/guides/plugins-and-hooks/#herdr-plugin) sorts the local sidebar when a workspace is created, renamed or closed, and the mail sweep sorts it at each pass.
+You rarely need to run `herdarchy workspace sort` manually. The [Herdr plugin](/docs/guides/plugins-and-hooks/#herdr-plugin) re-sorts the local sidebar whenever a workspace is created, renamed, or closed, and the scheduled mail sweep sorts it on every pass.
 
-To move a Lead that opened in the wrong workspace, use `herdarchy role move`. `herdarchy tree plan` prints the command for each misplaced role.
+## Fix a misplaced Lead
+
+If a Lead opens in the wrong workspace, inspect the planned layout and relocate the role to its repository workspace. Run `herdarchy tree plan` to print the corrective command for each misplaced role, then use `herdarchy role move` to move the Lead into place.
