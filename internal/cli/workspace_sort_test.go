@@ -41,6 +41,75 @@ func TestPlanWorkspaceSort(t *testing.T) {
 	}
 }
 
+func TestIsHomeWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ws   herdr.Workspace
+		want bool
+	}{
+		{name: "plain home", ws: herdr.Workspace{Label: "~"}, want: true},
+		{name: "trimmed home", ws: herdr.Workspace{Label: " ~ "}, want: true},
+		{name: "linked worktree", ws: sortWS("linked", "~", "/repo", "r", true)},
+		{name: "other label", ws: herdr.Workspace{Label: "home"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isHomeWorkspace(tc.ws); got != tc.want {
+				t.Fatalf("isHomeWorkspace(%+v) = %t, want %t", tc.ws, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanWorkspaceSortPinsHomeWorkspace(t *testing.T) {
+	tests := []struct {
+		name       string
+		workspaces []herdr.Workspace
+		metaWS     string
+		want       []string
+	}{
+		{
+			name: "remote host without meta",
+			workspaces: []herdr.Workspace{
+				sortWS("b", "b", "", "", false), sortWS("home", "~", "/repo", "r", false),
+				sortWS("home-child", "linked", "/repo", "r", true), sortWS("a", "a", "", "", false),
+			},
+			want: []string{"home", "home-child", "a", "b"},
+		},
+		{
+			name: "meta inside home appears once",
+			workspaces: []herdr.Workspace{
+				sortWS("b", "b", "", "", false), sortWS("home", "~", "", "", false), sortWS("a", "a", "", "", false),
+			},
+			metaWS: "home",
+			want:   []string{"home", "a", "b"},
+		},
+		{
+			name: "meta elsewhere then home then remaining alphabetically",
+			workspaces: []herdr.Workspace{
+				sortWS("b", "b", "", "", false), sortWS("home", "~", "", "", false), sortWS("meta", "meta", "", "", false), sortWS("a", "a", "", "", false),
+			},
+			metaWS: "meta",
+			want:   []string{"meta", "home", "a", "b"},
+		},
+		{
+			name: "linked worktree labeled home remains under its parent",
+			workspaces: []herdr.Workspace{
+				sortWS("parent", "z-parent", "/repo", "r", false),
+				sortWS("linked-home", "~", "/repo", "r", true),
+				sortWS("a", "a", "", "", false),
+			},
+			want: []string{"a", "parent", "linked-home"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := idsOf(planWorkspaceSort(tc.workspaces, tc.metaWS)); !slices.Equal(got, tc.want) {
+				t.Fatalf("order %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkspaceSortIdempotentDoesNotNeedSocket(t *testing.T) {
 	h := newHarness(t)
 	h.env = map[string]string{"HERDR_SOCKET_PATH": filepath.Join(h.t.TempDir(), "missing.sock")}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -153,6 +154,43 @@ func TestPatrolLeadWorkspaceRepoAnchorHasNoFalseFindings(t *testing.T) {
 		switch issue.Kind {
 		case "empty_shell_workspace", "empty_shell_tab", "misplaced":
 			t.Fatalf("unexpected Lead workspace finding: %+v", issue)
+		}
+	}
+}
+
+func TestHomeWorkspaceKeepsOneIdleBareShellAnchor(t *testing.T) {
+	for _, tabKind := range []string{"none", "tracked role", "consult"} {
+		for _, idleCount := range []int{1, 2} {
+			t.Run(tabKind+"/"+strconv.Itoa(idleCount)+" idle tabs", func(t *testing.T) {
+				const workspaceID = "w-home"
+				workspaces := []herdr.Workspace{{WorkspaceID: workspaceID, Label: "~"}}
+				var panes []herdr.Pane
+				var agents []herdr.Agent
+				var roles []store.RoleRecord
+				switch tabKind {
+				case "tracked role":
+					panes = append(panes, herdr.Pane{PaneID: workspaceID + ":p0", TabID: workspaceID + ":t0", WorkspaceID: workspaceID, Agent: "codex"})
+					agents = append(agents, herdr.Agent{Name: "lead-test", WorkspaceID: workspaceID, TabID: workspaceID + ":t0", Agent: "codex"})
+					roles = append(roles, store.RoleRecord{Role: "lead-test", WorkspaceID: workspaceID, TabID: workspaceID + ":t0", State: store.RoleActive})
+				case "consult":
+					panes = append(panes, herdr.Pane{PaneID: workspaceID + ":p0", TabID: workspaceID + ":t0", WorkspaceID: workspaceID, Tokens: map[string]string{consultToken: "1"}})
+				}
+				for i := 1; i <= idleCount; i++ {
+					id := strconv.Itoa(i)
+					panes = append(panes, herdr.Pane{PaneID: workspaceID + ":p" + id, TabID: workspaceID + ":t" + id, WorkspaceID: workspaceID})
+				}
+				issues := runEmptyShellAudit(t, workspaces, panes, agents, roles)
+				want := 0
+				if idleCount == 2 {
+					want = 1
+				}
+				if len(issues) != want {
+					t.Fatalf("empty shell issues = %+v, want %d", issues, want)
+				}
+				if want == 1 && (issues[0].Kind != "empty_shell_tab" || issues[0].Subject != workspaceID+":t2") {
+					t.Fatalf("issue = %+v, want second idle tab %s:t2", issues[0], workspaceID)
+				}
+			})
 		}
 	}
 }

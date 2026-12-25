@@ -191,6 +191,10 @@ func workspaceOrders(ws []herdr.Workspace) []workspaceOrder {
 	return out
 }
 
+func isHomeWorkspace(ws herdr.Workspace) bool {
+	return strings.TrimSpace(ws.Label) == "~" && (ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree)
+}
+
 func sortLocalWorkspaces(ctx context.Context, env Env, dryRun bool) (localWorkspaceSort, error) {
 	client := herdr.Client{Runner: env.Runner}
 	before, err := client.WorkspaceList(ctx)
@@ -290,12 +294,24 @@ func planWorkspaceSort(workspaces []herdr.Workspace, metaWS string) []herdr.Work
 	for id := range children {
 		slices.SortFunc(children[id], less)
 	}
+	var homes, remaining []herdr.Workspace
+	for _, ws := range top {
+		if isHomeWorkspace(ws) && ws.WorkspaceID != metaWS {
+			homes = append(homes, ws)
+		} else {
+			remaining = append(remaining, ws)
+		}
+	}
 	out := make([]herdr.Workspace, 0, len(workspaces))
 	if meta, ok := byID[metaWS]; metaWS != "" && ok {
 		out = append(out, meta)
 		out = append(out, children[metaWS]...)
 	}
-	for _, ws := range top {
+	for _, ws := range homes {
+		out = append(out, ws)
+		out = append(out, children[ws.WorkspaceID]...)
+	}
+	for _, ws := range remaining {
 		out = append(out, ws)
 		out = append(out, children[ws.WorkspaceID]...)
 	}

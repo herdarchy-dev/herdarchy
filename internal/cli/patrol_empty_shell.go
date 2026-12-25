@@ -101,7 +101,8 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 		if len(ps) == 0 {
 			continue
 		}
-		if len(rolesByWS[ws.WorkspaceID]) > 0 {
+		homeWorkspace := isHomeWorkspace(ws)
+		if len(rolesByWS[ws.WorkspaceID]) > 0 || homeWorkspace {
 			byTab := map[string][]herdr.Pane{}
 			var tabIDs []string
 			for _, p := range ps {
@@ -120,9 +121,18 @@ func emptyShellAuditIssues(ctx context.Context, client herdr.Client, machineLabe
 					idleShellTabs[tabID] = true
 				}
 			}
+			keptHomeAnchor := false
 			for _, tabID := range tabIDs {
 				tps := byTab[tabID]
-				if !idleShellTabs[tabID] || keepRepoAnchorTab(ws, tabID, ps, idleShellTabs) {
+				if !idleShellTabs[tabID] {
+					continue
+				}
+				if homeWorkspace {
+					if !keptHomeAnchor {
+						keptHomeAnchor = true
+						continue
+					}
+				} else if keepRepoAnchorTab(ws, tabID, ps, idleShellTabs) {
 					continue
 				}
 				issues = append(issues, patrolIssue{
