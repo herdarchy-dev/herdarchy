@@ -415,6 +415,40 @@ func TestBuildPacketCriterionTwoDependsOnRepositoryVisibility(t *testing.T) {
 	}
 }
 
+func TestBuildPacketReviewPromptCriteriaOneAndFour(t *testing.T) {
+	repo := initReviewPacketRepo(t)
+	writeReviewPacketFile(t, repo, "sample.go", []byte("package sample\nconst label = \"synthetic\"\n"))
+	commitReviewPacketFiles(t, repo)
+
+	pkt, err := BuildPacket(context.Background(), command.Exec{}, PacketInput{
+		RepoDir:  repo,
+		BaseRef:  "main",
+		Criteria: "Add a synthetic sample package.",
+	})
+	if err != nil {
+		t.Fatalf("BuildPacket: %v", err)
+	}
+
+	criteria := make(map[string]string)
+	for _, line := range strings.Split(pkt.RenderedPrompt, "\n") {
+		for _, prefix := range []string{"1. Acceptance criteria & introduced defects:", "2. Information leaks & internal contamination:", "4. Unnecessary additions (\"deletion_opportunity\"):"} {
+			if strings.HasPrefix(line, prefix) {
+				criteria[prefix] = line
+			}
+		}
+	}
+	want := map[string]string{
+		"1. Acceptance criteria & introduced defects:":         `1. Acceptance criteria & introduced defects: Block if any acceptance criterion is unmet or if the diff introduces a concrete bug, security flaw, race condition, or behavioral regression. Pre-existing issues, pure style preferences, and minor nits MUST be marked "advisory" (never "blocker"). Material copy-pasted duplication and unsubstantiated or redundant configuration bloat are Criterion 4 blockers, not style or nit exceptions.`,
+		"2. Information leaks & internal contamination:":       `2. Information leaks & internal contamination: Block if the diff, commit messages, binary additions, or PR body leak internal hostnames, internal IPs, internal URLs, unpublished business details, chat transcripts, approval history, "who decided what" attribution, or internal agent operational instructions.`,
+		"4. Unnecessary additions (\"deletion_opportunity\"):": `4. Unnecessary additions ("deletion_opportunity"): Identify in "deletion_opportunity" every part of the diff that could be deleted or simplified while still fully satisfying the acceptance criteria, including copy-pasted repetition of identical configuration blocks or logic across multiple places when a shared block or existing structure would express it more concisely; write "None" only if nothing can be safely removed. Mark unnecessary components, speculative abstractions, dead code, and material copy-paste duplication or bloat as "blocker". Scrutinize unsubstantiated or redundant configuration additions (for example, duplicate keys or unused/unverified configuration entries lacking evidence) as "blocker" candidates; do not waive them through as "ACCEPT" or "advisory" merely because the acceptance criteria mention adding configuration or because they resemble style nits.`,
+	}
+	for prefix, expected := range want {
+		if got := criteria[prefix]; got != expected {
+			t.Errorf("criterion %q = %q, want %q", prefix, got, expected)
+		}
+	}
+}
+
 func newVisibilityPacketTestRepo(t *testing.T) string {
 	t.Helper()
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
