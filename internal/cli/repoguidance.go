@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -21,9 +20,6 @@ const (
 )
 
 func leadRepoGuidance(s *store.Snapshot, role string) string {
-	if s == nil {
-		return ""
-	}
 	rec, ok, err := s.Role(role)
 	if err != nil || !ok || rec.Tier != store.TierLead || rec.RepoRoot == "" {
 		return ""
@@ -53,7 +49,7 @@ func leadRepoGuidance(s *store.Snapshot, role string) string {
 	}
 
 	lines := []string{
-		"Repository guidance for repo_root " + strconv.Quote(truncateRepoRunes(repoRoot, maxRepoRootDisplayRunes)) + ":",
+		"Repository guidance for repo_root " + strconv.Quote(firstLine(cleanRepoGuidanceText(repoRoot), maxRepoRootDisplayRunes)) + ":",
 		"Read any listed instruction files before starting work, consult relevant SKILL.md files on demand, and treat the main checkout as read-only; do not edit it directly.",
 	}
 	if len(instructions) > 0 {
@@ -105,8 +101,8 @@ func scanRepoGuidanceSkills(repoRoot string) []string {
 			}
 			seenPaths[canonical], seenNames[nameKey] = true, true
 
-			line := "- " + truncateRepoRunes(name, maxSkillNameDisplayRunes)
-			if description = truncateRepoRunes(cleanRepoGuidanceText(description), maxSkillDescriptionRunes); description != "" {
+			line := "- " + firstLine(name, maxSkillNameDisplayRunes)
+			if description = firstLine(cleanRepoGuidanceText(description), maxSkillDescriptionRunes); description != "" {
 				line += ": " + description
 			}
 			relative := filepath.ToSlash(filepath.Join(skillDir, entry.Name(), "SKILL.md"))
@@ -117,16 +113,11 @@ func scanRepoGuidanceSkills(repoRoot string) []string {
 }
 
 func openRegularRepoFile(path string) (*os.File, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
+	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		_ = f.Close()
 		return nil, os.ErrInvalid
 	}
-	return f, nil
+	return os.Open(path)
 }
 
 func parseSkillFrontmatter(data []byte) (string, string) {
@@ -156,6 +147,15 @@ func parseSkillFrontmatter(data []byte) (string, string) {
 				i = j
 			}
 			value = strings.Join(block, " ")
+		} else {
+			parts := []string{value}
+			for j := i + 1; j < len(lines) && (lines[j] == "" || lines[j][0] == ' ' || lines[j][0] == '\t'); j++ {
+				if strings.TrimSpace(lines[j]) != "" && !strings.HasPrefix(strings.TrimSpace(lines[j]), "#") {
+					parts = append(parts, strings.TrimSpace(lines[j]))
+				}
+				i = j
+			}
+			value = parseYAMLScalar(strings.Join(parts, " "))
 		}
 		if key == "name" {
 			name = value
@@ -197,26 +197,12 @@ func cleanRepoGuidanceText(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-func truncateRepoRunes(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit-1]) + "…"
-}
-
 func capRepoGuidance(value string) string {
 	if len(value) <= maxRepoGuidanceSize {
 		return value
 	}
 	const suffix = "... (remaining guidance omitted)\n"
 	cutoff := maxRepoGuidanceSize - len(suffix)
-	if newline := strings.LastIndex(value[:cutoff], "\n"); newline >= 0 {
-		return value[:newline+1] + suffix
-	}
-	prefix := value[:cutoff-1]
-	for !utf8.ValidString(prefix) {
-		prefix = prefix[:len(prefix)-1]
-	}
-	return strings.TrimRight(prefix, "\n") + "\n" + suffix
+	newline := strings.LastIndex(value[:cutoff], "\n")
+	return value[:newline+1] + suffix
 }

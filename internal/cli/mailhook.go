@@ -799,7 +799,7 @@ const (
 )
 
 func roleBrief(s *store.Snapshot, role string, env Env) (brief string, err error) {
-	defer func() { brief = appendRoleBrief(brief, leadRepoGuidance(s, role)) }()
+	defer func() { brief = strings.TrimSuffix(appendRoleBrief(brief, leadRepoGuidance(s, role)), "\n") }()
 	var tier string
 	if role == store.Meta {
 		tier = "meta"

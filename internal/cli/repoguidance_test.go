@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,10 +19,10 @@ func TestLeadRepoGuidanceIndexesInstructionsAndDeduplicatesSkills(t *testing.T) 
 	writeRepoGuidanceFile(t, filepath.Join(repoRoot, "GEMINI.md"), "gemini body sentinel")
 
 	agentSkill := filepath.Join(repoRoot, ".agents", "skills", "synthetic-tool", "SKILL.md")
-	writeRepoGuidanceFile(t, agentSkill, "---\nname: \" Build   Tool \"\ndescription: \"A synthetic: tool for   tasks\"\n---\nskill body sentinel")
+	writeRepoGuidanceFile(t, agentSkill, "---\nname: \" Build   Tool \"\ndescription: \"A synthetic: tool for\n  tasks\"\n---\nskill body sentinel")
 	writeRepoGuidanceFile(t, filepath.Join(repoRoot, ".claude", "skills", "duplicate-name", "SKILL.md"), "---\nname: build tool\ndescription: shadow description\n---\nshadow body sentinel")
 	fallbackSkill := filepath.Join(repoRoot, ".claude", "skills", "fallback-name", "SKILL.md")
-	writeRepoGuidanceFile(t, fallbackSkill, "---\ndescription: A second synthetic skill.\n---\nskill body sentinel")
+	writeRepoGuidanceFile(t, fallbackSkill, "---\ndescription: A second synthetic\n  skill.\n---\nskill body sentinel")
 	linkedSkill := filepath.Join(repoRoot, ".claude", "skills", "same-file", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(linkedSkill), 0o700); err != nil {
 		t.Fatal(err)
@@ -55,21 +56,37 @@ func TestLeadRepoGuidanceIndexesInstructionsAndDeduplicatesSkills(t *testing.T) 
 	}
 }
 
+func TestParseSkillFrontmatterMultilineDescriptions(t *testing.T) {
+	for _, field := range []string{
+		"description:\n  Use when\n  building",
+		"description: Use when\n  building",
+		"description: >-\n  Use when\n  building",
+	} {
+		_, got := parseSkillFrontmatter([]byte("---\n" + field + "\n---\nbody"))
+		if got != "Use when building" {
+			t.Errorf("description %q = %q, want Use when building", field, got)
+		}
+	}
+}
+
 func TestLeadRepoGuidanceReturnsEmptyWhenUnavailable(t *testing.T) {
 	cases := []struct {
 		name, role, tier, repoRoot string
-		policy                     bool
+		policy, fifo               bool
 	}{
-		{"unknown role", "missing", "", "", false},
-		{"non-lead", "repo-worker", store.TierWorker, t.TempDir(), true},
-		{"empty repo root", "lead", store.TierLead, "", false},
-		{"nonexistent repo root", "lead", store.TierLead, filepath.Join(t.TempDir(), "missing"), false},
-		{"repo without guidance", "lead", store.TierLead, t.TempDir(), false},
+		{"unknown role", "missing", "", "", false, false},
+		{"non-lead", "repo-worker", store.TierWorker, t.TempDir(), true, false},
+		{"empty repo root", "lead", store.TierLead, "", false, false},
+		{"nonexistent repo root", "lead", store.TierLead, filepath.Join(t.TempDir(), "missing"), false, false},
+		{"repo without guidance", "lead", store.TierLead, t.TempDir(), false, false},
+		{"FIFO instruction file", "lead", store.TierLead, t.TempDir(), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMailHarness(t)
-			if tc.policy {
+			if tc.fifo && exec.Command("mkfifo", filepath.Join(tc.repoRoot, "AGENTS.md")).Run() != nil {
+				t.Skip("mkfifo is unavailable")
+			} else if tc.policy {
 				writeRepoGuidanceFile(t, filepath.Join(tc.repoRoot, "AGENTS.md"), "synthetic body")
 			}
 			if tc.tier != "" {
