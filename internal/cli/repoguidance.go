@@ -122,7 +122,7 @@ func openRegularRepoFile(path string) (*os.File, error) {
 
 func parseSkillFrontmatter(data []byte) (string, string) {
 	lines := strings.Split(strings.ReplaceAll(strings.ToValidUTF8(string(data), ""), "\r\n", "\n"), "\n")
-	if len(lines) == 0 || strings.TrimPrefix(strings.TrimSpace(lines[0]), "\ufeff") != "---" {
+	if strings.TrimPrefix(strings.TrimSpace(lines[0]), "\ufeff") != "---" {
 		return "", ""
 	}
 	var name, description string
@@ -139,23 +139,22 @@ func parseSkillFrontmatter(data []byte) (string, string) {
 		if !ok || (key != "name" && key != "description") {
 			continue
 		}
-		value = parseYAMLScalar(value)
-		if len(value) > 0 && (value[0] == '|' || value[0] == '>') && strings.Trim(value, "|>+-0123456789") == "" {
-			var block []string
-			for j := i + 1; j < len(lines) && (lines[j] == "" || lines[j][0] == ' ' || lines[j][0] == '\t'); j++ {
-				block = append(block, strings.TrimSpace(lines[j]))
-				i = j
+		value = strings.TrimSpace(value)
+		block := len(value) > 0 && (value[0] == '|' || value[0] == '>') && strings.Trim(value, "|>+-0123456789") == ""
+		parts := []string{value}
+		if block {
+			parts = nil
+		}
+		for j := i + 1; j < len(lines) && (lines[j] == "" || lines[j][0] == ' ' || lines[j][0] == '\t'); j++ {
+			line := strings.TrimSpace(lines[j])
+			if block || (line != "" && !strings.HasPrefix(line, "#")) {
+				parts = append(parts, line)
 			}
-			value = strings.Join(block, " ")
-		} else {
-			parts := []string{value}
-			for j := i + 1; j < len(lines) && (lines[j] == "" || lines[j][0] == ' ' || lines[j][0] == '\t'); j++ {
-				if strings.TrimSpace(lines[j]) != "" && !strings.HasPrefix(strings.TrimSpace(lines[j]), "#") {
-					parts = append(parts, strings.TrimSpace(lines[j]))
-				}
-				i = j
-			}
-			value = parseYAMLScalar(strings.Join(parts, " "))
+			i = j
+		}
+		value = strings.Join(parts, " ")
+		if !block {
+			value = parseYAMLScalar(value)
 		}
 		if key == "name" {
 			name = value

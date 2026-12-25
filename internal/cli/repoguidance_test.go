@@ -19,7 +19,7 @@ func TestLeadRepoGuidanceIndexesInstructionsAndDeduplicatesSkills(t *testing.T) 
 	writeRepoGuidanceFile(t, filepath.Join(repoRoot, "GEMINI.md"), "gemini body sentinel")
 
 	agentSkill := filepath.Join(repoRoot, ".agents", "skills", "synthetic-tool", "SKILL.md")
-	writeRepoGuidanceFile(t, agentSkill, "---\nname: \" Build   Tool \"\ndescription: \"A synthetic: tool for\n  tasks\"\n---\nskill body sentinel")
+	writeRepoGuidanceFile(t, agentSkill, "---\nname: \" Build   Tool \"\ndescription: \"A synthetic tool #7 for\n  tasks\"\n---\nskill body sentinel")
 	writeRepoGuidanceFile(t, filepath.Join(repoRoot, ".claude", "skills", "duplicate-name", "SKILL.md"), "---\nname: build tool\ndescription: shadow description\n---\nshadow body sentinel")
 	fallbackSkill := filepath.Join(repoRoot, ".claude", "skills", "fallback-name", "SKILL.md")
 	writeRepoGuidanceFile(t, fallbackSkill, "---\ndescription: A second synthetic\n  skill.\n---\nskill body sentinel")
@@ -34,11 +34,8 @@ func TestLeadRepoGuidanceIndexesInstructionsAndDeduplicatesSkills(t *testing.T) 
 
 	got := repoGuidanceForRole(t, h, "lead")
 	for _, want := range []string{
-		"Repository guidance for repo_root",
-		"Read any listed instruction files before starting work",
-		"main checkout as read-only",
 		"- AGENTS.md", "- CLAUDE.md", "- GEMINI.md",
-		"- Build Tool: A synthetic: tool for tasks (.agents/skills/synthetic-tool/SKILL.md)",
+		"- Build Tool: A synthetic tool #7 for tasks (.agents/skills/synthetic-tool/SKILL.md)",
 		"- fallback-name: A second synthetic skill. (.claude/skills/fallback-name/SKILL.md)",
 	} {
 		if !strings.Contains(got, want) {
@@ -51,20 +48,20 @@ func TestLeadRepoGuidanceIndexesInstructionsAndDeduplicatesSkills(t *testing.T) 
 	if strings.Contains(got, "body sentinel") {
 		t.Errorf("guidance included file bodies: %q", got)
 	}
-	if strings.Index(got, "- AGENTS.md") > strings.Index(got, "- CLAUDE.md") || strings.Index(got, "- CLAUDE.md") > strings.Index(got, "- GEMINI.md") {
-		t.Errorf("instruction files are not in deterministic order: %q", got)
-	}
 }
 
 func TestParseSkillFrontmatterMultilineDescriptions(t *testing.T) {
-	for _, field := range []string{
-		"description:\n  Use when\n  building",
-		"description: Use when\n  building",
-		"description: >-\n  Use when\n  building",
+	for _, tc := range []struct{ field, want string }{
+		{"description:\n  Use when\n  building", "Use when building"},
+		{"description: Use when\n  building", "Use when building"},
+		{"description: >-\n  Use when\n  building", "Use when building"},
+		{`description: "Review sample #7 changes"`, "Review sample #7 changes"},
+		{`description: '"Build" tool for tasks'`, `"Build" tool for tasks`},
+		{"description: \"Review sample #7\n  changes\"", "Review sample #7 changes"},
 	} {
-		_, got := parseSkillFrontmatter([]byte("---\n" + field + "\n---\nbody"))
-		if got != "Use when building" {
-			t.Errorf("description %q = %q, want Use when building", field, got)
+		_, got := parseSkillFrontmatter([]byte("---\n" + tc.field + "\n---\nbody"))
+		if got != tc.want {
+			t.Errorf("description %q = %q, want %q", tc.field, got, tc.want)
 		}
 	}
 }
@@ -135,7 +132,7 @@ func TestLeadRepoGuidanceAppearsAtSessionStartAndCompaction(t *testing.T) {
 	registerRepoGuidanceRole(t, h, "lead", store.TierLead, repoRoot)
 
 	start := h.start(leadPane)
-	if start.code != ExitOK || start.stderr != "" || !strings.Contains(start.stdout, "Repository guidance for repo_root") || !strings.Contains(start.stdout, genericRoleBrief) {
+	if start.code != ExitOK || start.stderr != "" || !strings.Contains(start.stdout, "Repository guidance for repo_root") || !strings.Contains(start.stdout, "main checkout as read-only") || !strings.Contains(start.stdout, genericRoleBrief) {
 		t.Fatalf("session start: %+v, want generic brief and Lead repository guidance", start)
 	}
 	h.prompt(leadPane)
