@@ -163,13 +163,18 @@ func TestGuidesIndexListsEveryGuide(t *testing.T) {
 
 func TestRewriteLinks(t *testing.T) {
 	for in, want := range map[string]string{
-		"[a](store.md)":     "[a](/docs/architecture/store-internals/)",
-		"[a](mail.md#wait)": "[a](/docs/architecture/mail-internals/#wait)",
-		"[a](../site/content/docs/guides/plugins-and-hooks.md)":  "[a](/docs/guides/plugins-and-hooks/)",
-		"[a](../site/content/docs/guides/gates-and-evidence.md)": "[a](/docs/guides/gates-and-evidence/)",
-		"[a](../site/content/docs/guides/handoffs.md)":           "[a](/docs/guides/handoffs/)",
-		"[a](../site/content/docs/guides/multiple-machines.md)":  "[a](/docs/guides/multiple-machines/)",
-		"[a](commands.md)": "[a](/docs/reference/commands/)",
+		"[a](store.md)":                                            "[a](/docs/architecture/store-internals/)",
+		"[a](mail.md#wait)":                                        "[a](/docs/architecture/mail-internals/#wait)",
+		"[a](patrol.md#no-waiter)":                                 "[a](/docs/guides/patrol/#no-waiter)",
+		"[a](plugins-and-hooks.md)":                                "[a](/docs/guides/plugins-and-hooks/)",
+		"[a](../site/content/docs/guides/mail.md)":                 "[a](/docs/guides/mail/)",
+		"[a](../site/content/docs/guides/store.md)":                "[a](/docs/guides/store/)",
+		"[a](../site/content/docs/guides/_index.md#overview)":      "[a](/docs/guides/#overview)",
+		"[a](../site/content/docs/guides/plugins-and-hooks.md)":    "[a](/docs/guides/plugins-and-hooks/)",
+		"[a](../site/content/docs/guides/gates-and-evidence.md)":   "[a](/docs/guides/gates-and-evidence/)",
+		"[a](../site/content/docs/guides/handoffs.md)":             "[a](/docs/guides/handoffs/)",
+		"[a](../site/content/docs/guides/multiple-machines.md)":    "[a](/docs/guides/multiple-machines/)",
+		"[a](commands.md)":                                         "[a](/docs/reference/commands/)",
 		"[a](design.md#d-8-lead-failover-planned-not-implemented)": "[a](/docs/architecture/design/#d-8-lead-failover-planned-not-implemented)",
 		"[a](#faults)":                        "[a](#faults)",
 		"[a](https://example.com/x.md)":       "[a](https://example.com/x.md)",
@@ -294,6 +299,9 @@ func TestStageGuidesRemovesOnlyStaleGeneratedPages(t *testing.T) {
 	}
 	if !strings.Contains(string(patrol), generatedHeader) {
 		t.Fatal("patrol.md is not generated")
+	}
+	if !strings.Contains(string(patrol), `title: "Patrol"`) {
+		t.Fatal("patrol.md title was not read from its level-one heading")
 	}
 }
 

@@ -1,6 +1,6 @@
 # Mail
 
-Herdarchy carries mail—asks that require an answer, replies that answer them, and informational notes—between Claude Code, Codex, and Antigravity (`agy`) agents running in `herdr` panes. All mail is stored in the machine's local SQLite store, so configure the store first as described in the [Store guide](/docs/guides/store/).
+Herdarchy carries mail—asks that require an answer, replies that answer them, and informational notes—between Claude Code, Codex, and Antigravity (`agy`) agents running in `herdr` panes. All mail is stored in the machine's local SQLite store, so configure the store first as described in the [Store guide](../site/content/docs/guides/store.md).
 
 Agents send messages with `herdarchy mail send` and never poll the store directly. Instead, agent lifecycle hooks (`--host claude|codex|agy`) present incoming mail to the agent and file the final message of a turn as the answer to the ask shown to that turn, while `herdarchy mail sweep` flags unhandled mail.
 

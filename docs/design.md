@@ -54,7 +54,7 @@ Past operation showed that the following mechanisms caused more harm than they p
 - **Custom shell-parsing or length-limit hooks.** Preflight checks live in the CLI and in standard tools.
 - **An external UI as the source of truth.** An external UI may display Herdarchy's state through an optional one-way adapter, never own it.
 
-The mail `Stop` hook blocks at all only so Herdarchy can deliver mail without typing into the agent's input box and can file the turn's final message on the ask shown to that turn. Non-waking mail waits until the agent's next turn. See the [Mail guide](/docs/guides/mail/) for the user workflow and [Mail Internals](mail.md) for the hook state machine.
+The mail `Stop` hook blocks at all only so Herdarchy can deliver mail without typing into the agent's input box and can file the turn's final message on the ask shown to that turn. Non-waking mail waits until the agent's next turn. See the [Mail guide](../site/content/docs/guides/mail.md) for the user workflow and [Mail Internals](mail.md) for the hook state machine.
 
 ## State and configuration
 
@@ -76,7 +76,7 @@ Runtime state lives under `$XDG_STATE_HOME/herdarchy/`, with one authoritative s
 
 The SQLite store is `state.sqlite3` inside the local target's state root, created exclusively by `herdarchy store init` under an exclusive lock. The store uses schema version 16 (`SchemaVersion = 16`), with explicit migrations, `STRICT` tables, and `CHECK` constraints. Ordinary commands reject an older store with `schema_unsupported` until `herdarchy store migrate` backs it up and upgrades it, and they reject a newer store with `schema_too_new`.
 
-Before opening `state.sqlite3` read-write, every store command validates file permissions, SQLite header integrity, and WAL mode through a read-only check. See the [Store guide](/docs/guides/store/) for setup and recovery steps, and [Store Internals](store.md) for the exact protection, corruption, and WAL checks.
+Before opening `state.sqlite3` read-write, every store command validates file permissions, SQLite header integrity, and WAL mode through a read-only check. See the [Store guide](../site/content/docs/guides/store.md) for setup and recovery steps, and [Store Internals](store.md) for the exact protection, corruption, and WAL checks.
 
 ## Patrol
 
@@ -118,7 +118,7 @@ The store models roles as a general parent-child tree in the `roles` table, whil
 
 ### D-2: Messaging and completion
 
-Local messaging between roles lives in the SQLite `messages` table and reaches agents strictly through lifecycle hooks rather than pasted input text (see the [Mail guide](/docs/guides/mail/)):
+Local messaging between roles lives in the SQLite `messages` table and reaches agents strictly through lifecycle hooks rather than pasted input text (see the [Mail guide](../site/content/docs/guides/mail.md)):
 
 - **Claude Code**: Woken by its `wait` (`asyncRewake`) hook without touching the terminal input box.
 - **Codex and Antigravity**: Because neither host supports `asyncRewake` and `herdr` itself is unmodified, idle or done sessions are woken with a short nudge that makes room for the `Stop`-hook mail and tells the agent to carry it out normally, using tools as needed. Herdarchy sends the nudge only when the input box is confirmed empty; message bodies still travel strictly through `--host codex` and `--host agy` hooks.

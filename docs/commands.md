@@ -151,7 +151,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 
 ### Mail (`mail`)
 
-See the [Mail guide](/docs/guides/mail/) for message kinds, commands, and verdicts, and [Mail Internals](mail.md) for hooks, retries, and Inbox feeds.
+See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, commands, and verdicts, and [Mail Internals](mail.md) for hooks, retries, and Inbox feeds.
 
 - `herdarchy mail ack-relay` — Internal entry point for SSH relay acknowledgment.
 - `herdarchy mail close ID REASON|-` — Withdraws or closes an open message with a reason.
@@ -205,7 +205,7 @@ Patrol and cleanup skip panes marked with `herdarchy-consult=1`, including untra
 
 ### Status, store & tree
 
-Inspect live-versus-tracked role alignment and manage the local SQLite store (see the [Store guide](/docs/guides/store/) for `private.toml` setup):
+Inspect live-versus-tracked role alignment and manage the local SQLite store (see the [Store guide](../site/content/docs/guides/store.md) for `private.toml` setup):
 
 - `herdarchy tree plan [--json]` — Compares live `herdr` agents against tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands while leaving empty shell workspaces untouched.
 - `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
