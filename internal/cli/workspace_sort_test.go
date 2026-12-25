@@ -36,7 +36,7 @@ func TestPlanWorkspaceSort(t *testing.T) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
 	preferred := []herdr.Workspace{sortWS("child", "child", "/repo", "r", true), sortWS("meta", "meta", "/repo", "r", false), sortWS("parent-z", "zeta", "/repo", "r", false), sortWS("parent-a", "Alpha", "/repo", "r", false)}
-	if got := idsOf(planWorkspaceSort(preferred, "meta")); !slices.Equal(got, []string{"meta", "child", "parent-a", "parent-z"}) {
+	if got := idsOf(planWorkspaceSort(preferred, "meta")); !slices.Equal(got, []string{"meta", "parent-a", "child", "parent-z"}) {
 		t.Fatalf("non-meta parent order %v", got)
 	}
 }
@@ -70,9 +70,10 @@ func TestPlanWorkspaceSortPinsHomeWorkspace(t *testing.T) {
 		{
 			name: "remote host without meta",
 			workspaces: []herdr.Workspace{
-				sortWS("b", "b", "", "", false), sortWS("home", "~", "", "", false), sortWS("a", "a", "", "", false),
+				sortWS("b", "b", "", "", false), sortWS("home", "~", "/repo", "r", false),
+				sortWS("home-child", "linked", "/repo", "r", true), sortWS("a", "a", "", "", false),
 			},
-			want: []string{"home", "a", "b"},
+			want: []string{"home", "home-child", "a", "b"},
 		},
 		{
 			name: "meta inside home appears once",

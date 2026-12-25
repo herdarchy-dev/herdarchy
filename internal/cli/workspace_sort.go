@@ -262,22 +262,16 @@ func planWorkspaceSort(workspaces []herdr.Workspace, metaWS string) []herdr.Work
 		}
 		return strings.Compare(a.WorkspaceID, b.WorkspaceID)
 	}
-	priority := func(ws herdr.Workspace) int {
-		if metaWS != "" && ws.WorkspaceID == metaWS {
-			return 0
-		}
-		if isHomeWorkspace(ws) {
-			return 1
-		}
-		return 2
-	}
 	children := map[string][]herdr.Workspace{}
 	top := []herdr.Workspace{}
 	for key, rows := range parents {
 		slices.SortFunc(rows, func(a, b herdr.Workspace) int {
-			ap, bp := priority(a), priority(b)
-			if ap != bp {
-				return ap - bp
+			am, bm := metaWS != "" && a.WorkspaceID == metaWS, metaWS != "" && b.WorkspaceID == metaWS
+			if am != bm {
+				if am {
+					return 1
+				}
+				return -1
 			}
 			return less(a, b)
 		})
@@ -308,8 +302,6 @@ func planWorkspaceSort(workspaces []herdr.Workspace, metaWS string) []herdr.Work
 			remaining = append(remaining, ws)
 		}
 	}
-	slices.SortFunc(homes, less)
-	slices.SortFunc(remaining, less)
 	out := make([]herdr.Workspace, 0, len(workspaces))
 	if meta, ok := byID[metaWS]; metaWS != "" && ok {
 		out = append(out, meta)
