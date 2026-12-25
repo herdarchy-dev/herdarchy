@@ -1,0 +1,11 @@
+{{- $link := .Get "link" -}}
+{{- if and $link (not (urls.Parse $link).Scheme) -}}
+  {{- $link = relURL (strings.TrimPrefix "/" $link) -}}
+{{- end -}}
+{{- partial "shortcodes/card" (dict
+  "page"     .Page
+  "link"     $link
+  "title"    (.Get "title")
+  "icon"     (.Get "icon")
+  "subtitle" (.Get "subtitle")
+) -}}

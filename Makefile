@@ -1,4 +1,4 @@
-.PHONY: check fmt-check vet test build fmt signoff
+.PHONY: check fmt-check vet test build fmt signoff docs-gen docs-build docs-serve
 
 TEST_FLAGS ?= -race
 
@@ -48,3 +48,12 @@ signoff:
 		{ echo "the worktree changed during make check; signoff stopped." >&2; exit 1; }; \
 	gh signoff --commit "$$sha" local; \
 	echo "signoff/local: make check passed for $$sha on $$(uname -sm). Not checked here: Linux, which CI covers."
+
+docs-gen:
+	go run ./cmd/docgen
+
+docs-build: docs-gen
+	hugo -s site --minify $(HUGO_FLAGS)
+
+docs-serve: docs-gen
+	hugo server -s site

@@ -60,6 +60,19 @@ func Run(ctx context.Context, args []string, env Env) int {
 	return execute(ctx, newRoot(env), args, env, stdout)
 }
 
+// NewRootCmd returns the CLI command tree for documentation and tooling.
+func NewRootCmd() *cobra.Command { return newRoot(Env{}) }
+
+// IsInternalCommand reports whether cmd or any of its ancestors is internal.
+func IsInternalCommand(cmd *cobra.Command) bool {
+	for current := cmd; current != nil; current = current.Parent() {
+		if current.Hidden || current.Annotations[internalCommandAnnotation] == "true" {
+			return true
+		}
+	}
+	return false
+}
+
 // execute runs root with args. env.Stdout must be stdout.
 func execute(ctx context.Context, root *cobra.Command, args []string, env Env, stdout *trackingWriter) int {
 	root.SetArgs(args)

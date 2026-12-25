@@ -37,7 +37,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 		"inspect hosts and print findings without writing the Inbox feed or notifying meta")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
 	cmd.Flags().BoolVar(&remotes, "remotes", true,
-		"also inspect enabled remote herdr hosts over SSH (default true)")
+		"also inspect enabled remote herdr hosts over SSH")
 	cmd.Flags().BoolVar(&localOnly, "local-only", false,
 		"inspect only the local host without SSHing to remote machines")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", true,

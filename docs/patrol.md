@@ -1,12 +1,10 @@
 # Patrol
 
-`herdarchy patrol` checks the local machine — and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH — in a single non-LLM pass. It writes all open findings to the persistent Inbox feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`).
-
-Use `herdarchy service install --every 2m --remotes` (or `herdarchy mail sweep --remotes --with-patrol`) to run patrol on a schedule.
+`herdarchy patrol` inspects the local machine—and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH—in a single non-LLM pass. Each pass writes all active findings to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for external Inbox apps and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`). Schedule recurring passes with `herdarchy service install --every 2m --remotes` on macOS or `herdarchy mail sweep --remotes --with-patrol` on Linux.
 
 ## Findings
 
-Patrol reports actionable symptoms across local and remote hosts:
+Patrol reports actionable symptoms across SSH transport, host health, agent panes, and workspace hygiene:
 
 | Kind                                       | Scope                | Meaning                                                                                                                                                                                                                                                                                                                           |
 | ------------------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -38,48 +36,62 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `orphan_worktree`                          | Linked worktree WS   | Linked worktree workspace with no active role or running agent whose checkout is clean (or whose path/status could not be verified)                                                                                                                                                                                               |
 | `dirty_orphan_worktree`                    | Linked worktree WS   | Linked worktree workspace with no active role or running agent whose checkout has uncommitted changes (`git status --porcelain=v1 --branch`); reported with dirty-file count, branch, workspace/pane ID, and path, and never auto-deleted or force-removed                                                                        |
 | `empty_shell_workspace`                    | Non-worktree WS      | Non-worktree workspace with no running agent or tracked role whose panes are all idle bare shells (excludes home `~`, non-shell foreground processes, and parent repo workspaces owning linked worktrees; read-only)                                                                                                              |
-| `empty_shell_tab`                          | Tracked / home WS    | Tracked-role shell tab, or each idle bare-shell tab after the smallest tab ID in a home `~` workspace (excludes non-shell foreground processes and active role/agent tabs; read-only)                                                                                                                                             |
+| `empty_shell_tab`                          | Tracked / home WS    | Idle bare-shell tab beside a tracked role, except the retained repo-root anchor, or each idle bare-shell tab after the smallest tab ID in a home `~` workspace (excludes non-shell foreground processes and active role/agent tabs; read-only)                                                                                    |
 
-The home workspace (`~`) never gets an `empty_shell_workspace` finding. Patrol audits its idle bare-shell tabs even when it has no tracked roles and keeps the smallest tab ID as its single anchor; later idle bare-shell tabs are reported as `empty_shell_tab`.
+Home workspaces (`~`) and tracked repository workspaces follow dedicated anchor rules for idle bare shells. Patrol never emits `empty_shell_workspace` for `~`; instead, it audits idle bare-shell tabs in `~` even when no tracked roles exist, retains the smallest tab ID as a single anchor, and reports any later idle bare-shell tabs as `empty_shell_tab`. In a tracked role's repository workspace, Patrol retains the smallest repo-root tab as an anchor only when every repo-root tab is an idle bare shell and reports all remaining idle shell tabs.
 
-Pane reads skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. The restart finding matches only the documented two-line Codex hook approval failure; it does not infer other hook errors.
+To keep passes bounded, Patrol skips `working` panes and reads at most 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. When scanning for Codex hook failures, Patrol matches only the documented two-line hook approval error rather than inferring unrelated hook failures.
 
 ## No waiter
 
-A Claude Code session is woken for mail only while its `mail hook wait` runs (see [mail.md](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
+A Claude Code session can wake for incoming mail only while `mail hook wait` is running; see [Mail Internals](mail.md#wait). Sessions started before the plugin loaded, renamed roles, or sessions whose sign-in expired may lose their waiter and leave waking mail unread. Patrol reports `no_waiter` when both of the following conditions hold:
 
-- The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_after`. An ask put back as unread counts from then.
-- No live waiter holds `waiters/<session>.lock` under the state root for the session that `role_turns` records for the role. A role with no recorded session has no waiter.
-- Patrol only tries the lock: it opens the file read-only without creating it, tries a shared lock without blocking, and drops it at once. A lock that a waiter holds means a live waiter. A missing file, or one that no process holds, means none. Any other fault counts as unknown and gives no finding. A waiter that starts while the probe holds the lock tries again before it takes the probe for another waiter.
-- The finding names the role, the oldest unread message ID and its age, and suggests restarting or resuming the session.
-- Only active Claude Code roles are judged: the store records the role as `active` with agent kind `claude`. Codex and Antigravity (`agy`) roles are left out: they have no waiter, since `mail send` and `mail sweep` nudge their panes instead. Roles that are collected or closed, and roles with no recorded kind, are left out too.
-- `meta` can appear in the feed, for patrol's own unread notes, but patrol never files a note about `meta` to `meta`.
+- An active Claude Code role has unread local waking mail (excluding mail relayed to another machine) that has remained unread for at least `no_waiter_after`. An ask returned to unread measures its age from the time it was put back.
+- The role's recorded session holds no live waiter lock, or the role has no recorded session.
 
-The episode resolves when the mail is read or a waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` like any other finding.
+To check whether a waiter is live without interfering with it, Patrol opens `waiters/<session>.lock` under the state root read-only without creating the file, tries a non-blocking shared lock, and releases the lock immediately. If a waiter starts during that probe window, the waiter retries before acquiring its own lock:
+
+| Probe result                                     | Meaning                                              |
+| ------------------------------------------------ | ---------------------------------------------------- |
+| The lock is held                                 | A waiter is live.                                    |
+| The file is missing or no process holds the lock | No waiter is live.                                   |
+| Any other error                                  | The result is unknown, so Patrol reports no finding. |
+
+Patrol scopes `no_waiter` findings tightly to active Claude Code sessions:
+
+- Each finding names the affected role, the oldest unread message ID, and its age, and suggests restarting or resuming the session.
+- Codex and Antigravity (`agy`) roles are excluded because `mail send` and `mail sweep` nudge their panes instead of using a waiter. Collected, closed, and kindless roles are excluded as well.
+- The `meta` role can appear in the JSON feed for its own unread notes, but Patrol never sends a wake note from `meta` to `meta`.
+
+The episode resolves as soon as the mail is read or a live waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` in the same way as every other finding.
 
 ## Episodes and `meta` wake notes
 
-- Every active finding appears in `herdarchy-patrol.json` until a subsequent pass sees it cleared.
-- Unless `--dry-run` or `--notify-meta=false` is passed, patrol records each active finding key in the local store's `patrol_notices` table and sends **one** waking note to `meta` per episode (skipping self-wakeup when `meta` itself is the subject).
-- When a finding clears, its row in `patrol_notices` is marked resolved (`resolved_at`); if the same problem recurs later, the row reopens and wakes `meta` once again.
+Patrol tracks findings as episodes so `meta` is notified once per incident rather than on every pass:
+
+- Every active finding remains in `herdarchy-patrol.json` until a subsequent pass observes that it has cleared.
+- Unless `--dry-run` or `--notify-meta=false` is passed, Patrol records each active finding key in the local store's `patrol_notices` table and sends **one** waking note to `meta` per episode (skipping self-wakeup when `meta` itself is the subject).
+- When a finding clears, Patrol marks its row in `patrol_notices` as resolved (`resolved_at`); if the same problem recurs later, the row reopens and wakes `meta` once again.
 - `herdarchy-patrol.json` is written atomically and declares a liveness TTL of `2 * --every` when `--every` is supplied.
 
 ## Publish a Lead due time
 
-A Lead configured in `patrol.leads` publishes its next due time on its own pane, in UTC, and clears it when nothing is due:
+A Lead configured in `patrol.leads` publishes its next due time on its own pane in UTC and clears the token when nothing is due:
 
 ```sh
 herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --token due=2030-01-31T09:00:00Z
 herdr pane report-metadata "$HERDR_PANE_ID" --source lead-due --clear-token due
 ```
 
-Patrol reads the token from the Lead's entry in `herdr agent list`. An empty value counts as no due token.
+Patrol reads this token from the Lead's entry in `herdr agent list`, treating an empty value the same as no due token.
 
-Panes marked with `herdarchy-consult=1` are excluded from patrol findings and cleanup actions. Use `herdarchy tab consult --mark <pane_id>` to mark a manually opened pane and `--mark <pane_id> --clear` to remove the mark.
+## Exclude consultation panes
+
+Panes marked with `herdarchy-consult=1` are excluded from Patrol findings and automated cleanup actions. Mark a manually opened pane with `herdarchy tab consult --mark <pane_id>`, and remove the mark with `herdarchy tab consult --mark <pane_id> --clear`.
 
 ## Configure
 
-Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`), overridden by `private.toml` in the same directory.
+Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`), overridden by `private.toml` in the same directory:
 
 ```toml
 [patrol]
@@ -92,9 +104,11 @@ no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_wa
 connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH
 ```
 
-Each SSH call has a deadline of `connect_timeout_seconds` plus 15 seconds for the remote command. Raise `connect_timeout_seconds` when the local machine is heavily loaded or the host is reached through a slow `ProxyCommand`.
+Each SSH call enforces a total deadline of `connect_timeout_seconds` plus 15 seconds for the remote command. Raise `connect_timeout_seconds` when the local machine is heavily loaded or the remote host is reached through a slow `ProxyCommand`.
 
 ## Run a pass
+
+Run `herdarchy patrol` directly to inspect hosts on demand, produce JSON output, or enforce a clean-state gate in scripts:
 
 ```sh
 # Local + enabled remote hosts, update herdarchy-patrol.json and wake meta once per episode
@@ -113,9 +127,11 @@ herdarchy patrol --local-snapshot
 herdarchy patrol --check-clean
 ```
 
-With `--dry-run`, patrol inspects hosts and prints findings without writing `herdarchy-patrol.json` or notifying `meta`. `--check-clean` also skips feed writes and `meta` notifications, prints per-host finding counts, and exits `1` when any finding exists or any host check fails. Active Leads in non-git workspaces labeled `lead-*` or `~` are reported as `misplaced` (`lead_workspace_label_drift`).
+Both `--dry-run` and `--check-clean` skip writing `herdarchy-patrol.json` and notifying `meta`. While `--dry-run` simply prints findings, `--check-clean` also prints per-host finding counts and exits `1` whenever any finding exists or any host check fails. Active Leads running in non-git workspaces labeled `lead-*` or `~` are reported as `misplaced` (`lead_workspace_label_drift`).
 
 ## Exit status
+
+The `herdarchy patrol` command uses exit codes to distinguish clean passes, configuration or check failures, and unavailable local `herdr` instances:
 
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
