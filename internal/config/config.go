@@ -107,12 +107,14 @@ type ReviewClaudeConfig struct {
 	ExtraArgs []string          `toml:"extra_args"`
 }
 
-// Spawn holds launch settings for `herdarchy worker spawn`, one table per
-// agent kind. Like review, it is accepted only in private.toml.
+// Spawn holds the lead kind default and launch settings for `herdarchy worker spawn`.
+// Like review, it is accepted only in private.toml.
 type Spawn struct {
-	Claude SpawnLaunch `toml:"claude"`
-	Codex  SpawnLaunch `toml:"codex"`
-	Agy    SpawnLaunch `toml:"agy"`
+	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
+	LeadDefaultKind string      `toml:"lead_default_kind"`
+	Claude          SpawnLaunch `toml:"claude"`
+	Codex           SpawnLaunch `toml:"codex"`
+	Agy             SpawnLaunch `toml:"agy"`
 }
 
 // SpawnLaunch configures how one agent kind is started. PreCommand runs
@@ -456,6 +458,11 @@ func (c Config) validate() error {
 	}
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
+	}
+	switch c.Spawn.LeadDefaultKind {
+	case "", "agy", "claude", "codex":
+	default:
+		return fmt.Errorf("spawn.lead_default_kind must be agy, claude, or codex, got %q", c.Spawn.LeadDefaultKind)
 	}
 	for _, kind := range []string{"claude", "codex", "agy"} {
 		if err := c.Spawn.For(kind).validate(kind); err != nil {

@@ -59,6 +59,13 @@ func TestCleanTextAndUsefulTerminalTitle(t *testing.T) {
 		"BAR_BASE_URL=https://example.invalid env command",
 		"codex -u FOO_API_KEY",
 		"codex -c model_reasoning_effort=medium",
+		"'/synthetic/bin/tool' '--flag' 'value'",
+		`"/synthetic/bin/tool" "--flag"`,
+		"'~/bin/tool' '-x'",
+		"'./run.sh'",
+		"'../bin/tool'",
+		"tool '--flag'",
+		"env 'KEY=VALUE' '/synthetic/bin/tool'",
 		"make check && go test ./...",
 		"command || fallback",
 		"first; second",
@@ -70,6 +77,11 @@ func TestCleanTextAndUsefulTerminalTitle(t *testing.T) {
 	}
 	if got := UsefulTerminalTitle("Inspect cache miss"); got != "Inspect cache miss" {
 		t.Fatalf("UsefulTerminalTitle valid = %q", got)
+	}
+	for _, title := range []string{"Fix 'login' bug", `Review "docs" update`} {
+		if got := UsefulTerminalTitle(title); got != title {
+			t.Errorf("UsefulTerminalTitle(%q) = %q, want unchanged title", title, got)
+		}
 	}
 	if got := UsefulTerminalTitle("/review PR #10"); got != "/review PR #10" {
 		t.Fatalf("UsefulTerminalTitle slash command = %q, want %q", got, "/review PR #10")

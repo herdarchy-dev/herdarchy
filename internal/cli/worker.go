@@ -80,7 +80,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 			return done(runWorkerSpawn(cmd.Context(), env, o))
 		},
 	}
-	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required)")
+	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required for workers; leads may use spawn.lead_default_kind)")
 	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
 	cmd.Flags().StringVar(&o.task, "task", "", "short task slug used to generate a worker name")
 	cmd.Flags().StringVar(&o.project, "project", "", "project slug used to generate a lead name (defaults from the caller's working directory, not --repo)")
@@ -658,12 +658,33 @@ func primaryWorkspace(ctx context.Context, client herdr.Client, repo, requested 
 		return "", false, err
 	}
 	var matches []herdr.Workspace
+	repoRoot := canonicalPath(repo)
 	for _, workspace := range workspaces {
-		if workspace.Worktree == nil || workspace.Worktree.IsLinkedWorktree {
+		if workspace.Worktree != nil {
+			if workspace.Worktree.IsLinkedWorktree {
+				continue
+			}
+			if slices.Contains(repoPathIdentities(workspace.Worktree.RepoRoot, workspace.Worktree.CheckoutPath), repoRoot) {
+				matches = append(matches, workspace)
+			}
 			continue
 		}
-		if slices.Contains(repoPathIdentities(workspace.Worktree.RepoRoot, workspace.Worktree.CheckoutPath), canonicalPath(repo)) {
-			matches = append(matches, workspace)
+		if workspace.WorkspaceID == "" {
+			continue
+		}
+		panes, err := client.PaneList(ctx, workspace.WorkspaceID)
+		if err != nil {
+			return "", false, err
+		}
+		for _, pane := range panes {
+			if pane.WorkspaceID != "" && pane.WorkspaceID != workspace.WorkspaceID {
+				continue
+			}
+			if mainCheckoutCWD(ctx, client.Runner, repoRoot, pane.CWD) ||
+				mainCheckoutCWD(ctx, client.Runner, repoRoot, pane.ForegroundCWD) {
+				matches = append(matches, workspace)
+				break
+			}
 		}
 	}
 	if requested != "" {
@@ -687,6 +708,15 @@ func primaryWorkspace(ctx context.Context, client herdr.Client, repo, requested 
 	}
 }
 
+func mainCheckoutCWD(ctx context.Context, runner command.Runner, repoRoot, cwd string) bool {
+	repoRoot, cwd = canonicalPath(repoRoot), canonicalPath(cwd)
+	if !pathWithin(repoRoot, cwd) {
+		return false
+	}
+	out, err := runner.Run(ctx, "git", "-C", cwd, "rev-parse", "--show-toplevel")
+	return err == nil && canonicalPath(string(out)) == repoRoot
+}
+
 func ensureLeadDirectory(dir string) error {
 	if err := safefs.PrivateDir(dir); err != nil {
 		return err
@@ -703,7 +733,7 @@ func placementRefusal(message, next string) *failure {
 
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
-	if o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
+	if o.kind != "" && o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: fmt.Sprintf("--kind must be claude, codex, or agy (got %q)", o.kind),
 			next:    "Pass --kind claude, --kind codex, or --kind agy."}
@@ -876,6 +906,15 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = f
 		return report(env, o.asJSON, r)
 	}
+	if isLead && o.kind == "" {
+		o.kind = d.cfg.Spawn.LeadDefaultKind
+	}
+	if o.kind == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: "--kind is required unless a lead kind is configured",
+			next:    "Pass --kind claude, --kind codex, or --kind agy; leads may configure [spawn].lead_default_kind."}
+		return report(env, o.asJSON, r)
+	}
 	caller, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
@@ -995,6 +1034,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	client := herdr.Client{Runner: env.Runner}
 	var ref herdr.PaneRef
 	var leadTabID string
+	var createdWorkspaceID string
 	leadArrangeAttempted := false
 	var err error
 	if o.implementation {
@@ -1040,6 +1080,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 				err = fmt.Errorf("%w: workspace create: missing workspace ID in output", herdr.ErrUnavailable)
 			} else {
 				workspaceID = created.WorkspaceID
+				createdWorkspaceID = created.WorkspaceID
 			}
 		}
 		if err == nil {
@@ -1057,6 +1098,11 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		ref, err = client.TabCreate(ctx, parentAgent.WorkspaceID, cwd, o.name, paneEnv)
 	}
 	if err != nil {
+		if createdWorkspaceID != "" {
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			_ = client.WorkspaceClose(cctx, createdWorkspaceID)
+			cancel()
+		}
 		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
 			next:    "Check that herdr is running and the workspace/repository is valid."}
@@ -1075,6 +1121,9 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			_ = client.TabClose(cctx, leadTabID)
 		} else if ref.TabID != "" {
 			_ = client.TabClose(cctx, ref.TabID)
+		}
+		if createdWorkspaceID != "" {
+			_ = client.WorkspaceClose(cctx, createdWorkspaceID)
 		}
 	}
 

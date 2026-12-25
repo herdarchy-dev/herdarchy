@@ -119,7 +119,11 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 // runWorkerCLI runs herdarchy as the agent in paneID against runner.
 // It adapts legacy fixture labels to generated worker names.
 func runWorkerCLI(ctx context.Context, rep *replay, runner command.Runner, paneID string, args ...string) (int, string, string) {
-	rep.config(soloConfig + "\n[naming.engines]\n\"*\" = \"sol\"\n")
+	return runWorkerCLIWithConfig(ctx, rep, runner, paneID, soloConfig+"\n[naming.engines]\n\"*\" = \"sol\"\n", args...)
+}
+
+func runWorkerCLIWithConfig(ctx context.Context, rep *replay, runner command.Runner, paneID, configText string, args ...string) (int, string, string) {
+	rep.config(configText)
 	if len(args) > 2 && args[0] == "worker" {
 		switch args[1] {
 		case "spawn":
@@ -207,14 +211,24 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 }
 
 type leadPlacementRunner struct {
-	workspaces string
-	failStart  bool
-	calls      [][]string
+	workspaces    string
+	paneLists     map[string]string
+	gitTopLevels  map[string]string
+	failStart     bool
+	failTabCreate bool
+	failArrange   bool
+	calls         [][]string
 }
 
 func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
 	if name == "git" {
+		if len(args) >= 4 && args[0] == "-C" && args[2] == "rev-parse" && args[3] == "--show-toplevel" {
+			if root, ok := r.gitTopLevels[canonicalPath(args[1])]; ok {
+				return []byte(root + "\n"), nil
+			}
+			return nil, errors.New("synthetic repository path not found")
+		}
 		return []byte("https://example.invalid/team/sample.git\n"), nil
 	}
 	if name != "herdr" || len(args) < 2 {
@@ -228,6 +242,9 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	case "workspace create":
 		return []byte(`{"result":{"workspace":{"workspace_id":"w-new"},"tab":{"tab_id":"w-new:t1"},"root_pane":{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"}}}`), nil
 	case "tab create":
+		if r.failTabCreate {
+			return nil, errors.New("tab create failed")
+		}
 		return []byte(`{"result":{"tab":{"tab_id":"w-new:t9"},"root_pane":{"pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new"}}}`), nil
 	case "pane process-info":
 		return []byte(`{"result":{"process_info":{"shell_pid":100,"foreground_process_group_id":100,"foreground_processes":[{"pid":100}]}}}`), nil
@@ -239,8 +256,18 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	case "tab list":
 		return []byte(`{"result":{"tabs":[{"tab_id":"w-new:t1","workspace_id":"w-new","number":1},{"tab_id":"w-new:t9","workspace_id":"w-new","number":9}]}}`), nil
 	case "pane list":
+		if len(args) >= 4 && args[2] == "--workspace" {
+			if panes, ok := r.paneLists[args[3]]; ok {
+				return []byte(panes), nil
+			}
+		}
 		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new"}]}}`), nil
-	case "pane move", "tab close":
+	case "pane move":
+		if r.failArrange {
+			return nil, errors.New("pane move failed")
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	case "tab close", "workspace close":
 		return []byte(`{"result":{"ok":true}}`), nil
 	default:
 		return nil, fmt.Errorf("unexpected command: %s", strings.Join(args, " "))
@@ -291,6 +318,39 @@ func TestPrimaryWorkspaceMatchesSymlinkedRepoArgument(t *testing.T) {
 	got, create, err := primaryWorkspace(context.Background(), herdr.Client{Runner: runner}, aliasRoot, "")
 	if err != nil || create || got != "w-main" {
 		t.Fatalf("primaryWorkspace = (%q, %v, %v), want existing workspace w-main", got, create, err)
+	}
+}
+
+func TestPrimaryWorkspaceFindsMainCheckoutInUnannotatedWorkspace(t *testing.T) {
+	repo := t.TempDir()
+	linkedRoot := filepath.Join(repo, "synthetic-linked-worktree")
+	mainCWD := filepath.Join(t.TempDir(), "shell")
+	mainForeground := filepath.Join(repo, "src")
+	linkedCWD := filepath.Join(linkedRoot, "src")
+	if err := os.MkdirAll(mainForeground, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkedCWD, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workspaces := fmt.Sprintf(`{"result":{"workspaces":[{"workspace_id":"main"},{"workspace_id":"linked-pane"},{"workspace_id":"linked-metadata","worktree":{"repo_root":%q,"is_linked_worktree":true}}]}}`, repo)
+	panes := func(workspaceID, cwd, foregroundCWD string) string {
+		return fmt.Sprintf(`{"result":{"panes":[{"workspace_id":%q,"cwd":%q,"foreground_cwd":%q}]}}`, workspaceID, cwd, foregroundCWD)
+	}
+	runner := &leadPlacementRunner{
+		workspaces: workspaces,
+		paneLists: map[string]string{
+			"main":        panes("main", mainCWD, mainForeground),
+			"linked-pane": panes("linked-pane", linkedCWD, ""),
+		},
+		gitTopLevels: map[string]string{
+			canonicalPath(mainForeground): repo,
+			canonicalPath(linkedCWD):      linkedRoot,
+		},
+	}
+	got, create, err := primaryWorkspace(context.Background(), herdr.Client{Runner: runner}, repo, "")
+	if err != nil || create || got != "main" {
+		t.Fatalf("primaryWorkspace = (%q, %v, %v), want unannotated main workspace; calls=%v", got, create, err, runner.calls)
 	}
 }
 
@@ -347,9 +407,93 @@ func TestWorkerSpawnLeadClosesUnrecordedTabOnStartFailure(t *testing.T) {
 	}) {
 		t.Fatalf("failed start exit=%d, calls=%v", code, runner.calls)
 	}
+	if slices.ContainsFunc(runner.calls, func(call []string) bool {
+		return slices.Equal(call, []string{"herdr", "workspace", "close", "w-new"})
+	}) {
+		t.Fatalf("failure in a pre-existing workspace must not close it: calls=%v", runner.calls)
+	}
 	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "list", "--json")
 	if code != ExitOK || strings.Contains(out, `"role":"lead-sample"`) {
 		t.Fatalf("failed lead was recorded: code=%d out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestWorkerSpawnLeadClosesCreatedWorkspaceAfterFailure(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	for _, tc := range []struct {
+		name          string
+		failTabCreate bool
+		failStart     bool
+		failArrange   bool
+	}{
+		{name: "tab create", failTabCreate: true},
+		{name: "agent start", failStart: true},
+		{name: "arrange role tab", failArrange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReplay(t, clock, clock)
+			runner := &leadPlacementRunner{
+				workspaces:    `{"result":{"workspaces":[]}}`,
+				failTabCreate: tc.failTabCreate,
+				failStart:     tc.failStart,
+				failArrange:   tc.failArrange,
+			}
+			code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
+				"--kind", "claude", "--as", "lead", "--repo", "/synthetic/repository")
+			if code != ExitTempFail {
+				t.Fatalf("failed lead spawn exit=%d, stderr=%s", code, errOut)
+			}
+			if !slices.ContainsFunc(runner.calls, func(call []string) bool {
+				return slices.Equal(call, []string{"herdr", "workspace", "close", "w-new"})
+			}) {
+				t.Fatalf("expected created workspace close after %s failure, calls=%v", tc.name, runner.calls)
+			}
+		})
+	}
+}
+
+func TestWorkerSpawnLeadKindDefaultAndOverride(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	for _, tc := range []struct {
+		name     string
+		kindArgs []string
+		wantKind string
+	}{
+		{name: "configured default", wantKind: "agy"},
+		{name: "explicit kind overrides default", kindArgs: []string{"--kind", "claude"}, wantKind: "claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReplay(t, clock, clock)
+			runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+			configText := soloConfig + "\n[naming.engines]\n\"*\" = \"sol\"\n[spawn]\nlead_default_kind = \"agy\"\n"
+			args := []string{"worker", "spawn", "lead-sample", "--as", "lead", "--repo", "/synthetic/repository"}
+			args = append(args, tc.kindArgs...)
+			code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText, args...)
+			if code != ExitOK {
+				t.Fatalf("spawn lead exit=%d, stderr=%s", code, errOut)
+			}
+			if !slices.ContainsFunc(runner.calls, func(call []string) bool {
+				return len(call) >= 7 && call[0] == "herdr" && call[1] == "agent" && call[2] == "start" &&
+					slices.Contains(call, "--kind") && slices.Contains(call, tc.wantKind)
+			}) {
+				t.Fatalf("agent start did not use kind %q: calls=%v", tc.wantKind, runner.calls)
+			}
+		})
+	}
+
+	rep := newReplay(t, clock, clock)
+	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
+		"--as", "lead", "--repo", "/synthetic/repository")
+	if code != ExitError || !strings.Contains(errOut, "--kind is required") {
+		t.Fatalf("unconfigured lead kind exit=%d, stderr=%s", code, errOut)
+	}
+	for _, call := range runner.calls {
+		if len(call) >= 2 && call[0] == "herdr" && call[1] == "workspace" {
+			t.Fatalf("missing lead kind must fail before workspace mutation: calls=%v", runner.calls)
+		}
 	}
 }
 

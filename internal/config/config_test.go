@@ -210,6 +210,32 @@ extra_args = ["--remote-control"]
 	}
 }
 
+func TestSpawnLeadDefaultKind(t *testing.T) {
+	for _, kind := range []string{"", "agy", "claude", "codex"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, "[spawn]\nlead_default_kind = \""+kind+"\"\n")
+			cfg, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Spawn.LeadDefaultKind != kind {
+				t.Fatalf("spawn.lead_default_kind = %q, want %q", cfg.Spawn.LeadDefaultKind, kind)
+			}
+		})
+	}
+
+	for _, kind := range []string{"invalid", "AGY", " "} {
+		t.Run("invalid "+kind, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, "[spawn]\nlead_default_kind = \""+kind+"\"\n")
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "spawn.lead_default_kind") {
+				t.Fatalf("Load error = %v, want invalid lead_default_kind", err)
+			}
+		})
+	}
+}
+
 func TestReviewClaudeBackendConfig(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, PrivateFile, `
