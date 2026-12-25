@@ -191,6 +191,10 @@ func workspaceOrders(ws []herdr.Workspace) []workspaceOrder {
 	return out
 }
 
+func isHomeWorkspace(ws herdr.Workspace) bool {
+	return strings.TrimSpace(ws.Label) == "~" && (ws.Worktree == nil || !ws.Worktree.IsLinkedWorktree)
+}
+
 func sortLocalWorkspaces(ctx context.Context, env Env, dryRun bool) (localWorkspaceSort, error) {
 	client := herdr.Client{Runner: env.Runner}
 	before, err := client.WorkspaceList(ctx)
@@ -258,16 +262,22 @@ func planWorkspaceSort(workspaces []herdr.Workspace, metaWS string) []herdr.Work
 		}
 		return strings.Compare(a.WorkspaceID, b.WorkspaceID)
 	}
+	priority := func(ws herdr.Workspace) int {
+		if metaWS != "" && ws.WorkspaceID == metaWS {
+			return 0
+		}
+		if isHomeWorkspace(ws) {
+			return 1
+		}
+		return 2
+	}
 	children := map[string][]herdr.Workspace{}
 	top := []herdr.Workspace{}
 	for key, rows := range parents {
 		slices.SortFunc(rows, func(a, b herdr.Workspace) int {
-			am, bm := metaWS != "" && a.WorkspaceID == metaWS, metaWS != "" && b.WorkspaceID == metaWS
-			if am != bm {
-				if am {
-					return 1
-				}
-				return -1
+			ap, bp := priority(a), priority(b)
+			if ap != bp {
+				return ap - bp
 			}
 			return less(a, b)
 		})
@@ -290,12 +300,26 @@ func planWorkspaceSort(workspaces []herdr.Workspace, metaWS string) []herdr.Work
 	for id := range children {
 		slices.SortFunc(children[id], less)
 	}
+	var homes, remaining []herdr.Workspace
+	for _, ws := range top {
+		if isHomeWorkspace(ws) && ws.WorkspaceID != metaWS {
+			homes = append(homes, ws)
+		} else {
+			remaining = append(remaining, ws)
+		}
+	}
+	slices.SortFunc(homes, less)
+	slices.SortFunc(remaining, less)
 	out := make([]herdr.Workspace, 0, len(workspaces))
 	if meta, ok := byID[metaWS]; metaWS != "" && ok {
 		out = append(out, meta)
 		out = append(out, children[metaWS]...)
 	}
-	for _, ws := range top {
+	for _, ws := range homes {
+		out = append(out, ws)
+		out = append(out, children[ws.WorkspaceID]...)
+	}
+	for _, ws := range remaining {
 		out = append(out, ws)
 		out = append(out, children[ws.WorkspaceID]...)
 	}

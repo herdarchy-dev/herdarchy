@@ -222,7 +222,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 
 ### Workspaces
 
-- `herdarchy workspace sort [--dry-run] [--remotes | --local-only] [--machines=false] [--herdr-event] [--json]` — pins the active meta workspace, sorts top-level workspaces by label, and places linked worktrees below their repository. It also sorts saved SSH machines; Herdr workspace events trigger local workspace sorting only.
+- `herdarchy workspace sort [--dry-run] [--remotes | --local-only] [--machines=false] [--herdr-event] [--json]` — pins the active meta workspace and its linked worktrees first, then other home workspaces labeled `~` and their linked worktrees, followed by remaining top-level workspaces sorted by label. A `~` workspace that contains meta appears only once. It also sorts saved SSH machines; Herdr workspace events trigger local workspace sorting only.
 
 Install the Herdr plugin for automatic tab labels and workspace sorting with `herdr plugin install herdarchy-dev/herdarchy/plugins/herdr`. For a local clone, use `herdr plugin link ./plugins/herdr`.
 
