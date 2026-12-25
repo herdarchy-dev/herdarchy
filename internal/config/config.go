@@ -161,13 +161,15 @@ func hasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-// Handoff configures optional layout invariants maintained for the Meta role
-// during handoff commit, SessionStart, and `herdarchy handoff arrange-meta`.
+// Handoff configures optional tab placement invariants for Meta and Lead roles.
 type Handoff struct {
 	// MetaFirstTab, when true, places Meta alone in the first tab of its
 	// herdr workspace (moving Meta into the first tab and moving any other
 	// panes in that tab to new tabs without closing them).
 	MetaFirstTab bool `toml:"meta_first_tab"`
+	// LeadFirstTab, when true, places active Leads alone in the first tab of
+	// their workspace, moving other panes to new tabs without closing them.
+	LeadFirstTab bool `toml:"lead_first_tab"`
 	// MetaTabLabel, when non-empty, renames Meta's tab to this label.
 	MetaTabLabel string `toml:"meta_tab_label"`
 }

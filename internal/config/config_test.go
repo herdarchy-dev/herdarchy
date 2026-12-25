@@ -55,6 +55,19 @@ chezmoi_sources = { public = "~/sources/public", private = "~/sources/private" }
 	}
 }
 
+func TestLoadHandoffLeadFirstTab(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, "[handoff]\nlead_first_tab = true\n")
+
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Handoff.LeadFirstTab {
+		t.Fatal("handoff.lead_first_tab = false, want true")
+	}
+}
+
 func TestPrivateFileOverridesPublicFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, PublicFile, `
