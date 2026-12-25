@@ -209,9 +209,20 @@ func TestArchitectureAndCommandsPagesAreStaged(t *testing.T) {
 		},
 		"reference/_index.md": {
 			"prev: \"docs/architecture/store-internals\"",
+			"next: \"docs/reference/commands\"",
 		},
 		"reference/commands.md": {
+			"prev: \"docs/reference\"",
+			"next: \"docs/reference/cli\"",
 			"[Design](/docs/architecture/design/)",
+		},
+		"reference/cli/_index.md": {
+			"prev: \"docs/reference/commands\"",
+			"next: \"docs/reference/internal\"",
+		},
+		"reference/internal/_index.md": {
+			"prev: \"docs/reference/cli\"",
+			"next: \"docs\"",
 		},
 	} {
 		body, ok := pages[file]

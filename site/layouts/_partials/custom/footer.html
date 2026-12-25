@@ -1,0 +1,33 @@
+{{- $linkClass := "hx:text-sm hx:text-gray-600 hx:transition-colors hx:hover:text-gray-900 hx:dark:text-gray-400 hx:dark:hover:text-gray-100" -}}
+<div class="hx:grid hx:grid-cols-1 hx:gap-8 hx:py-10 hx:sm:grid-cols-2 hx:md:grid-cols-4">
+  <div>
+    <p class="hx:text-base hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">herdarchy</p>
+    <p class="hx:mt-3 hx:max-w-xs hx:text-sm hx:leading-6 hx:text-gray-600 hx:dark:text-gray-400">Orchestrate Claude Code, Codex, and Antigravity agents in herdr panes.</p>
+  </div>
+  <div>
+    <h2 class="hx:text-sm hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">Documentation</h2>
+    <ul class="hx:mt-4 hx:space-y-3">
+      <li><a class="{{ $linkClass }}" href="{{ "docs/getting-started/" | relURL }}">Getting Started</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "docs/guides/" | relURL }}">Guides</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "docs/architecture/" | relURL }}">Architecture</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "docs/reference/" | relURL }}">Reference</a></li>
+    </ul>
+  </div>
+  <div>
+    <h2 class="hx:text-sm hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">Reference</h2>
+    <ul class="hx:mt-4 hx:space-y-3">
+      <li><a class="{{ $linkClass }}" href="{{ "docs/reference/commands/" | relURL }}">Commands</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "docs/reference/cli/" | relURL }}">CLI Reference</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "docs/reference/internal/" | relURL }}">Internal Reference</a></li>
+      <li><a class="{{ $linkClass }}" href="{{ "llms.txt" | relURL }}">llms.txt</a></li>
+    </ul>
+  </div>
+  <div>
+    <h2 class="hx:text-sm hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">Project</h2>
+    <ul class="hx:mt-4 hx:space-y-3">
+      <li><a class="{{ $linkClass }}" href="https://github.com/herdarchy-dev/herdarchy" target="_blank" rel="noreferrer">GitHub</a></li>
+      <li><a class="{{ $linkClass }}" href="https://github.com/herdarchy-dev/herdarchy/issues" target="_blank" rel="noreferrer">Issues</a></li>
+      <li><a class="{{ $linkClass }}" href="https://github.com/herdrdev/herdr" target="_blank" rel="noreferrer">Herdr</a></li>
+    </ul>
+  </div>
+</div>

@@ -138,7 +138,8 @@ func stageArchitecture(out, docsDir string) error {
 
 func stageReferenceCommands(out, docsDir string) error {
 	return stageDocument(filepath.Join(out, "commands.md"), filepath.Join(docsDir, "commands.md"),
-		frontMatter{title: "Commands", linkTitle: "Commands", description: "The full command tree, behavior of each command group and exit codes.", weight: 1})
+		frontMatter{title: "Commands", linkTitle: "Commands", description: "The full command tree, behavior of each command group and exit codes.", weight: 1,
+			prev: "docs/reference", next: "docs/reference/cli"})
 }
 
 func stageDocument(destination, source string, front frontMatter) error {
@@ -248,7 +249,8 @@ func writeReference(out string) error {
 		}
 		front := frontMatter{title: cmd.CommandPath(), linkTitle: linkTitle(cmd), description: cmd.Short, weight: i + 1}
 		if cmd == root {
-			front = frontMatter{title: "CLI Reference", linkTitle: "CLI", description: "Every herdarchy command that you or an agent runs directly, with its flags.", weight: 2}
+			front = frontMatter{title: "CLI Reference", linkTitle: "CLI", description: "Every herdarchy command that you or an agent runs directly, with its flags.", weight: 2,
+				prev: "docs/reference/commands", next: "docs/reference/internal"}
 			body = "Commands that you or an agent runs directly. For behavior that spans several commands, see the [Commands reference](/docs/reference/commands/).\n\n" +
 				overview + "\n" + body
 		}
@@ -258,13 +260,15 @@ func writeReference(out string) error {
 	}
 
 	if err := writePage(filepath.Join(out, "internal", "_index.md"),
-		frontMatter{title: "Internal Reference", linkTitle: "Internal", description: "Commands that agent hooks, Herdr events and the SSH relay run.", weight: 3},
+		frontMatter{title: "Internal Reference", linkTitle: "Internal", description: "Commands that agent hooks, Herdr events and the SSH relay run.", weight: 3,
+			prev: "docs/reference/cli", next: "docs"},
 		"Agent hooks, Herdr events and the SSH relay run these commands. You need them only to write or debug a hook; see [Plugins and Hooks](/docs/guides/plugins-and-hooks/).\n\n"+
 			commandTable(internal)); err != nil {
 		return err
 	}
 	return writePage(filepath.Join(out, "_index.md"),
-		frontMatter{title: "Reference", description: "Command guides and generated reference for every herdarchy command.", weight: 4, prev: "docs/architecture/store-internals"},
+		frontMatter{title: "Reference", description: "Command guides and generated reference for every herdarchy command.", weight: 4,
+			prev: "docs/architecture/store-internals", next: "docs/reference/commands"},
 		"The Commands page explains the full command tree. The CLI pages are generated from command definitions and match `herdarchy COMMAND --help`.\n\n"+
 			"| Section | Contents |\n| --- | --- |\n"+
 			"| [Commands](/docs/reference/commands/) | The full command tree and behavior of each group |\n"+
