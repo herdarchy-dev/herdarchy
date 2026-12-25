@@ -12,6 +12,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 const zeroGitOID = "0000000000000000000000000000000000000000"
@@ -278,39 +279,14 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 }
 
 func resolveDefaultBranchRefs(ctx context.Context, runner command.Runner, cwd, remoteName string) map[string]bool {
-	refs := map[string]bool{
-		"refs/heads/main":   true,
-		"refs/heads/master": true,
-	}
-	if runner == nil {
-		return refs
-	}
-	out, err := runner.Run(ctx, "git", prePushGitArgs(cwd, "symbolic-ref", "--quiet", fmt.Sprintf("refs/remotes/%s/HEAD", remoteName))...)
-	if err == nil {
-		target := strings.TrimSpace(string(out))
-		prefix := fmt.Sprintf("refs/remotes/%s/", remoteName)
-		if strings.HasPrefix(target, prefix) {
-			branch := strings.TrimPrefix(target, prefix)
-			if branch != "" {
-				refs["refs/heads/"+branch] = true
-			}
-		}
-	}
-	return refs
+	return vcs.ResolveDefaultBranchRefs(ctx, runner, cwd, remoteName)
 }
 
 func resolveDefaultMergeBase(ctx context.Context, runner command.Runner, cwd, remoteName, localOID string) string {
-	if runner == nil || localOID == "" {
+	if localOID == "" {
 		return ""
 	}
-	for _, ref := range []string{remoteName + "/HEAD", remoteName + "/main", remoteName + "/master", "main", "master"} {
-		if out, err := runner.Run(ctx, "git", prePushGitArgs(cwd, "merge-base", ref, localOID)...); err == nil {
-			if sha := strings.TrimSpace(string(out)); sha != "" {
-				return sha
-			}
-		}
-	}
-	return ""
+	return vcs.ResolveFirstMergeBase(ctx, runner, cwd, []string{remoteName + "/HEAD", remoteName + "/main", remoteName + "/master", "main", "master"}, localOID)
 }
 
 func resolveGitleaksLogOpts(ctx context.Context, runner command.Runner, cwd, mergeBase string, u prePushRefUpdate) (string, bool) {

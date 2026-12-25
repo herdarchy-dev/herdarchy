@@ -12,6 +12,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 // DefaultMaxPacketBytes is the hard ceiling for an unsplit review packet after
@@ -108,45 +109,7 @@ func IsExcludedDiffPath(relPath string, linguistGenerated map[string]bool) bool 
 
 // ResolveGitCommonDir returns the canonical absolute path of `git rev-parse --git-common-dir`.
 func ResolveGitCommonDir(ctx context.Context, runner command.Runner, repoDir string) (string, error) {
-	if runner == nil {
-		return "", errors.New("command runner unavailable")
-	}
-	args := gitArgs(repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	out, err := runner.Run(ctx, "git", args...)
-	if err != nil {
-		// Fallback for older Git lacking --path-format=absolute.
-		out, err = runner.Run(ctx, "git", gitArgs(repoDir, "rev-parse", "--git-common-dir")...)
-		if err != nil {
-			return "", fmt.Errorf("resolve git common dir: %w", err)
-		}
-		raw := strings.TrimSpace(string(out))
-		if raw == "" {
-			return "", errors.New("empty git common dir")
-		}
-		if !filepath.IsAbs(raw) {
-			base := repoDir
-			if base == "" {
-				base = "."
-			}
-			raw = filepath.Join(base, raw)
-		}
-		abs, aerr := filepath.Abs(raw)
-		if aerr == nil {
-			if real, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-				return real, nil
-			}
-			return abs, nil
-		}
-		return raw, nil
-	}
-	raw := strings.TrimSpace(string(out))
-	if raw == "" {
-		return "", errors.New("empty git common dir")
-	}
-	if real, rerr := filepath.EvalSymlinks(raw); rerr == nil {
-		return real, nil
-	}
-	return raw, nil
+	return vcs.ResolveGitCommonDir(ctx, runner, repoDir)
 }
 
 // BuildPacket gathers commit log, changed files (marking binaries and excluded
@@ -177,20 +140,12 @@ func BuildPacket(ctx context.Context, runner command.Runner, in PacketInput) (Pa
 		repoRoot = real
 	}
 
-	headOut, err := runner.Run(ctx, "git", gitArgs(in.RepoDir, "rev-parse", "HEAD")...)
+	headSHA, err := vcs.Head(ctx, runner, in.RepoDir)
 	if err != nil {
 		return Packet{}, fmt.Errorf("resolve HEAD: %w", err)
 	}
-	headSHA := strings.TrimSpace(string(headOut))
 
-	branchOut, err := runner.Run(ctx, "git", gitArgs(in.RepoDir, "rev-parse", "--abbrev-ref", "HEAD")...)
-	branch := ""
-	if err == nil {
-		branch = strings.TrimSpace(string(branchOut))
-		if branch == "HEAD" {
-			branch = ""
-		}
-	}
+	branch := vcs.ResolveBranch(ctx, runner, in.RepoDir)
 
 	baseRef := strings.TrimSpace(in.BaseRef)
 	if baseRef == "" {
@@ -381,29 +336,14 @@ Output rules (strict JSON only matching the schema):
 }
 
 func resolveDefaultBaseRef(ctx context.Context, runner command.Runner, repoDir string) string {
-	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"} {
-		if out, err := runner.Run(ctx, "git", gitArgs(repoDir, "rev-parse", "--verify", "--quiet", ref)...); err == nil && strings.TrimSpace(string(out)) != "" {
-			return ref
-		}
+	if ref := vcs.ResolveFirstRef(ctx, runner, repoDir, []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"}); ref != "" {
+		return ref
 	}
 	return "HEAD~1"
 }
 
 func resolveBaseSHA(ctx context.Context, runner command.Runner, repoDir, baseRef, headSHA string) (string, error) {
-	if out, err := runner.Run(ctx, "git", gitArgs(repoDir, "merge-base", baseRef, headSHA)...); err == nil {
-		if sha := strings.TrimSpace(string(out)); sha != "" {
-			return sha, nil
-		}
-	}
-	out, err := runner.Run(ctx, "git", gitArgs(repoDir, "rev-parse", "--verify", baseRef)...)
-	if err != nil {
-		return "", fmt.Errorf("resolve base ref %q: %w", baseRef, err)
-	}
-	sha := strings.TrimSpace(string(out))
-	if sha == "" {
-		return "", fmt.Errorf("base ref %q resolved to empty SHA", baseRef)
-	}
-	return sha, nil
+	return vcs.ResolveBaseSHA(ctx, runner, repoDir, baseRef, headSHA)
 }
 
 func parseNameStatus(out string) map[string]string {

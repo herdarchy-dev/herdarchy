@@ -3,44 +3,14 @@ package review
 import (
 	"path"
 	"strings"
+
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 // NormalizeRepoRef converts common Git remote URLs into canonical lowercase
 // host/owner/repo and owner/repo identifiers for rule matching.
 func NormalizeRepoRef(remoteURL string) (hostPath, ownerRepo string) {
-	raw := strings.TrimSpace(remoteURL)
-	if raw == "" {
-		return "", ""
-	}
-	s := raw
-	if idx := strings.Index(s, "://"); idx >= 0 {
-		s = s[idx+3:]
-		if at := strings.Index(s, "@"); at >= 0 {
-			if slash := strings.Index(s, "/"); slash < 0 || at < slash {
-				s = s[at+1:]
-			}
-		}
-		// Strip optional port from host:port/path.
-		if slash := strings.Index(s, "/"); slash > 0 {
-			host := s[:slash]
-			if colon := strings.LastIndex(host, ":"); colon > 0 {
-				host = host[:colon]
-			}
-			s = host + s[slash:]
-		}
-	} else if at := strings.Index(s, "@"); at >= 0 {
-		// SCP-like syntax: git@github.com:owner/repo.git
-		s = s[at+1:]
-		s = strings.Replace(s, ":", "/", 1)
-	}
-	s = strings.TrimSuffix(s, "/")
-	s = strings.TrimSuffix(s, ".git")
-	s = strings.ToLower(s)
-	parts := strings.Split(s, "/")
-	if len(parts) < 3 {
-		return s, s
-	}
-	return s, strings.Join(parts[1:], "/")
+	return vcs.NormalizeRepoRef(remoteURL)
 }
 
 // IsPublicRepo determines whether a repository should be treated as public
