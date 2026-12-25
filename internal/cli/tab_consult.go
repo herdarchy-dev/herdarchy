@@ -103,6 +103,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			r.failure = tabConsultHerdrFailure("pane metadata", err)
 			return report(env, o.asJSON, r)
 		}
+		syncConsultTabTitle(ctx, env, strings.TrimSpace(o.mark), o.clear)
 		action := "marked"
 		if o.clear {
 			action = "cleared"
@@ -249,6 +250,9 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}
+	}
+	if o.label == "" {
+		syncConsultTabTitle(ctx, env, paneID, false)
 	}
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}

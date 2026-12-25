@@ -129,7 +129,7 @@ func TestTabConsultExplicitLauncherSkipsSpawnDefaultsAndQuotesArgs(t *testing.T)
 	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p1")
 	assertConsultCall(t, calls, 3, "herdr", "pane", "process-info", "--pane", "w-demo:p1")
 	assertConsultCall(t, calls, 4, "herdr", "pane", "run", "w-demo:p1", `'/opt/consult launcher' '--feature' 'two words' 'a'\''b'`)
-	if len(calls) != 5 {
+	if len(calls) != 6 || calls[5].Name != "herdr" || !slices.Equal(calls[5].Args, []string{"pane", "list"}) {
 		t.Fatalf("got calls=%+v, explicit launcher should skip pre_command and agent start", calls)
 	}
 }

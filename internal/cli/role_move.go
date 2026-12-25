@@ -236,9 +236,9 @@ func restoreMovedTabTitle(ctx context.Context, env Env, client herdr.Client, roo
 	if data, found, rerr := store.RoleTitleForPane(ctx, root, rec.PaneID); rerr == nil && found {
 		roleTitleText = roleTitle(data.Role, data.AskBody)
 	}
-	event := "Stop"
-	if moved.Status == string(herdr.Working) {
-		event = "PostToolUse"
+	event := ""
+	if moved.Status == "" {
+		event = "Stop"
 	}
 	apply := func(state *tabTitleCache) string {
 		title := tabtitle.ResolveTitle(roleTitleText, "", state.LastActiveTitle, "", "", moved.CWD)

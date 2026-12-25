@@ -94,6 +94,18 @@ func TestRoleTabTitleHookLifecycleAndGuards(t *testing.T) {
 	if code := run(envPost, map[string]any{"hook_event_name": "PostToolUse", "session_id": "sess-1"}); code != ExitOK || len(*postRenames) != 0 {
 		t.Fatalf("PostToolUse after Stop should be skipped: exit=%d renames=%v", code, *postRenames)
 	}
+	envFailure, failureRenames := newEnv("✅ Inspect queue", "idle", "sess-1", true)
+	if code := run(envFailure, map[string]any{"hook_event_name": "StopFailure", "session_id": "sess-1"}); code != ExitOK || len(*failureRenames) != 1 || (*failureRenames)[0][3] != "🚨 Inspect queue" {
+		t.Fatalf("StopFailure: exit=%d renames=%v", code, *failureRenames)
+	}
+	envRetry, retryRenames := newEnv("🚨 Inspect queue", "working", "sess-1", true)
+	if code := run(envRetry, map[string]any{"hook_event_name": "PreInvocation", "session_id": "sess-1", "invocationNum": 1}); code != ExitOK || len(*retryRenames) != 0 {
+		t.Fatalf("non-initial PreInvocation cleared error: exit=%d renames=%v", code, *retryRenames)
+	}
+	if code := run(envRetry, map[string]any{"hook_event_name": "PreInvocation", "session_id": "sess-1", "invocationNum": 0}); code != ExitOK ||
+		len(*retryRenames) != 1 || (*retryRenames)[0][3] != "🚧 Inspect queue" {
+		t.Fatalf("next-turn PreInvocation: exit=%d renames=%v", code, *retryRenames)
+	}
 }
 
 func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
@@ -155,7 +167,7 @@ func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 				t.Fatalf("hook exit=%d renames=%v, want [%q]", code, renames, tc.want)
 			}
 			currentStatus = "blocked"
-			if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK || !strings.HasSuffix(currentLabel, "⛔ 承認または入力待ち") {
+			if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK || !strings.HasSuffix(currentLabel, "✋ 承認または入力待ち") {
 				t.Fatalf("event blocked exit=%d label=%q", code, currentLabel)
 			}
 			currentStatus = "working"
@@ -193,6 +205,7 @@ func TestRoleTabTitleHerdrEventRepairsMetaAndLeadWithoutCache(t *testing.T) {
 		"w3:t1": "lead-bare",
 		"w4:t1": "🤖 Custom Lead",
 		"w5:t1": "release-prep",
+		"w6:t1": "zsh", "w7:t1": "codex", "w8:t1": "agy",
 	}
 	renames := map[string]string{}
 	h.runner.Handle = func(_ string, args []string) ([]byte, error) {
@@ -203,7 +216,8 @@ func TestRoleTabTitleHerdrEventRepairsMetaAndLeadWithoutCache(t *testing.T) {
 				{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"working"},
 				{"pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3","agent_status":"done"},
 				{"pane_id":"w4:p1","tab_id":"w4:t1","workspace_id":"w4","agent_status":"idle"},
-				{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","agent_status":"idle"}
+				{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","agent_status":"idle"},
+				{"pane_id":"w6:p1","tab_id":"w6:t1","workspace_id":"w6","agent":"claude","agent_status":"idle","terminal_title_stripped":"demo","agent_session":{"agent":"claude","kind":"claude","value":"session-claude"}}, {"pane_id":"w7:p1","tab_id":"w7:t1","workspace_id":"w7","agent":"codex","agent_status":"done","terminal_title_stripped":"demo","agent_session":{"agent":"codex","kind":"codex","value":"session-codex"}}, {"pane_id":"w8:p1","tab_id":"w8:t1","workspace_id":"w8","agent":"agy","agent_status":"working","terminal_title_stripped":"demo","agent_session":{"agent":"agy","kind":"agy","value":"session-agy"}}
 			]}}`), nil
 		case "tab get":
 			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": args[2], "label": labels[args[2]]}}})
@@ -220,7 +234,8 @@ func TestRoleTabTitleHerdrEventRepairsMetaAndLeadWithoutCache(t *testing.T) {
 	if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK {
 		t.Fatalf("exit=%d", code)
 	}
-	if renames["w1:t1"] != "🤖 ✅ meta" || renames["w2:t1"] != "🤖 🚧 lead-num" || renames["w3:t1"] != "🤖 ✅ lead-bare" || len(renames) != 3 {
+	if renames["w1:t1"] != "🤖 💤 meta" || renames["w2:t1"] != "🤖 🚧 lead-num" || renames["w3:t1"] != "🤖 ✅ lead-bare" ||
+		renames["w6:t1"] != "💤 demo" || renames["w7:t1"] != "✅ demo" || renames["w8:t1"] != "🚧 demo" || len(renames) != 6 {
 		t.Fatalf("renames = %v", renames)
 	}
 }

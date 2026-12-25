@@ -201,10 +201,10 @@ func TestRoleMoveNewWorkspaceClosesEmptyTabAndRestoresTitle(t *testing.T) {
 	// 1. Existing empty shell workspace: closes w2:t1 and restores moved tab title.
 	code, doc := h.result("role", "move", "lead-alpha", "--workspace", "w2")
 	data := doc["data"].(map[string]any)
-	if code != ExitOK || data["closed_empty_tab"] != "w2:t1" || data["tab_title"] != "🤖 ✅ lead-alpha" {
+	if code != ExitOK || data["closed_empty_tab"] != "w2:t1" || data["tab_title"] != "🤖 💤 lead-alpha" {
 		t.Fatalf("empty-ws move exit=%d doc=%v calls=%v", code, doc, calls)
 	}
-	if !slices.Contains(calls, "tab close w2:t1") || !slices.Contains(calls, "tab rename w2:t2 🤖 ✅ lead-alpha") {
+	if !slices.Contains(calls, "tab close w2:t1") || !slices.Contains(calls, "tab rename w2:t2 🤖 💤 lead-alpha") {
 		t.Fatalf("expected tab close and rename in %v", calls)
 	}
 	// 2. Non-idle foreground process in destination workspace is NOT closed.
@@ -217,7 +217,7 @@ func TestRoleMoveNewWorkspaceClosesEmptyTabAndRestoresTitle(t *testing.T) {
 	calls, dstTabCount = nil, 2
 	code, doc = h.result("role", "move", "lead-alpha", "--new-workspace", "--label", "team-alpha")
 	data = doc["data"].(map[string]any)
-	if code != ExitOK || data["workspace_id"] != "w9" || data["tab_title"] != "🤖 ✅ lead-alpha" || !slices.Contains(calls, "pane move w2:p2 --new-workspace --no-focus --label team-alpha") || !slices.Contains(calls, "tab rename w9:t1 🤖 ✅ lead-alpha") {
+	if code != ExitOK || data["workspace_id"] != "w9" || data["tab_title"] != "🤖 💤 lead-alpha" || !slices.Contains(calls, "pane move w2:p2 --new-workspace --no-focus --label team-alpha") || !slices.Contains(calls, "tab rename w9:t1 🤖 💤 lead-alpha") {
 		t.Fatalf("new-workspace move exit=%d doc=%v calls=%v", code, doc, calls)
 	}
 }

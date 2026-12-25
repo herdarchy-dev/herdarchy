@@ -126,15 +126,15 @@ func TestWorkerAdoptSyncsGenericTabTitle(t *testing.T) {
 		failRename bool
 		wantRename []string
 	}{
-		{name: "empty label uses role name", label: "", wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example"}},
-		{name: "numeric label uses role name", label: "1", wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example"}},
-		{name: "shell label uses role name", label: "zsh", wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example"}},
-		{name: "bare role label adds bot prefix", label: "lead-example", wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example"}},
-		{name: "tool label with open ask uses role title", label: "codex", withAsk: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example: Inspect build cach"}},
+		{name: "empty label uses role name", label: "", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
+		{name: "numeric label uses role name", label: "1", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
+		{name: "shell label uses role name", label: "zsh", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
+		{name: "bare role label adds bot prefix", label: "lead-example", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
+		{name: "tool label with open ask uses role title", label: "codex", withAsk: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example: Inspect build cach"}},
 		{name: "manual label preserved", label: "release-prep"},
 		{name: "meta emoji label preserved", label: "🤖 Meta"},
 		{name: "tab list failure is non-fatal", label: "zsh", failList: true},
-		{name: "tab rename failure is non-fatal", label: "zsh", failRename: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 ✅ lead-example"}},
+		{name: "tab rename failure is non-fatal", label: "zsh", failRename: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, renames := newAdoptHarness(t, tc.label, tc.withAsk, tc.failList, tc.failRename)
