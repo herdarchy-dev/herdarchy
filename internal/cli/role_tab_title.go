@@ -90,7 +90,7 @@ func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload)
 		return
 	}
 	switch payload.HookEventName {
-	case "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop", "StopFailure", "APIError":
+	case "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop", "StopFailure", "APIError", "ModelRequestOK":
 	default:
 		return
 	}
@@ -148,6 +148,20 @@ func syncTabTitleBestEffort(ctx context.Context, env Env, sessionID, event strin
 		return
 	}
 	syncTabTitleHook(ctx, env, tabTitleHookPayload{HookEventName: event, SessionID: sessionID})
+}
+
+func clearTabTitleAPIErrorBestEffort(ctx context.Context, env Env, sessionID string) {
+	if env.Getenv == nil || env.Getenv("HERDR_ENV") != "1" || env.Getenv("HERDR_PANE_ID") == "" || sessionID == "" {
+		return
+	}
+	cacheFile, err := tabTitleCachePath(env.Getenv, sessionID, false)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(cacheFile); err != nil || loadTabTitleCache(cacheFile).Event != "APIError" {
+		return
+	}
+	syncTabTitleHook(ctx, env, tabTitleHookPayload{HookEventName: "ModelRequestOK", SessionID: sessionID})
 }
 
 func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool) {

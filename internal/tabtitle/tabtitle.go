@@ -203,7 +203,7 @@ func statusEmoji(event, status string) string {
 		status == "failed" || status == "failure" || strings.Contains(status, "429") || strings.Contains(status, "403") {
 		return "🚨"
 	}
-	if event == "UserPromptSubmit" || event == "PreInvocation" {
+	if event == "UserPromptSubmit" || event == "PreInvocation" || event == "ModelRequestOK" {
 		return "🚧"
 	}
 	if event == "Stop" || status == "done" {
