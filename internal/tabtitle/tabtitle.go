@@ -116,6 +116,17 @@ func UsefulTerminalTitle(value string) string {
 }
 
 func looksLikeShellPathOrCommand(s string) bool {
+	words := shellWords(s)
+	if len(words) > 0 {
+		if looksLikeShellPath(words[0]) || words[0] == "env" || words[0] == "cd" {
+			return true
+		}
+		for _, word := range words[1:] {
+			if strings.HasPrefix(word, "--") || reShellFlag.MatchString(" "+word) {
+				return true
+			}
+		}
+	}
 	return reAbsPathTitle.MatchString(s) ||
 		strings.HasPrefix(s, "~/") ||
 		strings.HasPrefix(s, "./") ||
@@ -127,6 +138,62 @@ func looksLikeShellPathOrCommand(s string) bool {
 		reShellAssignment.MatchString(s) ||
 		reShellFlag.MatchString(s) ||
 		reShellOperator.MatchString(s)
+}
+
+func looksLikeShellPath(s string) bool {
+	return reAbsPathTitle.MatchString(s) ||
+		strings.HasPrefix(s, "~/") ||
+		strings.HasPrefix(s, "./") ||
+		strings.HasPrefix(s, "../")
+}
+
+// shellWords removes simple shell quoting so command paths and flags are
+// recognized even when the terminal title quotes individual arguments.
+func shellWords(s string) []string {
+	var words []string
+	var word strings.Builder
+	var quote rune
+	escaped, active := false, false
+	flush := func() {
+		if active {
+			words = append(words, word.String())
+			word.Reset()
+			active = false
+		}
+	}
+	for _, r := range s {
+		if escaped {
+			word.WriteRune(r)
+			escaped = false
+			active = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+			active = true
+			continue
+		}
+		switch r {
+		case '\\':
+			escaped, active = true, true
+		case '\'', '"':
+			quote, active = r, true
+		case ' ', '\t', '\n', '\r':
+			flush()
+		default:
+			word.WriteRune(r)
+			active = true
+		}
+	}
+	if escaped {
+		word.WriteRune('\\')
+	}
+	flush()
+	return words
 }
 
 // FirstNonEmptyLine returns the first non-empty trimmed line of value,
