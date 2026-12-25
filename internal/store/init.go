@@ -241,19 +241,12 @@ func insertSeed(ctx context.Context, db *sql.DB, seed Seed, now time.Time) error
 	}
 	stamp := Stamp(now)
 	storeID := uuid.NewString()
-	// M1 seeds revision 1 of the target and of every route.
+	// M1 seeds revision 1 of the target.
 	exec(`INSERT INTO store (singleton, store_id, machine_id, created_at) VALUES (1, ?, ?, ?)`,
 		storeID, seed.MachineID, stamp)
 	exec(`INSERT INTO targets (name, revision) VALUES (?, 1)`, seed.Target)
 	exec(`INSERT INTO enrollment (singleton, store_id, target, target_revision, enrolled_at) VALUES (1, ?, ?, 1, ?)`,
 		storeID, seed.Target, stamp)
-	for _, r := range normalize(seed.Routes) {
-		exec(`INSERT INTO peer_routes (route_id, source_store_id, source_machine_id, enabled_revision)
-			VALUES (?, ?, ?, 1)`, r.ID, r.StoreID, r.MachineID)
-		for _, kind := range r.Kinds {
-			exec(`INSERT INTO peer_route_kinds (route_id, kind) VALUES (?, ?)`, r.ID, kind)
-		}
-	}
 	if err != nil {
 		return err
 	}

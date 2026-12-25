@@ -123,7 +123,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.Exec(t, root,
-		`DELETE FROM goose_db_version WHERE version_id IN (13, 14, 15, 16)`,
+		`DELETE FROM goose_db_version WHERE version_id IN (13, 14, 15, 16, 17)`,
 		`DROP TRIGGER messages_role_rename`,
 		`DROP TRIGGER messages_fixed_fields`,
 		`CREATE TRIGGER messages_fixed_fields BEFORE UPDATE OF seq,message_id,sender,recipient,kind,re,body,wakes,sent_at,task_id ON messages BEGIN SELECT RAISE(ABORT,'only the state and due time of a message change'); END`,
@@ -145,7 +145,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if res.FromVersion != 12 || res.ToVersion != 16 || res.AlreadyUp {
+	if res.FromVersion != 12 || res.ToVersion != 17 || res.AlreadyUp {
 		t.Fatalf("unexpected MigrateResult: %+v", res)
 	}
 	fi, err := os.Stat(res.BackupPath)

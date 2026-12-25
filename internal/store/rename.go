@@ -121,12 +121,6 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 				return classify(err)
 			}
 		}
-		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM capture_candidates WHERE role=? AND source_span<>'' AND EXISTS (SELECT 1 FROM capture_candidates AS existing WHERE existing.role=? AND existing.source_span=capture_candidates.source_span)`, old, new); err != nil {
-			return classify(err)
-		}
-		if _, err := tx.tx.ExecContext(tx.ctx, `UPDATE capture_candidates SET role=?,updated_at=? WHERE role=?`, new, Stamp(now), old); err != nil {
-			return classify(err)
-		}
 		if _, err := tx.tx.ExecContext(tx.ctx, `DELETE FROM role_renames WHERE old_role=? AND state='applied'`, new); err != nil {
 			return classify(err)
 		}

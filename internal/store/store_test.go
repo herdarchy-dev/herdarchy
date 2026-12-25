@@ -27,13 +27,10 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
-const peerStore = "00000000-0000-4000-8000-000000000002"
-
 func seed() store.Seed {
 	return store.Seed{
 		Target:    "local-research",
 		MachineID: "mac",
-		Routes:    []store.Route{{ID: "peer-a", MachineID: "remote-a", StoreID: peerStore, Kinds: []string{"reports"}}},
 	}
 }
 
@@ -99,7 +96,6 @@ func TestInitCreatesAnOwnerOnlyStore(t *testing.T) {
 	}
 	want := store.Identity{
 		StoreID: id.StoreID, MachineID: "mac", Target: "local-research", TargetRevision: 1,
-		Routes: []store.Route{{ID: "peer-a", MachineID: "remote-a", StoreID: peerStore, Kinds: []string{"reports"}}},
 	}
 	if !reflect.DeepEqual(id, want) {
 		t.Fatalf("identity = %+v, want %+v", id, want)
@@ -143,11 +139,11 @@ func TestInitSeedsRevisionOneAndWAL(t *testing.T) {
 	}
 	defer db.Close()
 	var mode string
-	var target, route int
+	var target int
 	err = db.QueryRow(`SELECT (SELECT journal_mode FROM pragma_journal_mode),
-		(SELECT target_revision FROM enrollment), (SELECT enabled_revision FROM peer_routes)`).Scan(&mode, &target, &route)
-	if err != nil || mode != "wal" || target != 1 || route != 1 {
-		t.Fatalf("journal %q, target revision %d, route revision %d, %v; want wal, 1, 1", mode, target, route, err)
+		(SELECT target_revision FROM enrollment)`).Scan(&mode, &target)
+	if err != nil || mode != "wal" || target != 1 {
+		t.Fatalf("journal %q, target revision %d, %v; want wal, 1", mode, target, err)
 	}
 }
 
@@ -161,9 +157,8 @@ func TestInitForTestCopiesMigratedTemplateAndSeeds(t *testing.T) {
 	}
 	if got := storetest.Rows(t, root, `SELECT
 		(SELECT count(*) FROM store), (SELECT count(*) FROM targets),
-		(SELECT count(*) FROM enrollment), (SELECT count(*) FROM peer_routes),
-		(SELECT count(*) FROM peer_route_kinds)`); !reflect.DeepEqual(got, []string{"1|1|1|1|1"}) {
-		t.Fatalf("seeded rows = %v, want one store, target, enrollment, route, and route kind", got)
+		(SELECT count(*) FROM enrollment)`); !reflect.DeepEqual(got, []string{"1|1|1"}) {
+		t.Fatalf("seeded rows = %v, want one store, target, and enrollment", got)
 	}
 	if got := storetest.Rows(t, root, `SELECT version_id FROM goose_db_version WHERE is_applied = 1 ORDER BY version_id DESC LIMIT 1`); !reflect.DeepEqual(got, []string{strconv.FormatInt(store.SchemaVersion, 10)}) {
 		t.Fatalf("schema version = %v, want current version %d", got, store.SchemaVersion)
@@ -181,9 +176,6 @@ func TestInitRetry(t *testing.T) {
 	other := []func(*store.Seed){
 		func(s *store.Seed) { s.MachineID = "other" },
 		func(s *store.Seed) { s.Target = "other" },
-		func(s *store.Seed) { s.Routes = nil },
-		func(s *store.Seed) { s.Routes[0].Kinds = []string{"inventory", "reports"} },
-		func(s *store.Seed) { s.Routes[0].StoreID = "00000000-0000-4000-8000-0000000000ff" },
 	}
 	for i, change := range other {
 		s := seed()
@@ -864,20 +856,6 @@ func TestReadLeavesTheStoreUnchanged(t *testing.T) {
 	for name, mode := range files(t, root) {
 		if mode != 0o600 {
 			t.Errorf("%s has mode %04o, want 0600", name, mode)
-		}
-	}
-}
-
-func TestSchemaRejectsValuesOutsideTheSets(t *testing.T) {
-	t.Parallel()
-	root := storetest.Root(t)
-	storetest.Init(t, root, seed())
-	bad := []string{
-		`INSERT INTO peer_route_kinds (route_id, kind) VALUES ('peer-a', 'events')`,
-	}
-	for _, s := range bad {
-		if err := storetest.TryExec(root, s); err == nil {
-			t.Errorf("accepted: %s", s)
 		}
 	}
 }

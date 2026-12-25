@@ -97,7 +97,6 @@ Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.confi
 [patrol]
 leads = []                # optional agent names to check for due_passed / stalled / invalid_due
 due_token = "due"         # pane metadata token that holds the due time
-confirm_passes = 2        # retained for config compatibility
 no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_waiter after this long
 
 [remote]

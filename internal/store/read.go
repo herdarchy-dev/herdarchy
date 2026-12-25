@@ -52,34 +52,9 @@ func (s *Snapshot) Enrollment(seed Seed) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT r.route_id, r.source_machine_id, r.source_store_id, k.kind
-		FROM peer_routes r JOIN peer_route_kinds k ON k.route_id = r.route_id
-		ORDER BY r.route_id`)
-	if err != nil {
-		return Identity{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var r Route
-		var kind string
-		if err := rows.Scan(&r.ID, &r.MachineID, &r.StoreID, &kind); err != nil {
-			return Identity{}, err
-		}
-		if n := len(id.Routes); n > 0 && id.Routes[n-1].ID == r.ID {
-			id.Routes[n-1].Kinds = append(id.Routes[n-1].Kinds, kind)
-			continue
-		}
-		r.Kinds = []string{kind}
-		id.Routes = append(id.Routes, r)
-	}
-	if err := rows.Err(); err != nil {
-		return Identity{}, err
-	}
-	id.Routes = normalize(id.Routes)
 	if !id.Matches(seed) {
 		return Identity{}, newError(CodeEnrollmentMismatch,
-			"the store is enrolled for a different machine, target or set of expected routes")
+			"the store is enrolled for a different machine or target")
 	}
 	return id, nil
 }

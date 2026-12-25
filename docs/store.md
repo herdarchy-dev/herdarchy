@@ -57,7 +57,7 @@ Follow these four steps to configure `private.toml` and initialize a store on a 
 
 ## Deployment config
 
-Store deployment settings belong exclusively in `private.toml`; `herdarchy.toml` may not define `[deployment]`, `[targets]`, or `[peer_routes]`.
+Store deployment settings belong exclusively in `private.toml`; `herdarchy.toml` may not define `[deployment]` or `[targets]`.
 
 ```toml
 [deployment]
@@ -66,22 +66,17 @@ local_target = "lab"                  # the entry of [targets] this machine runs
 [targets.lab]
 machine_id = "local"                  # this machine's name, or "local" on a standalone machine
 # state_root = "/var/lib/herdarchy/lab"   # optional absolute path
-expected_peer_routes = []             # optional legacy field accepted for config compatibility; default []
 ```
 
 Each deployment key controls how Herdarchy locates and validates the local store:
 
-| Key                                 | Value                                                 |
-| ----------------------------------- | ----------------------------------------------------- |
-| `deployment.local_target`           | Required; names an entry of `[targets]`               |
-| `targets.NAME.machine_id`           | Required                                              |
-| `targets.NAME.state_root`           | Optional absolute path; defaults to `$XDG_STATE_HOME/herdarchy` |
-| `targets.NAME.expected_peer_routes` | Optional legacy field; defaults to `[]`               |
-| `peer_routes.ID.machine_id`         | Optional legacy table entry                           |
-| `peer_routes.ID.store_id`           | UUID in canonical form                                |
-| `peer_routes.ID.coverage`           | One or more evidence kinds                            |
+| Key                       | Value                                                           |
+| ------------------------- | --------------------------------------------------------------- |
+| `deployment.local_target` | Required; names an entry of `[targets]`                         |
+| `targets.NAME.machine_id` | Required                                                        |
+| `targets.NAME.state_root` | Optional absolute path; defaults to `$XDG_STATE_HOME/herdarchy` |
 
-Cross-machine coordination relies on SSH relays (`mail send --machine`, `mail sync-remotes`, `patrol --remotes`) rather than peer-route imports. `herdarchy status` always reports local store availability (`outcome: "ok"`, exit `0`).
+Cross-machine coordination relies on SSH relays (`mail send --machine`, `mail sync-remotes`, `patrol --remotes`). `herdarchy status` always reports local store availability (`outcome: "ok"`, exit `0`).
 
 ## Protection
 
@@ -128,9 +123,9 @@ Initialization enforces six invariants:
 
 - `TARGET` must match `deployment.local_target`; any other value fails with `config_target_mismatch`.
 - The command creates the state root and any missing parent directories with mode `0700`.
-- It initializes the store with a fresh `store_id`, the target's `machine_id`, and its `expected_peer_routes`, making `state.sqlite3` visible only once initialization completes.
+- It initializes the store with a fresh `store_id` and the target's `machine_id`, making `state.sqlite3` visible only once initialization completes.
 - Re-running `store init` with the same configuration is idempotent and prints the existing `store_id`.
-- If an existing store is enrolled for a different machine, target, or route set, initialization fails with `store_enrollment_mismatch`. Stop and report the conflict to the user without modifying `private.toml` or the state root.
+- If an existing store is enrolled for a different machine or target, initialization fails with `store_enrollment_mismatch`. Stop and report the conflict to the user without modifying `private.toml` or the state root.
 - If orphaned `state.sqlite3-wal`, `state.sqlite3-shm`, or `state.sqlite3-journal` files from a removed store remain in the state root, initialization fails with `store_unsafe_path` so SQLite cannot replay an old journal onto a new database. Move those files out of the state root or restore the store they belong to.
 
 ## `herdarchy status`
@@ -185,30 +180,30 @@ When `--json` is parsed successfully, command-line parse errors return the `inva
 
 `store init` and `status` map their outcomes to three exit codes:
 
-| Code | Meaning                          |
-| ---- | -------------------------------- |
-| 0    | `ok`                             |
+| Code | Meaning                           |
+| ---- | --------------------------------- |
+| 0    | `ok`                              |
 | 1    | Any error other than `store_busy` |
-| 75   | `store_busy`; retry later        |
+| 75   | `store_busy`; retry later         |
 
 The `mail` commands return the same store and configuration errors with identical exit codes, alongside mail-specific codes such as `herdr_unavailable` (exit `75`) and `mail_*` refusals (exit `2`); see [mail.md](mail.md).
 
-| Error code                  | Cause                                                                               |
-| --------------------------- | ----------------------------------------------------------------------------------- |
-| `invalid_invocation`        | The command line cannot be parsed                                                   |
-| `config_missing`            | No `private.toml`, no `[deployment]` table, or no config directory                  |
-| `config_invalid`            | Malformed TOML, an unknown key, or an invalid value                                 |
-| `config_unprotected`        | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused |
-| `config_target_mismatch`    | `store init --target` names a target other than `deployment.local_target`           |
-| `store_missing`             | No state root, or no store in it                                                    |
-| `store_unenrolled`          | The store has no local enrollment                                                   |
-| `store_enrollment_mismatch` | The store is enrolled for another machine, target, or set of routes                 |
-| `schema_unsupported`        | The store has no schema version record or uses an older schema                      |
-| `schema_too_new`            | The store schema is newer than this build supports                                  |
-| `store_corrupt`             | The store cannot be read as a valid store                                           |
+| Error code                  | Cause                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `invalid_invocation`        | The command line cannot be parsed                                                    |
+| `config_missing`            | No `private.toml`, no `[deployment]` table, or no config directory                   |
+| `config_invalid`            | Malformed TOML, an unknown key, or an invalid value                                  |
+| `config_unprotected`        | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused  |
+| `config_target_mismatch`    | `store init --target` names a target other than `deployment.local_target`            |
+| `store_missing`             | No state root, or no store in it                                                     |
+| `store_unenrolled`          | The store has no local enrollment                                                    |
+| `store_enrollment_mismatch` | The store is enrolled for another machine or target                                  |
+| `schema_unsupported`        | The store has no schema version record or uses an older schema                       |
+| `schema_too_new`            | The store schema is newer than this build supports                                   |
+| `store_corrupt`             | The store cannot be read as a valid store                                            |
 | `store_busy`                | The store stayed locked longer than the wait limit, or the operation was interrupted |
-| `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode    |
-| `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                        |
+| `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode     |
+| `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                         |
 
 ### `invalid_invocation`
 
@@ -311,7 +306,7 @@ The local store tracks deployment identity, messaging, hierarchy, handoffs, patr
 
 | Tables                                                                                        | Written by                                                                                                                                 |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `store`, `targets`, `enrollment`, `peer_routes`, `peer_route_kinds`                           | `store init`: the store's identity                                                                                                         |
+| `store`, `targets`, `enrollment`                                                              | `store init`: the store's identity                                                                                                         |
 | `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | The `mail` commands and hooks                                                                                                              |
 | `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
 | `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
@@ -324,4 +319,4 @@ The local store tracks deployment identity, messaging, hierarchy, handoffs, patr
 | `decisions`                                                                                   | `decision ask` and `decision record` (read by `decision check` and `decision list`)                                                        |
 | `reviews`                                                                                     | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`)                                   |
 
-The current SQLite schema is version 16 (`SchemaVersion = 16`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
+The current SQLite schema is version 17 (`SchemaVersion = 17`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.

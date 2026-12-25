@@ -32,7 +32,6 @@ const (
 // Config holds every setting.
 type Config struct {
 	Patrol  Patrol  `toml:"patrol"`
-	Notify  Notify  `toml:"notify"`
 	Mail    Mail    `toml:"mail"`
 	Worker  Worker  `toml:"worker"`
 	Lint    Lint    `toml:"lint"`
@@ -46,10 +45,9 @@ type Config struct {
 	Spawn     Spawn     `toml:"spawn"`
 	Briefs    Briefs    `toml:"briefs"`
 
-	// Deployment, Targets and PeerRoutes describe this host's enrollment.
-	Deployment *Deployment          `toml:"deployment"`
-	Targets    map[string]Target    `toml:"targets"`
-	PeerRoutes map[string]PeerRoute `toml:"peer_routes"`
+	// Deployment and Targets describe this host's enrollment.
+	Deployment *Deployment       `toml:"deployment"`
+	Targets    map[string]Target `toml:"targets"`
 }
 
 // Briefs configures private file paths for session-start role briefs.
@@ -230,9 +228,6 @@ type Patrol struct {
 	Leads []string `toml:"leads"`
 	// DueToken is the pane metadata token that holds a Lead's next due time.
 	DueToken string `toml:"due_token"`
-	// ConfirmPasses is how many passes must see a stalled Lead or a blocked
-	// agent before patrol notifies.
-	ConfirmPasses int `toml:"confirm_passes"`
 	// NoWaiterAfter is how long mail that wakes a role may stay unread
 	// with no live waiter for the role's session before patrol reports it.
 	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
@@ -247,25 +242,12 @@ type Remote struct {
 	ConnectTimeoutSeconds int `toml:"connect_timeout_seconds"`
 }
 
-// Notify configures where patrol findings are delivered.
-type Notify struct {
-	// Title is the title of the herdr notification.
-	Title string `toml:"title"`
-	// QueueCommand, when set, replaces the herdr notification: each finding is
-	// passed to `<QueueCommand> add --kind <kind> --from herdarchy -- <text>`.
-	QueueCommand string `toml:"queue_command"`
-}
-
 // Default returns the settings used when no file sets a key.
 func Default() Config {
 	return Config{
 		Patrol: Patrol{
 			DueToken:      "due",
-			ConfirmPasses: 2,
 			NoWaiterAfter: 10 * time.Minute,
-		},
-		Notify: Notify{
-			Title: "herdarchy",
 		},
 		Worker: Worker{
 			DiffBudget: 400,
@@ -428,14 +410,8 @@ func (c Config) validate() error {
 	if strings.TrimSpace(p.DueToken) == "" {
 		return errors.New("patrol.due_token must not be empty")
 	}
-	if p.ConfirmPasses < 1 {
-		return fmt.Errorf("patrol.confirm_passes must be at least 1, got %d", p.ConfirmPasses)
-	}
 	if p.NoWaiterAfter <= 0 {
 		return fmt.Errorf("patrol.no_waiter_after must be positive, got %s", p.NoWaiterAfter)
-	}
-	if strings.TrimSpace(c.Notify.Title) == "" {
-		return errors.New("notify.title must not be empty")
 	}
 	if c.Remote.ConnectTimeoutSeconds < 1 {
 		return fmt.Errorf("remote.connect_timeout_seconds must be at least 1, got %d", c.Remote.ConnectTimeoutSeconds)
