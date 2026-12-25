@@ -17,6 +17,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
@@ -103,6 +104,12 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			r.failure = tabConsultHerdrFailure("pane metadata", err)
 			return report(env, o.asJSON, r)
 		}
+		if o.clear {
+			if err := client.PaneReportMetadata(ctx, strings.TrimSpace(o.mark), consultTitleToken, ""); err != nil {
+				r.failure = tabConsultHerdrFailure("pane metadata", err)
+				return report(env, o.asJSON, r)
+			}
+		}
 		syncConsultTabTitle(ctx, env, strings.TrimSpace(o.mark), o.clear)
 		action := "marked"
 		if o.clear {
@@ -180,8 +187,14 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 
 	paneID := strings.TrimSpace(o.pane)
 	tabID := ""
+	consultTitle := ""
 	if mode == "new" {
-		ref, createErr := client.TabCreate(ctx, workspaceID, cwd, strings.TrimSpace(o.label), paneEnv)
+		initialLabel := ""
+		if strings.TrimSpace(o.label) != "" {
+			consultTitle = tabtitle.CleanText(o.label)
+			initialLabel = tabtitle.FormatLabel("", string(herdr.Idle), consultTitle, "consult")
+		}
+		ref, createErr := client.TabCreate(ctx, workspaceID, cwd, initialLabel, paneEnv)
 		if createErr != nil {
 			r.failure = tabConsultHerdrFailure("tab create", createErr)
 			return report(env, o.asJSON, r)
@@ -221,6 +234,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		rollbackLaunch()
 		return report(env, o.asJSON, r)
 	}
+	if consultTitle != "" {
+		if err := client.PaneReportMetadata(ctx, paneID, consultTitleToken, consultTitle); err != nil {
+			r.failure = tabConsultHerdrFailure("pane metadata", err)
+			rollbackLaunch()
+			return report(env, o.asJSON, r)
+		}
+	}
 
 	launchCtx, cancel := context.WithTimeout(ctx, consultStartupTimeout*2)
 	defer cancel()
@@ -251,9 +271,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	if o.label == "" {
-		syncConsultTabTitle(ctx, env, paneID, false)
-	}
+	syncConsultTabTitle(ctx, env, paneID, false)
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}
 	return finishTabConsult(env, r, o.asJSON, data, fmt.Sprintf("launched %s consultation agent in pane %s", o.kind, paneID))

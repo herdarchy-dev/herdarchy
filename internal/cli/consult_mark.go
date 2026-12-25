@@ -3,6 +3,7 @@ package cli
 import "github.com/herdarchy-dev/herdarchy/internal/herdr"
 
 const consultToken = "herdarchy-consult"
+const consultTitleToken = "herdarchy-consult-title"
 
 type consultPaneIndex struct {
 	panes      map[string]bool

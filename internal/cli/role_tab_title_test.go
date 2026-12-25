@@ -13,6 +13,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 func TestRoleTabTitleHookLifecycleAndGuards(t *testing.T) {
@@ -328,5 +329,101 @@ func TestRoleTabTitleHerdrEventRepairsMetaAndLeadWithoutCache(t *testing.T) {
 	if renames["w1:t1"] != "🤖 💤 meta" || renames["w2:t1"] != "🤖 🚧 lead-num" || renames["w3:t1"] != "🤖 ✅ lead-bare" ||
 		renames["w6:t1"] != "💤 demo" || renames["w7:t1"] != "✅ demo" || renames["w8:t1"] != "🚧 demo" || len(renames) != 6 {
 		t.Fatalf("renames = %v", renames)
+	}
+}
+
+func TestConsultTabTitleLifecycleKeepsExplicitLabel(t *testing.T) {
+	for _, mode := range []string{"hook", "herdr event"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			h.config(soloConfig)
+			h.init("solo")
+			status, label := "working", "💬 💤 consultation"
+			var renames []string
+			h.runner.Handle = func(_ string, args []string) ([]byte, error) {
+				pane := map[string]any{
+					"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "agent_status": status,
+					"terminal_title_stripped": "codex exec --resume noisy-session", "cwd": "/workspace/repo",
+					"tokens":        map[string]string{consultToken: "1", consultTitleToken: "consultation"},
+					"agent_session": map[string]string{"value": "consult-session"},
+				}
+				switch args[0] + " " + args[1] {
+				case "agent list":
+					return []byte(`{"result":{"agents":[]}}`), nil
+				case "pane current":
+					return json.Marshal(map[string]any{"result": map[string]any{"pane": pane}})
+				case "pane list":
+					return json.Marshal(map[string]any{"result": map[string]any{"panes": []any{pane}}})
+				case "tab get":
+					return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": "w1:t2", "label": label}}})
+				case "tab rename":
+					label = args[3]
+					renames = append(renames, label)
+					return []byte(`{"result":{"ok":true}}`), nil
+				default:
+					return nil, errors.New("unexpected Herdr call: " + strings.Join(args, " "))
+				}
+			}
+			envMap := map[string]string{
+				"HOME": h.home(), "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome,
+				"XDG_CACHE_HOME": filepath.Join(filepath.Dir(h.stateHome), "cache"),
+				"HERDR_ENV":      "1", "HERDR_PANE_ID": "w1:p2",
+			}
+			env := Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Getenv: func(k string) string { return envMap[k] }, Runner: h.runner, Now: h.now}
+			type transition struct{ status, event, want string }
+			var transitions []transition
+			if mode == "hook" {
+				transitions = []transition{
+					{"working", "UserPromptSubmit", "💬 🚧 consultation"},
+					{"blocked", "PostToolUse", "💬 ✋ 承認または入力待ち"},
+					{"done", "Stop", "💬 ✅ consultation"},
+					{"idle", "ModelRequestOK", "💬 🚧 consultation"},
+					{"error", "APIError", "💬 🚨 consultation"},
+				}
+			} else {
+				transitions = []transition{
+					{"working", "", "💬 🚧 consultation"},
+					{"blocked", "", "💬 ✋ 承認または入力待ち"},
+					{"done", "", "💬 ✅ consultation"},
+					{"idle", "", "💬 💤 consultation"},
+					{"api_error", "", "💬 🚨 consultation"},
+				}
+			}
+			for _, step := range transitions {
+				status = step.status
+				if mode == "hook" {
+					raw, _ := json.Marshal(map[string]any{"hook_event_name": step.event, "session_id": "consult-session"})
+					env.Stdin = bytes.NewReader(raw)
+					if code := Run(context.Background(), []string{"role", "tab-title"}, env); code != ExitOK {
+						t.Fatalf("hook event %s exit=%d", step.event, code)
+					}
+				} else if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK {
+					t.Fatalf("herdr event for %s exit=%d", step.status, code)
+				}
+				if label != step.want {
+					t.Fatalf("%s %s label=%q want=%q", mode, step.status, label, step.want)
+				}
+			}
+
+			previousLabel := label
+			label = "my custom consultation tab"
+			if tabtitle.CanReplace(label, previousLabel, "", "consult") {
+				t.Fatal("CanReplace allowed replacement of a manual consultation label")
+			}
+			renameCount := len(renames)
+			status = "working"
+			if mode == "hook" {
+				raw, _ := json.Marshal(map[string]any{"hook_event_name": "UserPromptSubmit", "session_id": "consult-session"})
+				env.Stdin = bytes.NewReader(raw)
+				if code := Run(context.Background(), []string{"role", "tab-title"}, env); code != ExitOK {
+					t.Fatalf("manual rename hook exit=%d", code)
+				}
+			} else if code := Run(context.Background(), []string{"role", "tab-title", "--herdr-event"}, env); code != ExitOK {
+				t.Fatalf("manual rename event exit=%d", code)
+			}
+			if label != "my custom consultation tab" || len(renames) != renameCount {
+				t.Fatalf("%s overwrote manual rename: label=%q renames=%v", mode, label, renames)
+			}
+		})
 	}
 }
