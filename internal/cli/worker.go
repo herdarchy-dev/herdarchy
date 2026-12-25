@@ -86,7 +86,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.project, "project", "", "project slug used to generate a lead name (defaults from the caller's working directory, not --repo)")
 	cmd.Flags().StringVar(&o.engine, "engine", "", "worker engine name when it cannot be inferred from the selected model")
 	cmd.Flags().BoolVar(&o.implementation, "implementation", false, "create a dedicated Git worktree workspace (requires --repo and --branch)")
-	cmd.Flags().StringVar(&o.repo, "repo", "", "Git repository root for --implementation worktree creation")
+	cmd.Flags().StringVar(&o.repo, "repo", "", "Git repository root (required with --as lead and with --implementation)")
 	cmd.Flags().StringVar(&o.branch, "branch", "", "branch name for --implementation worktree creation")
 	cmd.Flags().StringVar(&o.base, "base", "", "optional base ref for --implementation worktree creation")
 	cmd.Flags().StringVar(&o.workspace, "workspace", "", "herdr workspace for a lead when the repository has multiple main workspaces")

@@ -70,41 +70,41 @@ Your store ID will differ. If a command fails here, look up its error code in th
 
 ## Install the plugins
 
-Install the hook plugin for each agent CLI that you use. The hooks deliver mail and check shell commands.
+Install the hook plugin for each agent CLI that you use. The hooks deliver mail and check shell commands. Afterwards, restart any agent session that was already running, so that it loads the hooks. [Plugins and Hooks](/docs/guides/plugins-and-hooks/) describes what each one does.
 
-{{< tabs >}}
-{{< tab name="Claude Code" >}}
+### Claude Code
+
 Run these inside Claude Code:
 
 ```text
 /plugin marketplace add herdarchy-dev/herdarchy
 /plugin install herdarchy@herdarchy
 ```
-{{< /tab >}}
-{{< tab name="Codex" >}}
+
+### Codex
+
 ```sh
 codex plugin marketplace add herdarchy-dev/herdarchy --ref main
 codex plugin add herdarchy@herdarchy
 ```
 
 Approve the plugin's hooks when Codex asks.
-{{< /tab >}}
-{{< tab name="Antigravity" >}}
+
+### Antigravity
+
 Run this from the clone:
 
 ```sh
 agy plugin install ./plugins/antigravity
 ```
-{{< /tab >}}
-{{< /tabs >}}
 
-Then install the Herdr plugin, which keeps tab labels current and sidebar workspaces sorted:
+### Herdr
+
+The Herdr plugin keeps tab labels current and sidebar workspaces sorted:
 
 ```sh
 herdr plugin install herdarchy-dev/herdarchy/plugins/herdr
 ```
-
-Restart any agent session that was already running, so that it loads the hooks. [Plugins and Hooks](/docs/guides/plugins-and-hooks/) describes what each one does.
 
 ## Start Meta
 

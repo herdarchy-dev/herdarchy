@@ -46,7 +46,7 @@ Pane reads skip `working` panes and inspect up to 64 non-working panes per host 
 
 ## No waiter
 
-A Claude Code session is woken for mail only while its `mail hook wait` runs (see [mail.md](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
+A Claude Code session is woken for mail only while its `mail hook wait` runs (see the [Mail guide](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
 
 - The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_after`. An ask put back as unread counts from then.
 - No live waiter holds `waiters/<session>.lock` under the state root for the session that `role_turns` records for the role. A role with no recorded session has no waiter.

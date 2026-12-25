@@ -42,6 +42,36 @@ The Herdr plugin forwards lifecycle events to the CLI:
 
 It looks for `herdarchy` on `PATH`, then in `~/.local/bin`, and does nothing when neither has it. To run the plugin from a local clone, use `herdr plugin link ./plugins/herdr`.
 
+### Tab labels
+
+The agent hooks and the Herdr plugin keep each agent's tab label in the form `prefix status title`, for example `🤖 🚧 lead-example: Fix the login bug`.
+
+| Prefix | Tab |
+| --- | --- |
+| 🤖 | Meta or a Lead |
+| 💬 | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
+| none | A Worker or any other agent |
+
+| Status | Meaning |
+| --- | --- |
+| 🚧 | Working on a turn |
+| ✋ | Blocked: waiting for approval or input. A fixed notice replaces the title. Older labels use ⛔, which is still recognized |
+| ✅ | The turn ended |
+| 💤 | Idle |
+| 🚨 | An API error ended the turn, such as a 429 or 403 response. It stays until the agent works again or blocks |
+| 🏁 | Finished: the role was collected with `worker collect --keep-open`, or its record is closed |
+
+The title of a tracked role is its name and the first line of its ask. Titles are cut at 32 characters. Other tabs use the first of these that is useful:
+
+1. the terminal title;
+2. the last title that the tab had;
+3. the first line of the prompt;
+4. the name of the working directory.
+
+A terminal title that looks like a path, a shell prompt or a command line is skipped. That covers text that starts with `env`, `cd` or `KEY=VALUE`, and text with flags (`-x`, `--name`) or shell operators (`&&`, `||`, `;`, `|`).
+
+A tab that you rename yourself keeps your label. Herdarchy replaces only the label it set last. Before it has set one, it replaces only default names, the role's own name, and labels that already carry a status emoji.
+
 ## Worker names follow the model
 
 A Worker's name carries its engine, as in `worker-claude-fix-login`. When a Worker switches to a model that `[naming.engines]` maps to another engine, Herdarchy renames the role in herdr and in the store at the next hook or mail sweep. It leaves the name alone when the new name is taken or the role has an open handoff.

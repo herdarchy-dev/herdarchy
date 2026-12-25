@@ -1,6 +1,6 @@
 # Mail
 
-Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as [store.md](store.md) describes. The mail works with Claude Code, Codex, and Antigravity (`agy`) agents that run in herdr panes.
+Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as the [Store guide](store.md) describes. The mail works with Claude Code, Codex, and Antigravity (`agy`) agents that run in herdr panes.
 
 An agent sends an ask or a note with `herdarchy mail send`. It does not read its mail itself: agent hooks (`--host claude|codex|agy`) show the mail to the agent, and file the last message of a turn that was shown an ask as the answer to that ask. `herdarchy mail sweep` finds the mail that no agent acts on.
 
@@ -293,7 +293,7 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints a dedicated waiter-restart notice and exits 76. The notice says that this turn only restarts the waiter and that there is no new mail. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
 
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
-- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as [patrol.md](patrol.md#no-waiter) describes.
+- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as the [Patrol guide](patrol.md#no-waiter) describes.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
@@ -326,7 +326,7 @@ When the Stop hook fails, the store keeps what the hooks before it wrote: a runn
 
 `herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file with one line for each message it finds. A line leaves the feed at the first pass in which its cause no longer holds.
 
-Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer, passing `--every 2m` so the feed declares its liveness bound (`staleAfterMs`: 2× the interval) to Inbox.
+On macOS, `herdarchy service install` runs `mail sweep` on a schedule, every two minutes by default. On Linux, run it from a systemd timer or cron, and pass its interval, such as `--every 2m`, so the feed declares its liveness bound (`staleAfterMs`: 2× the interval) to Inbox.
 
 ```console
 $ herdarchy mail sweep
@@ -420,7 +420,7 @@ With `--json` the result data is the feed path, `feed`, and its lines, `lines`. 
 | 2 | the mail is refused (a `mail_*` code) | — |
 | 75 | `store_busy` or `herdr_unavailable` | `store_busy`, or `herdr_unavailable` after a `partial` pass |
 
-The store and config errors are those of the store commands, listed in [store.md](store.md). A command line that cannot be parsed, or a flag value that is not allowed, is `invalid_invocation`, with exit 1. That includes a `--due` that is neither `+DURATION` nor an RFC 3339 time.
+The store and config errors are those of the store commands, listed in the [Store guide](store.md#exit-status-and-error-codes). A command line that cannot be parsed, or a flag value that is not allowed, is `invalid_invocation`, with exit 1. That includes a `--due` that is neither `+DURATION` nor an RFC 3339 time.
 
 | Error code | Cause |
 | --- | --- |

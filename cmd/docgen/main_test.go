@@ -67,9 +67,15 @@ func TestEveryCommandHasOnePage(t *testing.T) {
 		if cmd.HasParent() && !strings.Contains(body, "\ndescription: ") {
 			t.Errorf("%s has no description", file)
 		}
+		_, subcommands, _ := strings.Cut(body, "\n## Subcommands\n")
 		for _, child := range cmd.Commands() {
-			if !strings.Contains(body, commandDir(child)+"/)") {
-				t.Errorf("%s does not link to %s", file, child.CommandPath())
+			// A public page leaves internal subcommands to the internal section.
+			want := cli.IsInternalCommand(cmd) || !cli.IsInternalCommand(child)
+			if got := strings.Contains(subcommands, commandDir(child)+"/)"); got != want {
+				t.Errorf("%s lists %s: %t, want %t", file, child.CommandPath(), got, want)
+			}
+			if !want && !strings.Contains(subcommands, "](/docs/reference/internal/)") {
+				t.Errorf("%s does not link to the internal section", file)
 			}
 			check(child)
 		}
@@ -168,6 +174,70 @@ func TestRewriteLinks(t *testing.T) {
 	} {
 		if got := rewriteLinks(in); got != want {
 			t.Errorf("rewriteLinks(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRewriteLinksSkipsCodeBlocks(t *testing.T) {
+	in := "[a](store.md)\n\n  ```md\n  [a](store.md)\n  ```\n\n[a](store.md)"
+	want := "[a](/docs/guides/store/)\n\n  ```md\n  [a](store.md)\n  ```\n\n[a](/docs/guides/store/)"
+	if got := rewriteLinks(in); got != want {
+		t.Errorf("rewriteLinks = %q, want %q", got, want)
+	}
+}
+
+func TestStageGuidesRemovesOnlyStaleGeneratedPages(t *testing.T) {
+	out := t.TempDir()
+	stale, handwritten := filepath.Join(out, "old.md"), filepath.Join(out, "plugins-and-hooks.md")
+	if err := writePage(stale, frontMatter{title: "Old"}, "Old."); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(handwritten, []byte("---\ntitle: Plugins and Hooks\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageGuides(out, docsDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale generated page is still there: %v", err)
+	}
+	for _, file := range []string{handwritten, filepath.Join(out, "mail.md")} {
+		if _, err := os.Stat(file); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The theme's homepage shortcodes do not add the base path to a rooted link,
+// so the homepage spells it out.
+func TestHomepageLinksResolve(t *testing.T) {
+	config, err := os.ReadFile(filepath.Join("..", "..", "site", "hugo.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := regexp.MustCompile(`(?m)^baseURL: "https://[^/]+(/.*)"$`).FindSubmatch(config)
+	if base == nil {
+		t.Fatal("site/hugo.yaml has no baseURL")
+	}
+	home, err := os.ReadFile(filepath.Join(contentDir, "..", "_index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := site(t)
+	links := regexp.MustCompile(`link="([^"]+)"`).FindAllSubmatch(home, -1)
+	if len(links) == 0 {
+		t.Fatal("the homepage has no links")
+	}
+	for _, m := range links {
+		link := string(m[1])
+		if strings.HasPrefix(link, "https://") {
+			continue
+		}
+		name, ok := strings.CutPrefix(link, string(base[1])+"docs/")
+		_, isPage := pages[strings.TrimSuffix(name, "/")+".md"]
+		_, isSection := pages[name+"_index.md"]
+		if !ok || !isPage && !isSection {
+			t.Errorf("broken homepage link %s", link)
 		}
 	}
 }

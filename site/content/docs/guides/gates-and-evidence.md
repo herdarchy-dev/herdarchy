@@ -77,7 +77,7 @@ Other commands still run through `herdr pane run`; only agent launches are refus
 1. a push to the default branch;
 2. commits in which gitleaks finds a secret;
 3. more added lines than the budget in `[worker] diff_budget` or `[lint] max_diff_lines`, unless a `large_diff` approval exists for HEAD;
-4. a push to a public repository without an `ACCEPT` review. A repository counts as public unless `private_repo_rules` in `[review]` matches it.
+4. a push to a public repository without an `ACCEPT` review. In the `[review]` table, `private_repo_rules` and `public_repo_rules` classify repositories. The more specific match wins, and a tie counts as public. So does a repository that no rule matches.
 
 A `pre-push` hook that calls the gate can be this short. Git passes the pushed refs on standard input:
 

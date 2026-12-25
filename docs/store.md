@@ -1,4 +1,4 @@
-# The local store
+# The Local Store
 
 Each machine keeps one SQLite database, the local store, in a directory called the state root. It holds the machine's identity and the [mail](mail.md) between agents.
 
@@ -155,7 +155,7 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 | 1 | an error other than `store_busy` |
 | 75 | `store_busy`; run again later |
 
-The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
+The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see the [Mail guide](mail.md#exit-status-and-error-codes).
 
 | Error code | Cause |
 | --- | --- |
@@ -273,4 +273,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
-The schema has a version, 12 in this build. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
+The schema has a version, and a build works only with its own. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
