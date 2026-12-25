@@ -157,6 +157,8 @@ func recoverStuckBusyTurn(ctx context.Context, env Env, root string, seed store.
 			Turn:        store.TurnIdle,
 			APIError:    true,
 			Interrupted: rt.Interrupted,
+			RetryCount:  rt.RetryCount,
+			RetryAfter:  rt.RetryAfter,
 		}
 		if hasStart && (on == "" || wakingSinceStart) {
 			next.WakeAfterEvent = rt.StartEvent

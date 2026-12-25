@@ -758,9 +758,12 @@ const (
 
 // RoleTurn is where the hooks of a role last saw its session.
 type RoleTurn struct {
+	Role string
 	// Session is the Claude Code session ID.
-	Session string
-	Turn    string
+	Session    string
+	Turn       string
+	RetryCount int
+	RetryAfter string
 	// Ask is the ID of the ask that a Stop block showed the running turn,
 	// or "". The end of the turn is filed on it.
 	Ask string
@@ -821,8 +824,8 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 		INSERT INTO role_turns (
 			role, session, turn, ask, prompt_id, stops, filed,
 			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
-			user_spoke, user_answer_blocked, background, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			user_spoke, user_answer_blocked, background, retry_count, retry_after, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET
 			session = excluded.session, turn = excluded.turn, ask = excluded.ask,
 			prompt_id = excluded.prompt_id, stops = excluded.stops, filed = excluded.filed,
@@ -830,10 +833,12 @@ func (t *Tx) SetTurn(role string, rt RoleTurn) error {
 			interrupted = excluded.interrupted, rearm = excluded.rearm,
 			start_event = excluded.start_event, turn_id = excluded.turn_id,
 			user_spoke = excluded.user_spoke, user_answer_blocked = excluded.user_answer_blocked,
-			background = excluded.background, changed_at = excluded.changed_at`,
+			background = excluded.background, retry_count = excluded.retry_count,
+			retry_after = excluded.retry_after, changed_at = excluded.changed_at`,
 		role, rt.Session, rt.Turn, nullIfEmpty(rt.Ask), nullIfEmpty(rt.Prompt), rt.Stops,
 		nullIfEmpty(rt.Filed), rt.WakeAfterEvent, rt.APIError, rt.Interrupted, rt.Rearm, rt.StartEvent,
-		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, rt.Background, Stamp(t.now))
+		nullIfEmpty(rt.TurnID), rt.UserSpoke, rt.UserAnswerBlocked, rt.Background,
+		rt.RetryCount, nullIfEmpty(rt.RetryAfter), Stamp(t.now))
 	return err
 }
 
@@ -847,20 +852,52 @@ func nullIfEmpty(s string) *string {
 // Turn returns what SetTurn last recorded for role, or a zero RoleTurn.
 func (s *Snapshot) Turn(role string) (RoleTurn, error) {
 	var rt RoleTurn
-	var ask, prompt, filed, turnID sql.NullString
+	var ask, prompt, filed, turnID, retryAfter sql.NullString
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT session, turn, ask, prompt_id, stops, filed,
 			wake_after_event, api_error, interrupted, rearm, start_event, turn_id,
-			user_spoke, user_answer_blocked, background, changed_at
+			user_spoke, user_answer_blocked, background, retry_count, retry_after, changed_at
 		FROM role_turns WHERE role = ?`, role).
 		Scan(&rt.Session, &rt.Turn, &ask, &prompt, &rt.Stops, &filed,
 			&rt.WakeAfterEvent, &rt.APIError, &rt.Interrupted, &rt.Rearm, &rt.StartEvent, &turnID,
-			&rt.UserSpoke, &rt.UserAnswerBlocked, &rt.Background, &rt.ChangedAt)
+			&rt.UserSpoke, &rt.UserAnswerBlocked, &rt.Background, &rt.RetryCount, &retryAfter, &rt.ChangedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTurn{}, nil
 	}
 	rt.Ask, rt.Prompt, rt.Filed, rt.TurnID = ask.String, prompt.String, filed.String, turnID.String
+	rt.RetryAfter = retryAfter.String
 	return rt, err
+}
+
+func (s *Snapshot) DueTransientRetries(now time.Time) ([]RoleTurn, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT role, session, retry_count, retry_after FROM role_turns
+		WHERE turn = 'idle' AND api_error = 0 AND interrupted = 0 AND retry_after IS NOT NULL AND retry_after <= ?`, Stamp(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var turns []RoleTurn
+	for rows.Next() {
+		var rt RoleTurn
+		if err := rows.Scan(&rt.Role, &rt.Session, &rt.RetryCount, &rt.RetryAfter); err != nil {
+			return nil, err
+		}
+		turns = append(turns, rt)
+	}
+	return turns, rows.Err()
+}
+
+func (t *Tx) ClaimTransientRetry(role, session string) (bool, error) {
+	res, err := t.tx.ExecContext(t.ctx, `
+		UPDATE role_turns SET retry_after = NULL
+		WHERE role = ? AND session = ? AND turn = 'idle' AND api_error = 0
+			AND interrupted = 0 AND retry_after IS NOT NULL AND retry_after <= ?`, role, session, Stamp(t.now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // HasEventActor reports whether message_events already contains an entry

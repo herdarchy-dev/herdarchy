@@ -731,6 +731,8 @@ func startHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				WakeAfterEvent: rt.WakeAfterEvent,
 				APIError:       rt.APIError,
 				Interrupted:    rt.Interrupted,
+				RetryCount:     rt.RetryCount,
+				RetryAfter:     rt.RetryAfter,
 			}
 			if err := tx.SetTurn(h.role, idle); err != nil {
 				return err
@@ -884,6 +886,12 @@ func promptHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			if rt.StartEvent, err = tx.LastEvent(); err != nil {
 				return err
 			}
+			changed = true
+		}
+		if rt.RetryCount > 0 && rt.RetryAfter == "" && promptID != "" &&
+			(strings.HasPrefix(strings.TrimSpace(in.Prompt), transientRetryPromptPrefix) || strings.HasPrefix(strings.TrimSpace(in.LastUserInput), transientRetryPromptPrefix)) {
+			rt.Ask, rt.Filed = rt.Filed, ""
+			rt.Prompt, rt.Stops = promptID, 0
 			changed = true
 		}
 		if !isAgyContinuation && h.role == store.Meta && isUserPrompt(in.Prompt) && !rt.UserSpoke {
@@ -1052,6 +1060,8 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				APIError:       rt.APIError,
 				Interrupted:    true,
 				Rearm:          true,
+				RetryCount:     rt.RetryCount,
+				RetryAfter:     rt.RetryAfter,
 			}); err != nil {
 				return err
 			}
@@ -1379,7 +1389,58 @@ func filedOn(ask *store.Message) string {
 }
 
 func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
+	maxRetries := h.d.cfg.Mail.EffectiveTransientRetryMax()
+	exhausted := false
+	if isTransientStreamDisconnect(in) && maxRetries > 0 {
+		scheduled := false
+		err := h.write(ctx, env, func(tx *store.Tx) error {
+			scheduled, exhausted = false, false
+			rt, err := enterSession(tx, h, in.SessionID, false, "hook:stopfailure")
+			if err != nil {
+				return err
+			}
+			promptID := in.PromptID
+			if promptID == "" && h.host == hostAgy {
+				promptID = agyStopPromptID(rt, in, env.Now())
+			}
+			if rt.Interrupted || rt.RetryCount >= maxRetries {
+				exhausted = rt.RetryCount >= maxRetries
+				return nil
+			}
+			if rt.Ask != "" && rt.Prompt != promptID {
+				if err := releaseHeld(tx, h.role, rt, unfiledWhy, "hook:stopfailure"); err != nil {
+					return err
+				}
+				rt.Ask, rt.Prompt, rt.Stops, rt.Filed = "", "", 0, ""
+			} else if rt.Ask != "" {
+				rt.Ask, rt.Filed = "", rt.Ask
+			}
+			nextRetry := rt.RetryCount + 1
+			rt.Turn, rt.TurnID, rt.StartEvent = store.TurnIdle, "", 0
+			rt.APIError, rt.Interrupted, rt.Rearm, rt.Background = false, false, false, false
+			rt.RetryCount = nextRetry
+			rt.RetryAfter = env.Now().Add(h.d.cfg.Mail.EffectiveTransientRetryCooldown()).UTC().Format(time.RFC3339Nano)
+			if err := tx.SetTurn(h.role, rt); err != nil {
+				return err
+			}
+			_, err = tx.RecordEnforcerEvent(store.EnforcerEvent{
+				Enforcer: "transient_api_retry", Role: h.role, SessionID: in.SessionID,
+				Decision: "ok", Detail: fmt.Sprintf("scheduled %d/%d", nextRetry, maxRetries),
+			})
+			scheduled = err == nil
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if scheduled {
+			return nil
+		}
+	}
 	body := fmt.Sprintf("%s stopped on an API error: %s", h.role, orUnknown(in.Error))
+	if exhausted {
+		body += fmt.Sprintf("\ntransient retries exhausted (%d/%d)", maxRetries, maxRetries)
+	}
 	if in.ErrorDetails != nil {
 		details, ok := in.ErrorDetails.(string)
 		if !ok {
@@ -1485,6 +1546,8 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 			Turn:        store.TurnIdle,
 			APIError:    rt.APIError || apiError,
 			Interrupted: rt.Interrupted || !apiError,
+			RetryCount:  rt.RetryCount,
+			RetryAfter:  "",
 		}
 		markedAt := markAtEnd
 		if apiError && rt.Turn == store.TurnBusy && rt.TurnID == promptID {
@@ -1500,7 +1563,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 		}
 		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: apiError && !rt.APIError}
 		on := rt.Ask
-		if on == "" && rt.Prompt == promptID {
+		if on == "" && (rt.Prompt == promptID || rt.RetryCount > 0) {
 			on = rt.Filed
 		}
 		if on != "" {
@@ -1877,6 +1940,8 @@ func (w *waiter) follow(ctx context.Context, env Env) {
 					WakeAfterEvent: old.WakeAfterEvent,
 					APIError:       old.APIError,
 					Interrupted:    old.Interrupted,
+					RetryCount:     old.RetryCount,
+					RetryAfter:     old.RetryAfter,
 				})
 				if err != nil {
 					return err

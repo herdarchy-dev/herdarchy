@@ -25,6 +25,14 @@ func EmptyInput(agentCLI, rawPane string) bool {
 	}
 }
 
+// EmptyInputForRetry applies the conservative empty-input guard to retry targets.
+func EmptyInputForRetry(agentCLI, rawPane string) bool {
+	if agentCLI == "claude" {
+		return rawPane != "" && claudeEmptyInput(strings.Split(strings.TrimSuffix(rawPane, "\n"), "\n"))
+	}
+	return EmptyInput(agentCLI, rawPane)
+}
+
 // codexEmptyInput checks for Codex's padded single-line prompt:
 // blank padding row, a row starting with '›' whose remaining text is only
 // spaces or SGR-dim placeholder text, and a blank padding row below it.
@@ -58,6 +66,16 @@ func agyEmptyInput(lines []string) bool {
 			return false
 		}
 		return emptyAfterPrompt(lines[i], '>', true)
+	}
+	return false
+}
+
+func claudeEmptyInput(lines []string) bool {
+	for i := len(lines) - 1; i >= 0; i-- {
+		plain := strings.TrimLeftFunc(stripANSI(lines[i]), unicode.IsSpace)
+		if strings.HasPrefix(plain, "❯") {
+			return i > 0 && i+1 < len(lines) && isRuleLine(lines[i-1]) && isRuleLine(lines[i+1]) && emptyAfterPrompt(lines[i], '❯', true)
+		}
 	}
 	return false
 }

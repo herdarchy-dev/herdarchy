@@ -131,6 +131,9 @@ func agyStopPromptID(rt store.RoleTurn, in hookInput, now time.Time) string {
 	if in.PromptID != "" {
 		return in.PromptID
 	}
+	if rt.RetryCount > 0 && rt.RetryAfter == "" && rt.Turn == store.TurnBusy && rt.TurnID != "" {
+		return rt.TurnID
+	}
 	if in.ContinuationActive && rt.Prompt != "" {
 		return rt.Prompt
 	}

@@ -630,6 +630,7 @@ func TestTurn(t *testing.T) {
 		{Session: "s2", Turn: store.TurnIdle, WakeAfterEvent: 8, Interrupted: true},
 		{Session: "s2", Turn: store.TurnBusy, WakeAfterEvent: 8, Interrupted: true, Rearm: true, StartEvent: 8},
 		{Session: "s2", Turn: store.TurnIdle, Prompt: "p4", Stops: 2, WakeAfterEvent: 8, Interrupted: true, Rearm: true},
+		{Session: "s2", Turn: store.TurnIdle, RetryCount: 3, RetryAfter: "2030-01-01T09:00:05Z"},
 	} {
 		if err := set("w1", rt); err != nil {
 			t.Fatal(err)
@@ -662,6 +663,28 @@ func TestTurn(t *testing.T) {
 		if err := set("w1", rt); err == nil {
 			t.Errorf("SetTurn accepted %+v", rt)
 		}
+	}
+}
+
+func TestDueTransientRetriesAndAtomicClaim(t *testing.T) {
+	root := mailStore(t)
+	now := mailClock
+	storetest.Exec(t, root,
+		`INSERT INTO role_turns(role,session,turn,changed_at,retry_count,retry_after) VALUES('w1','s1','idle','2030-01-01T09:00:00Z',1,'2030-01-01T08:59:59Z')`,
+		`INSERT INTO role_turns(role,session,turn,changed_at,retry_after) VALUES('w2','s2','idle','2030-01-01T09:00:00Z','2030-01-01T09:00:01Z')`,
+		`INSERT INTO role_turns(role,session,turn,changed_at,retry_after) VALUES('w3','s3','busy','2030-01-01T09:00:00Z','2030-01-01T08:59:59Z')`,
+		`INSERT INTO role_turns(role,session,turn,changed_at,retry_after,api_error) VALUES('w4','s4','idle','2030-01-01T09:00:00Z','2030-01-01T08:59:59Z',1)`,
+		`INSERT INTO role_turns(role,session,turn,changed_at,retry_after,interrupted) VALUES('w5','s5','idle','2030-01-01T09:00:00Z','2030-01-01T08:59:59Z',1)`)
+	var due []store.RoleTurn
+	if err := store.Read(context.Background(), root, func(s *store.Snapshot) error { var err error; due, err = s.DueTransientRetries(now); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].Role != "w1" || due[0].Session != "s1" || due[0].RetryCount != 1 {
+		t.Fatalf("due retries = %+v, want only w1/s1 retry 1", due)
+	}
+	var claimed bool
+	if err := write(root, now, func(tx *store.Tx) error { var err error; claimed, err = tx.ClaimTransientRetry("w1", "s1"); return err }); err != nil || !claimed {
+		t.Fatalf("claim = %v, %v", claimed, err)
 	}
 }
 

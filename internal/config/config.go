@@ -202,8 +202,26 @@ type Lint struct {
 type Mail struct {
 	// TaskCommand, when set, is run best-effort after mail commits that carry
 	// a task_id: `<cmd> <status> --task ID --message ID --from ROLE --to ROLE -- <summary>`.
-	TaskCommand string `toml:"task_command"`
+	TaskCommand                   string `toml:"task_command"`
+	TransientRetryMax             *int   `toml:"transient_retry_max"`
+	TransientRetryCooldownSeconds *int   `toml:"transient_retry_cooldown_seconds"`
 }
+
+func (m Mail) EffectiveTransientRetryMax() int {
+	if m.TransientRetryMax == nil {
+		return 2
+	}
+	return *m.TransientRetryMax
+}
+
+func (m Mail) EffectiveTransientRetryCooldown() time.Duration {
+	if m.TransientRetryCooldownSeconds == nil {
+		return 5 * time.Second
+	}
+	return time.Duration(*m.TransientRetryCooldownSeconds) * time.Second
+}
+
+func intPointer(v int) *int { return &v }
 
 // Patrol configures `herdarchy patrol`.
 type Patrol struct {
@@ -390,6 +408,12 @@ func readProtected(path string) ([]byte, error) {
 }
 
 func (c Config) validate() error {
+	if v := c.Mail.TransientRetryMax; v != nil && (*v < 0 || *v > 5) {
+		return fmt.Errorf("mail.transient_retry_max must be between 0 and 5, got %d", *v)
+	}
+	if v := c.Mail.TransientRetryCooldownSeconds; v != nil && (*v < 0 || *v > 300) {
+		return fmt.Errorf("mail.transient_retry_cooldown_seconds must be between 0 and 300, got %d", *v)
+	}
 	for name, dir := range c.Gate.ChezmoiSources {
 		if strings.TrimSpace(dir) == "" {
 			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
