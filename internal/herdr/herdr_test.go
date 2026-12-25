@@ -532,8 +532,8 @@ func TestPaneMetadataAndRunArguments(t *testing.T) {
 		t.Fatalf("PaneRun: %v", err)
 	}
 	want := [][]string{
-		{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w1:p1"},
-		{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--clear-token", "herdarchy-consult", "w1:p1"},
+		{"herdr", "pane", "report-metadata", "w1:p1", "--source", "herdarchy", "--token", "herdarchy-consult=1"},
+		{"herdr", "pane", "report-metadata", "w1:p1", "--source", "herdarchy", "--clear-token", "herdarchy-consult"},
 		{"herdr", "pane", "run", "w1:p1", "'/opt/agent' '--flag'"},
 	}
 	if got := fake.Calls(); len(got) != len(want) {

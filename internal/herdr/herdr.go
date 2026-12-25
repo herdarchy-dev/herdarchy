@@ -727,14 +727,14 @@ func (c Client) PaneReportMetadata(ctx context.Context, paneID, token, value str
 	if err := safeArg("token", token); err != nil {
 		return err
 	}
-	args := []string{"pane", "report-metadata", "--source", "herdarchy"}
+	args := []string{"pane", "report-metadata", paneID, "--source", "herdarchy"}
 	if value == "" {
-		args = append(args, "--clear-token", token, paneID)
+		args = append(args, "--clear-token", token)
 	} else {
 		if err := safeArg("token value", value); err != nil {
 			return err
 		}
-		args = append(args, "--token", token+"="+value, paneID)
+		args = append(args, "--token", token+"="+value)
 	}
 	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
 		if isNotFoundCode(errorCode(err)) {
