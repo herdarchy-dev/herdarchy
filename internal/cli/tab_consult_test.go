@@ -111,7 +111,7 @@ func TestTabConsultUsesSpawnSettingsForNewLaunch(t *testing.T) {
 	assertConsultCall(t, calls, 0, "herdr", "workspace", "list")
 	assertConsultCall(t, calls, 1, "prepare", "--ensure")
 	assertConsultCall(t, calls, 2, "herdr", "tab", "create", "--no-focus", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--label", "consultation", "--env", "CONSULT_ENV=ready")
-	assertConsultCall(t, calls, 3, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p1")
+	assertConsultCall(t, calls, 3, "herdr", "pane", "report-metadata", "w-demo:p1", "--source", "herdarchy", "--token", "herdarchy-consult=1")
 	assertConsultCall(t, calls, 4, "herdr", "pane", "process-info", "--pane", "w-demo:p1")
 	if len(calls) != 6 || calls[5].Name != "herdr" || !slices.Equal(calls[5].Args, []string{"agent", "start", consultAgentName("w-demo:p1"), "--kind", "codex", "--pane", "w-demo:p1", "--timeout", "60000", "--", "--configured", "value", "--user-flag", "hello world", "--no-daemon"}) {
 		t.Fatalf("agent start = %+v", calls)
@@ -126,7 +126,7 @@ func TestTabConsultExplicitLauncherSkipsSpawnDefaultsAndQuotesArgs(t *testing.T)
 	calls := h.runner.Calls()
 	assertConsultCall(t, calls, 0, "herdr", "workspace", "list")
 	assertConsultCall(t, calls, 1, "herdr", "tab", "create", "--no-focus", "--workspace", "w-demo", "--cwd", "/workspace/repo")
-	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p1")
+	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "w-demo:p1", "--source", "herdarchy", "--token", "herdarchy-consult=1")
 	assertConsultCall(t, calls, 3, "herdr", "pane", "process-info", "--pane", "w-demo:p1")
 	assertConsultCall(t, calls, 4, "herdr", "pane", "run", "w-demo:p1", `'/opt/consult launcher' '--feature' 'two words' 'a'\''b'`)
 	if len(calls) != 5 {
@@ -142,7 +142,7 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 	calls := h.runner.Calls()
 	assertConsultCall(t, calls, 0, "prepare", "--ensure")
 	assertConsultCall(t, calls, 1, "herdr", "pane", "list")
-	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8")
+	assertConsultCall(t, calls, 2, "herdr", "pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--token", "herdarchy-consult=1")
 	assertConsultCall(t, calls, 3, "herdr", "pane", "process-info", "--pane", "w-demo:p8")
 	assertConsultCall(t, calls, 4, "herdr", "agent", "start", consultAgentName("w-demo:p8"), "--kind", "codex", "--pane", "w-demo:p8", "--timeout", "60000", "--env", "CONSULT_ENV=ready", "--", "--configured", "value", "--no-daemon")
 
@@ -150,8 +150,8 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{args: []string{"--mark", "w-demo:p2"}, want: []string{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p2"}},
-		{args: []string{"--mark", "w-demo:p2", "--clear"}, want: []string{"herdr", "pane", "report-metadata", "--source", "herdarchy", "--clear-token", "herdarchy-consult", "w-demo:p2"}},
+		{args: []string{"--mark", "w-demo:p2"}, want: []string{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--token", "herdarchy-consult=1"}},
+		{args: []string{"--mark", "w-demo:p2", "--clear"}, want: []string{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--clear-token", "herdarchy-consult"}},
 	} {
 		h.runner = &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
 			return []byte(`{"result":{"ok":true}}`), nil
@@ -200,14 +200,14 @@ func TestTabConsultRelaunchFailureRollsBackNewMark(t *testing.T) {
 			if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex"); code != ExitTempFail {
 				t.Fatalf("exit=%d, want agent start failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 			}
-			if len(metadataCalls) == 0 || !slices.Equal(metadataCalls[0], []string{"pane", "report-metadata", "--source", "herdarchy", "--token", "herdarchy-consult=1", "w-demo:p8"}) {
+			if len(metadataCalls) == 0 || !slices.Equal(metadataCalls[0], []string{"pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--token", "herdarchy-consult=1"}) {
 				t.Fatalf("consultation mark was not set before relaunch: %v", metadataCalls)
 			}
 			if initiallyMarked {
 				if len(metadataCalls) != 1 {
 					t.Fatalf("failed relaunch cleared a pre-existing mark: %v", metadataCalls)
 				}
-			} else if len(metadataCalls) != 2 || !slices.Equal(metadataCalls[1], []string{"pane", "report-metadata", "--source", "herdarchy", "--clear-token", "herdarchy-consult", "w-demo:p8"}) {
+			} else if len(metadataCalls) != 2 || !slices.Equal(metadataCalls[1], []string{"pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--clear-token", "herdarchy-consult"}) {
 				t.Fatalf("failed relaunch did not clear its new mark: %v", metadataCalls)
 			}
 		})
