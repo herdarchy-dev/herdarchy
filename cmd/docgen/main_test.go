@@ -163,8 +163,14 @@ func TestGuidesIndexListsEveryGuide(t *testing.T) {
 
 func TestRewriteLinks(t *testing.T) {
 	for in, want := range map[string]string{
-		"[a](store.md)":                       "[a](/docs/guides/store/)",
-		"[a](mail.md#wait)":                   "[a](/docs/guides/mail/#wait)",
+		"[a](store.md)":     "[a](/docs/guides/store/)",
+		"[a](mail.md#wait)": "[a](/docs/guides/mail/#wait)",
+		"[a](../site/content/docs/guides/plugins-and-hooks.md)":  "[a](/docs/guides/plugins-and-hooks/)",
+		"[a](../site/content/docs/guides/gates-and-evidence.md)": "[a](/docs/guides/gates-and-evidence/)",
+		"[a](../site/content/docs/guides/handoffs.md)":           "[a](/docs/guides/handoffs/)",
+		"[a](../site/content/docs/guides/multiple-machines.md)":  "[a](/docs/guides/multiple-machines/)",
+		"[a](commands.md)": "[a](/docs/reference/commands/)",
+		"[a](design.md#d-8-lead-failover-planned-not-implemented)": "[a](/docs/architecture/#d-8-lead-failover-planned-not-implemented)",
 		"[a](#faults)":                        "[a](#faults)",
 		"[a](https://example.com/x.md)":       "[a](https://example.com/x.md)",
 		"[a](../plugins/herdr/)":              "[a](" + repoURL + "/tree/main/plugins/herdr/)",
@@ -175,6 +181,33 @@ func TestRewriteLinks(t *testing.T) {
 		if got := rewriteLinks(in); got != want {
 			t.Errorf("rewriteLinks(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestArchitectureAndCommandsPagesAreStaged(t *testing.T) {
+	pages := site(t)
+	for file, link := range map[string]string{
+		"architecture/_index.md": "[Mail guide](/docs/guides/mail/)",
+		"reference/commands.md":  "[Design](/docs/architecture/)",
+	} {
+		body, ok := pages[file]
+		if !ok {
+			t.Errorf("missing generated page %s", file)
+			continue
+		}
+		if !strings.Contains(body, link) {
+			t.Errorf("%s does not contain rewritten link %q", file, link)
+		}
+	}
+	if strings.Contains(pages["guides/_index.md"], "/docs/guides/commands/") || strings.Contains(pages["guides/_index.md"], "/docs/guides/design/") {
+		t.Error("guides index contains a reference or architecture page")
+	}
+}
+
+func TestCLIReferenceIncludesVersionFlag(t *testing.T) {
+	page := site(t)["reference/cli/_index.md"]
+	if !strings.Contains(page, "-v, --version") {
+		t.Fatal("CLI root options omit -v, --version")
 	}
 }
 
@@ -208,17 +241,7 @@ func TestStageGuidesRemovesOnlyStaleGeneratedPages(t *testing.T) {
 	}
 }
 
-// The theme's homepage shortcodes do not add the base path to a rooted link,
-// so the homepage spells it out.
-func TestHomepageLinksResolve(t *testing.T) {
-	config, err := os.ReadFile(filepath.Join("..", "..", "site", "hugo.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := regexp.MustCompile(`(?m)^baseURL: "https://[^/]+(/.*)"$`).FindSubmatch(config)
-	if base == nil {
-		t.Fatal("site/hugo.yaml has no baseURL")
-	}
+func TestHomepageLinksAreBaseRelative(t *testing.T) {
 	home, err := os.ReadFile(filepath.Join(contentDir, "..", "_index.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +256,11 @@ func TestHomepageLinksResolve(t *testing.T) {
 		if strings.HasPrefix(link, "https://") {
 			continue
 		}
-		name, ok := strings.CutPrefix(link, string(base[1])+"docs/")
+		if strings.HasPrefix(link, "/") || strings.Contains(link, "/herdarchy/") {
+			t.Errorf("homepage link %s must be base-relative", link)
+			continue
+		}
+		name, ok := strings.CutPrefix(link, "docs/")
 		_, isPage := pages[strings.TrimSuffix(name, "/")+".md"]
 		_, isSection := pages[name+"_index.md"]
 		if !ok || !isPage && !isSection {

@@ -1,6 +1,6 @@
 # Patrol
 
-`herdarchy patrol` checks the local machine — and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH — in a single non-LLM pass. It writes all open findings to the persistent Inbox feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`).
+`herdarchy patrol` checks the local machine — and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH — in a single non-LLM pass. It writes all open findings to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for an external Inbox app to display, and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`).
 
 Use `herdarchy service install --every 2m --remotes` (or `herdarchy mail sweep --remotes --with-patrol`) to run patrol on a schedule.
 
@@ -38,9 +38,9 @@ Patrol reports actionable symptoms across local and remote hosts:
 | `orphan_worktree`                          | Linked worktree WS   | Linked worktree workspace with no active role or running agent whose checkout is clean (or whose path/status could not be verified)                                                                                                                                                                                               |
 | `dirty_orphan_worktree`                    | Linked worktree WS   | Linked worktree workspace with no active role or running agent whose checkout has uncommitted changes (`git status --porcelain=v1 --branch`); reported with dirty-file count, branch, workspace/pane ID, and path, and never auto-deleted or force-removed                                                                        |
 | `empty_shell_workspace`                    | Non-worktree WS      | Non-worktree workspace with no running agent or tracked role whose panes are all idle bare shells (excludes home `~`, non-shell foreground processes, and parent repo workspaces owning linked worktrees; read-only)                                                                                                              |
-| `empty_shell_tab`                          | Tracked / home WS    | Tracked-role shell tab, or each idle bare-shell tab after the smallest tab ID in a home `~` workspace (excludes non-shell foreground processes and active role/agent tabs; read-only)                                                                                                                                             |
+| `empty_shell_tab`                          | Tracked / home WS    | Idle bare-shell tab beside a tracked role, except the retained repo-root anchor, or each idle bare-shell tab after the smallest tab ID in a home `~` workspace (excludes non-shell foreground processes and active role/agent tabs; read-only)                                                                                    |
 
-The home workspace (`~`) never gets an `empty_shell_workspace` finding. Patrol audits its idle bare-shell tabs even when it has no tracked roles and keeps the smallest tab ID as its single anchor; later idle bare-shell tabs are reported as `empty_shell_tab`.
+The home workspace (`~`) never gets an `empty_shell_workspace` finding. Patrol audits its idle bare-shell tabs even when it has no tracked roles and keeps the smallest tab ID as its single anchor; later idle bare-shell tabs are reported as `empty_shell_tab`. In a tracked role's repository workspace, it keeps the smallest repo-root tab as an anchor only when all repo-root tabs are idle bare shells; it reports the other idle shell tabs.
 
 Pane reads skip `working` panes and inspect up to 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. The restart finding matches only the documented two-line Codex hook approval failure; it does not infer other hook errors.
 

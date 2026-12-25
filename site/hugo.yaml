@@ -16,13 +16,14 @@ menu:
   main:
     - {name: Getting Started, pageRef: /docs/getting-started, weight: 1}
     - {name: Guides, pageRef: /docs/guides, weight: 2}
-    - {name: Reference, pageRef: /docs/reference, weight: 3}
+    - {name: Architecture, pageRef: /docs/architecture, weight: 3}
+    - {name: Reference, pageRef: /docs/reference, weight: 4}
     - name: Search
-      weight: 4
+      weight: 5
       params: {type: search}
     - name: GitHub
       url: https://github.com/herdarchy-dev/herdarchy
-      weight: 5
+      weight: 6
       params: {icon: github}
 params:
   description: Herdarchy coordinates Claude Code, Codex and Antigravity agents in herdr panes as one team, with enforced task handoffs, mail, reviews and cleanup.

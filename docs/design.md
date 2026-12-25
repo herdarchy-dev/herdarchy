@@ -15,7 +15,7 @@ Herdarchy moves the deterministic parts of that work into one CLI. Its rule is:
 | Role             | Responsibility                                                                                                          |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | User             | Sets requirements; gives final approval for scope changes, merges, config changes, deletions and paid jobs              |
-| Meta             | Oversees all projects and machines; handles symptoms patrol reports; relays messages verbatim; owns the task tree       |
+| Meta             | Oversees all projects and machines; handles symptoms reported by patrol; relays messages verbatim; owns the task tree   |
 | Lead (Task Lead) | Plans one project, splits it into tasks, delegates to Workers, collects and checks results, arranges independent review |
 | Worker           | Researches, implements, tests or drafts in its own environment; writes to GitHub only after approval                    |
 | Reviewer         | A one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT`                                   |
@@ -46,7 +46,7 @@ Past operation showed these mechanisms caused more harm than they prevented, so 
 
 - Hooks that keep an agent's turn going without a bound. The mail Stop hook blocks a turn only at its first 8 Stops, which Claude Code always follows. For one ask it blocks another role's turn at most twice: to show it, and to ask once for a verdict. Meta's turn is blocked at each Stop at which it has unread mail that wakes it, which is shown all at once, so up to the 8 Stops.
 - Hooks that call an LLM synchronously. Gates are fast deterministic checks.
-- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, a Lead that no live agent has the name of, and any agent on the machine whose status is `blocked`. Later versions add unreachable machines.
+- Alerts for an idle Lead whose screen has not changed. Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done or blocked with nothing to wait for, a Lead that no live agent has the name of, blocked agents and unreachable hosts.
 - Driving restarts or safety decisions from screen text or tab titles. State comes from structured APIs and explicit state machines.
 - A background garbage collector that deletes without asking. Cleanup is an explicit command with safety checks.
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
@@ -64,15 +64,15 @@ Configuration lives in `$XDG_CONFIG_HOME/herdarchy/`:
 
 State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one source of truth:
 
-| Information                                                                                                                                                           | Source of truth                                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Workspaces, tabs, panes, agent state                                                                                                                                  | herdr on each machine; patrol, the mail commands and the mail sweep read it live |
-| A Lead's next due time                                                                                                                                                | The Lead's pane metadata (`due` token)                                           |
-| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode)                                              |
-| Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                         |
-| Active patrol findings for human visibility                                                                                                                           | Inbox feed (`$HOME/.local/state/inbox/feeds/herdarchy-patrol.json`)              |
+| Information                                                                                                                                                           | Source of truth                                                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Workspaces, tabs, panes, agent state                                                                                                                                  | herdr on each machine; patrol, the mail commands and the mail sweep read it live                                                |
+| A Lead's next due time                                                                                                                                                | The Lead's pane metadata (`due` token)                                                                                          |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode)                                                                                             |
+| Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                                                                        |
+| Active patrol findings for human visibility                                                                                                                           | Optional local JSON feed under `$HOME/.local/state/inbox/feeds/` for an external Inbox app to display (`herdarchy-patrol.json`) |
 
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its schema is versioned with migrations (`STRICT` tables and `CHECK` constraints); older stores are refused as `schema_unsupported`, and newer stores as `schema_too_new`, rather than migrated. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See the [Store guide](store.md) for the exact protection, corruption, and WAL-recovery rules.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its current schema is version 16 (`SchemaVersion = 16`) and uses migrations, `STRICT` tables and `CHECK` constraints. Ordinary commands refuse an older store as `schema_unsupported`; `herdarchy store migrate` backs up an older enrolled store before upgrading it. A newer store is refused as `schema_too_new`. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See the [Store guide](store.md) for the exact protection, corruption, and WAL-recovery rules.
 
 ## Patrol
 
@@ -88,20 +88,19 @@ Deterministic CLI gates backed by SQLite enforce operational rules instead of le
 - **Worker policy (`worker spawn`)**: Enforce `[worker]` model/effort/permission defaults.
 - **Tier, name and placement rules (`internal/policy`)**: Pure functions for role names (`lead-<project>`, `worker-<engine>-<task>`, at most 32 characters of `[a-z][a-z0-9_-]`), the project slug (from the origin repository name, else the directory name, or `--project`), and the workspace, tab and working directory of each tier. Two config keys feed them: `[naming.engines]` maps a model name or glob to an engine name (for example `"model-c-*" = "gamma"`; a model that matches nothing is refused), and `[hierarchy] mode` is `"warn"` (default) or `"enforce"`. `worker spawn` names and places roles with these rules.
 
-## CLI shape (proposed)
+## CLI shape (decided)
 
 Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--help` and argument errors never write files, databases or queues.
 
 | Exit code | Meaning                                                               | Caller's response                                             |
 | --------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
-| 0         | Done                                                                  | Read the output and continue                                  |
-| 1         | General error: bad arguments, unexpected failure                      | Read the error and stop                                       |
-| 2         | Gate refused: not approved, SHA mismatch, unsafe deletion             | Fix the cause, then run again                                 |
-| 3         | Stopped at a dialog: untrusted repository, unreviewed hooks           | Ask a human or the parent                                     |
-| 75        | Temporarily unavailable: input busy, machine unreachable              | Check state, then retry                                       |
+| 0         | Success                                                               | Read the output and continue                                  |
+| 1         | Invocation, configuration, store or output error                      | Read the error and stop                                       |
+| 2         | Deterministic gate refusal                                            | Fix the cause, then run again                                 |
+| 75        | Temporary dependency failure or partial completion                    | Check state, then retry                                       |
 | 76        | Mail waiter must restart after its executable or store schema changes | Let the Claude hook wake the session and start a fresh waiter |
 
-`herdarchy mail hook wait` exits 2 for another reason: on that code, Claude Code wakes the session that runs the hook.
+`herdarchy mail hook wait` also exits 2 when it wakes an idle Claude Code session for unread mail.
 
 ## Decisions
 
@@ -115,7 +114,7 @@ Local messaging between roles is stored in SQLite (`messages`) and delivered thr
 
 - **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
 - **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short nudge that makes room for the Stop-hook mail and tells the agent to carry it out normally, using tools as needed. The nudge is sent only when the input is empty; message bodies still travel strictly through `--host codex` / `--host agy` hooks.
-- **Cross-machine messaging (decided: SSH relay)**: zero remote daemons (compatible with systemd-less Docker containers). `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` pulls replies/asks addressed to `meta` back to Mac idempotently.
+- **Cross-machine messaging (decided: SSH relay)**: zero remote daemons (compatible with systemd-less Docker containers). `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` pulls replies and asks addressed to `meta` back to the coordinator idempotently.
 
 ### D-3: Command set (decided: A)
 
@@ -138,14 +137,14 @@ Settings and state follow XDG; herdr is the source of truth for terminal state; 
 
 - **A (decided)**: standalone CLI with no daemon. Agent hooks, including `wait`, and a scheduled LaunchAgent (`herdarchy service install --every 2m --remotes`) run it. An optional Herdr plugin forwards lifecycle events to it for tab labels, blocked-agent notices and workspace order.
 
-### D-8: Lead failover (decided: A)
+### D-8: Lead failover (planned; not implemented)
 
-When a Lead stops on a limit it cannot clear by itself (for example a budget or rate limit that lasts hours), a temporary Lead running a different engine kind takes over the role until the limit clears. Agents and commands identify a role by the herdr agent name of the caller's pane, so taking over means moving that name, not only the store binding.
+This is the planned design for a Lead stopped by a limit it cannot clear by itself (for example a budget or rate limit that lasts hours). `herdarchy failover start` and `herdarchy failover return` are not implemented. If built, a temporary Lead running a different engine kind would take over the role until the limit clears. Agents and commands identify a role by the herdr agent name of the caller's pane, so taking over means moving that name, not only the store binding.
 
-- **A (decided): swap, started and returned manually.** A pilot-light standby, started only when needed.
-  - **Start**: patrol and a configured probe report the stop, its cause, and when it should clear. The user approves each failover once. `failover start` removes the name from the stopped Lead's pane first (the fence), splits that pane, starts the temporary Lead under the role name, and commits a D-4 handoff whose bundle carries open asks, children, and the stopped Lead's screen history. The stopped Lead stays open but unnamed, so it can no longer send mail or spawn as the role.
-  - **Return**: once the probe reports the limit clear on consecutive patrol passes, the temporary Lead writes return notes and the user approves the return. `failover return` hands the notes to the original Lead, moves the name back only after the original Lead replies READY, and closes the pane it created. If the original Lead does not answer, the handoff is aborted and the temporary Lead keeps the role.
-  - Nothing switches automatically in either direction. A failover does not lift the limit for children that use the same blocked provider; the temporary Lead keeps conversation and decisions moving, and does not replace those workers.
+- **A (planned): a manual swap and return.** The approach uses a pilot-light standby, started only when needed.
+  - **Start**: patrol and a configured probe would report the stop, its cause, and when it should clear. The user would approve each failover once. `failover start` would remove the name from the stopped Lead's pane first (the fence), split that pane, start the temporary Lead under the role name, and commit a D-4 handoff whose bundle carries open asks, children, and the stopped Lead's screen history. The stopped Lead would stay open but unnamed, so it could no longer send mail or spawn as the role.
+  - **Return**: once the probe reports the limit clear on consecutive patrol passes, the temporary Lead would write return notes and the user would approve the return. `failover return` would hand the notes to the original Lead, move the name back only after the original Lead replies READY, and close the pane it created. If the original Lead does not answer, the handoff would be aborted and the temporary Lead would keep the role.
+  - Nothing would switch automatically in either direction. A failover would not lift the limit for children that use the same blocked provider; the temporary Lead would keep conversation and decisions moving without replacing those workers.
 - **B (dropped): a deputy child under the stopped Lead.** The role does not move, so child replies and Meta's asks still go to the stopped Lead. The deputy cannot do the core Lead work of handling mail and children.
 - **C (dropped): an always-on warm standby per Lead.** It has the freshest context, but every Lead on every machine pays for an idle standby and per-turn sync, and switching on a health check alone acts on false positives.
 - **D (dropped): replace the engine in the same pane.** No name move is needed, but stopping the original process loses its running state and part of its context on return, and the two Leads cannot be seen side by side. Restarting the original from its saved conversation is kept inside A as a recovery path for when the original pane has closed.
@@ -178,13 +177,13 @@ Who may start whom:
 
 Placement per tier:
 
-| Tier                            | Machine                                                                  | Workspace                                                                                                                                                                        | Tab                                                            | Working directory                                                      |
-| ------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Meta                            | The coordinator                                                          | Meta's workspace                                                                                                                                                                 | First, alone                                                   | Meta's state directory, outside any Git checkout                       |
-| Lead                            | Where the project is worked on; one Lead per project across all machines | The repository's main workspace (`worktree.repo_root` matches, `is_linked_worktree` is false); created if missing; refused with a request for `--workspace` if there are several | First, alone; other panes move to a new tab and are not closed | `$XDG_STATE_HOME/herdarchy/leads/<project>` (outside Git, mode 0700)   |
-| Lead stand-in during a failover | Same as the Lead                                                         | Same                                                                                                                                                                             | Splits the Lead's tab                                          | Same as the Lead, taken from the policy                                |
-| Implementation Worker           | Same as its Lead                                                         | Its own linked Git worktree workspace                                                                                                                                            | First                                                          | That worktree                                                          |
-| Research or review Worker       | Same as its parent                                                       | The parent's workspace                                                                                                                                                           | New tab                                                        | The parent's directory; a `--cwd` inside a Git working tree is refused |
+| Tier                                    | Machine                                                                  | Workspace                                                                                                                                                                        | Tab                                                            | Working directory                                                      |
+| --------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Meta                                    | The coordinator                                                          | Meta's workspace                                                                                                                                                                 | First, alone                                                   | Meta's state directory, outside any Git checkout                       |
+| Lead                                    | Where the project is worked on; one Lead per project across all machines | The repository's main workspace (`worktree.repo_root` matches, `is_linked_worktree` is false); created if missing; refused with a request for `--workspace` if there are several | First, alone; other panes move to a new tab and are not closed | `$XDG_STATE_HOME/herdarchy/leads/<project>` (outside Git, mode 0700)   |
+| Planned Lead stand-in during a failover | Same as the Lead                                                         | Same                                                                                                                                                                             | Splits the Lead's tab                                          | Same as the Lead, taken from the policy                                |
+| Implementation Worker                   | Same as its Lead                                                         | Its own linked Git worktree workspace                                                                                                                                            | First                                                          | That worktree                                                          |
+| Research or review Worker               | Same as its parent                                                       | The parent's workspace                                                                                                                                                           | New tab                                                        | The parent's directory; a `--cwd` inside a Git working tree is refused |
 
 A Lead does not run in the main checkout. With its directory outside the repository, the rule "an agent inside a Git working tree runs in a linked worktree" holds with no exception for Leads, and editing the main checkout needs an explicit absolute path. Per-engine deny rules cannot give the same guarantee, because they do not bound writes made through a shell.
 
@@ -197,7 +196,7 @@ Names:
 | Worker | `worker-<engine>-<task>`, for example `worker-codex-fix-login` | `<engine>` comes from the model through `[naming.engines]` in configuration; `<task>` is a short name passed with `--task`. At most 32 characters in all                                           |
 
 - Every name fits herdr's grammar `[a-z][a-z0-9_-]{0,31}`. The store accepts a wider grammar, so older names stay readable as history.
-- A Lead name carries no engine, so switching a Lead's engine keeps its name. A Worker name carries its engine, because a Worker never switches engines.
+- A Lead name carries no engine, so switching a Lead's engine keeps its name. A Worker name carries its engine; when its model maps to a different engine, the next hook or mail sweep renames the role automatically, unless the target name is already taken or the role has an open handoff.
 - If the engine cannot be determined, spawn refuses and asks for `--engine` instead of guessing.
 - Lead names are unique per project across all machines; Worker names are unique per machine, like herdr's.
 

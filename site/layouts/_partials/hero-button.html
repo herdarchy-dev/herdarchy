@@ -1,0 +1,6 @@
+{{- $link := .link -}}
+{{- $href := $link -}}
+{{- if not (hasPrefix $link "http") -}}
+  {{- $href = relURL (strings.TrimPrefix "/" $link) -}}
+{{- end -}}
+<a href="{{ $href }}" class="{{ .class }}"{{ if hasPrefix $link "http" }} target="_blank" rel="noreferrer"{{ end }}><span class="hx:inline-flex hx:items-center hx:gap-2">{{ partial "utils/icon.html" (dict "name" .icon "attributes" "height=1.15rem") }}{{ .text }}</span></a>

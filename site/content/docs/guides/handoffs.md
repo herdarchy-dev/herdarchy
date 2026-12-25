@@ -2,16 +2,18 @@
 title: Handoffs
 description: Move the Meta or a Lead role to a new agent session or another agent engine without losing its open asks.
 weight: 40
+prev: docs/guides/gates-and-evidence
+next: docs/guides/multiple-machines
 ---
 
 A handoff moves a role to a new agent. Use one when Meta's session has grown too long, or when a Lead should continue on another engine. The role keeps its name, children and open asks; only the pane behind it changes.
 
-| State | Meaning |
-| --- | --- |
+| State       | Meaning                                                  |
+| ----------- | -------------------------------------------------------- |
 | `preparing` | The role's state is saved in a bundle; nothing has moved |
-| `staged` | The replacement agent is running in its own pane |
-| `committed` | The role belongs to the replacement |
-| `aborted` | The handoff was cancelled and the role did not change |
+| `staged`    | The replacement agent is running in its own pane         |
+| `committed` | The role belongs to the replacement                      |
+| `aborted`   | The handoff was cancelled and the role did not change    |
 
 ## Hand over a role
 

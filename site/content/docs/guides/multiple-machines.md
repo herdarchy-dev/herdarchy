@@ -2,6 +2,8 @@
 title: Multiple Machines
 description: Run agents on remote herdr hosts with SSH mail relay and patrol, and keep workspaces sorted.
 weight: 50
+prev: docs/guides/handoffs
+next: docs/guides/patrol
 ---
 
 One machine, the coordinator, runs Meta. Leads and Workers can run on any host that the coordinator reaches over SSH. Remote hosts run no Herdarchy daemon: the coordinator pulls from them and pushes to them.
@@ -62,7 +64,7 @@ herdarchy workspace sort --dry-run
 herdarchy workspace sort --remotes
 ```
 
-Meta's workspace comes first. The others follow by label, and each linked worktree sits below its repository. The command also sorts the saved SSH machines, unless you pass `--machines=false`. `--remotes` sorts the workspaces on enabled hosts as well.
+The active Meta workspace and its linked worktrees come first. Other home workspaces labeled `~` follow, each with its linked worktrees; remaining workspaces follow by label with their linked worktrees. If Meta is in a `~` workspace, it appears only once. The command also sorts saved SSH machines unless you pass `--machines=false`. `--remotes` sorts the workspaces on enabled hosts as well. Patrol exempts `~` from `empty_shell_workspace`, keeps its smallest idle bare-shell tab as an anchor, and reports later idle shell tabs as `empty_shell_tab`.
 
 You rarely need to run it. The [Herdr plugin](/docs/guides/plugins-and-hooks/#herdr-plugin) sorts the local sidebar when a workspace is created, renamed or closed, and the mail sweep sorts it at each pass.
 

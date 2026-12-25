@@ -1,6 +1,6 @@
 # Mail
 
-Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as the [Store guide](store.md) describes. The mail works with Claude Code, Codex, and Antigravity (`agy`) agents that run in herdr panes.
+Herdarchy carries mail between the agents of one machine: asks that need an answer, the replies that answer them, and notes. The mail is kept in the local store, so set that up first, as [store.md](store.md) describes. The mail works with Claude Code, Codex, and Antigravity (`agy`) agents that run in herdr panes.
 
 An agent sends an ask or a note with `herdarchy mail send`. It does not read its mail itself: agent hooks (`--host claude|codex|agy`) show the mail to the agent, and file the last message of a turn that was shown an ask as the answer to that ask. `herdarchy mail sweep` finds the mail that no agent acts on.
 
@@ -83,7 +83,7 @@ herdarchy mail forward 9a4f1b20-7d2a-4c11-9e1e-2241f3c6a801 --to user
 herdarchy mail reply 3f1b9c2e-8a04-4d12-8b34-7a6c5e4d3f21 "Use option B."
 ```
 
-- `mail forward ID --to ROLE [BODY...|-]` forwards an open ask or forward addressed to the caller up the chain. When `BODY` is omitted, the original body is kept verbatim. Only `meta` may send or forward asks to `user` (which have no due time and show immediately in `mail sweep`'s Inbox feed as `user_ask`).
+- `mail forward ID --to ROLE [BODY...|-]` forwards an open ask or forward addressed to the caller up the chain. When `BODY` is omitted, the original body is kept verbatim. Only `meta` may send or forward asks to `user` (which have no due time and appear as `user_ask` in the optional local JSON feed under `$HOME/.local/state/inbox/feeds/`, where an external Inbox app can display them).
 - `mail reply ID BODY...|-` answers an open ask or forward (or, for `meta`, an open ask or forward to `user`). When `ID` is a `forward`, the same transaction relays the answer back down every open link in the forward chain and wakes each waiting agent (returning any worker ask that was set aside on `BLOCKED`/`QUESTION` back to unread). `mail send --re ID` performs the same relay when `ID` is an ask or forward.
 - For `meta`, `start` and `prompt` list open asks to `user`, and `stop` blocks once if the user spoke in the turn while open asks to `user` remain unfiled.
 
@@ -293,7 +293,7 @@ The notice shows no mail: the hooks of the woken turn show it, one ask per turn.
 If the running executable has been replaced or the store schema is newer than the build supports, `wait` prints a dedicated waiter-restart notice and exits 76. The notice says that this turn only restarts the waiter and that there is no new mail. The plugin maps that status to 2, which wakes the session and starts a fresh waiter with the installed binary. Schema errors use the store's `schema_too_new` code; other unsupported schema versions keep their existing error behavior.
 
 - It keeps one waiter per session, with a lock file in `waiters/` of the state root. A second one exits 0 at once.
-- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as the [Patrol guide](patrol.md#no-waiter) describes.
+- `herdarchy patrol` reports `no_waiter` when waking mail stays unread and no waiter holds the lock of the role's session. It only tries the lock, as [patrol.md](patrol.md#no-waiter) describes.
 - It reads the store every 2 seconds, and wakes only a session of its own that has no turn running.
 - After a StopFailure or an Interrupt, it wakes the role only for mail that became unread after the mark that these set, as [Sessions, interrupts and errors](#sessions-interrupts-and-errors) describes.
 - It exits 0 when its parent process changes, or when the store names another session of the role. A waiter that `SessionStart` started first waits up to 30 seconds for the start hook to record its session.
@@ -305,7 +305,6 @@ If the running executable has been replaced or the store schema is newer than th
 - While the pane is listed with no role name, it keeps waiting, with its lock, and wakes for no mail, not even the old name's. At its limit it then exits 0. Once the pane has a name again, it waits on that name.
 - When herdr does not answer while it waits, it keeps the last name it knew and does not wake for that fault.
 - While herdr does not answer at its start, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
-- While herdr does not answer, it tries again every 2 seconds. It reports that fault with exit 1 only at its limit. The 30 seconds of a waiter that `SessionStart` started count from when herdr answers.
 - A store fault on its first read, other than a busy store or a newer schema, is reported with exit 1. Later faults are waited out and reported with exit 1 if they still hold at its limit.
 - A newer store schema and a replaced executable end the waiter with exit 76 and the dedicated waiter-restart notice; the Claude plugin maps that status to wake exit 2.
 
@@ -326,11 +325,11 @@ When the Stop hook fails, the store keeps what the hooks before it wrote: a runn
 
 `herdarchy mail sweep` runs one pass. It reads `herdr agent list`, finds the open mail that no agent acts on, and rewrites the Inbox feed file with one line for each message it finds. A line leaves the feed at the first pass in which its cause no longer holds.
 
-On macOS, `herdarchy service install` runs `mail sweep` on a schedule, every two minutes by default. On Linux, run it from a systemd timer or cron, and pass its interval, such as `--every 2m`, so the feed declares its liveness bound (`staleAfterMs`: 2× the interval) to Inbox.
+Nothing in this repository runs `mail sweep`. Run it on a schedule, such as every two minutes from a launchd agent or a systemd timer, passing `--every 2m` so the feed declares its liveness bound (`staleAfterMs`: 2× the interval) to Inbox.
 
 ```console
 $ herdarchy mail sweep
-3 line(s) in /home/me/.local/state/inbox/feeds/herdarchy-mail.json
+3 line(s) in the Herdarchy mail feed
   gone: lead-b is gone, with lead-a's ask open: Review the parser.
   past_due: worker-a has not answered lead-a's ask, due 12:01: Fix the lexer.
   unread: meta is not listening: 1 message(s) unread since 12:01
@@ -420,7 +419,7 @@ With `--json` the result data is the feed path, `feed`, and its lines, `lines`. 
 | 2 | the mail is refused (a `mail_*` code) | — |
 | 75 | `store_busy` or `herdr_unavailable` | `store_busy`, or `herdr_unavailable` after a `partial` pass |
 
-The store and config errors are those of the store commands, listed in the [Store guide](store.md#exit-status-and-error-codes). A command line that cannot be parsed, or a flag value that is not allowed, is `invalid_invocation`, with exit 1. That includes a `--due` that is neither `+DURATION` nor an RFC 3339 time.
+The store and config errors are those of the store commands, listed in [store.md](store.md). A command line that cannot be parsed, or a flag value that is not allowed, is `invalid_invocation`, with exit 1. That includes a `--due` that is neither `+DURATION` nor an RFC 3339 time.
 
 | Error code | Cause |
 | --- | --- |

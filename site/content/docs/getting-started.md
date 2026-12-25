@@ -2,10 +2,13 @@
 title: Getting Started
 description: Install Herdarchy and its plugins, create the local store, and spawn a first Lead and Worker.
 weight: 1
-next: docs/guides
+prev: false
+next: docs/guides/plugins-and-hooks
 ---
 
 By the end of this page, a Meta agent that you talk to runs in herdr, and it can start a Lead for a project and hand it work.
+
+Return to the [documentation index](/docs/) for the guides, architecture and command reference.
 
 ## Prerequisites
 
@@ -158,6 +161,7 @@ herdarchy mail sweep --every 2m --remotes --with-patrol --auto-cleanup
 
 ## Next steps
 
+- [Plugins and Hooks](/docs/guides/plugins-and-hooks/): how agent CLIs and Herdr call Herdarchy
 - [Mail](/docs/guides/mail/): how asks are delivered, answered and set aside
 - [Gates and Evidence](/docs/guides/gates-and-evidence/): what an agent must prove before it finishes or merges
 - [Multiple Machines](/docs/guides/multiple-machines/): Leads and Workers on remote hosts

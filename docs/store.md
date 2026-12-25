@@ -1,4 +1,4 @@
-# The Local Store
+# The local store
 
 Each machine keeps one SQLite database, the local store, in a directory called the state root. It holds the machine's identity and the [mail](mail.md) between agents.
 
@@ -24,7 +24,14 @@ Each machine keeps one SQLite database, the local store, in a directory called t
 
    [targets.local]
    machine_id = "local"
+
+   [naming.engines]
+   "claude-*" = "claude"
+   "gpt-*" = "codex"
+   "gemini-*" = "agy"
    ```
+
+   `[naming.engines]` maps model names to the engine part of a Worker name. Without a matching entry, `worker spawn` cannot name a Worker and refuses to start one.
 
 3. Make the file readable by you only:
 
@@ -155,7 +162,7 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 | 1 | an error other than `store_busy` |
 | 75 | `store_busy`; run again later |
 
-The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see the [Mail guide](mail.md#exit-status-and-error-codes).
+The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
 
 | Error code | Cause |
 | --- | --- |
@@ -200,7 +207,7 @@ For these codes the `next_action` tells an agent to stop and report the error to
 
 - `store_missing`. Run `store init` only when the user confirms that the machine has no store yet. With another `HOME`, `XDG_STATE_HOME` or `state_root`, a new store would hide the one in use.
 - `store_unenrolled`, `store_enrollment_mismatch` and `store_corrupt`. Do not change `private.toml` or the state root.
-- `schema_unsupported`, `schema_too_new`. Do not move the store files or run `store init`. An older store is not migrated, and a newer store needs a build that supports it.
+- `schema_unsupported`: ordinary commands cannot use an older store directly. Run `herdarchy store migrate` to back up and upgrade an enrolled store. For `schema_too_new`, use a build that supports the store schema; do not migrate it with an older build.
 
 ### `store_corrupt`
 
@@ -262,9 +269,10 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | Tables | Written by |
 | --- | --- |
 | `store`, `targets`, `enrollment`, `peer_routes`, `peer_route_kinds` | `store init`: the store's identity |
-| `messages`, `message_events`, `role_turns`, `verdict_requests` | the `mail` commands and hooks |
+| `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | the `mail` commands and hooks |
 | `mail_watch` | `mail sweep` |
 | `roles` | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit` |
+| `role_renames` | automatic Worker model/engine renames and `herdarchy role rename` |
 | `remote_relays` | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs` | `handoff prepare`, `stage`, `commit`, and `abort` |
 | `patrol_notices` | `patrol` and `mail sweep --notify-meta` / `--with-patrol` (once-per-episode `meta` wake tracking) |
@@ -273,4 +281,4 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 | `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
 | `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
 
-The schema has a version, and a build works only with its own. Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store to the current schema version.
+The SQLite schema is at version 16 (`SchemaVersion = 16`). Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store.

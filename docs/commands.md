@@ -33,7 +33,7 @@ herdarchy
 │   ├── spawn                 Start a replacement agent and stage a preparing handoff
 │   ├── stage                 Verify replacement pane is live with target kind (state=staged)
 │   └── status                Show open (or --all) handoff records
-├── mail                      Store-backed messaging between roles (docs/mail.md)
+├── mail                      Store-backed messaging between roles
 │   ├── ack-relay             Acknowledge exported mail after coordinator sync [internal]
 │   ├── close                 Close an open message with a reason
 │   ├── export-relay          Export unread meta-bound mail for SSH pull sync  [internal]
@@ -51,7 +51,7 @@ herdarchy
 │   ├── send                  Send an ask (--due <= 4h), note, or --re reply/close (local or --machine SSH)
 │   ├── sweep                 Write unhandled mail to Inbox feeds (--remotes, --with-patrol, --auto-cleanup)
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
-├── patrol                    Check local and remote herdr hosts and refresh the herdarchy-patrol Inbox feed (docs/patrol.md)
+├── patrol                    Check local and remote hosts and refresh the patrol Inbox feed
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
 ├── review                    Run isolated read-only independent reviews (agy|codex|claude) and check verdicts
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
@@ -68,8 +68,8 @@ herdarchy
 │   ├── install               Install and load LaunchAgent (--every, --remotes, --patrol, --auto-cleanup)
 │   ├── status                Check LaunchAgent install and load state
 │   └── uninstall             Unload and remove LaunchAgent
-├── status                    Show store ID, machine ID, local availability, and --enforcers (docs/store.md)
-├── store                     Local SQLite store setup (docs/store.md)
+├── status                    Show store ID, machine ID, local availability, and --enforcers
+├── store                     Local SQLite store setup
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
 ├── tab                       Manage human-facing tabs in herdr
@@ -151,7 +151,7 @@ See the [Mail guide](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED
 
 See the [Patrol guide](patrol.md) for findings, Inbox feed output, and `meta` wake notes.
 
-- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--check-clean] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead (including placement drift with `herdarchy role move` hints), blocked-agent, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode. `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
+- `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--check-clean] [--every DURATION] [--notify-meta=true] [--json]` — checks local (and enabled remote) `herdr` hosts, classifies transport/SSH, sign-in/auth, API-error/quota, enforcer, Lead (including placement drift with `herdarchy role move` hints), blocked-agent, empty-shell workspace/tab, and leftover-tab findings, writes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode. The home `~` workspace is exempt from `empty_shell_workspace`; patrol keeps one idle bare-shell tab there as an anchor and reports later ones as `empty_shell_tab`. `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
 - `herdarchy patrol --local-snapshot` — internal helper invoked over SSH by `patrol --remotes`.
 
 ### Review (`review`)
@@ -181,15 +181,18 @@ Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), inclu
 
 See the [Store guide](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
 
+- `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
+- `herdarchy store init --target TARGET` — creates the local SQLite store at the current schema version for the target named in `deployment.local_target`.
+- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
+
+### Roles (`role`)
+
 - `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or directly into a new background workspace (`--new-workspace --no-focus` without creating a spare shell tab), restores the moved tab's title if still generic, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role pause [--role R] --until RFC3339 [--reason TEXT] [--json]` — pauses nudges and `unread`/`silent` sweep alerts for an active role (defaulting to `HERDR_PANE_ID`) until a future UTC timestamp; expired pauses clear automatically on the next `mail sweep` or `mail send`.
 - `herdarchy role rename OLD NEW` — atomically renames a live idle/done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
 - `herdarchy role resume [--role R] [--json]` — clears a role's timed pause immediately and nudges it if eligible.
 - `herdarchy role tab-title [--herdr-event]` — internal hook/event entry point that updates the owning Herdr tab label for tracked (`meta`, `lead`, `worker`) and untracked sessions with per-session locked caching and manual-rename protection. A label starts with 🤖 for `meta` and Leads or 💬 for consultation panes, followed by the status: 🚧 working, ✋ blocked, ✅ turn ended, 💤 idle, 🚨 API error, or 🏁 collected or closed.
 - `herdarchy role title [--pane PANE_ID] [--json]` — reads the local store to print the role name and the open ask or forward most recently shown to that role. If no open message has been shown, it uses the oldest open ask or forward. `--json` includes the role's `tier` (`meta`, `lead`, or `worker`). `--pane` defaults to `HERDR_PANE_ID`; missing, unsupported, or unreadable stores and untracked panes produce empty output with exit status 0.
-- `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
-- `herdarchy store init --target TARGET` — creates the local SQLite store at the current schema version for the target named in `deployment.local_target`.
-- `herdarchy store migrate` — takes a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
 
 ### Worker (`worker`)
 
@@ -198,7 +201,7 @@ Only `meta` or an active `lead` may spawn children; `worker` roles are refused (
 - `herdarchy worker adopt NAME [--pane PANE_ID] [--as lead|worker|meta] [--parent ROLE] [--kind claude|codex|agy] [--repo PATH] [--worktree PATH]` — registers an already-running `herdr` agent (such as a manually started root orchestrator or pre-existing worker) into the local SQLite `roles` table so mail hooks, `worker list`, `patrol`, and `cleanup` track it. Renames an unnamed pane in `herdr` via `herdr agent rename` when `--pane` is given, refreshes tab/workspace metadata idempotently when re-adopted on the same pane, and refuses duplicate pane ownership or conflicting active panes. For `--as lead`, new leads default `parent_role` to `meta` (idempotent same-pane re-adopt preserves stored values, including legacy empty `parent_role`), an explicit empty `--parent ""` is refused, and adopting a lead in `meta`'s active workspace (preferring live `herdr agent list`, falling back to the active `meta` store row) is refused when `[hierarchy] mode = enforce` and warned about otherwise.
 - `herdarchy worker collect NAME [--keep-open] [--close] [--remove-worktree] [--force]` — collects a finished role and by default closes its tab or removes its clean linked worktree (pass `--keep-open` to leave the pane/worktree open); refuses when open asks or active children remain unless `--force` is given, and refuses (exit 2) when the linked worktree has uncommitted changes (tracked, staged, or untracked non-ignored files) or its `git status` check fails. `--force` never removes such a worktree: commit or stash first, or pass `--keep-open --force` to collect the role and keep the worktree. Worktree removal never passes `--force` to `herdr` or `git`, so they also refuse a dirty worktree. If `herdr` reports `workspace_not_found` for a worktree role whose directory still exists on disk, falls back to `git -C <repo_root> worktree remove`.
 - `herdarchy worker list [--tree] [--all]` — lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
-- `herdarchy worker spawn NAME --kind claude|codex|agy [--as worker|lead]`
+- `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead]`
 
   - Non-implementation roles open a background `herdr` tab (`--cwd`).
   - Implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to isolate work in a dedicated Git worktree workspace.
@@ -236,13 +239,18 @@ Install the Herdr plugin for automatic tab labels and workspace sorting with `he
 | `1`       | Invocation, configuration, store, or output error (`outcome: "error"`).                                                                                                                                       |
 | `2`       | Refused by a deterministic safety gate — e.g. `hierarchy_refused`, missing DONE evidence, stale approval HEAD, dirty worktree/open asks on `worker collect`, invalid handoff transition (`outcome: "error"`). |
 | `75`      | Temporary dependency failure or partial completion — e.g. `herdr` unavailable, `store_busy`, partial cleanup, or pending SSH relay delivery (`outcome: "error"` or `"partial"`). Retry later.                 |
+| `76`      | A mail waiter must restart after its executable or supported store schema changes. The Claude hook wakes the session to start a fresh waiter.                                                                 |
 
 Commands that support `--json` emit a `schema_version: 1` envelope with `command`, `outcome`, `data`, `operation_id`, and `error` (`code`, `message`, `scope`, `next_action`).
 
 ## Further reading
 
-- [Design](design.md) — architecture, roles, and design decisions
-- [Store](store.md) — local store setup and deployment config
-- [Mail](mail.md) — messaging semantics, hooks, and Inbox feeds
-- [Patrol](patrol.md) — host health, findings, and meta wake notifications
+- [Plugins and Hooks](../site/content/docs/guides/plugins-and-hooks.md) — plugins for agent CLIs and Herdr events
+- [Gates and Evidence](../site/content/docs/guides/gates-and-evidence.md) — evidence, reviews, approvals and deterministic gates
+- [Handoffs](../site/content/docs/guides/handoffs.md) — moving Meta or a Lead to a new session or engine
+- [Multiple Machines](../site/content/docs/guides/multiple-machines.md) — remote hosts, mail relay and workspace order
+- [Mail](mail.md) — messaging semantics, hooks, retries and Inbox feeds
+- [Patrol](patrol.md) — host health, findings and Meta wake notifications
+- [Store](store.md) — local store setup, migration and deployment config
+- [Design](design.md) — architecture, roles and design decisions
 - [Agent Skill](../skills/herdarchy/SKILL.md) — operational guide for agents running under Herdarchy
