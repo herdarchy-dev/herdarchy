@@ -2,7 +2,7 @@
 title: Plugins and Hooks
 description: The hook plugin for each agent CLI, the Herdr lifecycle plugin, and what every hook does.
 weight: 10
-prev: docs/getting-started
+prev: docs/guides
 next: docs/guides/mail
 ---
 

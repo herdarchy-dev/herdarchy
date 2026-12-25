@@ -3,7 +3,7 @@ title: Getting Started
 description: Install Herdarchy and its plugins, create the local store, and spawn a first Lead and Worker.
 weight: 1
 prev: docs
-next: docs/guides/plugins-and-hooks
+next: docs/guides
 ---
 
 By the end of this guide, you will have a Meta agent running in herdr that can start a project Lead and hand off scoped work to a Worker. If you are looking for task guides, architecture notes, or command flags instead of initial setup, visit the [documentation index](/docs/).

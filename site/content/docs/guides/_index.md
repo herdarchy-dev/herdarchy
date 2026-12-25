@@ -2,6 +2,8 @@
 title: Guides
 description: Task-oriented guides to agent plugins and hooks, mail, gates, handoffs, multiple machines, patrol and the local store.
 weight: 2
+prev: docs/getting-started
+next: docs/guides/plugins-and-hooks
 ---
 
 These guides walk through each day-to-day Herdarchy workflow, from installing plugins and routing mail to managing remote hosts and maintaining the local store. Choose a guide below based on the capability you want to configure or troubleshoot.
