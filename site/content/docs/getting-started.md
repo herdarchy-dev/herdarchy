@@ -69,7 +69,7 @@ machine   local
 coverage  local available
 ```
 
-Your store ID will differ. If a command fails here, look up its error code in the [Store guide](/docs/guides/store/#exit-status-and-error-codes).
+Your store ID will differ. If a command fails here, look up its error code in the [Store guide](/docs/guides/store/#exit-status-and-error-codes). The guide also explains how to upgrade an existing store.
 
 ## Install the plugins
 
@@ -165,3 +165,4 @@ herdarchy mail sweep --every 2m --remotes --with-patrol --auto-cleanup
 - [Mail](/docs/guides/mail/): how asks are delivered, answered and set aside
 - [Gates and Evidence](/docs/guides/gates-and-evidence/): what an agent must prove before it finishes or merges
 - [Multiple Machines](/docs/guides/multiple-machines/): Leads and Workers on remote hosts
+- [Store](/docs/guides/store/): protect, upgrade and troubleshoot the local store

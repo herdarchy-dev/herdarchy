@@ -52,7 +52,7 @@ Past operation showed these mechanisms caused more harm than they prevented, so 
 - Custom shell-parsing or length-limit hooks. Preflight checks live in the CLI and in standard tools.
 - An external UI as the source of truth. An external UI may show Herdarchy's state through an optional one-way adapter.
 
-The mail Stop hook blocks at all because the end of the turn that an ask was shown to is filed on that ask, and nothing is typed into the agent's input box. Mail that does not wake the agent waits for its next turn. See the [Mail guide](mail.md).
+The mail Stop hook blocks at all because the end of the turn that an ask was shown to is filed on that ask, and nothing is typed into the agent's input box. Mail that does not wake the agent waits for its next turn. See the [Mail guide](/docs/guides/mail/) for the user workflow and [Mail Internals](/docs/architecture/mail-internals/) for the hook state machine.
 
 ## State and configuration (decided: D-6 option A)
 
@@ -72,7 +72,7 @@ State lives in `$XDG_STATE_HOME/herdarchy/`. Each kind of information has one so
 | Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                                                                        |
 | Active patrol findings for human visibility                                                                                                                           | Optional local JSON feed under `$HOME/.local/state/inbox/feeds/` for an external Inbox app to display (`herdarchy-patrol.json`) |
 
-The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its current schema is version 16 (`SchemaVersion = 16`) and uses migrations, `STRICT` tables and `CHECK` constraints. Ordinary commands refuse an older store as `schema_unsupported`; `herdarchy store migrate` backs up an older enrolled store before upgrading it. A newer store is refused as `schema_too_new`. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See the [Store guide](store.md) for the exact protection, corruption, and WAL-recovery rules.
+The SQLite store is `state.sqlite3` in the state root of the machine's local target, created only by `herdarchy store init` under an exclusive lock. Its current schema is version 16 (`SchemaVersion = 16`) and uses migrations, `STRICT` tables and `CHECK` constraints. Ordinary commands refuse an older store as `schema_unsupported`; `herdarchy store migrate` backs up an older enrolled store before upgrading it. A newer store is refused as `schema_too_new`. Every store command checks file protection, SQLite header validity, and WAL mode through a read-only snapshot before opening read-write. See the [Store guide](/docs/guides/store/) for setup and recovery steps, and [Store Internals](/docs/architecture/store-internals/) for the exact protection, corruption and WAL checks.
 
 ## Patrol
 
@@ -110,7 +110,7 @@ Commands take the form `herdarchy <resource> <action>` and accept `--json`. `--h
 
 ### D-2: Messaging and completion (decided)
 
-Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see the [Mail guide](mail.md)):
+Local messaging between roles is stored in SQLite (`messages`) and delivered through agent hooks, never by typing message bodies into input boxes (see the [Mail guide](/docs/guides/mail/)):
 
 - **Claude Code**: woken by its `wait` (`asyncRewake`) hook without touching the input box.
 - **Codex and Antigravity**: neither supports `asyncRewake` and `herdr` itself is not modified, so idle or done sessions are woken with a short nudge that makes room for the Stop-hook mail and tells the agent to carry it out normally, using tools as needed. The nudge is sent only when the input is empty; message bodies still travel strictly through `--host codex` / `--host agy` hooks.

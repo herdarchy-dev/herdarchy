@@ -29,7 +29,7 @@ Herdarchy runs no daemon. Agent hooks and Herdr events call the `herdarchy` CLI 
 | Model request fails           | none               | `PostModelRequest` | none            | [`mail hook model-request`](/docs/reference/internal/mail-hook/model-request/) |
 | Shell command is about to run | `PreToolUse`       | `PreToolUse`       | `PreToolUse`    | [`gate bash`](/docs/reference/cli/gate/bash/)                                  |
 
-An idle Claude Code session is woken for mail by [`mail hook wait`](/docs/reference/internal/mail-hook/wait/), which runs in the background. Codex and Antigravity have no such hook, so `mail send` and `mail sweep` type a short nudge into their pane, and only when its input box is empty. The [Mail guide](/docs/guides/mail/#the-hooks) covers turns, verdicts and faults in detail.
+An idle Claude Code session is woken for mail by [`mail hook wait`](/docs/reference/internal/mail-hook/wait/), which runs in the background. Codex and Antigravity have no such hook, so `mail send` and `mail sweep` type a short nudge into their pane, and only when its input box is empty. The [Mail guide](/docs/guides/mail/#the-hooks) explains how each host wakes; [Mail Internals](/docs/architecture/mail-internals/) covers turns, verdicts and faults.
 
 The mail hooks do nothing in a pane that has no agent name or on a machine with no `[deployment]` table.
 

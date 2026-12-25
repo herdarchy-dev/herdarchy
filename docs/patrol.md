@@ -46,16 +46,26 @@ Pane reads skip `working` panes and inspect up to 64 non-working panes per host 
 
 ## No waiter
 
-A Claude Code session is woken for mail only while its `mail hook wait` runs (see the [Mail guide](mail.md#wait)). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired has no waiter, and its waking mail stays unread. Patrol reports `no_waiter` for such a role:
+A Claude Code session can wake for mail only while `mail hook wait` is running; see [Mail Internals](mail.md#wait). A session started before the plugin was loaded, a renamed role, or a session whose sign-in expired may have no waiter, leaving waking mail unread. Patrol reports `no_waiter` when all of these conditions hold:
 
-- The role has unread mail that wakes it, other than mail relayed to another machine, unread for at least `no_waiter_after`. An ask put back as unread counts from then.
-- No live waiter holds `waiters/<session>.lock` under the state root for the session that `role_turns` records for the role. A role with no recorded session has no waiter.
-- Patrol only tries the lock: it opens the file read-only without creating it, tries a shared lock without blocking, and drops it at once. A lock that a waiter holds means a live waiter. A missing file, or one that no process holds, means none. Any other fault counts as unknown and gives no finding. A waiter that starts while the probe holds the lock tries again before it takes the probe for another waiter.
+- The active Claude Code role has unread mail that wakes it, other than mail relayed to another machine, and the mail has been unread for at least `no_waiter_after`. An ask put back as unread starts its age from then.
+- The role's recorded session has no live waiter lock. If the role has no recorded session, it has no waiter.
+
+To check for a waiter, Patrol opens `waiters/<session>.lock` under the state root read-only, without creating the file. It tries a shared lock without blocking, then releases it immediately:
+
+| Probe result                                     | Meaning                                              |
+| ------------------------------------------------ | ---------------------------------------------------- |
+| The lock is held                                 | A waiter is live.                                    |
+| The file is missing or no process holds the lock | No waiter is live.                                   |
+| Any other error                                  | The result is unknown, so Patrol reports no finding. |
+
+If a waiter starts while Patrol holds the probe lock, that waiter retries before trying to take its own lock.
+
 - The finding names the role, the oldest unread message ID and its age, and suggests restarting or resuming the session.
-- Only active Claude Code roles are judged: the store records the role as `active` with agent kind `claude`. Codex and Antigravity (`agy`) roles are left out: they have no waiter, since `mail send` and `mail sweep` nudge their panes instead. Roles that are collected or closed, and roles with no recorded kind, are left out too.
-- `meta` can appear in the feed, for patrol's own unread notes, but patrol never files a note about `meta` to `meta`.
+- Codex and Antigravity (`agy`) roles are excluded because `mail send` and `mail sweep` nudge their panes instead. Collected or closed roles, and roles with no recorded kind, are excluded too.
+- `meta` can appear in the feed for its own unread notes, but Patrol never sends a note from `meta` to `meta`.
 
-The episode resolves when the mail is read or a waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` like any other finding.
+The episode resolves when the mail is read or a waiter appears. Remote hosts report `no_waiter` through `--local-snapshot`, like any other finding.
 
 ## Episodes and `meta` wake notes
 

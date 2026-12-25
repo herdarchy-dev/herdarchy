@@ -163,14 +163,14 @@ func TestGuidesIndexListsEveryGuide(t *testing.T) {
 
 func TestRewriteLinks(t *testing.T) {
 	for in, want := range map[string]string{
-		"[a](store.md)":     "[a](/docs/guides/store/)",
-		"[a](mail.md#wait)": "[a](/docs/guides/mail/#wait)",
+		"[a](store.md)":     "[a](/docs/architecture/store-internals/)",
+		"[a](mail.md#wait)": "[a](/docs/architecture/mail-internals/#wait)",
 		"[a](../site/content/docs/guides/plugins-and-hooks.md)":  "[a](/docs/guides/plugins-and-hooks/)",
 		"[a](../site/content/docs/guides/gates-and-evidence.md)": "[a](/docs/guides/gates-and-evidence/)",
 		"[a](../site/content/docs/guides/handoffs.md)":           "[a](/docs/guides/handoffs/)",
 		"[a](../site/content/docs/guides/multiple-machines.md)":  "[a](/docs/guides/multiple-machines/)",
 		"[a](commands.md)": "[a](/docs/reference/commands/)",
-		"[a](design.md#d-8-lead-failover-planned-not-implemented)": "[a](/docs/architecture/#d-8-lead-failover-planned-not-implemented)",
+		"[a](design.md#d-8-lead-failover-planned-not-implemented)": "[a](/docs/architecture/design/#d-8-lead-failover-planned-not-implemented)",
 		"[a](#faults)":                        "[a](#faults)",
 		"[a](https://example.com/x.md)":       "[a](https://example.com/x.md)",
 		"[a](../plugins/herdr/)":              "[a](" + repoURL + "/tree/main/plugins/herdr/)",
@@ -186,17 +186,43 @@ func TestRewriteLinks(t *testing.T) {
 
 func TestArchitectureAndCommandsPagesAreStaged(t *testing.T) {
 	pages := site(t)
-	for file, link := range map[string]string{
-		"architecture/_index.md": "[Mail guide](/docs/guides/mail/)",
-		"reference/commands.md":  "[Design](/docs/architecture/)",
+	for file, links := range map[string][]string{
+		"architecture/_index.md": {
+			"[Design](/docs/architecture/design/)",
+			"[Mail Internals](/docs/architecture/mail-internals/)",
+			"[Store Internals](/docs/architecture/store-internals/)",
+		},
+		"architecture/design.md": {
+			"linkTitle: \"Design\"",
+			"prev: \"docs/architecture\"",
+			"next: \"docs/architecture/mail-internals\"",
+		},
+		"architecture/mail-internals.md": {
+			"linkTitle: \"Mail Internals\"",
+			"prev: \"docs/architecture/design\"",
+			"next: \"docs/architecture/store-internals\"",
+		},
+		"architecture/store-internals.md": {
+			"linkTitle: \"Store Internals\"",
+			"prev: \"docs/architecture/mail-internals\"",
+			"next: \"docs/reference\"",
+		},
+		"reference/_index.md": {
+			"prev: \"docs/architecture/store-internals\"",
+		},
+		"reference/commands.md": {
+			"[Design](/docs/architecture/design/)",
+		},
 	} {
 		body, ok := pages[file]
 		if !ok {
 			t.Errorf("missing generated page %s", file)
 			continue
 		}
-		if !strings.Contains(body, link) {
-			t.Errorf("%s does not contain rewritten link %q", file, link)
+		for _, link := range links {
+			if !strings.Contains(body, link) {
+				t.Errorf("%s does not contain %q", file, link)
+			}
 		}
 	}
 	if strings.Contains(pages["guides/_index.md"], "/docs/guides/commands/") || strings.Contains(pages["guides/_index.md"], "/docs/guides/design/") {
@@ -213,7 +239,7 @@ func TestCLIReferenceIncludesVersionFlag(t *testing.T) {
 
 func TestRewriteLinksSkipsCodeBlocks(t *testing.T) {
 	in := "[a](store.md)\n\n  ```md\n  [a](store.md)\n  ```\n\n[a](store.md)"
-	want := "[a](/docs/guides/store/)\n\n  ```md\n  [a](store.md)\n  ```\n\n[a](/docs/guides/store/)"
+	want := "[a](/docs/architecture/store-internals/)\n\n  ```md\n  [a](store.md)\n  ```\n\n[a](/docs/architecture/store-internals/)"
 	if got := rewriteLinks(in); got != want {
 		t.Errorf("rewriteLinks = %q, want %q", got, want)
 	}
@@ -225,8 +251,15 @@ func TestStageGuidesRemovesOnlyStaleGeneratedPages(t *testing.T) {
 	if err := writePage(stale, frontMatter{title: "Old"}, "Old."); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(handwritten, []byte("---\ntitle: Plugins and Hooks\n---\n"), 0o644); err != nil {
-		t.Fatal(err)
+	manual := map[string]string{
+		handwritten:                    "---\ntitle: Plugins and Hooks\n---\n",
+		filepath.Join(out, "mail.md"):  "---\ntitle: Mail\n---\nHandwritten mail guide.\n",
+		filepath.Join(out, "store.md"): "---\ntitle: Store\n---\nHandwritten store guide.\n",
+	}
+	for file, content := range manual {
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := stageGuides(out, docsDir); err != nil {
 		t.Fatal(err)
@@ -234,9 +267,47 @@ func TestStageGuidesRemovesOnlyStaleGeneratedPages(t *testing.T) {
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("stale generated page is still there: %v", err)
 	}
-	for _, file := range []string{handwritten, filepath.Join(out, "mail.md")} {
-		if _, err := os.Stat(file); err != nil {
+	for file, want := range manual {
+		got, err := os.ReadFile(file)
+		if err != nil {
 			t.Error(err)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("%s changed: got %q, want %q", file, got, want)
+		}
+	}
+	patrol, err := os.ReadFile(filepath.Join(out, "patrol.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(patrol), generatedHeader) {
+		t.Fatal("patrol.md is not generated")
+	}
+}
+
+func TestStageArchitectureCleansAndStagesItsPages(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "architecture")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "stale.md"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageArchitecture(out, docsDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "stale.md")); !os.IsNotExist(err) {
+		t.Fatalf("stale architecture page remains: %v", err)
+	}
+	for _, file := range []string{"_index.md", "design.md", "mail-internals.md", "store-internals.md"} {
+		page, err := os.ReadFile(filepath.Join(out, file))
+		if err != nil {
+			t.Errorf("missing architecture page %s: %v", file, err)
+			continue
+		}
+		if !strings.HasPrefix(string(page), generatedHeader) {
+			t.Errorf("%s is not generated", file)
 		}
 	}
 }

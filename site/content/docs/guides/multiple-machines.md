@@ -36,7 +36,7 @@ If the host cannot be reached, the message stays queued. Mail to Meta waits on t
 herdarchy mail sync-remotes
 ```
 
-A note that patrol filed for Meta on a remote host is pulled in the same way and still shows `patrol` as its sender. The [Mail guide](/docs/guides/mail/#mail-between-machines) describes delivery and retries.
+A note that patrol filed for Meta on a remote host is pulled in the same way and still shows `patrol` as its sender. [Mail Internals](/docs/architecture/mail-internals/#mail-between-machines) describes delivery and retries.
 
 ## Patrol across hosts
 

@@ -43,23 +43,21 @@ type guide struct {
 }
 
 var guides = []guide{
-	{"mail.md", "Mail", 20, "How asks, replies and notes travel between agents, how the hooks deliver them, and how the sweep finds unhandled mail.", "docs/guides/plugins-and-hooks", "docs/guides/gates-and-evidence"},
 	{"patrol.md", "Patrol", 60, "What patrol checks on local and remote hosts, what each finding means, and how findings reach Meta.", "docs/guides/multiple-machines", "docs/guides/store"},
-	{"store.md", "Store", 70, "Set up the local SQLite store and private.toml, and resolve store and configuration errors.", "docs/guides/patrol", "docs/architecture"},
 }
 
 // docPagePaths keeps links between the source documents aligned with their
 // site locations, including the architecture and reference sections.
 var docPagePaths = map[string]string{
 	"plugins-and-hooks.md":  guidesPath + "plugins-and-hooks/",
-	"mail.md":               guidesPath + "mail/",
+	"mail.md":               architecturePath + "mail-internals/",
 	"gates-and-evidence.md": guidesPath + "gates-and-evidence/",
 	"handoffs.md":           guidesPath + "handoffs/",
 	"multiple-machines.md":  guidesPath + "multiple-machines/",
 	"patrol.md":             guidesPath + "patrol/",
-	"store.md":              guidesPath + "store/",
+	"store.md":              architecturePath + "store-internals/",
 	"commands.md":           referencePath + "commands/",
-	"design.md":             architecturePath,
+	"design.md":             architecturePath + "design/",
 }
 
 func main() {
@@ -109,8 +107,33 @@ func stageGuides(out, docsDir string) error {
 }
 
 func stageArchitecture(out, docsDir string) error {
-	return stageDocument(filepath.Join(out, "_index.md"), filepath.Join(docsDir, "design.md"),
-		frontMatter{title: "Architecture", description: "Roles, system layers, constraints and the decisions behind Herdarchy.", weight: 3, prev: "docs/guides/store", next: "docs/reference"})
+	if err := os.RemoveAll(out); err != nil {
+		return err
+	}
+	if err := writePage(filepath.Join(out, "_index.md"),
+		frontMatter{title: "Architecture", description: "System design and internals for Herdarchy.", weight: 3, prev: "docs/guides/store", next: "docs/architecture/design"},
+		"| Page | What it covers |\n| --- | --- |\n"+
+			"| [Design](/docs/architecture/design/) | Roles, system layers, constraints and design decisions |\n"+
+			"| [Mail Internals](/docs/architecture/mail-internals/) | Mail state transitions, hooks, retries and the feed |\n"+
+			"| [Store Internals](/docs/architecture/store-internals/) | SQLite storage, permissions, schema and recovery |\n"); err != nil {
+		return err
+	}
+	for _, page := range []struct {
+		file, source, linkTitle, description string
+		weight                               int
+		prev, next                           string
+	}{
+		{"design.md", "design.md", "Design", "Roles, system layers, constraints and design decisions.", 10, "docs/architecture", "docs/architecture/mail-internals"},
+		{"mail-internals.md", "mail.md", "Mail Internals", "Mail state transitions, hooks, retries and the feed.", 20, "docs/architecture/design", "docs/architecture/store-internals"},
+		{"store-internals.md", "store.md", "Store Internals", "SQLite storage, permissions, schema and recovery.", 30, "docs/architecture/mail-internals", "docs/reference"},
+	} {
+		front := frontMatter{title: page.linkTitle, linkTitle: page.linkTitle, description: page.description,
+			weight: page.weight, prev: page.prev, next: page.next}
+		if err := stageDocument(filepath.Join(out, page.file), filepath.Join(docsDir, page.source), front); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stageReferenceCommands(out, docsDir string) error {
@@ -241,7 +264,7 @@ func writeReference(out string) error {
 		return err
 	}
 	return writePage(filepath.Join(out, "_index.md"),
-		frontMatter{title: "Reference", description: "Command guides and generated reference for every herdarchy command.", weight: 4, prev: "docs/architecture"},
+		frontMatter{title: "Reference", description: "Command guides and generated reference for every herdarchy command.", weight: 4, prev: "docs/architecture/store-internals"},
 		"The Commands page explains the full command tree. The CLI pages are generated from command definitions and match `herdarchy COMMAND --help`.\n\n"+
 			"| Section | Contents |\n| --- | --- |\n"+
 			"| [Commands](/docs/reference/commands/) | The full command tree and behavior of each group |\n"+

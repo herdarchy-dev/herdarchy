@@ -134,7 +134,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 
 ### Mail (`mail`)
 
-See the [Mail guide](mail.md) for message kinds, turn verdicts (`DONE`, `BLOCKED`, `QUESTION`), hooks, and Inbox feeds.
+See the [Mail guide](/docs/guides/mail/) for message kinds, commands and verdicts. [Mail Internals](/docs/architecture/mail-internals/) explains hooks and Inbox feeds.
 
 - `herdarchy mail ack-relay` — internal entry point for agent hooks and SSH relay transport.
 - `herdarchy mail close ID REASON|-` — withdraw or close an open message.
@@ -179,7 +179,7 @@ Patrol and cleanup skip marked consultation panes (`herdarchy-consult=1`), inclu
 
 - `herdarchy tree plan [--json]` — compares live `herdr` agents with tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands (leaving empty shell workspaces untouched).
 
-See the [Store guide](store.md) for configuration (`private.toml`) and standalone / multi-machine setup.
+See the [Store guide](/docs/guides/store/) for configuration (`private.toml`) and standalone setup.
 
 - `herdarchy status [--enforcers]` — reads the local store without calling `herdr` or the network. With `--enforcers`, also reports recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
 - `herdarchy store init --target TARGET` — creates the local SQLite store at the current schema version for the target named in `deployment.local_target`.

@@ -6,7 +6,5 @@ site/resources/
 site/.hugo_build.lock
 # Written by cmd/docgen
 site/content/docs/architecture/
-site/content/docs/guides/mail.md
 site/content/docs/guides/patrol.md
-site/content/docs/guides/store.md
 site/content/docs/reference/

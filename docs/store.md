@@ -67,15 +67,15 @@ machine_id = "local"                  # this machine's name, or "local" on a sta
 expected_peer_routes = []             # optional legacy field accepted for config compatibility; default []
 ```
 
-| Key | Value |
-| --- | --- |
-| `deployment.local_target` | required; names an entry of `[targets]` |
-| `targets.NAME.machine_id` | required |
-| `targets.NAME.state_root` | an absolute path; default `$XDG_STATE_HOME/herdarchy` |
-| `targets.NAME.expected_peer_routes` | optional legacy field; default `[]` |
-| `peer_routes.ID.machine_id` | optional legacy table entry |
-| `peer_routes.ID.store_id` | a UUID in canonical form |
-| `peer_routes.ID.coverage` | one or more evidence kinds |
+| Key                                 | Value                                                 |
+| ----------------------------------- | ----------------------------------------------------- |
+| `deployment.local_target`           | required; names an entry of `[targets]`               |
+| `targets.NAME.machine_id`           | required                                              |
+| `targets.NAME.state_root`           | an absolute path; default `$XDG_STATE_HOME/herdarchy` |
+| `targets.NAME.expected_peer_routes` | optional legacy field; default `[]`                   |
+| `peer_routes.ID.machine_id`         | optional legacy table entry                           |
+| `peer_routes.ID.store_id`           | a UUID in canonical form                              |
+| `peer_routes.ID.coverage`           | one or more evidence kinds                            |
 
 Cross-machine coordination uses SSH relays (`mail send --machine`, `mail sync-remotes`, `patrol --remotes`) rather than peer-route imports. `herdarchy status` always reports local store availability (`outcome: "ok"`, exit 0).
 
@@ -99,14 +99,16 @@ A path that gives group or others any access fails with `store_unsafe_path`. A p
 
 ## Files in the state root
 
-- `state.sqlite3`: the store.
-- `state.sqlite3-wal` and `state.sqlite3-shm`: the files SQLite uses to share a WAL database.
-- `mail/`: the full text of mail that a mail hook cut short when it showed it to an agent.
-- `waiters/`: the lock files of `herdarchy mail hook wait`.
+The state root contains the database and the files used by mail and SQLite:
 
-A command that only reads the store, such as `status`, creates the `-wal` and `-shm` files when they are missing and leaves them: an empty `-wal` and a 32 KiB `-shm`, both with mode `0600`.
+- `state.sqlite3` is the store.
+- `state.sqlite3-wal` and `state.sqlite3-shm` let SQLite share the database in WAL mode.
+- `mail/` holds the full text of mail that a hook cut short when showing it to an agent.
+- `waiters/` holds the lock files for `herdarchy mail hook wait`.
 
-A command that writes, such as `mail send`, puts its changes in the `-wal`. When it closes the store and no other command has the store open, SQLite copies those changes into `state.sqlite3` and removes both files. Otherwise the changes stay in the `-wal`, which SQLite reads with `state.sqlite3`, and both files stay.
+Even a read-only command such as `status` creates missing `-wal` and `-shm` files and leaves them in place. The empty `-wal` is mode `0600`; the `-shm` is 32 KiB and mode `0600`.
+
+A write such as `mail send` first records changes in the `-wal`. When the command closes the store and no other command has it open, SQLite copies those changes into `state.sqlite3` and removes both sidecar files. If another command still has the store open, SQLite keeps the changes in the `-wal` and reads them together with `state.sqlite3`; both sidecar files remain.
 
 ## `herdarchy store init --target TARGET`
 
@@ -140,7 +142,23 @@ Pass `--enforcers` to also display recent hook/gate liveness events (`enforcer_e
 `store init`, `status`, `mail send`, `mail close`, `mail sweep`, and other resource commands take `--json`. They write one JSON document on standard output:
 
 ```json
-{"schema_version":1,"command":"status","outcome":"ok","data":{"store_id":"cfba3989-17a3-450c-a2f5-669504c76b5c","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}},"operation_id":null,"error":null}
+{
+  "schema_version": 1,
+  "command": "status",
+  "outcome": "ok",
+  "data": {
+    "store_id": "cfba3989-17a3-450c-a2f5-669504c76b5c",
+    "machine_id": "local",
+    "coverage": {
+      "local": {
+        "status": "available",
+        "kinds": ["inventory", "reports", "observations"]
+      }
+    }
+  },
+  "operation_id": null,
+  "error": null
+}
 ```
 
 - `schema_version` is 1.
@@ -156,30 +174,30 @@ With `--json`, a command line that cannot be parsed gives the error code `invali
 
 `store init` and `status` exit with:
 
-| Code | Meaning |
-| --- | --- |
-| 0 | `ok` |
-| 1 | an error other than `store_busy` |
-| 75 | `store_busy`; run again later |
+| Code | Meaning                          |
+| ---- | -------------------------------- |
+| 0    | `ok`                             |
+| 1    | an error other than `store_busy` |
+| 75   | `store_busy`; run again later    |
 
 The `mail` commands give the store and config errors below with the same exit status. They also have codes and exit statuses of their own, such as `herdr_unavailable` with 75 and `mail_*` with 2: see [mail.md](mail.md).
 
-| Error code | Cause |
-| --- | --- |
-| `invalid_invocation` | the command line cannot be parsed |
-| `config_missing` | no `private.toml`, no `[deployment]` table, or no config directory |
-| `config_invalid` | malformed TOML, an unknown key or an invalid value |
-| `config_unprotected` | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused |
-| `config_target_mismatch` | `store init --target` names a target other than `deployment.local_target` |
-| `store_missing` | no state root, or no store in it |
-| `store_unenrolled` | the store has no local enrollment |
-| `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes |
-| `schema_unsupported` | the store has no schema version record or has an older schema |
-| `schema_too_new` | the store schema is newer than this build supports |
-| `store_corrupt` | the store cannot be read as a valid store |
-| `store_busy` | the store stayed locked longer than the command waits, or it was interrupted |
-| `store_unsafe_path` | an unsafe path, files of a removed store, or a store out of WAL mode |
-| `store_access_denied` | a mode other than `0700` or `0600`, or the system refused access |
+| Error code                  | Cause                                                                               |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `invalid_invocation`        | the command line cannot be parsed                                                   |
+| `config_missing`            | no `private.toml`, no `[deployment]` table, or no config directory                  |
+| `config_invalid`            | malformed TOML, an unknown key or an invalid value                                  |
+| `config_unprotected`        | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused |
+| `config_target_mismatch`    | `store init --target` names a target other than `deployment.local_target`           |
+| `store_missing`             | no state root, or no store in it                                                    |
+| `store_unenrolled`          | the store has no local enrollment                                                   |
+| `store_enrollment_mismatch` | the store is enrolled for another machine, target or set of routes                  |
+| `schema_unsupported`        | the store has no schema version record or has an older schema                       |
+| `schema_too_new`            | the store schema is newer than this build supports                                  |
+| `store_corrupt`             | the store cannot be read as a valid store                                           |
+| `store_busy`                | the store stayed locked longer than the command waits, or it was interrupted        |
+| `store_unsafe_path`         | an unsafe path, files of a removed store, or a store out of WAL mode                |
+| `store_access_denied`       | a mode other than `0700` or `0600`, or the system refused access                    |
 
 ### `invalid_invocation`
 
@@ -211,45 +229,49 @@ For these codes the `next_action` tells an agent to stop and report the error to
 
 ### `store_corrupt`
 
-Before a command opens the store, it refuses a `state.sqlite3` that:
+Herdarchy checks the SQLite file header before opening the database, so SQLite cannot change unsafe sidecar files while trying to recover a malformed file. The check rejects a `state.sqlite3` that:
 
-- is empty, or shorter than the 100-byte SQLite header;
-- does not begin with the SQLite header;
-- has header bytes 18 and 19 other than 1 and 1 or 2 and 2, the only values SQLite writes;
-- has a page size that SQLite does not write, or is not a whole number of pages.
+- is empty or shorter than SQLite's 100-byte header;
+- does not start with the SQLite header;
+- has header bytes 18 and 19 other than `1, 1` or `2, 2`, the only values SQLite writes;
+- has a page size SQLite does not write, or a file size that is not a whole number of pages.
 
-This check comes first, even with a journal beside the store, because the next action of the [WAL check](#a-store-out-of-wal-mode) opens the store read-write. SQLite would then delete the `-wal` and the `-journal` beside an empty file, and the `-journal` beside a file that is not a database.
+This check runs before the [WAL check](#a-store-out-of-wal-mode), even when a journal is present. The WAL check opens the store read-write. Without the header check, SQLite could delete the `-wal` and `-journal` beside an empty file, or the `-journal` beside a file that is not a database.
 
-A store that passes this check but still cannot be read as a valid store is `store_corrupt` too.
+A file that passes the header check but still cannot be read as a valid store also returns `store_corrupt`.
 
-A [store out of WAL mode](#a-store-out-of-wal-mode) can also be `store_corrupt`, when the file is shorter than the pages its header counts.
+A [store out of WAL mode](#a-store-out-of-wal-mode) can also return `store_corrupt` when the file is shorter than the number of pages its header counts.
 
 ### `store_busy`
 
-- A command waits at most 1 second for the store's lock.
-- A mail hook tries a write up to 3 times while the store is busy, each time with that wait.
-- `store init` waits at most 1 second for another `store init` of the same state root.
-- A command that is interrupted while it waits, or before its write commits, fails with `store_busy` too. The store keeps nothing of that write.
+This error means an operation could not acquire the store lock in time or was interrupted before its write committed.
+
+- Commands wait at most 1 second for the store lock.
+- Mail hooks retry a write up to 3 times, waiting up to 1 second each time.
+- `store init` waits up to 1 second for another `store init` using the same state root.
+- If an operation is interrupted while waiting for the lock or before its write commits, it returns `store_busy` and does not keep the interrupted write.
 
 ### `store_unsafe_path`
 
-- The state root or a store file is not owned by you, gives group or others any access, is not a directory or a regular file, or has a symbolic link on its path.
-- No state root can be found: `state_root` is not set and neither `XDG_STATE_HOME` nor `HOME` is an absolute path.
-- `store init` found files of a removed store.
-- The store is out of WAL mode, as below.
+This error identifies an unsafe location or an SQLite journal state. It is returned when:
+
+- the state root or a store file is not owned by you, grants any access to group or others, has the wrong file type, or has a symbolic link on its path;
+- Herdarchy cannot resolve a state root because `state_root` is unset and neither `XDG_STATE_HOME` nor `HOME` is an absolute path;
+- `store init` finds sidecar files left by a removed store; or
+- the store is out of WAL mode, as described below.
 
 ### A store out of WAL mode
 
-The store runs only in WAL mode. A command refuses it with `store_unsafe_path` when another program took it out of WAL mode:
+Herdarchy only uses SQLite's WAL mode. It returns `store_unsafe_path` if another program took the store out of WAL mode in either of these ways:
 
-- its header says rollback journal mode: bytes 18 and 19 are 1 and 1;
-- or a hot `state.sqlite3-journal` is beside it: the journal of an interrupted write, which a read-only open cannot roll back.
+- The header says rollback-journal mode: bytes 18 and 19 are `1, 1`.
+- A hot `state.sqlite3-journal` is beside the store. This is an interrupted-write journal that a read-only open cannot roll back.
 
-A store that is also shorter than the pages its header counts is refused as `store_corrupt` instead. The exception is a store whose header says rollback journal mode and that has a hot journal beside it. It stays `store_unsafe_path`, because rolling that journal back puts back the store's size.
+If the store is shorter than the page count in its header, Herdarchy returns `store_corrupt` instead. The exception is a rollback-journal-mode store with a hot journal: it remains `store_unsafe_path` because rolling back the journal restores the store's size.
 
-As in SQLite, a journal is hot when its first byte is not zero. An empty or zeroed journal is ignored. Do not move or delete a hot journal, since the store needs it to undo that write.
+SQLite treats a journal as hot when its first byte is not zero; it ignores an empty or zeroed journal. Do not move or delete a hot journal: SQLite needs it to undo the interrupted write.
 
-For `store_unsafe_path`, the next action is one `sqlite3` call, here for the default state root:
+For this WAL-mode error, the next action is one `sqlite3` call. This example uses the default state root:
 
 ```console
 $ sqlite3 ~/.local/state/herdarchy/state.sqlite3 'PRAGMA quick_check' 'PRAGMA journal_mode=WAL'
@@ -257,7 +279,7 @@ ok
 wal
 ```
 
-Its read-write open rolls back any interrupted write, and then the store goes back to WAL mode. Then run the command again.
+The read-write open rolls back any interrupted write, then switches the store back to WAL mode. Run the Herdarchy command again.
 
 ### `store_access_denied`
 
@@ -266,19 +288,19 @@ Its read-write open rolls back any interrupted write, and then the store goes ba
 
 ## What the store holds
 
-| Tables | Written by |
-| --- | --- |
-| `store`, `targets`, `enrollment`, `peer_routes`, `peer_route_kinds` | `store init`: the store's identity |
-| `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | the `mail` commands and hooks |
-| `mail_watch` | `mail sweep` |
-| `roles` | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit` |
-| `role_renames` | automatic Worker model/engine renames and `herdarchy role rename` |
-| `remote_relays` | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
-| `handoffs` | `handoff prepare`, `stage`, `commit`, and `abort` |
-| `patrol_notices` | `patrol` and `mail sweep --notify-meta` / `--with-patrol` (once-per-episode `meta` wake tracking) |
-| `enforcer_events` | hooks, `gate`, `evidence`, and `worker spawn` policy checks (read by `status --enforcers`) |
-| `evidence` | `evidence run`, `pr`, `deploy`, `render`, and `waiver` |
-| `decisions` | `decision ask` and `decision record` (read by `decision check` and `decision list`) |
-| `reviews` | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`) |
+| Tables                                                                                        | Written by                                                                                                                                 |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `store`, `targets`, `enrollment`, `peer_routes`, `peer_route_kinds`                           | `store init`: the store's identity                                                                                                         |
+| `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | the `mail` commands and hooks                                                                                                              |
+| `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
+| `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
+| `role_renames`                                                                                | automatic Worker model/engine renames and `herdarchy role rename`                                                                          |
+| `remote_relays`                                                                               | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
+| `handoffs`                                                                                    | `handoff prepare`, `stage`, `commit`, and `abort`                                                                                          |
+| `patrol_notices`                                                                              | `patrol` and `mail sweep --notify-meta` / `--with-patrol` (once-per-episode `meta` wake tracking)                                          |
+| `enforcer_events`                                                                             | hooks, `gate`, `evidence`, and `worker spawn` policy checks (read by `status --enforcers`)                                                 |
+| `evidence`                                                                                    | `evidence run`, `pr`, `deploy`, `render`, and `waiver`                                                                                     |
+| `decisions`                                                                                   | `decision ask` and `decision record` (read by `decision check` and `decision list`)                                                        |
+| `reviews`                                                                                     | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`)                                   |
 
 The SQLite schema is at version 16 (`SchemaVersion = 16`). Use `herdarchy store migrate` to back up (`0600`) and upgrade an older enrolled store.
