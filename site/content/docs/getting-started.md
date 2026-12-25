@@ -2,7 +2,7 @@
 title: Getting Started
 description: Install Herdarchy and its plugins, create the local store, and spawn a first Lead and Worker.
 weight: 1
-prev: false
+prev: docs
 next: docs/guides/plugins-and-hooks
 ---
 

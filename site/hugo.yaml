@@ -14,7 +14,7 @@ markup:
   highlight: {noClasses: false}
 menu:
   main:
-    - {name: Getting Started, pageRef: /docs/getting-started, weight: 1}
+    - {name: Docs, pageRef: /docs, weight: 1}
     - {name: Guides, pageRef: /docs/guides, weight: 2}
     - {name: Architecture, pageRef: /docs/architecture, weight: 3}
     - {name: Reference, pageRef: /docs/reference, weight: 4}
