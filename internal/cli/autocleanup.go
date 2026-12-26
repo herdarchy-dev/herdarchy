@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 type autoCleanupGuard struct {
@@ -24,10 +25,9 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if role.WorktreePath == "" || role.RepoRoot == "" {
 		return false, "repository or worktree path is missing"
 	}
-	run := func(name string, args ...string) (string, error) { return g.run(ctx, name, args...) }
-	branch, branchErr := run("git", "-C", role.WorktreePath, "symbolic-ref", "--quiet", "--short", "HEAD")
-	head, headErr := run("git", "-C", role.WorktreePath, "rev-parse", "HEAD")
-	if headErr != nil || head == "" {
+	branch, branchErr := vcs.ResolveSymbolicBranch(ctx, g.env.Runner, role.WorktreePath)
+	head := vcs.ResolveHead(ctx, g.env.Runner, role.WorktreePath)
+	if head == "" {
 		return false, "cannot determine the worktree commit"
 	}
 	if branchErr != nil {
@@ -38,8 +38,8 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 		return false, "cannot verify GitHub repository or default branch"
 	}
 	prs := func(extra ...string) (string, error) {
-		args := append([]string{"pr", "list", "--repo", repo.slug}, extra...)
-		return run("gh", args...)
+		out, err := vcs.PRList(ctx, g.env.Runner, repo.slug, extra...)
+		return strings.TrimSpace(string(out)), err
 	}
 	if branch != "" {
 		open, err := prs("--head", branch, "--state", "open", "--limit", "100", "--json", "number", "--jq", "length")
@@ -78,12 +78,12 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 	if !repo.fetched {
 		repo.fetched = true
 		ref := "+refs/heads/" + repo.defaultBranch + ":refs/remotes/origin/" + repo.defaultBranch
-		_, repo.fetchErr = run("git", "-C", role.RepoRoot, "fetch", "--quiet", "origin", ref)
+		_, repo.fetchErr = g.run(ctx, "git", "-C", role.RepoRoot, "fetch", "--quiet", "origin", ref)
 	}
 	if repo.fetchErr != nil {
 		return false, "cannot refresh the default branch"
 	}
-	if _, err := run("git", "-C", role.WorktreePath, "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/"+repo.defaultBranch); err != nil {
+	if err := vcs.IsAncestor(ctx, g.env.Runner, role.WorktreePath, "HEAD", "refs/remotes/origin/"+repo.defaultBranch); err != nil {
 		return false, "branch head is not confirmed on the default branch"
 	}
 	return true, "branch head is on the default branch"
@@ -99,7 +99,7 @@ func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupR
 	got := &autoCleanupRepo{}
 	g.repos[root] = got
 	remote, err := g.run(ctx, "git", "-C", root, "config", "--get", "remote.origin.url")
-	slug := githubSlug(remote)
+	slug := vcs.GitHubSlug(remote)
 	if err != nil || slug == "" {
 		got.initErr = fmt.Errorf("cannot determine GitHub repository")
 		return nil, got.initErr
@@ -111,16 +111,4 @@ func (g *autoCleanupGuard) repo(ctx context.Context, root string) (*autoCleanupR
 	}
 	got.slug, got.defaultBranch = slug, branch
 	return got, nil
-}
-func githubSlug(remote string) string {
-	if !strings.HasPrefix(remote, "git@github.com:") && !strings.HasPrefix(remote, "https://github.com/") {
-		return ""
-	}
-	remote = strings.TrimPrefix(strings.TrimPrefix(remote, "git@github.com:"), "https://github.com/")
-	remote = strings.TrimSuffix(remote, ".git")
-	parts := strings.Split(remote, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.Contains(remote, "..") {
-		return ""
-	}
-	return remote
 }

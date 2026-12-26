@@ -22,6 +22,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 const defaultEvidenceTimeout = 30 * time.Minute
@@ -252,11 +253,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 	}
 	role := resolveEvidenceRole(ctx, env, explicitRole)
 
-	ghArgs := []string{"pr", "view", prRef, "--json", "number,url,state,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup"}
-	if repo != "" {
-		ghArgs = append(ghArgs, "--repo", repo)
-	}
-	raw, runErr := env.Runner.Run(ctx, "gh", ghArgs...)
+	raw, runErr := vcs.PRView(ctx, env.Runner, "", prRef, repo, "number,url,state,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup")
 	if runErr != nil {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -797,41 +794,11 @@ func resolveEvidenceRole(ctx context.Context, env Env, explicit string) string {
 }
 
 func resolveGitHead(ctx context.Context, runner command.Runner, dir string) string {
-	if runner == nil {
-		return ""
-	}
-	var args []string
-	if dir != "" {
-		args = []string{"-C", dir, "rev-parse", "HEAD"}
-	} else {
-		args = []string{"rev-parse", "HEAD"}
-	}
-	out, err := runner.Run(ctx, "git", args...)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	return vcs.ResolveHead(ctx, runner, dir)
 }
 
 func resolveGitHeadUnix(ctx context.Context, runner command.Runner, dir string) (int64, bool) {
-	if runner == nil {
-		return 0, false
-	}
-	var args []string
-	if dir != "" {
-		args = []string{"-C", dir, "show", "-s", "--format=%ct", "HEAD"}
-	} else {
-		args = []string{"show", "-s", "--format=%ct", "HEAD"}
-	}
-	out, err := runner.Run(ctx, "git", args...)
-	if err != nil {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
+	return vcs.ResolveHeadUnix(ctx, runner, dir)
 }
 
 func shortSHA(sha string) string {

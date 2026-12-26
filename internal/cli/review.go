@@ -16,6 +16,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
 func newReviewCmd(env Env) *cobra.Command {
@@ -416,8 +417,7 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 	if runner == nil {
 		return reviewPRMeta{}, errors.New("command runner unavailable")
 	}
-	args := ghPRViewArgs(ctx, runner, cwd, prRef, "baseRefName,body,headRefOid,url")
-	out, err := runner.Run(ctx, "gh", args...)
+	out, err := vcs.PRView(ctx, runner, cwd, prRef, "", "baseRefName,body,headRefOid,url")
 	if err != nil {
 		return reviewPRMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
 	}
@@ -432,8 +432,7 @@ func fetchPRHeadMetadata(ctx context.Context, runner command.Runner, cwd, prRef 
 	if runner == nil {
 		return reviewPRHeadMeta{}, errors.New("command runner unavailable")
 	}
-	args := ghPRViewArgs(ctx, runner, cwd, prRef, "headRefName,headRefOid")
-	out, err := runner.Run(ctx, "gh", args...)
+	out, err := vcs.PRView(ctx, runner, cwd, prRef, "", "headRefName,headRefOid")
 	if err != nil {
 		return reviewPRHeadMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
 	}
@@ -442,19 +441,6 @@ func fetchPRHeadMetadata(ctx context.Context, runner command.Runner, cwd, prRef 
 		return reviewPRHeadMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
 	}
 	return meta, nil
-}
-
-func ghPRViewArgs(ctx context.Context, runner command.Runner, cwd, prRef, fields string) []string {
-	args := []string{"pr", "view", prRef, "--json", fields}
-	// Honor --cwd when prRef is not already a full URL by resolving origin's owner/repo.
-	if strings.TrimSpace(cwd) != "" && !strings.Contains(prRef, "://") {
-		if out, err := runner.Run(ctx, "git", "-C", cwd, "remote", "get-url", "origin"); err == nil {
-			if _, ownerRepo := review.NormalizeRepoRef(string(out)); strings.Contains(ownerRepo, "/") {
-				args = append(args, "--repo", ownerRepo)
-			}
-		}
-	}
-	return args
 }
 
 func newReviewCheckCmd(env Env) *cobra.Command {
@@ -595,51 +581,21 @@ func verifyAcceptedReviewOrRangeDiff(ctx context.Context, env Env, d deployment,
 }
 
 func resolveGitBranch(ctx context.Context, runner command.Runner, cwd string) string {
-	if runner == nil {
-		return ""
-	}
-	args := []string{"rev-parse", "--abbrev-ref", "HEAD"}
-	if strings.TrimSpace(cwd) != "" {
-		args = append([]string{"-C", cwd}, args...)
-	}
-	out, err := runner.Run(ctx, "git", args...)
-	if err != nil {
-		return ""
-	}
-	b := strings.TrimSpace(string(out))
-	if b == "HEAD" {
-		return ""
-	}
-	return b
+	return vcs.ResolveBranch(ctx, runner, cwd)
 }
 
 func resolveMergeBaseForCheck(ctx context.Context, runner command.Runner, cwd, baseRef, headSHA string) string {
 	if runner == nil {
 		return ""
 	}
-	gitArgs := func(rest ...string) []string {
-		if strings.TrimSpace(cwd) != "" {
-			return append([]string{"-C", cwd}, rest...)
-		}
-		return rest
-	}
 	ref := strings.TrimSpace(baseRef)
 	if ref == "" {
-		for _, cand := range []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"} {
-			if out, err := runner.Run(ctx, "git", gitArgs("rev-parse", "--verify", "--quiet", cand)...); err == nil && strings.TrimSpace(string(out)) != "" {
-				ref = cand
-				break
-			}
-		}
+		ref = vcs.ResolveFirstRef(ctx, runner, cwd, []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"})
 	}
 	if ref == "" {
 		return ""
 	}
-	out, err := runner.Run(ctx, "git", gitArgs("merge-base", ref, headSHA)...)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	return vcs.ResolveFirstMergeBase(ctx, runner, cwd, []string{ref}, headSHA)
 }
 
 func newReviewListCmd(env Env) *cobra.Command {
