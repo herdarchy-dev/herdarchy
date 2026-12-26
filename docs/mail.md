@@ -22,7 +22,7 @@ Herdarchy supports four message kinds, each with distinct wake behavior.
 | `ask`     | Needs an answer by its due time (no due time when addressed to `user`) | Yes                        |
 | `forward` | Forwards an open ask or forward up the chain; answering it relays down | Yes                        |
 | `reply`   | Answers an ask or forward                                              | Yes                        |
-| `note`    | Informational message requiring no answer                              | Only the three notes below |
+| `note`    | Informational message requiring no answer                              | Only listed exceptions wake |
 
 Each message kind is created by specific commands or hook events:
 
@@ -30,11 +30,12 @@ Each message kind is created by specific commands or hook events:
 - **`reply`**: Created by the `Stop` hook when a turn ends with `DONE`, or by `mail send --re` on an open ask.
 - **`note`**: Created by `mail send --note`, `mail send --re` on an open reply, `mail close`, and lifecycle hooks reporting turn outcomes to the asker.
 
-Most notes are passive, but three specific notes wake their recipient:
+Most notes are passive, but these notes wake their recipient:
 
 - The withdrawal note sent by `mail close` when an asker closes an ask.
 - The note filed when a turn ends without a verdict and sets its ask aside.
 - The note filed on the first `StopFailure` since the agent's last normal `Stop` or session start.
+- A note sent by `tab consult handoff`.
 
 Idle agents wake for waking mail as described in [`wait`](#wait).
 
@@ -60,6 +61,15 @@ herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
 herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
 ```
+
+A marked consultation pane can hand work to `meta` or an active tracked role with `herdarchy tab consult handoff`. It derives a stable `consult-<hash>` sender from the pane ID without adding that sender to `roles`. Handoff asks and notes both wake their recipient:
+
+```sh
+herdarchy tab consult handoff --to meta --note "Please review the plan."
+herdarchy tab consult handoff --to worker-a --ask --due +30m --task task-42 - < brief.md
+```
+
+The body can also come from inline arguments or `--file PATH`. The recipient's normal hooks deliver the message.
 
 Flags determine the message kind, deadline, and threading:
 

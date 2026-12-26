@@ -307,7 +307,7 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 | Tables                                                                                        | Written by                                                                                                                                 |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `store`, `targets`, `enrollment`                                                              | `store init`: the store's identity                                                                                                         |
-| `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | The `mail` commands and hooks                                                                                                              |
+| `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | The `mail` commands and hooks, plus `tab consult handoff`                                                                                  |
 | `dep_edges`, `dep_observations`                                                               | Dependency-gated asks and the `herdarchy dep` commands                                                                                     |
 | `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
 | `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
@@ -320,4 +320,6 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 | `decisions`                                                                                   | `decision ask` and `decision record` (read by `decision check` and `decision list`)                                                        |
 | `reviews`                                                                                     | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`)                                   |
 
-The current SQLite schema is version 18 (`SchemaVersion = 18`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
+Consultation handoff messages use a stable sender derived from the pane ID. That sender is not inserted into `roles`, so handoffs need no schema migration.
+
+The current SQLite schema is version 19 (`SchemaVersion = 19`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.

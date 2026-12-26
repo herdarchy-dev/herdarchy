@@ -73,6 +73,7 @@ func newTabConsultCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.mark, "mark", "", "pane to mark or clear without launching")
 	cmd.Flags().BoolVar(&o.clear, "clear", false, "clear herdarchy-consult=1 from the --mark pane")
 	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
+	cmd.AddCommand(newTabConsultHandoffCmd(env))
 	return writesResult(cmd)
 }
 

@@ -17,7 +17,7 @@ Herdarchy supports four message kinds, each with distinct routing and wake behav
 | `ask`     | Request an answer by a due time.                | Wakes the recipient.                                        |
 | `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                  |
 | `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                          |
-| `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system notes do. |
+| `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system and consultation handoff notes do. |
 
 ## Send an ask or note
 
@@ -27,6 +27,15 @@ Use `herdarchy mail send` to open a time-bound ask or deliver an informational n
 herdarchy mail send --to worker-example --ask --due +30m "Check the parser."
 herdarchy mail send --to lead-example --note "The API moved to v2."
 ```
+
+A marked consultation pane can hand work to `meta` or an active tracked role. The sender is derived from the pane ID and is not added to the tracked role list. Both handoff asks and notes wake the recipient so its normal hook can show the message:
+
+```sh
+herdarchy tab consult handoff --to meta --note "Please review the plan."
+herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.md
+```
+
+Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
 Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`; PR refs are not evaluated yet and stay pending until the edge is removed. Inspect, add, or remove edges with `herdarchy dep list`, `herdarchy dep add`, and `herdarchy dep rm`.
 
