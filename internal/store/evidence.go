@@ -101,6 +101,14 @@ func (t *Tx) RecordEvidence(ev EvidenceRecord) (EvidenceRecord, error) {
 		ev.EvidenceID, ev.TaskID, ev.Role, ev.Kind, ev.Target, ev.HeadSHA, ev.Status, ev.Summary, ev.OutputHash, ev.ArtifactPath, Stamp(ev.CreatedAt)); err != nil {
 		return EvidenceRecord{}, fmt.Errorf("insert evidence: %w", err)
 	}
+	if err := t.evaluateLocalProvider("evidence:"+ev.EvidenceID, ev.Role); err != nil {
+		return EvidenceRecord{}, err
+	}
+	if ev.Target != "" {
+		if err := t.evaluateLocalProvider("evidence:"+ev.Kind+":"+ev.Target, ev.Role); err != nil {
+			return EvidenceRecord{}, err
+		}
+	}
 	return ev, nil
 }
 

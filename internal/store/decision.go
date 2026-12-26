@@ -297,6 +297,9 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		in.Status = DecisionAnswered
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = t.now.UTC()
+		if err := t.evaluateLocalProvider("decision:"+in.DecisionKey, "decision"); err != nil {
+			return DecisionRecord{}, err
+		}
 		return in, nil
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `
@@ -309,6 +312,9 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 	in.Status = DecisionAnswered
 	in.CreatedAt = t.now.UTC()
 	in.UpdatedAt = t.now.UTC()
+	if err := t.evaluateLocalProvider("decision:"+in.DecisionKey, "decision"); err != nil {
+		return DecisionRecord{}, err
+	}
 	return in, nil
 }
 

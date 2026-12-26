@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"regexp"
 	"strings"
@@ -154,6 +155,158 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 		detail=excluded.detail, checked_at=excluded.checked_at`, p.String(), observed, nullIfEmpty(fingerprint), detail, Stamp(t.now))
 	if err != nil {
 		return fmt.Errorf("upsert dependency observation: %w", err)
+	}
+	return nil
+}
+
+// UnblockedRecipients returns unique recipients whose dependency-gated asks
+// became sent in this transaction, for callers to pass to nudgeWaiting.
+func (t *Tx) UnblockedRecipients() []string {
+	return append([]string(nil), t.unblockedRecipients...)
+}
+
+func (t *Tx) evaluateLocalProvider(ref, actor string) error {
+	p, err := ParseDepRef(ref)
+	if err != nil || p.Kind == "pr" {
+		return err
+	}
+	state := ""
+	switch p.Kind {
+	case "ask":
+		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE message_id=? AND kind IN ('ask','forward')`, p.Value).Scan(&state)
+	case "task":
+		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq LIMIT 1`, p.Value).Scan(&state)
+	case "decision":
+		var status, answer string
+		err = t.tx.QueryRowContext(t.ctx, `SELECT status,answer FROM decisions WHERE decision_key=?`, p.Value).Scan(&status, &answer)
+		if err == nil && status == DecisionAnswered {
+			state = "satisfied"
+			if isDeniedAnswer(answer) {
+				state = "failed"
+			}
+		}
+	case "evidence":
+		if kind, target, ok := strings.Cut(p.Value, ":"); ok {
+			var found bool
+			err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE kind=? AND target=? AND status='pass')`, kind, target).Scan(&found)
+			if err == nil && found {
+				state = "satisfied"
+			}
+		} else {
+			var status string
+			err = t.tx.QueryRowContext(t.ctx, `SELECT status FROM evidence WHERE evidence_id=?`, p.Value).Scan(&status)
+			if err == nil && status == EvidencePass {
+				state = "satisfied"
+			}
+		}
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if p.Kind == "ask" || p.Kind == "task" {
+		switch state {
+		case StateAnswered:
+			state = "satisfied"
+		case StateClosed:
+			state = "failed"
+		default:
+			return nil
+		}
+	}
+	if state == "" {
+		return nil
+	}
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT edge_id,consumer_ref FROM dep_edges WHERE provider_ref=? AND state='pending'`, p.String())
+	if err != nil {
+		return err
+	}
+	type affected struct{ id, consumer string }
+	var edges []affected
+	for rows.Next() {
+		var e affected
+		if err := rows.Scan(&e.id, &e.consumer); err != nil {
+			rows.Close()
+			return err
+		}
+		edges = append(edges, e)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	consumers := map[string]bool{}
+	for _, e := range edges {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=? AND state='pending'`, state, Stamp(t.now), e.id); err != nil {
+			return err
+		}
+		consumers[e.consumer] = true
+	}
+	for consumer := range consumers {
+		if err := t.evaluateConsumer(consumer, actor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Tx) evaluateConsumer(ref, actor string) error {
+	c, err := ParseDepRef(ref)
+	if err != nil || c.Kind != "ask" {
+		return err
+	}
+	m, err := t.Message(c.Value)
+	if err != nil || m == nil || m.State != StateWaiting {
+		return err
+	}
+	var total, failed, pending int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*),sum(state='failed'),sum(state<>'satisfied') FROM dep_edges WHERE consumer_ref=?`, ref).
+		Scan(&total, &failed, &pending); err != nil {
+		return err
+	}
+	if failed > 0 {
+		var provider string
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT provider_ref FROM dep_edges WHERE consumer_ref=? AND state='failed' ORDER BY created_at,edge_id LIMIT 1`, ref).Scan(&provider); err != nil {
+			return err
+		}
+		res, err := t.tx.ExecContext(t.ctx, `INSERT INTO mail_watch(message_id,cause,passes) VALUES(?,'dep_failed',1) ON CONFLICT(message_id,cause) DO NOTHING`, m.ID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true,
+			Body: "Prerequisite failed: " + provider}, actor)
+		return err
+	}
+	if total == 0 || pending != 0 {
+		return nil
+	}
+	due := t.now.Add(time.Duration(m.DueAfterSec) * time.Second)
+	if err := CheckAskDue(due, t.now); err != nil {
+		return err
+	}
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE messages SET state='sent',due=? WHERE message_id=? AND state='waiting'`, Stamp(due), m.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	m.State, m.Due = StateSent, &due
+	if err := t.event(m.ID, StateSent, actor); err != nil {
+		return err
+	}
+	if t.unblockedSeen == nil {
+		t.unblockedSeen = map[string]bool{}
+	}
+	if !t.unblockedSeen[m.To] {
+		t.unblockedSeen[m.To] = true
+		t.unblockedRecipients = append(t.unblockedRecipients, m.To)
 	}
 	return nil
 }
