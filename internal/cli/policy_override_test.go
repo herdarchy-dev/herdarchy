@@ -44,8 +44,12 @@ func TestPolicyOverrideStatusHumanOutput(t *testing.T) {
 	}
 	out := h.stdout.String()
 	if !strings.Contains(out, "worker_kind=claude") || !strings.Contains(out, "reason=\"fixture\"") ||
-		!strings.Contains(out, "expires_at=2030-01-01T09:10:00Z") || !strings.Contains(out, "actor=operator") || strings.Contains(out, "0x") {
+		!strings.Contains(out, "expires_at=2030-01-01T09:10:00Z") || !strings.Contains(out, "actor=operator") ||
+		!strings.Contains(out, "Recent events:") || strings.Contains(out, "0x") {
 		t.Fatalf("status output is not labeled and readable: %q", out)
+	}
+	if code := h.run("policy", "override", "status"); code != ExitOK || strings.Contains(h.stdout.String(), "Recent events:") {
+		t.Fatalf("status without --include-expired: exit %d, output %q", code, h.stdout.String())
 	}
 }
 
@@ -87,7 +91,7 @@ func TestPolicyOverrideInvalidInputs(t *testing.T) {
 	c, d := h.result("policy", "override", "clear", "--key", "unknown", "--reason", "x")
 	assertError(t, c, d, ExitRefused, store.CodePolicyRefused)
 	c, d = h.result("policy", "override", "set", "--worker-kind", "agy", "--until", "+bad", "--reason", "x")
-	if c != ExitError || !strings.HasPrefix(d["error"].(map[string]any)["message"].(string), `--due "+bad":`) {
+	if c != ExitError || !strings.HasPrefix(d["error"].(map[string]any)["message"].(string), `--until "+bad":`) {
 		t.Fatalf("bad duration diagnostic: exit %d, %v", c, d)
 	}
 }

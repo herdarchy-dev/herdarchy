@@ -394,16 +394,20 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 
 // parseDue parses +DURATION, relative to now, or an RFC 3339 time.
 func parseDue(s string, now time.Time) (time.Time, error) {
+	return parseDueFlag(s, now, "--due")
+}
+
+func parseDueFlag(s string, now time.Time, flag string) (time.Time, error) {
 	if rest, ok := strings.CutPrefix(s, "+"); ok {
 		d, err := time.ParseDuration(rest)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("--due %q: %v", s, err)
+			return time.Time{}, fmt.Errorf("%s %q: %v", flag, s, err)
 		}
 		return now.Add(d), nil
 	}
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("--due %q is neither +DURATION, such as +30m, nor an RFC 3339 time", s)
+		return time.Time{}, fmt.Errorf("%s %q is neither +DURATION, such as +30m, nor an RFC 3339 time", flag, s)
 	}
 	return t, nil
 }

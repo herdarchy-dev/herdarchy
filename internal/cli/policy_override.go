@@ -122,11 +122,11 @@ func runPolicyOverrideStatus(ctx context.Context, env Env, includeExpired, asJSO
 		return policyFailure(env, asJSON, r, storeFailure(err))
 	}
 	r.outcome, r.data = OutcomeOK, data
-	r.human = func(w io.Writer) error { return writePolicyOverrideStatus(w, data) }
+	r.human = func(w io.Writer) error { return writePolicyOverrideStatus(w, data, includeExpired) }
 	return report(env, asJSON, r)
 }
 
-func writePolicyOverrideStatus(w io.Writer, data policyOverrideData) error {
+func writePolicyOverrideStatus(w io.Writer, data policyOverrideData, includeExpired bool) error {
 	if _, err := fmt.Fprintln(w, "Active overrides:"); err != nil {
 		return err
 	}
@@ -135,16 +135,18 @@ func writePolicyOverrideStatus(w io.Writer, data policyOverrideData) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintln(w, "Recent events:"); err != nil {
-		return err
-	}
-	for _, e := range data.Events {
-		expires := "none"
-		if e.ExpiresAt != nil {
-			expires = *e.ExpiresAt
-		}
-		if _, err := fmt.Fprintf(w, "  #%d %s %s=%s actor=%s reason=%q expires_at=%s at=%s\n", e.EventID, e.Action, e.Key, e.Value, e.Actor, e.Reason, expires, e.At); err != nil {
+	if includeExpired {
+		if _, err := fmt.Fprintln(w, "Recent events:"); err != nil {
 			return err
+		}
+		for _, e := range data.Events {
+			expires := "none"
+			if e.ExpiresAt != nil {
+				expires = *e.ExpiresAt
+			}
+			if _, err := fmt.Fprintf(w, "  #%d %s %s=%s actor=%s reason=%q expires_at=%s at=%s\n", e.EventID, e.Action, e.Key, e.Value, e.Actor, e.Reason, expires, e.At); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -192,7 +194,7 @@ func runPolicyOverrideWrite(ctx context.Context, env Env, command, verb, reason 
 }
 
 func parsePolicyOverrideExpiry(raw string, now time.Time) (time.Time, error) {
-	expiry, err := parseDue(raw, now)
+	expiry, err := parseDueFlag(raw, now, "--until")
 	if err != nil {
 		return time.Time{}, err
 	}
