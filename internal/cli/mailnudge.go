@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -40,6 +41,8 @@ func nudgeWaiting(
 	agents []herdr.Agent,
 	targets map[string]bool,
 ) {
+	client := herdr.Client{Runner: env.Runner}
+	restoreDroppedNudgeNames(ctx, env, root, seed, client, agents, targets)
 	counts := map[string]int{}
 	for _, a := range agents {
 		if a.Name != "" {
@@ -104,7 +107,6 @@ func nudgeWaiting(
 	if err != nil || (len(ready) == 0 && len(stuck) == 0) {
 		return
 	}
-	client := herdr.Client{Runner: env.Runner}
 	for _, c := range stuck {
 		pane, err := client.PaneRead(ctx, c.agent.PaneID)
 		if err != nil || !herdr.EmptyInput(c.agent.Agent, pane) {
@@ -120,6 +122,59 @@ func nudgeWaiting(
 			continue
 		}
 		_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
+	}
+}
+
+func restoreDroppedNudgeNames(ctx context.Context, env Env, root string, seed store.Seed, client herdr.Client, agents []herdr.Agent, targets map[string]bool) {
+	candidates := map[string][]herdr.Agent{}
+	for _, a := range agents {
+		status := herdr.State(a.Status)
+		if strings.TrimSpace(a.Name) != "" || a.PaneID == "" || !herdr.SupportsNudge(a.Agent) ||
+			(status != herdr.Idle && status != herdr.Done) {
+			continue
+		}
+		candidates[a.PaneID] = append(candidates[a.PaneID], a)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	matched := map[string]bool{}
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		roles, err := s.Roles()
+		if err != nil {
+			return err
+		}
+		for _, role := range roles {
+			paneCandidates, ok := candidates[role.PaneID]
+			if !ok || role.Machine != seed.MachineID || role.State != store.RoleActive ||
+				store.ValidRole(role.Role) != nil || strings.TrimSpace(role.AgentKind) == "" ||
+				(targets != nil && !targets[role.Role]) {
+				continue
+			}
+			for _, a := range paneCandidates {
+				if strings.EqualFold(strings.TrimSpace(role.AgentKind), strings.TrimSpace(a.Agent)) {
+					matched[role.PaneID] = true
+					break
+				}
+			}
+		}
+		return nil
+	}); err != nil || len(matched) == 0 {
+		return
+	}
+	d, failure := loadDeployment(env)
+	if failure != nil || d.root != root || d.local.Target != seed.Target || d.local.MachineID != seed.MachineID {
+		return
+	}
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return
+	}
+	consult := indexConsultPanes(agents, panes)
+	for i := range agents {
+		if matched[agents[i].PaneID] && !consult.panes[agents[i].PaneID] {
+			restoreDroppedAgentName(ctx, client, d, &agents[i], agents)
+		}
 	}
 }
 

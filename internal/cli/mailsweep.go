@@ -219,8 +219,22 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	var hookFailed map[string]bool
 	if herdrErr == nil {
+		client := herdr.Client{Runner: env.Runner}
+		for _, a := range agents {
+			if strings.TrimSpace(a.Name) == "" {
+				if panes, err := client.PaneList(ctx, ""); err == nil {
+					consult := indexConsultPanes(agents, panes)
+					for i := range agents {
+						if !consult.panes[agents[i].PaneID] {
+							restoreDroppedAgentName(ctx, client, d, &agents[i], agents)
+						}
+					}
+				}
+				break
+			}
+		}
 		syncIdleWorkerModelNames(ctx, env, d, agents)
-		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
+		hookFailed = hookFailures(ctx, client, agents)
 	}
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}

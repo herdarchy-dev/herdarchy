@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -84,6 +85,97 @@ func (f *nameRestoreFixture) setAgents(agents []herdr.Agent) {
 			return nil, f.renameErr
 		}
 		return nil, nil
+	}
+}
+
+func (f *nameRestoreFixture) unnamedRuntime(consult bool) *[]string {
+	f.agents = []herdr.Agent{{Agent: "codex", PaneID: restoreTestPane, Status: "idle"}}
+	f.renamed = nil
+	prompts := []string{}
+	f.h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		switch {
+		case name == "herdr" && strings.Join(args, " ") == "agent list":
+			return json.Marshal(map[string]any{"result": map[string]any{"agents": f.agents}})
+		case name == "herdr" && strings.Join(args, " ") == "pane list":
+			panes := []herdr.Pane{}
+			if consult {
+				panes = append(panes, herdr.Pane{PaneID: restoreTestPane, Tokens: map[string]string{consultToken: "1"}})
+			}
+			return json.Marshal(map[string]any{"result": map[string]any{"panes": panes}})
+		case name == "herdr" && len(args) == 4 && args[0] == "agent" && args[1] == "rename":
+			f.renamed = append(f.renamed, strings.Join(args, " "))
+			if f.renameErr == nil {
+				for i := range f.agents {
+					if f.agents[i].PaneID == args[2] {
+						f.agents[i].Name = args[3]
+					}
+				}
+			}
+			return nil, f.renameErr
+		case name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "read":
+			return []byte(testCodexIdlePane), nil
+		case name == "herdr" && len(args) == 4 && args[0] == "agent" && args[1] == "prompt":
+			prompts = append(prompts, args[2])
+		}
+		return nil, nil
+	}
+	return &prompts
+}
+
+func (f *nameRestoreFixture) sendWakeAsk() {
+	f.write(func(tx *store.Tx) error {
+		due := f.h.now().Add(time.Hour)
+		_, err := tx.Send(store.Message{From: store.Meta, To: restoreTestRole, Kind: store.KindAsk, Body: "Review the fixture", Wakes: true, Due: &due}, "test")
+		return err
+	})
+}
+
+func (f *nameRestoreFixture) runRestorePath(path string) int {
+	if path == "sweep" {
+		return f.h.run("mail", "sweep", "--json")
+	}
+	nudgeWaiting(context.Background(), f.env, f.d.root, f.d.seed(), f.agents, map[string]bool{restoreTestRole: true})
+	return ExitOK
+}
+
+func TestDroppedNameRestoresAndNudgesOnTickZero(t *testing.T) {
+	for _, path := range []string{"nudge", "sweep"} {
+		t.Run(path, func(t *testing.T) {
+			f := newNameRestoreFixture(t, "codex")
+			prompts := f.unnamedRuntime(false)
+			f.sendWakeAsk()
+			if code := f.runRestorePath(path); code != ExitOK {
+				t.Fatalf("%s exit=%d stderr=%s", path, code, f.h.stderr.String())
+			}
+			if len(f.renamed) != 1 || f.agents[0].Name != restoreTestRole || len(*prompts) != 1 || (*prompts)[0] != restoreTestPane {
+				t.Fatalf("restored=%+v renames=%v prompts=%v", f.agents, f.renamed, *prompts)
+			}
+		})
+	}
+}
+
+func TestDroppedNameNudgeAndSweepRespectConsultAndRenameFailure(t *testing.T) {
+	for _, path := range []string{"nudge", "sweep"} {
+		for _, tc := range []struct {
+			name       string
+			consult    bool
+			renameFail bool
+		}{{name: "consult", consult: true}, {name: "rename error", renameFail: true}} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				f := newNameRestoreFixture(t, "codex")
+				prompts := f.unnamedRuntime(tc.consult)
+				if tc.renameFail {
+					f.renameErr = errors.New("rename failed")
+				}
+				f.sendWakeAsk()
+				if code := f.runRestorePath(path); code != ExitOK {
+					t.Fatalf("%s exit=%d stderr=%s", path, code, f.h.stderr.String())
+				}
+				if f.agents[0].Name != "" || len(*prompts) != 0 || (tc.consult && len(f.renamed) != 0) || (tc.renameFail && len(f.renamed) == 0) {
+					t.Fatalf("agent=%+v renames=%v prompts=%v", f.agents, f.renamed, *prompts)
+				}
+			})
+		}
 	}
 }
 
