@@ -51,6 +51,7 @@ type workerSpawnOpts struct {
 	askSet              bool
 	promptFile          string
 	due                 string
+	after               []string
 	taskLinkID          string
 	timeout             time.Duration
 	allowPolicyOverride bool
@@ -94,6 +95,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.ask, "ask", "", "optional initial ask body to file immediately after startup")
 	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
 	cmd.Flags().StringVar(&o.due, "due", "+30m", "due time for the initial ask (+DURATION or RFC 3339)")
+	cmd.Flags().StringArrayVar(&o.after, "after", nil, "dependency reference that must complete before the initial ask wakes its recipient (repeatable)")
 	cmd.Flags().StringVar(&o.taskLinkID, "task-id", "", "optional external task ID linked to the initial ask")
 	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup timeout, applied to the wait for the new pane's shell and then to herdr agent start")
 	cmd.Flags().BoolVar(&o.allowPolicyOverride, "allow-policy-override", false, "allow explicit agent args that differ from configured [worker] defaults")
@@ -875,6 +877,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 
 	initialBody := strings.TrimSpace(o.ask)
+	if len(o.after) > 0 && !o.askSet {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires --ask", next: "Pass an initial ask with --ask, or omit --after."}
+		return report(env, o.asJSON, r)
+	}
 	if o.askSet && initialBody == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: "--ask cannot be empty",
@@ -911,6 +917,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	now := env.Now()
 	var dueAt *time.Time
+	var dueAfterSec int64
 	if initialBody != "" {
 		t, err := parseDue(o.due, now)
 		if err == nil {
@@ -923,6 +930,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return report(env, o.asJSON, r)
 		}
 		dueAt = &t
+		if len(o.after) > 0 {
+			dueAfterSec = dueAfterSeconds(t, now)
+			dueAt = nil
+		}
 	}
 
 	d, f := loadDeployment(env)
@@ -1199,12 +1210,14 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 		if initialBody != "" {
 			initialMsg, werr = tx.Send(store.Message{
-				From:   caller,
-				To:     o.name,
-				Kind:   store.KindAsk,
-				Body:   initialBody,
-				Due:    dueAt,
-				TaskID: o.taskLinkID,
+				From:          caller,
+				To:            o.name,
+				Kind:          store.KindAsk,
+				Body:          initialBody,
+				Due:           dueAt,
+				DueAfterSec:   dueAfterSec,
+				Prerequisites: o.after,
+				TaskID:        o.taskLinkID,
 			}, "worker spawn")
 			if werr != nil {
 				return werr
@@ -1223,7 +1236,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 
 	if initialMsg.ID != "" {
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
-		if freshAgents, aerr := client.AgentList(ctx); aerr == nil {
+		if freshAgents, aerr := client.AgentList(ctx); aerr == nil && initialMsg.State != store.StateWaiting {
 			nudgeWaiting(ctx, env, d.root, d.seed(), freshAgents, map[string]bool{o.name: true})
 		}
 	}

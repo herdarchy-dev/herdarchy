@@ -123,6 +123,25 @@ func nudgeWaiting(
 	}
 }
 
+func addNudgeTargets(targets map[string]bool, roles []string) {
+	for _, role := range roles {
+		targets[role] = true
+	}
+}
+
+func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, roles []string) {
+	if len(roles) == 0 {
+		return
+	}
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		return
+	}
+	targets := map[string]bool{}
+	addNudgeTargets(targets, roles)
+	nudgeWaiting(ctx, env, root, seed, agents, targets)
+}
+
 // recoverStuckBusyTurn transitions a stuck busy turn back to idle using the
 // same invariants as endTurn on API failure: re-check role/turn state against
 // expectedChangedAt, check for waking mail newer than StartEvent before

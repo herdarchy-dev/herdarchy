@@ -163,6 +163,7 @@ func newRoot(env Env) *cobra.Command {
 		newHandoffCmd(env),
 		newEvidenceCmd(env),
 		newDecisionCmd(env),
+		newDepCmd(env),
 		newReviewCmd(env),
 		newGateCmd(env),
 		newRoleCmd(env),

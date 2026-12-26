@@ -61,6 +61,7 @@ unavailable or the store busy.`
 
 func newMailSendCmd(env Env) *cobra.Command {
 	var to, due, re, taskID, machine string
+	var after []string
 	var isAsk, isNote, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "send (--to ROLE (--ask --due T | --note) [--task ID] [--machine LABEL] | --re ID) BODY...|-",
@@ -68,6 +69,12 @@ func newMailSendCmd(env Env) *cobra.Command {
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if len(after) > 0 && cmd.Flags().Changed("machine") {
+				return errors.New("--machine cannot be combined with --after")
+			}
+			if len(after) > 0 && (!isAsk || to == store.User) {
+				return errors.New("--after requires --ask to a role")
+			}
 			switch {
 			case cmd.Flags().Changed("re"):
 				if re == "" {
@@ -101,7 +108,7 @@ func newMailSendCmd(env Env) *cobra.Command {
 			if isAsk {
 				kind = store.KindAsk
 			}
-			a := mailSendArgs{to: to, kind: kind, due: due, re: re, taskID: taskID, machine: machine}
+			a := mailSendArgs{to: to, kind: kind, due: due, re: re, taskID: taskID, machine: machine, after: after}
 			return done(runMailSend(cmd.Context(), env, a, args, asJSON))
 		},
 	}
@@ -112,6 +119,7 @@ func newMailSendCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&re, "re", "", "answer the open ask, or close the open reply, with this ID")
 	cmd.Flags().StringVar(&taskID, "task", "", "optional task ID to link the message and its thread")
 	cmd.Flags().StringVar(&machine, "machine", "", "deliver over SSH to a role on this enabled remote herdr machine")
+	cmd.Flags().StringArrayVar(&after, "after", nil, "dependency reference that must complete before the ask wakes its recipient (repeatable)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("ask", "note", "re")
 	cmd.MarkFlagsMutuallyExclusive("to", "re")
@@ -253,6 +261,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	}
 	var replies []store.Message
 	var taskStatus string
+	var unblocked []string
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		taskStatus = ""
 		var err error
@@ -266,6 +275,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			}
 		}
 		replies, err = tx.Reply(caller, id, body, "mail reply")
+		unblocked = tx.UnblockedRecipients()
 		if err != nil {
 			return err
 		}
@@ -290,6 +300,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			targets[m.To] = true
 		}
 	}
+	addNudgeTargets(targets, unblocked)
 	if len(targets) > 0 {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
@@ -395,6 +406,10 @@ func parseDue(s string, now time.Time) (time.Time, error) {
 	return t, nil
 }
 
+func dueAfterSeconds(due, now time.Time) int64 {
+	return int64((due.Sub(now) + time.Second - 1) / time.Second)
+}
+
 // messageJSON is one message in a result.
 type messageJSON struct {
 	ID     string  `json:"id"`
@@ -422,6 +437,7 @@ func toMessageJSON(m store.Message) messageJSON {
 // mailSendArgs are the flags of mail send: to, kind, due, taskID, machine, or re.
 type mailSendArgs struct {
 	to, kind, due, re, taskID, machine string
+	after                              []string
 }
 
 func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, asJSON bool) int {
@@ -447,9 +463,12 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	now := env.Now()
 	m := store.Message{From: from, To: a.to, Kind: a.kind, TaskID: a.taskID, Body: body}
 	if a.kind == store.KindAsk && a.due != "" {
-		// PreRunE has checked the form of due.
-		at, _ := parseDue(a.due, now)
-		m.Due = &at
+		dueAt, _ := parseDue(a.due, now) // PreRunE checks its form; Send validates its range.
+		if len(a.after) > 0 {
+			m.Prerequisites, m.DueAfterSec = a.after, dueAfterSeconds(dueAt, now)
+		} else {
+			m.Due = &dueAt
+		}
 	}
 	var isImpl bool
 	var headSHA string
@@ -464,6 +483,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	var sent store.Message
 	var taskStatus string
 	var cleared []string
+	var unblocked []string
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var err error
 		if cleared, err = tx.ClearExpiredPauses(now); err != nil {
@@ -481,6 +501,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				}
 			}
 			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
+			unblocked = tx.UnblockedRecipients()
 			if err != nil {
 				return err
 			}
@@ -490,6 +511,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return err
 		}
 		sent, err = tx.Send(m, "mail send")
+		unblocked = tx.UnblockedRecipients()
 		if err == nil && sent.Kind == store.KindAsk && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
@@ -503,17 +525,15 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return report(env, asJSON, r)
 	}
 	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
-	if (sent.Wakes && sent.To != store.User) || len(cleared) > 0 {
-		var targets map[string]bool
-		if a.re == "" || !sent.Wakes {
-			targets = map[string]bool{}
-			if sent.Wakes && sent.To != store.User {
-				targets[sent.To] = true
-			}
-			for _, role := range cleared {
-				targets[role] = true
-			}
-		}
+	targets := map[string]bool{}
+	if sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting {
+		targets[sent.To] = true
+	}
+	for _, role := range cleared {
+		targets[role] = true
+	}
+	addNudgeTargets(targets, unblocked)
+	if sent.State != store.StateWaiting && len(targets) > 0 {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	data := toMessageJSON(sent)
@@ -533,6 +553,9 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		}
 		if data.Due != nil {
 			line += ", due " + *data.Due
+		}
+		if data.State == store.StateWaiting {
+			line += ", waiting for prerequisites"
 		}
 		_, err := fmt.Fprintln(w, line)
 		return err

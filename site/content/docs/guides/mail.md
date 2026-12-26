@@ -28,7 +28,7 @@ herdarchy mail send --to worker-example --ask --due +30m "Check the parser."
 herdarchy mail send --to lead-example --note "The API moved to v2."
 ```
 
-Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`.
+Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Inspect, add, or remove edges with `herdarchy dep list`, `herdarchy dep add`, and `herdarchy dep rm`.
 
 ## Forward, reply and close
 

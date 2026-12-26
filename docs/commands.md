@@ -14,6 +14,10 @@ herdarchy
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
 │   ├── list                  List stored decisions and approvals
 │   └── record                Record the user's answer or approval bound to the exact HEAD SHA
+├── dep                       Add, remove, and inspect dependency edges
+│   ├── add                   Add a dependency edge
+│   ├── list                  List dependency edges with optional filters
+│   └── rm                    Remove a dependency edge by ID
 ├── evidence                  Record and inspect verifiable execution/PR/deploy/render/waiver evidence
 │   ├── deploy                Run a deployment verification command across targets
 │   ├── list                  List recorded evidence rows
@@ -118,6 +122,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
   - **PR, merge, and commit checks**: Enforces `--match-head-commit` (parsed from top-level words of the merge command), approval, and `ACCEPT` review on `gh pr merge`; verifies reviewed PR-body draft hashes on public `gh pr create`; and lints `gh pr`/`issue`/`release` writes and `git commit`.
   - **Inert-text lifting**: Pattern checks govern refusals and lift a match only when the entire input parses as a single simple command from a short list that never executes its input (such as `cat`, `grep`, `echo`, or `git commit`) and the matched text sits inside a quoted-delimiter heredoc body or a single-quoted argument.
   - **Orchestration guards**: Refuses direct agent CLI launches via `herdr pane run` unless `HERDARCHY_INTERNAL=1`, directing callers to `herdarchy worker spawn` (for Workers and Leads) or `herdarchy review` (for isolated read-only reviews). Under `[hierarchy] mode = enforce`, also refuses direct `herdr pane move --workspace` / `--new-workspace` commands (unless `HERDARCHY_INTERNAL=1` or lifted as inert text) and directs callers to `herdarchy role move`.
+- `herdarchy dep add --consumer REF --provider REF [--condition NAME] [--json]` adds an edge (default `complete`) and refuses cycles with exit `2`; `herdarchy dep rm EDGE_ID [--json]` removes an edge; `herdarchy dep list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--json]` lists matching edges.
 - `herdarchy gate text` — Lints outbound PR, commit, or report text for quality and denylist violations.
 
 For `chezmoi apply` commands that pass a bare source name to a wrapper taking source names, map those names under `[gate].chezmoi_sources` in `private.toml`:
@@ -161,7 +166,7 @@ See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, com
 - `herdarchy mail hook ...` — Internal entry point for agent lifecycle hooks (`--host claude|codex|agy`).
 - `herdarchy mail receive-relay` — Internal entry point for ingesting inbound SSH relay payloads.
 - `herdarchy mail reply ID BODY|-` — Answers an open ask or forward and relays the answer down forwarded chains.
-- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with optional `--task ID` and `--machine LABEL` for SSH relay), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`).
+- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with repeatable `--after REF` prerequisites and optional `--task ID`), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`). `--after` cannot be combined with `--note`, `--re`, `--to user`, or `--machine`.
 - `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — Audits unhandled mail and writes findings to the Inbox feed JSON.
   - **Findings**: `BLOCKED`/`QUESTION` notes on shown asks produce a `blocked` line, and the exact Codex hook approval failure produces a restart finding instead of `silent`.
   - **Remote and patrol flags**: `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`.
@@ -234,7 +239,8 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
   - **Safety guards**: Refuses when open asks or active children remain unless `--force` is given, and exits `2` when the linked worktree has uncommitted changes (tracked, staged, or untracked non-ignored files) or its `git status` check fails.
   - **Dirty worktrees and fallback**: `--force` never removes a dirty worktree—commit or stash first, or pass `--keep-open --force` to collect the role while keeping the worktree. Herdarchy never passes `--force` to `herdr` or `git` during worktree removal, and falls back to `git -C <repo_root> worktree remove` if `herdr` returns `workspace_not_found` while the directory still exists on disk.
 - `herdarchy worker list [--tree] [--all]` — Lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
-- `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask.
+- `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead] [--ask TEXT --after REF...]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask gated by repeatable prerequisites.
+
   - **Placement**: Non-implementation roles open a background `herdr` tab (`--cwd`); implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to run in a dedicated Git worktree workspace.
   - **Policy defaults**: Enforces `[worker]` defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
   - **Per-kind launch settings**: Applies optional `[spawn.claude]`, `[spawn.codex]`, and `[spawn.agy]` blocks (accepted only in `private.toml`, like `[review]`):
@@ -251,7 +257,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
 
     `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear right after `--` in `herdr agent start` ahead of `AGENT_ARGS`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If `extra_args` ends with a bare flag (no `=value`) and `AGENT_ARGS` begins with a positional value (such as `--remote-control` followed by `hello`), `spawn` refuses so the flag cannot consume that value; start `AGENT_ARGS` with a flag or use `--flag=value`.
 
-  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
+  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab), repeatable `--after REF` prerequisites (requires `--ask`), and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
 
 ### Workspaces
 

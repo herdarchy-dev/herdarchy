@@ -302,12 +302,13 @@ Returned when permissions are too restrictive or the OS blocks file access:
 
 ## What the store holds
 
-The local store tracks deployment identity, messaging, hierarchy, handoffs, patrol notices, and deterministic gate records across the following tables:
+The local store tracks deployment identity, messaging, dependency edges, hierarchy, handoffs, patrol notices, and deterministic gate records across the following tables:
 
 | Tables                                                                                        | Written by                                                                                                                                 |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `store`, `targets`, `enrollment`                                                              | `store init`: the store's identity                                                                                                         |
 | `messages`, `message_events`, `role_turns` (`retry_count`, `retry_after`), `verdict_requests` | The `mail` commands and hooks                                                                                                              |
+| `dep_edges`, `dep_observations`                                                               | Dependency-gated asks and the `herdarchy dep` commands                                                                                     |
 | `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
 | `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
 | `role_renames`                                                                                | Automatic Worker model/engine renames and `herdarchy role rename`                                                                          |
@@ -319,4 +320,4 @@ The local store tracks deployment identity, messaging, hierarchy, handoffs, patr
 | `decisions`                                                                                   | `decision ask` and `decision record` (read by `decision check` and `decision list`)                                                        |
 | `reviews`                                                                                     | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`)                                   |
 
-The current SQLite schema is version 17 (`SchemaVersion = 17`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
+The current SQLite schema is version 18 (`SchemaVersion = 18`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
