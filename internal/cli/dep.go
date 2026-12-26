@@ -15,7 +15,7 @@ import (
 )
 
 func newDepCmd(env Env) *cobra.Command {
-	return newParent("dep", "Add, remove, and inspect dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
+	return newParent("dep", "Add, remove, inspect, and evaluate dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
 }
 func newDepAddCmd(env Env) *cobra.Command {
 	var consumer, provider string
@@ -167,8 +167,8 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 		raw, err := vcs.PRView(ctx, env.Runner, "", number, repo, "state,mergedAt,mergeCommit,headRefOid")
 		state, observed, fingerprint, detail := "pending", false, "", ""
 		var view struct {
-			State, MergedAt, HeadRefOID string
-			MergeCommit                 struct{ OID string }
+			State, HeadRefOID string
+			MergeCommit       struct{ OID string }
 		}
 		if err == nil {
 			err = json.Unmarshal(raw, &view)
@@ -181,7 +181,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 			if view.MergeCommit.OID != "" {
 				fingerprint = view.MergeCommit.OID
 			}
-			detail = "state=" + view.State + " mergedAt=" + view.MergedAt
+			detail = "state=" + view.State
 			switch {
 			case strings.EqualFold(view.State, "MERGED"):
 				state = "satisfied"

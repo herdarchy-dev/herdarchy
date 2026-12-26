@@ -142,11 +142,14 @@ func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, 
 			targets[role] = true
 		}
 	}
-	if len(targets) > 0 {
-		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
-			nudgeWaiting(ctx, env, root, seed, agents, targets)
-		}
+	if len(targets) == 0 {
+		return
 	}
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		return
+	}
+	nudgeWaiting(ctx, env, root, seed, agents, targets)
 }
 
 // recoverStuckBusyTurn transitions a stuck busy turn back to idle using the

@@ -372,7 +372,7 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 ## The sweep: `herdarchy mail sweep`
 
-`herdarchy mail sweep` evaluates pending PR dependencies, flushes pending outbound relays, checks `herdr agent list` and the local store, identifies open mail that no agent is acting on, and rewrites the Inbox feed file with one row per finding. A waiting ask with a failed prerequisite stays open, appears as `dep_failed`, and sends one waking note to its sender. A finding leaves the feed on the first pass where its cause no longer holds.
+`herdarchy mail sweep` evaluates pending PR dependencies and flushes pending outbound relays before checking `herdr agent list` and the local store. It identifies open mail that no agent is acting on and rewrites the Inbox feed file with one row per finding. A waiting ask with a failed prerequisite stays open, appears as `dep_failed`, and sends one waking note to its sender. A finding leaves the feed on the first pass where its cause no longer holds.
 
 Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
 

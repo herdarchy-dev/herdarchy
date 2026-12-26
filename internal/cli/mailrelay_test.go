@@ -243,6 +243,7 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	if m.FlushedOutbound != 1 || m.Imported != 2 || m.Duplicates != 0 || m.Acked != 2 || m.Error != "" {
 		t.Fatalf("unexpected sync result: %+v", m)
 	}
+
 	// 7. Second sync-remotes is a clean no-op (0 flushed, 0 imported, 0 acked).
 	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "sync-remotes", "--json")
 	if code != ExitOK {

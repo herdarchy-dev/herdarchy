@@ -733,9 +733,16 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		return res, wake
 	}
 	for _, p := range pending {
-		payload := relayPayload{RemoteMachine: d.seed().MachineID, RemoteMessageID: p.Message.ID,
-			From: p.Message.From, To: p.Message.To, Kind: p.Message.Kind, ReRemoteID: p.ReRemoteID,
-			TaskID: p.Message.TaskID, Body: p.Message.Body}
+		payload := relayPayload{
+			RemoteMachine:   d.seed().MachineID,
+			RemoteMessageID: p.Message.ID,
+			From:            p.Message.From,
+			To:              p.Message.To,
+			Kind:            p.Message.Kind,
+			ReRemoteID:      p.ReRemoteID,
+			TaskID:          p.Message.TaskID,
+			Body:            p.Message.Body,
+		}
 		if p.Message.Due != nil {
 			ds := store.Stamp(*p.Message.Due)
 			payload.Due = &ds
@@ -746,12 +753,12 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			continue
 		}
 		storeMu.Lock()
-		err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		werr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 			return tx.MarkOutboundRelayDelivered(p.Relay.RelayID, remoteID, "mail sync-remotes")
 		})
 		storeMu.Unlock()
-		if err != nil {
-			appendSyncErr(&res, fmt.Sprintf("record delivery %s: %v", p.Message.ID, err))
+		if werr != nil {
+			appendSyncErr(&res, fmt.Sprintf("record delivery %s: %v", p.Message.ID, werr))
 			continue
 		}
 		res.FlushedOutbound++

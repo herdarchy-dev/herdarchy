@@ -19,7 +19,7 @@ import (
 )
 
 const mailSweepLong = `Run one sweep pass: evaluate pending PR dependencies and flush pending relays.
-Read 'herdr agent list', find open mail that no role is acting on, and rewrite the Inbox feed file
+Then read 'herdr agent list', find open mail that no role is acting on, and rewrite the Inbox feed file
 $HOME/.local/state/inbox/feeds/herdarchy-mail.json with one line for each
 message found. A line leaves the feed at the first pass in which its cause
 no longer holds.
@@ -215,20 +215,22 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		r.failure = feedFailure(dirErr)
 		return report(env, asJSON, r)
 	}
+	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
+	if evalErr == nil {
+		notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+		flushOutboundRelays(ctx, env, d, nil)
+	}
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	var hookFailed map[string]bool
 	if herdrErr == nil {
 		syncIdleWorkerModelNames(ctx, env, d, agents)
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
 	}
-	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
 	if evalErr != nil {
 		r.failure = storeFailure(evalErr)
 		failedPass(dir, seen, env.Now(), feedOpts, r.failure, false)
 		return report(env, asJSON, r)
 	}
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushOutboundRelays(ctx, env, d, nil)
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
