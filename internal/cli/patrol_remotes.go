@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
@@ -413,10 +413,10 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 
 	// 2. Discover and inspect enabled remote hosts concurrently over hardened SSH.
 	// Surface discovery failure as a patrol issue so remote alerts are never silently cleared.
-	var machines []remoteMachine
+	var machines []remote.Machine
 	if includeRemotes {
 		var listErr error
-		machines, listErr = listRemoteMachinesStrict(ctx, env)
+		machines, listErr = remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
 		if listErr != nil {
 			fmt.Fprintf(env.Stderr, "herdarchy patrol --remotes: %v\n", listErr)
 			localHost.OK = false
@@ -439,21 +439,11 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	if len(machines) > 0 {
 		remoteHosts := make([]remotePatrolHostSummary, len(machines))
 		remoteIssues := make([][]patrolIssue, len(machines))
-		workers := min(remoteSweepConcurrency, len(machines))
-		sem := make(chan struct{}, workers)
-		var wg sync.WaitGroup
-		for i, m := range machines {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(idx int, rm remoteMachine) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				h, issues := inspectRemoteHost(ctx, env, rm)
-				remoteHosts[idx] = h
-				remoteIssues[idx] = issues
-			}(i, m)
-		}
-		wg.Wait()
+		remote.ForEachBounded(machines, remote.SweepConcurrency, func(idx int, rm remote.Machine) {
+			h, issues := inspectRemoteHost(ctx, env, rm)
+			remoteHosts[idx] = h
+			remoteIssues[idx] = issues
+		})
 		rep.Hosts = append(rep.Hosts, remoteHosts...)
 		for _, list := range remoteIssues {
 			rep.Issues = append(rep.Issues, list...)
@@ -564,14 +554,14 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	return ExitOK
 }
 
-func inspectRemoteHost(ctx context.Context, env Env, rm remoteMachine) (remotePatrolHostSummary, []patrolIssue) {
+func inspectRemoteHost(ctx context.Context, env Env, rm remote.Machine) (remotePatrolHostSummary, []patrolIssue) {
 	summary := remotePatrolHostSummary{Machine: rm.Label}
-	out, err := runRemoteSSH(ctx, env, rm.Target, remotePathSetup+" patrol --local-snapshot", remotePatrolTimeout)
+	out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, rm.Target, remote.PathSetup+" patrol --local-snapshot", remotePatrolTimeout)
 	var snap localPatrolSnapshot
 	decErr := json.Unmarshal(out, &snap)
 	if err != nil && (decErr != nil || snap.CheckedAt == "") {
 		code, headline, next := patrol.ClassifyRemoteError(err)
-		if errors.Is(err, errRemoteConfig) {
+		if errors.Is(err, remote.ErrConfig) {
 			code, headline = "config_invalid", "herdarchy config is invalid"
 			next = "Fix herdarchy.toml or private.toml on this host; see the config error on stderr."
 		}

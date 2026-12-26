@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -510,72 +509,6 @@ func TestAnswersToPulledMailGoBackToTheRemoteSender(t *testing.T) {
 	}
 }
 
-type sshArgvRunner struct{ args []string }
-
-func (r *sshArgvRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
-	r.args = args
-	return nil, nil
-}
-
-func TestRunRemoteSSHConnectTimeout(t *testing.T) {
-	for _, tc := range []struct {
-		name, config, want string
-	}{
-		{"default", "", "ConnectTimeout=15"},
-		{"configured", "[remote]\nconnect_timeout_seconds = 40\n", "ConnectTimeout=40"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfgHome := t.TempDir()
-			dir := filepath.Join(cfgHome, "herdarchy")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte(tc.config), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runner := &sshArgvRunner{}
-			env := Env{
-				Stderr: io.Discard,
-				Getenv: func(k string) string {
-					if k == "XDG_CONFIG_HOME" {
-						return cfgHome
-					}
-					return ""
-				},
-				Runner: runner,
-			}
-			if _, err := runRemoteSSH(context.Background(), env, "host", "true", time.Second); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Contains(runner.args, tc.want) {
-				t.Fatalf("ssh args = %v, want %s", runner.args, tc.want)
-			}
-		})
-	}
-}
-
-func TestRunRemoteSSHRejectsInvalidConfig(t *testing.T) {
-	cfgHome := t.TempDir()
-	dir := filepath.Join(cfgHome, "herdarchy")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte("[remote]\nconnect_timeout_seconds = 0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runner := &sshArgvRunner{}
-	env := Env{Getenv: func(k string) string {
-		if k == "XDG_CONFIG_HOME" {
-			return cfgHome
-		}
-		return ""
-	}, Runner: runner}
-	_, err := runRemoteSSH(context.Background(), env, "host", "true", time.Second)
-	if err == nil || !strings.Contains(err.Error(), "connect_timeout_seconds") || runner.args != nil {
-		t.Fatalf("err = %v, ssh args = %v; want a config error and no ssh call", err, runner.args)
-	}
-}
-
 func TestInspectRemoteHostReportsInvalidConfig(t *testing.T) {
 	cfgHome := t.TempDir()
 	dir := filepath.Join(cfgHome, "herdarchy")
@@ -585,14 +518,25 @@ func TestInspectRemoteHostReportsInvalidConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "herdarchy.toml"), []byte("[remote]\nconnect_timeout_seconds = 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	runner := &remoteCallTracker{}
 	env := Env{Getenv: func(k string) string {
 		if k == "XDG_CONFIG_HOME" {
 			return cfgHome
 		}
 		return ""
-	}, Runner: &sshArgvRunner{}}
-	summary, issues := inspectRemoteHost(context.Background(), env, remoteMachine{Label: "box", Target: "box"})
+	}, Runner: runner}
+	summary, issues := inspectRemoteHost(context.Background(), env, remote.Machine{Label: "box", Target: "box"})
 	if summary.ErrorCode != "config_invalid" || len(issues) != 1 || issues[0].Kind != "config_invalid" {
 		t.Fatalf("summary = %+v, issues = %+v; want config_invalid", summary, issues)
 	}
+	if runner.called {
+		t.Fatal("SSH runner was called with invalid configuration")
+	}
+}
+
+type remoteCallTracker struct{ called bool }
+
+func (r *remoteCallTracker) Run(context.Context, string, ...string) ([]byte, error) {
+	r.called = true
+	return nil, nil
 }
