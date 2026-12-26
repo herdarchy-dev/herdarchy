@@ -204,14 +204,13 @@ func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear, for
 			return
 		}
 	}
-	cacheManagedTabTitle(ctx, env, pane.AgentSession, label, title, status)
+	cacheManagedTabTitle(env, pane.AgentSession, label, title, status)
 }
 
 func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.RoleRecord, session *herdr.AgentSession, status, tabID string) {
 	if tabID == "" {
 		return
 	}
-	rec.TabID = tabID
 	title := roleTitle(rec.Role, "")
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
 		title = roleTitle(data.Role, data.AskBody)
@@ -224,10 +223,10 @@ func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.Ro
 	if err := (herdr.Client{Runner: env.Runner}).TabRename(ctx, tabID, label); err != nil {
 		return
 	}
-	cacheManagedTabTitle(ctx, env, session, label, title, status)
+	cacheManagedTabTitle(env, session, label, title, status)
 }
 
-func cacheManagedTabTitle(ctx context.Context, env Env, session *herdr.AgentSession, label, title, status string) {
+func cacheManagedTabTitle(env Env, session *herdr.AgentSession, label, title, status string) {
 	if session == nil || strings.TrimSpace(session.Value) == "" || env.Getenv == nil {
 		return
 	}

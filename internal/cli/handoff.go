@@ -718,8 +718,6 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	roleRecord.PaneID = target.PaneID
-	roleRecord.WorkspaceID = finalWorkspaceID
-	roleRecord.AgentKind = current.TargetKind
 	syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
 
 	r.outcome, r.data = OutcomeOK, committed
