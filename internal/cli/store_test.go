@@ -24,6 +24,8 @@ func TestStoreMigrateDropsLegacyTablesAndPreservesStore(t *testing.T) {
 	)
 	storetest.Exec(t, h.storeRoot(),
 		`DELETE FROM goose_db_version WHERE version_id >= 17`,
+		`DROP TABLE policy_override_events`,
+		`DROP TABLE policy_overrides`,
 		`DROP TABLE IF EXISTS dep_edges`,
 		`DROP TABLE IF EXISTS dep_observations`,
 		fmt.Sprintf(`CREATE TABLE %s (
@@ -89,8 +91,8 @@ func TestStoreMigrateDropsLegacyTablesAndPreservesStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	remainingAfter := storetest.Rows(t, h.storeRoot(), `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
-	if len(remainingAfter) != 1 || remainingAfter[0] != fmt.Sprint(before-3+2) {
-		t.Fatalf("remaining table count = %v, want %d", remainingAfter, before-3+2)
+	if len(remainingAfter) != 1 || remainingAfter[0] != fmt.Sprint(before-3+4) {
+		t.Fatalf("remaining table count = %v, want %d", remainingAfter, before-3+4)
 	}
 	if got := storetest.Rows(t, h.storeRoot(), `SELECT (SELECT count(*) FROM store), (SELECT count(*) FROM targets), (SELECT count(*) FROM enrollment)`); len(got) != 1 || got[0] != "1|1|1" {
 		t.Fatalf("remaining store rows = %v, want store, target and enrollment preserved", got)
