@@ -533,7 +533,10 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		targets[role] = true
 	}
 	addNudgeTargets(targets, unblocked)
-	if sent.State != store.StateWaiting && len(targets) > 0 {
+	if a.re != "" && sent.Wakes {
+		targets = nil
+	}
+	if sent.State != store.StateWaiting && (len(targets) > 0 || targets == nil) {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	data := toMessageJSON(sent)

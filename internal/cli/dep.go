@@ -115,21 +115,19 @@ func runDepList(ctx context.Context, env Env, consumer, provider, state string, 
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error { var err error; edges, err = s.ListDepEdges(); return err }); err != nil {
 		return depFailure(env, "dep list", asJSON, storeFailure(err))
 	}
-	filtered := make([]store.DepEdge, 0, len(edges))
 	rows := make([]map[string]any, 0, len(edges))
 	for _, e := range edges {
 		if (consumer == "" || e.Consumer.String() == consumer) && (provider == "" || e.Provider.String() == provider) && (state == "" || e.State == state) {
-			filtered = append(filtered, e)
 			rows = append(rows, depEdgeJSON(e))
 		}
 	}
 	r := reply{command: "dep list", outcome: OutcomeOK, data: map[string]any{"edges": rows}, human: func(w io.Writer) error {
-		if len(filtered) == 0 {
+		if len(rows) == 0 {
 			_, err := fmt.Fprintln(w, "no dependency edges")
 			return err
 		}
-		for _, e := range filtered {
-			if _, err := fmt.Fprintf(w, "%s %s -> %s (%s, %s, %s)\n", e.ID, e.Consumer, e.Provider, e.Condition, e.State, e.CreatedBy); err != nil {
+		for _, e := range rows {
+			if _, err := fmt.Fprintf(w, "%s %s -> %s (%s, %s, %s)\n", e["id"], e["consumer"], e["provider"], e["condition"], e["state"], e["created_by"]); err != nil {
 				return err
 			}
 		}

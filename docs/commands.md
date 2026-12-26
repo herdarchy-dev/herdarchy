@@ -166,7 +166,7 @@ See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, com
 - `herdarchy mail hook ...` — Internal entry point for agent lifecycle hooks (`--host claude|codex|agy`).
 - `herdarchy mail receive-relay` — Internal entry point for ingesting inbound SSH relay payloads.
 - `herdarchy mail reply ID BODY|-` — Answers an open ask or forward and relays the answer down forwarded chains.
-- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with repeatable `--after REF` prerequisites and optional `--task ID`), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`). `--after` cannot be combined with `--note`, `--re`, `--to user`, or `--machine`.
+- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with repeatable `--after REF` prerequisites and optional `--task ID`), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`); `--machine LABEL` uses SSH relay. `--after` cannot be combined with `--note`, `--re`, `--to user`, or `--machine`.
 - `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — Audits unhandled mail and writes findings to the Inbox feed JSON.
   - **Findings**: `BLOCKED`/`QUESTION` notes on shown asks produce a `blocked` line, and the exact Codex hook approval failure produces a restart finding instead of `silent`.
   - **Remote and patrol flags**: `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`.
@@ -240,7 +240,6 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
   - **Dirty worktrees and fallback**: `--force` never removes a dirty worktree—commit or stash first, or pass `--keep-open --force` to collect the role while keeping the worktree. Herdarchy never passes `--force` to `herdr` or `git` during worktree removal, and falls back to `git -C <repo_root> worktree remove` if `herdr` returns `workspace_not_found` while the directory still exists on disk.
 - `herdarchy worker list [--tree] [--all]` — Lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead] [--ask TEXT --after REF...]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask gated by repeatable prerequisites.
-
   - **Placement**: Non-implementation roles open a background `herdr` tab (`--cwd`); implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to run in a dedicated Git worktree workspace.
   - **Policy defaults**: Enforces `[worker]` defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
   - **Per-kind launch settings**: Applies optional `[spawn.claude]`, `[spawn.codex]`, and `[spawn.agy]` blocks (accepted only in `private.toml`, like `[review]`):
