@@ -21,6 +21,7 @@ import (
 )
 
 type tabTitleCache struct {
+	PaneID          string `json:"pane_id,omitempty"`
 	SessionID       string `json:"session_id"`
 	Event           string `json:"event"`
 	LastLabel       string `json:"last_label"`
@@ -94,19 +95,19 @@ func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload)
 	default:
 		return
 	}
-	cacheFile, err := tabTitleCachePath(env.Getenv, payload.SessionID, true)
+	client := herdr.Client{Runner: env.Runner}
+	pane, err := client.PaneCurrent(ctx)
+	if err != nil || pane.PaneID == "" || pane.AgentSession == nil || pane.AgentSession.Value != payload.SessionID {
+		return
+	}
+	cacheFile, err := tabTitleCachePath(env.Getenv, pane.PaneID, payload.SessionID, true)
 	if err != nil {
 		return
 	}
 	_ = withTabTitleLock(cacheFile, func() error {
-		state := loadTabTitleCache(cacheFile)
+		state := loadTabTitleCache(cacheFile, pane.PaneID)
 		if payload.HookEventName == "PostToolUse" &&
 			(state.Event == "Stop" || state.Event == "StopFailure" || state.Event == "APIError") {
-			return nil
-		}
-		client := herdr.Client{Runner: env.Runner}
-		pane, err := client.PaneCurrent(ctx)
-		if err != nil || pane.AgentSession == nil || pane.AgentSession.Value != payload.SessionID {
 			return nil
 		}
 		tab, err := client.TabGet(ctx, pane.TabID)
@@ -134,6 +135,7 @@ func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload)
 				return nil
 			}
 		}
+		state.PaneID = pane.PaneID
 		state.SessionID = payload.SessionID
 		state.Event = payload.HookEventName
 		state.LastLabel = label
@@ -154,11 +156,12 @@ func clearTabTitleAPIErrorBestEffort(ctx context.Context, env Env, sessionID str
 	if env.Getenv == nil || env.Getenv("HERDR_ENV") != "1" || env.Getenv("HERDR_PANE_ID") == "" || sessionID == "" {
 		return
 	}
-	cacheFile, err := tabTitleCachePath(env.Getenv, sessionID, false)
+	paneID := env.Getenv("HERDR_PANE_ID")
+	cacheFile, err := tabTitleCachePath(env.Getenv, paneID, sessionID, false)
 	if err != nil {
 		return
 	}
-	if _, err := os.Stat(cacheFile); err != nil || loadTabTitleCache(cacheFile).Event != "APIError" {
+	if _, err := os.Stat(cacheFile); err != nil || loadTabTitleCache(cacheFile, paneID).Event != "APIError" {
 		return
 	}
 	syncTabTitleHook(ctx, env, tabTitleHookPayload{HookEventName: "ModelRequestOK", SessionID: sessionID})
@@ -204,7 +207,7 @@ func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear, for
 			return
 		}
 	}
-	cacheManagedTabTitle(env, pane.AgentSession, label, title, status)
+	cacheManagedTabTitle(env, pane.PaneID, pane.AgentSession, label, title, status)
 }
 
 func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.RoleRecord, session *herdr.AgentSession, status, tabID string) {
@@ -223,19 +226,20 @@ func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.Ro
 	if err := (herdr.Client{Runner: env.Runner}).TabRename(ctx, tabID, label); err != nil {
 		return
 	}
-	cacheManagedTabTitle(env, session, label, title, status)
+	cacheManagedTabTitle(env, rec.PaneID, session, label, title, status)
 }
 
-func cacheManagedTabTitle(env Env, session *herdr.AgentSession, label, title, status string) {
-	if session == nil || strings.TrimSpace(session.Value) == "" || env.Getenv == nil {
+func cacheManagedTabTitle(env Env, paneID string, session *herdr.AgentSession, label, title, status string) {
+	if paneID == "" || session == nil || strings.TrimSpace(session.Value) == "" || env.Getenv == nil {
 		return
 	}
-	cacheFile, err := tabTitleCachePath(env.Getenv, session.Value, true)
+	cacheFile, err := tabTitleCachePath(env.Getenv, paneID, session.Value, true)
 	if err != nil {
 		return
 	}
 	_ = withTabTitleLock(cacheFile, func() error {
-		state := loadTabTitleCache(cacheFile)
+		state := loadTabTitleCache(cacheFile, paneID)
+		state.PaneID = paneID
 		state.SessionID = session.Value
 		state.Event = status
 		state.LastLabel = label
@@ -296,7 +300,7 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 		}
 		cacheFile := ""
 		if sessionID != "" {
-			cacheFile, err = tabTitleCachePath(env.Getenv, sessionID, true)
+			cacheFile, err = tabTitleCachePath(env.Getenv, pane.PaneID, sessionID, true)
 			if err != nil {
 				continue
 			}
@@ -304,7 +308,7 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 		apply := func() {
 			state := tabTitleCache{}
 			if cacheFile != "" {
-				state = loadTabTitleCache(cacheFile)
+				state = loadTabTitleCache(cacheFile, pane.PaneID)
 			}
 			tab, terr := client.TabGet(ctx, pane.TabID)
 			if terr != nil {
@@ -356,7 +360,7 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 					return
 				}
 			}
-			state.SessionID, state.Event = sessionID, status
+			state.PaneID, state.SessionID, state.Event = pane.PaneID, sessionID, status
 			state.LastLabel, state.LastActiveTitle = label, title
 			if cacheFile != "" {
 				saveTabTitleCache(cacheFile, state)
@@ -370,7 +374,7 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 	}
 }
 
-func tabTitleCachePath(getenv func(string) string, sessionID string, mkdir bool) (string, error) {
+func tabTitleCachePath(getenv func(string) string, paneID, sessionID string, mkdir bool) (string, error) {
 	root, err := xdg.CacheDir(getenv)
 	if err != nil {
 		return "", err
@@ -381,7 +385,7 @@ func tabTitleCachePath(getenv func(string) string, sessionID string, mkdir bool)
 			return "", err
 		}
 	}
-	sum := sha256.Sum256([]byte(sessionID))
+	sum := sha256.Sum256([]byte(paneID + "\x00" + sessionID))
 	return filepath.Join(dir, hex.EncodeToString(sum[:])+".json"), nil
 }
 
@@ -398,13 +402,16 @@ func withTabTitleLock(path string, fn func() error) error {
 	return fn()
 }
 
-func loadTabTitleCache(path string) tabTitleCache {
+func loadTabTitleCache(path, paneID string) tabTitleCache {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return tabTitleCache{}
 	}
 	var state tabTitleCache
 	if err := json.Unmarshal(data, &state); err != nil {
+		return tabTitleCache{}
+	}
+	if state.PaneID != "" && state.PaneID != paneID {
 		return tabTitleCache{}
 	}
 	return state

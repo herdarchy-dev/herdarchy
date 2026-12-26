@@ -65,7 +65,7 @@ The status emoji reflects the agent's current turn or lifecycle state:
 | 🚨     | An API error ended the turn, such as a 429 or 403 response. A successful model request retry clears it and restores the working status |
 | 🏁     | Finished: the role was collected with `worker collect --keep-open`, or its record is closed                                            |
 
-Herdarchy derives the title segment from the role record or terminal metadata and truncates every title at 32 characters. For a tracked role, the title combines the role's name with the first line of its open ask. For untracked tabs, Herdarchy uses the first useful value from this fallback order:
+Herdarchy derives the title segment from the role record or terminal metadata and truncates every title at 32 characters. Meta and Leads use their role names; Workers use their name followed by the first line of the open ask. For untracked tabs, Herdarchy uses the first useful value from this fallback order:
 
 1. the terminal title;
 2. the last title that the tab had;

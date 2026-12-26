@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
@@ -183,7 +184,7 @@ func TestModelRequestSuccessSkipsHerdrWithoutCachedAPIError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, env, hk, _, _ := newModelRequestTitleTest(t)
 			if event != "" {
-				path, err := tabTitleCachePath(env.Getenv, "codex-s1", true)
+				path, err := tabTitleCachePath(env.Getenv, workerPane, "codex-s1", true)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -203,7 +204,7 @@ func TestModelRequestSuccessSkipsHerdrWithoutCachedAPIError(t *testing.T) {
 func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ role, tier, label, want string }{
-		{"meta", store.TierMeta, "🤖 Meta", "🤖 🚧 meta: Plan sprint"},
+		{"meta", store.TierMeta, "🤖 Meta", "🤖 🚧 meta"},
 		{"lead-demo", store.TierLead, "zsh", "🤖 🚧 lead-demo"},
 		{"worker-a", store.TierWorker, "zsh", "🚧 worker-a: Plan sprint"},
 	} {
@@ -267,6 +268,85 @@ func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 				t.Fatalf("event working exit=%d label=%q want=%q", code, currentLabel, tc.want)
 			}
 		})
+	}
+}
+
+func TestTabTitleCacheIsScopedToPaneAndSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, role := range []store.RoleRecord{
+			{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1"},
+			{Role: "lead-demo", ParentRole: "meta", Tier: store.TierLead, Machine: "local", PaneID: "w2:p2", TabID: "w2:t2", WorkspaceID: "w2"},
+		} {
+			if _, err := tx.AdoptRole(role); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionID := "shared-session"
+	metaLabel, leadLabel := "🤖 🚧 meta", "🤖 🚧 lead-demo"
+	envMap := map[string]string{
+		"HOME": h.home(), "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome,
+		"XDG_CACHE_HOME": filepath.Join(filepath.Dir(h.stateHome), "cache"),
+		"HERDR_ENV":      "1", "HERDR_PANE_ID": "w1:p1",
+	}
+	getenv := func(key string) string { return envMap[key] }
+	var renames []string
+	h.runner.Handle = func(_ string, args []string) ([]byte, error) {
+		switch args[0] + " " + args[1] {
+		case "pane current":
+			return []byte(`{"result":{"pane":{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle","agent_session":{"value":"shared-session"}}}}`), nil
+		case "tab get":
+			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": "w1:t1", "label": metaLabel}}})
+		case "tab rename":
+			metaLabel = args[3]
+			renames = append(renames, metaLabel)
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected Herdr call: " + strings.Join(args, " "))
+		}
+	}
+	env := Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Getenv: getenv, Runner: h.runner, Now: h.now}
+
+	metaCache, err := tabTitleCachePath(getenv, "w1:p1", sessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadCache, err := tabTitleCachePath(getenv, "w2:p2", sessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metaCache == leadCache {
+		t.Fatal("different panes with the same session ID shared a cache path")
+	}
+	saveTabTitleCache(metaCache, tabTitleCache{PaneID: "w2:p2", SessionID: sessionID, LastLabel: leadLabel})
+	if state := loadTabTitleCache(metaCache, "w1:p1"); state != (tabTitleCache{}) {
+		t.Fatalf("mismatched-pane cache entry was accepted: %+v", state)
+	}
+
+	cacheManagedTabTitle(env, "w1:p1", &herdr.AgentSession{Value: sessionID}, metaLabel, "meta", "working")
+	cacheManagedTabTitle(env, "w2:p2", &herdr.AgentSession{Value: sessionID}, leadLabel, "lead-demo", "working")
+	metaState := loadTabTitleCache(metaCache, "w1:p1")
+	if metaState.PaneID != "w1:p1" || metaState.LastLabel != metaLabel {
+		t.Fatalf("meta cache after lead update = %+v", metaState)
+	}
+	if !tabtitle.CanReplace(metaLabel, metaState.LastLabel, "meta", store.TierMeta) {
+		t.Fatal("lead-demo cache update prevented replacing meta's managed label")
+	}
+	if leadState := loadTabTitleCache(leadCache, "w2:p2"); leadState.PaneID != "w2:p2" || leadState.LastLabel != leadLabel {
+		t.Fatalf("lead cache = %+v", leadState)
+	}
+
+	syncTabTitleHook(context.Background(), env, tabTitleHookPayload{HookEventName: "Stop", SessionID: sessionID})
+	if metaLabel != "🤖 ✅ meta" || !slices.Equal(renames, []string{metaLabel}) {
+		t.Fatalf("meta label after lead-demo cache write = %q, renames = %v", metaLabel, renames)
 	}
 }
 

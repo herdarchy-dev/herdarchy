@@ -180,11 +180,11 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 			return rep.home()
 		}
 		return ""
-	}, "session-incoming", false)
+	}, "w1:p2", "session-incoming", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state := loadTabTitleCache(cachePath); state.LastLabel != "🤖 🚧 meta" || state.LastActiveTitle != "meta" {
+	if state := loadTabTitleCache(cachePath, "w1:p2"); state.LastLabel != "🤖 🚧 meta" || state.LastActiveTitle != "meta" {
 		t.Fatalf("handoff title cache = %+v", state)
 	}
 

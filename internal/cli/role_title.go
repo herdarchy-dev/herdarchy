@@ -31,7 +31,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "title",
-		Short: "Print a role's short title for a pane",
+		Short: "Print a role name or open ask title for a pane",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			paneID := pane
@@ -62,7 +62,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 }
 
 func roleTitle(role, body, tier string) string {
-	if tier == store.TierLead {
+	if tier == store.TierMeta || tier == store.TierLead {
 		return role
 	}
 	ask := ""

@@ -251,10 +251,11 @@ func restoreMovedTabTitle(ctx context.Context, env Env, client herdr.Client, roo
 		return label
 	}
 	if moved.AgentSession != nil && moved.AgentSession.Value != "" {
-		if cacheFile, cerr := tabTitleCachePath(env.Getenv, moved.AgentSession.Value, true); cerr == nil {
+		if cacheFile, cerr := tabTitleCachePath(env.Getenv, moved.PaneID, moved.AgentSession.Value, true); cerr == nil {
 			out := ""
 			_ = withTabTitleLock(cacheFile, func() error {
-				state := loadTabTitleCache(cacheFile)
+				state := loadTabTitleCache(cacheFile, moved.PaneID)
+				state.PaneID = moved.PaneID
 				state.SessionID = moved.AgentSession.Value
 				if out = apply(&state); out != "" {
 					saveTabTitleCache(cacheFile, state)
