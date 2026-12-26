@@ -656,7 +656,6 @@ func runEvidenceWaiver(ctx context.Context, env Env, reason, taskID, cwd, headSH
 		headSHA = resolveGitHead(ctx, env.Runner, cwd)
 	}
 	var rec store.EvidenceRecord
-	var unblocked []string
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
@@ -671,7 +670,6 @@ func runEvidenceWaiver(ctx context.Context, env Env, reason, taskID, cwd, headSH
 		if werr != nil {
 			return werr
 		}
-		unblocked = tx.UnblockedRecipients()
 		_, _ = tx.RecordEnforcerEvent(store.EnforcerEvent{
 			Enforcer: "evidence_waiver",
 			Role:     role,
@@ -705,7 +703,6 @@ func runEvidenceWaiver(ctx context.Context, env Env, reason, taskID, cwd, headSH
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
 	r.outcome, r.data = OutcomeOK, rec
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "evidence %s (waiver) WAIVED head=%s reason=%q\n", rec.EvidenceID, shortSHA(rec.HeadSHA), rec.Summary)

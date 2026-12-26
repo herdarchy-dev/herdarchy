@@ -240,6 +240,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
   - **Dirty worktrees and fallback**: `--force` never removes a dirty worktree—commit or stash first, or pass `--keep-open --force` to collect the role while keeping the worktree. Herdarchy never passes `--force` to `herdr` or `git` during worktree removal, and falls back to `git -C <repo_root> worktree remove` if `herdr` returns `workspace_not_found` while the directory still exists on disk.
 - `herdarchy worker list [--tree] [--all]` — Lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
 - `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead] [--ask TEXT --after REF...]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask gated by repeatable prerequisites.
+
   - **Placement**: Non-implementation roles open a background `herdr` tab (`--cwd`); implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to run in a dedicated Git worktree workspace.
   - **Policy defaults**: Enforces `[worker]` defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.
   - **Per-kind launch settings**: Applies optional `[spawn.claude]`, `[spawn.codex]`, and `[spawn.agy]` blocks (accepted only in `private.toml`, like `[review]`):
@@ -256,7 +257,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
 
     `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear right after `--` in `herdr agent start` ahead of `AGENT_ARGS`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If `extra_args` ends with a bare flag (no `=value`) and `AGENT_ARGS` begins with a positional value (such as `--remote-control` followed by `hello`), `spawn` refuses so the flag cannot consume that value; start `AGENT_ARGS` with a flag or use `--flag=value`.
 
-  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab), repeatable `--after REF` prerequisites (requires `--ask`), and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
+  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
 
 ### Workspaces
 

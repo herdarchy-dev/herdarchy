@@ -69,6 +69,10 @@ type DepEdge struct {
 // AddDepEdge inserts an edge and rejects any edge that would close a cycle.
 // Tx transactions use BEGIN IMMEDIATE, so the check and insert are serialized.
 func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
+	return t.addDepEdge(e, true)
+}
+
+func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	c, err := ParseDepRef(e.Consumer.String())
 	if err != nil {
 		return DepEdge{}, err
@@ -102,16 +106,33 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	if err != nil {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency edge already exists or is invalid: %v", err)
 	}
+	if evaluate && p.Kind != "pr" {
+		if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
+			return DepEdge{}, err
+		}
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT state FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State); err != nil {
+			return DepEdge{}, err
+		}
+	}
 	return e, nil
 }
 
 // RemoveDepEdge removes an edge by ID and reports whether it existed.
 func (t *Tx) RemoveDepEdge(id string) (bool, error) {
+	var consumer string
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT consumer_ref FROM dep_edges WHERE edge_id=?`, id).Scan(&consumer); err == sql.ErrNoRows {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
 	r, err := t.tx.ExecContext(t.ctx, `DELETE FROM dep_edges WHERE edge_id = ?`, id)
 	if err != nil {
 		return false, err
 	}
 	n, err := r.RowsAffected()
+	if err == nil && n > 0 && strings.HasPrefix(consumer, "ask:") {
+		err = t.evaluateConsumer(strings.TrimPrefix(consumer, "ask:"), "dep rm", "")
+	}
 	return n != 0, err
 }
 
@@ -266,8 +287,11 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	if err != nil {
 		return err
 	}
+	if m.State != StateWaiting {
+		return nil
+	}
 	var failed, pending int
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT sum(state='failed'),sum(state<>'satisfied') FROM dep_edges WHERE consumer_ref=?`, ref).
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT coalesce(sum(state='failed'),0),coalesce(sum(state<>'satisfied'),0) FROM dep_edges WHERE consumer_ref=?`, ref).
 		Scan(&failed, &pending); err != nil {
 		return err
 	}

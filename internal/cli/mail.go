@@ -511,7 +511,6 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return err
 		}
 		sent, err = tx.Send(m, "mail send")
-		unblocked = tx.UnblockedRecipients()
 		if err == nil && sent.Kind == store.KindAsk && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
@@ -525,18 +524,18 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return report(env, asJSON, r)
 	}
 	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
-	targets := map[string]bool{}
-	if sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting {
-		targets[sent.To] = true
-	}
-	for _, role := range cleared {
-		targets[role] = true
-	}
-	addNudgeTargets(targets, unblocked)
-	if a.re != "" && sent.Wakes {
-		targets = nil
-	}
-	if sent.State != store.StateWaiting && (len(targets) > 0 || targets == nil) {
+	if (sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting) || len(cleared) > 0 || len(unblocked) > 0 {
+		var targets map[string]bool
+		if a.re == "" || !sent.Wakes {
+			targets = map[string]bool{}
+			if sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting {
+				targets[sent.To] = true
+			}
+			for _, role := range cleared {
+				targets[role] = true
+			}
+			addNudgeTargets(targets, unblocked)
+		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	data := toMessageJSON(sent)

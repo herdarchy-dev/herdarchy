@@ -232,7 +232,7 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			if err != nil {
 				return m, err
 			}
-			if _, err := t.AddDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: m.From}); err != nil {
+			if _, err := t.addDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: m.From}, false); err != nil {
 				return m, err
 			}
 		}

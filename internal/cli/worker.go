@@ -759,6 +759,16 @@ func placementRefusal(message, next string) *failure {
 
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
+	if len(o.after) > 0 && !o.askSet {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires --ask", next: "Pass an initial ask with --ask, or omit --after."}
+		return report(env, o.asJSON, r)
+	}
+	for _, ref := range o.after {
+		if _, err := store.ParseDepRef(ref); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, o.asJSON, r)
+		}
+	}
 	if o.kind != "" && o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: fmt.Sprintf("--kind must be claude, codex, or agy (got %q)", o.kind),
@@ -877,10 +887,6 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 
 	initialBody := strings.TrimSpace(o.ask)
-	if len(o.after) > 0 && !o.askSet {
-		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires --ask", next: "Pass an initial ask with --ask, or omit --after."}
-		return report(env, o.asJSON, r)
-	}
 	if o.askSet && initialBody == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: "--ask cannot be empty",
@@ -1209,16 +1215,9 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return werr
 		}
 		if initialBody != "" {
-			initialMsg, werr = tx.Send(store.Message{
-				From:          caller,
-				To:            o.name,
-				Kind:          store.KindAsk,
-				Body:          initialBody,
-				Due:           dueAt,
-				DueAfterSec:   dueAfterSec,
-				Prerequisites: o.after,
-				TaskID:        o.taskLinkID,
-			}, "worker spawn")
+			ask := store.Message{From: caller, To: o.name, Kind: store.KindAsk, Body: initialBody, Due: dueAt, TaskID: o.taskLinkID}
+			ask.DueAfterSec, ask.Prerequisites = dueAfterSec, o.after
+			initialMsg, werr = tx.Send(ask, "worker spawn")
 			if werr != nil {
 				return werr
 			}
