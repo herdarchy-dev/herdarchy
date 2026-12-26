@@ -15,7 +15,7 @@ import (
 )
 
 func newDepCmd(env Env) *cobra.Command {
-	return newParent("dep", "Add, remove, inspect, and evaluate dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
+	return newParent("dep", "Add, remove, and inspect dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
 }
 func newDepAddCmd(env Env) *cobra.Command {
 	var consumer, provider string
@@ -135,9 +135,8 @@ type depEvalSummary struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-func depEvalPartial(command string, warnings []string) *failure {
-	return &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail,
-		message: strings.Join(warnings, "; "), next: fmt.Sprintf("Retry 'herdarchy %s' after GitHub CLI can read the pending pull requests.", command)}
+func depEvalPartial(warnings []string) *failure {
+	return &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail, message: strings.Join(warnings, "; "), next: "Retry when GitHub CLI can read the pending pull requests."}
 }
 
 func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string) (depEvalSummary, []store.Message, error) {
@@ -168,12 +167,8 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 		raw, err := vcs.PRView(ctx, env.Runner, "", number, repo, "state,mergedAt,mergeCommit,headRefOid")
 		state, observed, fingerprint, detail := "pending", false, "", ""
 		var view struct {
-			State       string `json:"state"`
-			MergedAt    string `json:"mergedAt"`
-			HeadRefOID  string `json:"headRefOid"`
-			MergeCommit *struct {
-				OID string `json:"oid"`
-			} `json:"mergeCommit"`
+			State, MergedAt, HeadRefOID string
+			MergeCommit                 struct{ OID string }
 		}
 		if err == nil {
 			err = json.Unmarshal(raw, &view)
@@ -183,7 +178,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 			result.Warnings = append(result.Warnings, ref+": "+err.Error())
 		} else {
 			observed, fingerprint = true, view.HeadRefOID
-			if view.MergeCommit != nil && view.MergeCommit.OID != "" {
+			if view.MergeCommit.OID != "" {
 				fingerprint = view.MergeCommit.OID
 			}
 			detail = "state=" + view.State + " mergedAt=" + view.MergedAt
@@ -212,8 +207,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 
 func newDepEvalCmd(env Env) *cobra.Command {
 	var asJSON bool
-	cmd := &cobra.Command{Use: "eval", Short: "Evaluate pending external pull request dependencies", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return done(runDepEval(cmd.Context(), env, asJSON)) }}
+	cmd := &cobra.Command{Use: "eval", Short: "Evaluate pending external pull request dependencies", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return done(runDepEval(cmd.Context(), env, asJSON)) }}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
@@ -224,22 +218,21 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 		return depFailure(env, "dep eval", asJSON, f)
 	}
 	result, unblocked, err := evaluatePendingPRs(ctx, env, d, "dep eval")
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, nil)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))
 	}
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	flushOutboundRelays(ctx, env, d, nil)
 	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
 	}
-	r := reply{command: "dep eval", outcome: OutcomeOK, data: result,
-		human: func(w io.Writer) error {
-			_, err := fmt.Fprintf(w, "checked %d PR reference(s); updated %d edge(s)\n", result.Checked, result.Updated)
-			return err
-		}}
+	r := reply{command: "dep eval", outcome: OutcomeOK, data: result, human: func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "checked %d PR reference(s); updated %d edge(s)\n", result.Checked, result.Updated)
+		return err
+	}}
 	if len(result.Warnings) > 0 {
 		r.outcome = OutcomePartial
-		r.failure = depEvalPartial("dep eval", result.Warnings)
+		r.failure = depEvalPartial(result.Warnings)
 	}
 	return report(env, asJSON, r)
 }

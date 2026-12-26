@@ -222,13 +222,13 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
 	}
 	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, nil)
 	if evalErr != nil {
 		r.failure = storeFailure(evalErr)
 		failedPass(dir, seen, env.Now(), feedOpts, r.failure, false)
 		return report(env, asJSON, r)
 	}
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	flushOutboundRelays(ctx, env, d, nil)
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
@@ -323,7 +323,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	r.outcome, r.data = OutcomeOK, out
 	if len(depEval.Warnings) > 0 {
 		r.outcome = OutcomePartial
-		r.failure = depEvalPartial("mail sweep", depEval.Warnings)
+		r.failure = depEvalPartial(depEval.Warnings)
 	}
 	if herdrErr != nil {
 		message := herdrErr.Error()
@@ -596,12 +596,9 @@ func (p *sweeper) depFailed(_ []store.Message) error {
 		if err != nil {
 			return err
 		}
-		if m == nil || m.State != store.StateWaiting {
-			continue
+		if m != nil && m.State == store.StateWaiting {
+			p.add(m, store.CauseDepFailed, 1, "Failed prerequisite: "+e.Provider.String(), "Ask "+m.ID+" remains open in waiting state.")
 		}
-		p.add(m, store.CauseDepFailed, 1,
-			fmt.Sprintf("%s's ask is waiting on a failed prerequisite: %s", m.From, e.Provider.String()),
-			fmt.Sprintf("Ask %s remains open in waiting state. Its failed prerequisite is %s.", m.ID, e.Provider.String()))
 	}
 	return nil
 }

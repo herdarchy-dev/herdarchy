@@ -183,7 +183,6 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 	return nil
 }
 
-// ObserveDepProvider records an external observation and advances its pending edges.
 func (t *Tx) ObserveDepProvider(ref, state string, observed bool, fingerprint, detail, actor string) (int, error) {
 	if err := t.UpsertDepObservation(ref, observed, fingerprint, detail); err != nil {
 		return 0, err

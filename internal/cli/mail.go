@@ -304,7 +304,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	if len(targets) > 0 {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
-	flushUnblockedRelays(ctx, env, d.root, unblockedAsks)
+	flushOutboundRelays(ctx, env, d, append(replies, unblockedAsks...))
 	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
 	for _, m := range replies[1:] {
 		out.Relayed = append(out.Relayed, toMessageJSON(m))
@@ -544,9 +544,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
-	if a.re != "" || len(unblockedAsks) > 0 {
-		flushUnblockedRelays(ctx, env, d.root, unblockedAsks)
-	}
+	flushOutboundRelays(ctx, env, d, append([]store.Message{sent}, unblockedAsks...))
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {

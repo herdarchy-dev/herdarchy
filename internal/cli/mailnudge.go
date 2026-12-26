@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"slices"
 	"time"
 
@@ -146,33 +145,6 @@ func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, 
 	if len(targets) > 0 {
 		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
 			nudgeWaiting(ctx, env, root, seed, agents, targets)
-		}
-	}
-}
-
-func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []store.Message) {
-	if asks != nil && len(asks) == 0 {
-		return
-	}
-	var queued map[string]string
-	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
-		var err error
-		queued, err = s.OutboundRelayMessageIDs()
-		return err
-	}); err != nil {
-		return
-	}
-	quiet := env
-	quiet.Stdout, quiet.Stderr = io.Discard, io.Discard
-	labels := map[string]bool{}
-	wanted := map[string]bool{}
-	for _, ask := range asks {
-		wanted[ask.ID] = true
-	}
-	for id, label := range queued {
-		if (asks == nil || wanted[id]) && !labels[label] {
-			labels[label] = true
-			runMailSyncRemotes(ctx, quiet, label, false)
 		}
 	}
 }

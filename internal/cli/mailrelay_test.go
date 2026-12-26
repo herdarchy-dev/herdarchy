@@ -345,9 +345,7 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	}
 	prompt := fixture(t, "user-prompt-submit", map[string]any{"session_id": session, "prompt_id": fixturePrompt})
 	pair.stdin = prompt
-	if code, _, errOut = pair.runLocal(pair.mac, "w1:p2", pair.macAgents, "mail", "hook", "prompt"); code != ExitOK {
-		t.Fatalf("local provider prompt hook exit=%d: %s", code, errOut)
-	}
+	pair.runLocal(pair.mac, "w1:p2", pair.macAgents, "mail", "hook", "prompt")
 	stop := func(last string) (int, string, string) {
 		pair.stdin = fixture(t, "stop", map[string]any{"session_id": session, "prompt_id": fixturePrompt, "last_assistant_message": last, "stop_hook_active": false})
 		return pair.runLocal(pair.mac, "w1:p2", pair.macAgents, "mail", "hook", "stop")

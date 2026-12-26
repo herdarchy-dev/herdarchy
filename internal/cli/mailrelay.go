@@ -234,8 +234,7 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		return report(env, asJSON, r)
 	}
 	if sent.State == store.StateWaiting {
-		data := remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
-		r.outcome, r.data = OutcomeOK, data
+		r.outcome, r.data = OutcomeOK, remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
 		r.human = func(w io.Writer) error {
 			_, err := fmt.Fprintf(w, "queued ask %s for %s@%s; waiting for prerequisites\n", sent.ID, sent.To, rm.Label)
 			return err
@@ -650,7 +649,7 @@ func syncMachines(ctx context.Context, env Env, d deployment, machines []remote.
 	wakeTargets := map[string]bool{}
 
 	remote.ForEachBounded(machines, remote.SweepConcurrency, func(idx int, rm remote.Machine) {
-		res, wake := syncOneMachine(ctx, env, d, rm, &storeMu)
+		res, wake := syncOneMachine(ctx, env, d, rm, &storeMu, true)
 		results[idx] = res
 		if len(wake) > 0 {
 			wakeMu.Lock()
@@ -677,13 +676,44 @@ func appendSyncErr(res *syncMachineResult, msg string) {
 	}
 }
 
-func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
+func flushOutboundRelays(ctx context.Context, env Env, d deployment, asks []store.Message) {
+	wanted, labels := map[string]bool{}, map[string]bool{}
+	for _, m := range asks {
+		wanted[m.ID] = true
+	}
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		queued, err := s.OutboundRelayMessageIDs(true)
+		if err != nil {
+			return err
+		}
+		for id, label := range queued {
+			if asks == nil || wanted[id] {
+				labels[label] = true
+			}
+		}
+		return nil
+	}); err != nil || len(labels) == 0 {
+		return
+	}
+	machines, err := remote.ListMachinesStrict(ctx, env.Runner, io.Discard)
+	if err != nil {
+		return
+	}
+	var storeMu sync.Mutex
+	remote.ForEachBounded(machines, remote.SweepConcurrency, func(_ int, machine remote.Machine) {
+		if labels[machine.Label] {
+			_, _ = syncOneMachine(ctx, env, d, machine, &storeMu, false)
+		}
+	})
+}
+
+func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex, pullMeta bool) (syncMachineResult, map[string]bool) {
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
 	var unblocked []store.Message
 	defer func() {
 		if len(unblocked) > 0 {
-			flushUnblockedRelays(ctx, env, d.root, unblocked)
+			flushOutboundRelays(ctx, env, d, unblocked)
 		}
 	}()
 
@@ -702,18 +732,10 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		res.Error = err.Error()
 		return res, wake
 	}
-
 	for _, p := range pending {
-		payload := relayPayload{
-			RemoteMachine:   d.seed().MachineID,
-			RemoteMessageID: p.Message.ID,
-			From:            p.Message.From,
-			To:              p.Message.To,
-			Kind:            p.Message.Kind,
-			ReRemoteID:      p.ReRemoteID,
-			TaskID:          p.Message.TaskID,
-			Body:            p.Message.Body,
-		}
+		payload := relayPayload{RemoteMachine: d.seed().MachineID, RemoteMessageID: p.Message.ID,
+			From: p.Message.From, To: p.Message.To, Kind: p.Message.Kind, ReRemoteID: p.ReRemoteID,
+			TaskID: p.Message.TaskID, Body: p.Message.Body}
 		if p.Message.Due != nil {
 			ds := store.Stamp(*p.Message.Due)
 			payload.Due = &ds
@@ -724,15 +746,18 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			continue
 		}
 		storeMu.Lock()
-		werr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 			return tx.MarkOutboundRelayDelivered(p.Relay.RelayID, remoteID, "mail sync-remotes")
 		})
 		storeMu.Unlock()
-		if werr != nil {
-			appendSyncErr(&res, fmt.Sprintf("record delivery %s: %v", p.Message.ID, werr))
+		if err != nil {
+			appendSyncErr(&res, fmt.Sprintf("record delivery %s: %v", p.Message.ID, err))
 			continue
 		}
 		res.FlushedOutbound++
+	}
+	if !pullMeta {
+		return res, wake
 	}
 
 	// Phase B: pull pending meta-bound messages from rm.
