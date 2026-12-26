@@ -23,7 +23,7 @@ type roleTitleOutput struct {
 }
 
 func newRoleCmd(env Env) *cobra.Command {
-	return newParent("role", "Query and manage tracked roles", newRoleMoveCmd(env), newRolePauseCmd(env), newRoleRenameCmd(env), newRoleResumeCmd(env), newRoleTabTitleCmd(env), newRoleTitleCmd(env))
+	return newParent("role", "Query and manage tracked roles", newRoleArrangeCmd(env), newRoleMoveCmd(env), newRolePauseCmd(env), newRoleRenameCmd(env), newRoleResumeCmd(env), newRoleTabTitleCmd(env), newRoleTitleCmd(env))
 }
 
 func newRoleTitleCmd(env Env) *cobra.Command {
@@ -136,4 +136,15 @@ func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, 
 		return
 	}
 	_ = client.TabRename(ctx, rec.TabID, want)
+}
+
+func syncLeadTabTitle(ctx context.Context, env Env, root string, rec store.RoleRecord) {
+	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+		for _, agent := range agents {
+			if agent.PaneID == rec.PaneID {
+				syncHandoffTabTitle(ctx, env, root, rec, agent.AgentSession, agent.Status, rec.TabID)
+				return
+			}
+		}
+	}
 }

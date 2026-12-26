@@ -483,8 +483,11 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", "right"); err != nil {
 		t.Fatalf("PaneMoveToTab: %v", err)
 	}
-	if err := c.PaneMoveToNewTab(context.Background(), "w1:p9"); err != nil {
+	if err := c.PaneMoveToNewTab(context.Background(), "w1:p9", "💬 💤 topic-a"); err != nil {
 		t.Fatalf("PaneMoveToNewTab: %v", err)
+	}
+	if err := c.PaneMoveToNewTab(context.Background(), "w1:p8", ""); err != nil {
+		t.Fatalf("PaneMoveToNewTab without label: %v", err)
 	}
 	if err := c.PaneMoveToWorkspace(context.Background(), "w1:p2", "w2"); err != nil {
 		t.Fatalf("PaneMoveToWorkspace: %v", err)
@@ -501,14 +504,15 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	if err := c.PaneMoveToWorkspace(context.Background(), "w1:p2", "-bad"); err == nil {
 		t.Fatal("expected PaneMoveToWorkspace to reject leading '-' workspace ID")
 	}
-	if len(calls) != 6 {
-		t.Fatalf("calls = %v, want 6", calls)
+	if len(calls) != 7 {
+		t.Fatalf("calls = %v, want 7", calls)
 	}
 	// Argument order accepted by herdr 0.9.5: pane ID first, --split required with --tab.
 	if calls[3] != "herdr pane move w1:p2 --tab w1:t1 --split right --no-focus" ||
-		calls[4] != "herdr pane move w1:p9 --new-tab --no-focus" ||
-		calls[5] != "herdr pane move w1:p2 --workspace w2 --new-tab --no-focus" {
-		t.Fatalf("pane move argv = %q, %q, %q", calls[3], calls[4], calls[5])
+		calls[4] != "herdr pane move w1:p9 --new-tab --label 💬 💤 topic-a --no-focus" ||
+		calls[5] != "herdr pane move w1:p8 --new-tab --no-focus" ||
+		calls[6] != "herdr pane move w1:p2 --workspace w2 --new-tab --no-focus" {
+		t.Fatalf("pane move argv = %q, %q, %q, %q", calls[3], calls[4], calls[5], calls[6])
 	}
 	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", ""); err == nil {
 		t.Fatal("expected PaneMoveToTab to require a split")

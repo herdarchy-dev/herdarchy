@@ -492,7 +492,8 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	if d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead {
+	arrangeLead := d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead
+	if arrangeLead {
 		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, saved.PaneID, saved.TabID, saved.WorkspaceID, true, "")
 		tabID, workspaceID := arranged.TabID, arranged.WorkspaceID
 		if tabID == "" {
@@ -515,7 +516,11 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		}
 	}
 
-	syncAdoptedTabTitle(ctx, client, d.root, saved)
+	if arrangeLead {
+		syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, saved.TabID)
+	} else {
+		syncAdoptedTabTitle(ctx, client, d.root, saved)
+	}
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 
 	r.outcome = OutcomeOK
@@ -1226,7 +1231,11 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	syncAdoptedTabTitle(ctx, client, d.root, saved)
+	if saved.Tier == store.TierLead {
+		syncLeadTabTitle(ctx, env, d.root, saved)
+	} else {
+		syncAdoptedTabTitle(ctx, client, d.root, saved)
+	}
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 	sortWorkspacesQuiet(ctx, env, false)
 

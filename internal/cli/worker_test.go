@@ -214,6 +214,8 @@ type leadPlacementRunner struct {
 	workspaces    string
 	paneLists     map[string]string
 	gitTopLevels  map[string]string
+	startedName   string
+	startedPane   string
 	failStart     bool
 	failTabCreate bool
 	failArrange   bool
@@ -236,7 +238,11 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	}
 	switch args[0] + " " + args[1] {
 	case "agent list":
-		return []byte(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}]}}`), nil
+		agents := `{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}`
+		if r.startedName != "" {
+			agents += fmt.Sprintf(`,{"name":%q,"agent":"claude","pane_id":%q,"tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}`, r.startedName, r.startedPane)
+		}
+		return []byte(`{"result":{"agents":[` + agents + `]}}`), nil
 	case "workspace list":
 		return []byte(r.workspaces), nil
 	case "workspace create":
@@ -251,6 +257,13 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	case "agent start":
 		if r.failStart {
 			return nil, errors.New("agent start failed")
+		}
+		r.startedName = args[2]
+		for i := 3; i+1 < len(args); i++ {
+			if args[i] == "--pane" {
+				r.startedPane = args[i+1]
+				break
+			}
 		}
 		return []byte(`{"result":{"ok":true}}`), nil
 	case "tab list":
@@ -267,7 +280,7 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 			return nil, errors.New("pane move failed")
 		}
 		return []byte(`{"result":{"ok":true}}`), nil
-	case "tab close", "workspace close":
+	case "tab rename", "tab close", "workspace close":
 		return []byte(`{"result":{"ok":true}}`), nil
 	default:
 		return nil, fmt.Errorf("unexpected command: %s", strings.Join(args, " "))
@@ -376,6 +389,7 @@ func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
 		"agent start lead-sample --kind claude --pane w-new:p9",
 		"pane move w-new:p9 --tab w-new:t1 --split right --no-focus",
 		"pane move w-new:p1 --new-tab --no-focus",
+		"tab rename w-new:t1 🤖 🚧 lead-sample",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in calls: %s", want, joined)
