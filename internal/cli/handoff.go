@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -673,6 +672,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 
 	finalTabID := target.TabID
 	finalWorkspaceID := target.WorkspaceID
+	leadArrangementFailed := false
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
 		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
@@ -702,6 +702,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			if arrErr != nil && env.Stderr != nil {
 				_, _ = fmt.Fprintf(env.Stderr, "handoff commit: lead tab layout warning: %v\n", arrErr)
 			}
+			leadArrangementFailed = arrErr != nil
 		}
 	}
 
@@ -720,7 +721,9 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	roleRecord.PaneID = target.PaneID
-	syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
+	if !leadArrangementFailed {
+		syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
+	}
 
 	r.outcome, r.data = OutcomeOK, committed
 	r.human = func(w io.Writer) error {
@@ -988,7 +991,6 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 			}
 		}
 		var firstTabID, firstTabLabel string
-		var firstTabNumber int
 		if targetWS != "" {
 			for _, t := range tabs {
 				if t.WorkspaceID != "" && t.WorkspaceID != targetWS {
@@ -996,16 +998,14 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 				}
 				firstTabID = t.TabID
 				firstTabLabel = t.Label
-				firstTabNumber = t.Number
 				break
 			}
 		}
 		if firstTabID != "" {
-			evictedTabLabel := firstTabLabel
-			cleanLabel := strings.TrimSpace(evictedTabLabel)
-			if evictedTabLabel == strconv.Itoa(firstTabNumber) || tabtitle.IsGenericTabLabel(cleanLabel) ||
-				strings.HasPrefix(cleanLabel, "🤖") || cleanLabel == trimmedLabel || strings.HasPrefix(cleanLabel, "-") ||
-				strings.ContainsFunc(cleanLabel, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			cleanLabel := strings.TrimSpace(firstTabLabel)
+			evictedTabLabel := cleanLabel
+			if tabtitle.IsGenericTabLabel(cleanLabel) || strings.HasPrefix(cleanLabel, "🤖") ||
+				cleanLabel == trimmedLabel || validateMetaTabLabel(firstTabLabel) != nil {
 				evictedTabLabel = ""
 			}
 			if res.TabID != firstTabID {
@@ -1112,7 +1112,7 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 		}
 		return tx.RebindRolePane(roleName, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
 	})
-	if roleName != store.Meta && arrangedRole.Tier == store.TierLead {
+	if err == nil && roleName != store.Meta && arrangedRole.Tier == store.TierLead {
 		syncHandoffTabTitle(mctx, env, h.d.root, arrangedRole, target.AgentSession, target.Status, res.TabID)
 	}
 }

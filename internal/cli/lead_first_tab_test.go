@@ -158,27 +158,29 @@ func seedLeadFirstTabLead(t *testing.T, h *harness, paneID, tabID string) {
 func assertLeadTabMovedAndConsultKept(t *testing.T, r *leadFirstTabTestRunner, leadPane, originalLabel string) {
 	t.Helper()
 	joined := strings.Join(r.calls, "\n")
+	if strings.Contains(joined, "herdr pane close") || strings.Contains(joined, "report-metadata") {
+		t.Fatal("Lead placement closed a pane or rewrote metadata: " + joined)
+	}
 	for _, want := range []string{"herdr pane move " + leadPane + " --tab w2:t1 --split right --no-focus", "herdr pane move w2:p-consult --new-tab --label " + originalLabel + " --no-focus", "herdr tab rename w2:t1 🤖 💤 lead-layout"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing call %q in:\n%s", want, joined)
 		}
 	}
-	labels := map[string]string{}
-	for _, tab := range r.tabs {
-		labels[tab.TabID] = tab.Label
-	}
-	if labels["w2:t1"] != "🤖 💤 lead-layout" {
-		t.Fatalf("Lead tab label = %q", labels["w2:t1"])
+	if got := tabLabel(r.tabs, "w2:t1"); got != "🤖 💤 lead-layout" {
+		t.Fatalf("Lead tab label = %q", got)
 	}
 	for _, pane := range r.panes {
 		if pane.PaneID == "w2:p-consult" || pane.PaneID == "w2:p-other" {
-			if pane.TabID == "w2:t1" || labels[pane.TabID] != originalLabel {
-				t.Fatalf("evicted pane %q has tab %q labeled %q, want original label", pane.PaneID, pane.TabID, labels[pane.TabID])
+			if pane.TabID == "w2:t1" || tabLabel(r.tabs, pane.TabID) != originalLabel {
+				t.Fatalf("evicted pane %q lost its tab label", pane.PaneID)
 			}
 			if pane.PaneID == "w2:p-consult" && pane.Tokens["herdarchy-consult"] != "1" {
 				t.Fatalf("consult pane token was lost: %+v", pane)
 			}
 		}
+	}
+	if !slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-consult" }) {
+		t.Fatal("consult pane disappeared")
 	}
 }
 
@@ -307,7 +309,7 @@ func TestSessionStartLeadFirstTabEnabledAndDisabled(t *testing.T) {
 	}
 }
 
-func TestRoleArrangeRejectsIneligibleRolesAndLabels(t *testing.T) {
+func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 	h, r := leadFirstTabHarness(t, true)
 	seedLeadFirstTabMeta(t, h)
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
@@ -321,11 +323,23 @@ func TestRoleArrangeRejectsIneligibleRolesAndLabels(t *testing.T) {
 		t.Fatalf("worker arrange exit=%d, want %d", code, ExitRefused)
 	}
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: "lead-old", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w2:p-lead", TabID: "w2:t2", WorkspaceID: "stale-ws", AgentKind: "codex"}); err != nil {
+			return err
+		}
+		if _, err := tx.CollectRole("lead-old", false, true); err != nil {
+			return err
+		}
 		_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-layout", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w2:p-lead", TabID: "w2:t2", WorkspaceID: "stale-ws", AgentKind: "codex"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	h.env = map[string]string{"HERDR_PANE_ID": "w2:p-lead"}
+	r.agents = leadFirstTabAgents
+	if code := h.run("role", "arrange"); code != ExitOK {
+		t.Fatalf("role arrange from active pane with stale role: exit=%d", code)
+	}
+	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
 	if code := h.run("role", "arrange", "lead-layout", "--label", "custom"); code != ExitError {
 		t.Fatalf("invalid label exit=%d, want %d", code, ExitError)
 	}
@@ -345,8 +359,8 @@ func TestRoleArrangeRejectsIneligibleRolesAndLabels(t *testing.T) {
 	}
 }
 
-func TestRoleArrangePreflightsLiveTargetsAndSanitizesLabels(t *testing.T) {
-	for _, label := range []string{"🤖 💤 lead-layout", "-zsh", "\x01bad"} {
+func TestArrangeRoleTabSanitizesLabels(t *testing.T) {
+	for _, label := range []string{"🤖 💤 lead-layout", "-zsh", "\x01bad", "bad\n"} {
 		_, r := leadFirstTabHarness(t, true)
 		r.tabs[1].Label = label
 		r.panes[3].TabID = "w2:t1"

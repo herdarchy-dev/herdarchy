@@ -214,8 +214,7 @@ type leadPlacementRunner struct {
 	workspaces    string
 	paneLists     map[string]string
 	gitTopLevels  map[string]string
-	startedName   string
-	startedPane   string
+	started       bool
 	failStart     bool
 	failTabCreate bool
 	failArrange   bool
@@ -239,8 +238,8 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	switch args[0] + " " + args[1] {
 	case "agent list":
 		agents := `{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}`
-		if r.startedName != "" {
-			agents += fmt.Sprintf(`,{"name":%q,"agent":"claude","pane_id":%q,"tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}`, r.startedName, r.startedPane)
+		if r.started {
+			agents += `,{"name":"lead-sample","agent":"claude","pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}`
 		}
 		return []byte(`{"result":{"agents":[` + agents + `]}}`), nil
 	case "workspace list":
@@ -258,13 +257,7 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 		if r.failStart {
 			return nil, errors.New("agent start failed")
 		}
-		r.startedName = args[2]
-		for i := 3; i+1 < len(args); i++ {
-			if args[i] == "--pane" {
-				r.startedPane = args[i+1]
-				break
-			}
-		}
+		r.started = true
 		return []byte(`{"result":{"ok":true}}`), nil
 	case "tab list":
 		return []byte(`{"result":{"tabs":[{"tab_id":"w-new:t1","workspace_id":"w-new","number":1},{"tab_id":"w-new:t9","workspace_id":"w-new","number":9}]}}`), nil

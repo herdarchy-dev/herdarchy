@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -53,37 +54,44 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
 		}
-		roles, err := s.Roles()
-		if err != nil {
-			return err
-		}
-		paneID := strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
-		for _, role := range roles {
-			if all {
+		if all {
+			roles, err := s.Roles()
+			if err != nil {
+				return err
+			}
+			for _, role := range roles {
 				if role.State == store.RoleActive && (role.Machine == "" || role.Machine == "local" || role.Machine == d.local.MachineID) &&
 					(role.Tier == store.TierMeta || role.Tier == store.TierLead) {
 					selected = append(selected, role)
 				}
-				continue
 			}
-			if (roleArg != "" && role.Role != roleArg) || (roleArg == "" && (paneID == "" || role.PaneID != paneID)) {
-				continue
-			}
-			if role.State != store.RoleActive {
-				return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("role %q is not active", role.Role)}
-			}
-			if role.Tier != store.TierMeta && role.Tier != store.TierLead {
-				return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q is %s; only active Meta and Lead roles can be arranged", role.Role, role.Tier)}
-			}
-			selected = append(selected, role)
 			return nil
 		}
-		if !all && roleArg == "" && paneID == "" {
-			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("pass a role name or run from a tracked Meta or Lead pane")}
+		var role store.RoleRecord
+		var ok bool
+		var err error
+		if roleArg == "" {
+			paneID := strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
+			if paneID == "" {
+				return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("pass a role name or run from a tracked Meta or Lead pane")}
+			}
+			role, ok, err = s.RoleByPane(paneID)
+		} else {
+			role, ok, err = s.Role(roleArg)
 		}
-		if !all {
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("no active tracked role matches the request")}
 		}
+		if role.State != store.RoleActive {
+			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("role %q is not active", role.Role)}
+		}
+		if role.Tier != store.TierMeta && role.Tier != store.TierLead {
+			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q is %s; only active Meta and Lead roles can be arranged", role.Role, role.Tier)}
+		}
+		selected = append(selected, role)
 		return nil
 	}); err != nil {
 		return fail(storeFailure(err))
@@ -101,10 +109,13 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 	targets := make(map[string]*herdr.Agent, len(selected))
 	workspaces := map[string]bool{}
 	for _, role := range selected {
-		target := findRoleAgent(agents, role)
-		if target == nil {
+		i := slices.IndexFunc(agents, func(a herdr.Agent) bool {
+			return a.Name == role.Role || a.Name == "" && role.PaneID != "" && a.PaneID == role.PaneID
+		})
+		if i < 0 {
 			return reject(store.CodeRoleNotFound, "orchestration", ExitRefused, fmt.Sprintf("active role %q is not live in herdr", role.Role), "Start the role in herdr or refresh its tracked pane, then retry.")
 		}
+		target := &agents[i]
 		if all && target.WorkspaceID != "" && workspaces[target.WorkspaceID] {
 			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused, "active roles share a workspace; arrange one role at a time", "")
 		}
@@ -124,23 +135,23 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 				return reject("invalid_invocation", "cli", ExitError, fmt.Sprintf("invalid Meta tab label: %v", err), "Fix handoff.meta_tab_label in config or pass a valid --label.")
 			}
 		}
-		before := saved
 		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+		changed := arranged.TabID != "" && (saved.PaneID != target.PaneID || saved.TabID != arranged.TabID || arranged.WorkspaceID != "" && saved.WorkspaceID != arranged.WorkspaceID)
 		saved.PaneID = target.PaneID
 		if arranged.TabID != "" {
 			saved.TabID = arranged.TabID
+			if arranged.WorkspaceID != "" {
+				saved.WorkspaceID = arranged.WorkspaceID
+			}
 		}
-		if arranged.WorkspaceID != "" {
-			saved.WorkspaceID = arranged.WorkspaceID
-		}
-		if arranged.TabID != "" && before != saved {
+		if changed {
 			if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 				return tx.RebindRolePane(saved.Role, target.PaneID, saved.TabID, saved.WorkspaceID, saved.AgentKind)
 			}); err != nil {
 				return fail(storeFailure(err))
 			}
 		}
-		if arranged.TabID != "" && (saved.Tier == store.TierLead || saved.Tier == store.TierMeta && effectiveLabel == "") {
+		if arrangeErr == nil && arranged.TabID != "" && effectiveLabel == "" {
 			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, arranged.TabID)
 		}
 		results = append(results, arranged)
@@ -149,18 +160,6 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		}
 	}
 	r.outcome, r.data = OutcomeOK, map[string]any{"roles": results}
-	r.human = func(w io.Writer) error {
-		_, err := fmt.Fprintf(w, "arranged %d role(s)\n", len(results))
-		return err
-	}
+	r.human = func(w io.Writer) error { _, err := fmt.Fprintf(w, "arranged %d role(s)\n", len(results)); return err }
 	return report(env, asJSON, r)
-}
-
-func findRoleAgent(agents []herdr.Agent, role store.RoleRecord) *herdr.Agent {
-	for i := range agents {
-		if agents[i].Name == role.Role || agents[i].Name == "" && role.PaneID != "" && agents[i].PaneID == role.PaneID {
-			return &agents[i]
-		}
-	}
-	return nil
 }

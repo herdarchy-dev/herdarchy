@@ -513,12 +513,12 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		}
 		if arrangeErr != nil {
 			warnings = append(warnings, fmt.Sprintf("lead %q first-tab layout warning: %v", saved.Role, arrangeErr))
+		} else {
+			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, saved.TabID)
 		}
 	}
 
-	if arrangeLead {
-		syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, saved.TabID)
-	} else {
+	if !arrangeLead {
 		syncAdoptedTabTitle(ctx, client, d.root, saved)
 	}
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
