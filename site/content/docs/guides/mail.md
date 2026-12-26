@@ -56,14 +56,14 @@ When a turn is shown an open ask, begin its first or last non-empty line with a 
 | `DONE`                  | A reply that answers the ask.                                                            |
 | `BLOCKED` or `QUESTION` | A new ask to the original sender; the shown ask is set aside until that ask is answered. |
 
-Any response without a verdict keyword is filed as a note. The first time a turn ends without a verdict, the Stop hook prompts once for a verdict; if the turn still ends without one, the hook sets the ask aside and notifies the sender. For a tracked implementation role, `DONE` requires passing evidence bound to the exact current HEAD or an explicit evidence waiver.
+Any response without a verdict keyword is filed as a note. The first time a turn ends without a verdict, the Stop hook prompts once for a verdict; if the turn still ends without one, the hook sets the ask aside and notifies the sender. Once the follow-up ask has been filed, another `BLOCKED` or `QUESTION` on the same regular ask becomes a waking note (`wakes=1`); a verdict on an ask that was itself filed on a verdict stays a quiet note (`wakes=0`) to prevent loops. For a tracked implementation role, `DONE` requires passing evidence bound to the exact current HEAD or an explicit evidence waiver.
 
 ## The hooks
 
 Each agent CLI wakes idle sessions for incoming mail through a different hook mechanism:
 
 - **Claude Code:** `herdarchy mail hook wait` runs through `asyncRewake` and wakes an idle session whenever unread mail qualifies to wake it.
-- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook.
+- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook. After `mail hook stop` commits a waking turn ending, it also nudges the asker using the same empty-input check.
 
 ## Schedule the mail sweep
 

@@ -60,8 +60,11 @@ for the mail left.
                unread ask is left sends the set-aside ask shown least recently that
                waits on no answer back to unread mail, so that wait wakes
                a turn that is shown it; BLOCKED or QUESTION makes it an
-               ask to the asker, once for each ask, and sets the ask
-               aside; other text goes to the asker as a note: the first
+               ask to the asker, once for each regular ask, and sets the
+               ask aside; a later BLOCKED or QUESTION on that same ask is
+               a waking note. A BLOCKED or QUESTION on an ask that was
+               itself filed on a verdict is a quiet note to prevent loops.
+               Other text goes to the asker as a note: the first
                time on an ask, it wakes nobody and the hook blocks to ask
                for one of these words; later it wakes the asker and sets
                the ask aside; at a Stop where it blocks no more, that first
@@ -281,6 +284,7 @@ type hook struct {
 	paneID string
 	host   string
 	warn   string
+	agents []herdr.Agent
 }
 
 // errNoHook means the hook has nothing to do.
@@ -346,7 +350,11 @@ func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...s
 		if err := store.ValidRole(a.Name); err != nil {
 			return hook{}, storeFailure(err)
 		}
-		return registeredHook(ctx, env, d, a, sessionID)
+		h, err := registeredHook(ctx, env, d, a, sessionID)
+		if err == nil {
+			h.agents = agents
+		}
+		return h, err
 	}
 	for i, a := range agents {
 		if a.PaneID != pane {
@@ -1020,6 +1028,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	}
 	var taskStatus string
 	var taskMsg *store.Message
+	var filedMsg *store.Message
 	var unblockedAsks []store.Message
 	isImpl, headSHA := false, ""
 	if verdictOf(last) == store.VerdictDone {
@@ -1031,6 +1040,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	}
 	err := h.write(ctx, env, func(tx *store.Tx) error {
 		taskStatus, taskMsg = "", nil
+		filedMsg = nil
 		rt, err := enterSession(tx, h, in.SessionID, false, "hook:stop")
 		if err != nil {
 			return err
@@ -1120,10 +1130,13 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				}
 				break
 			}
-			again, filedMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
+			again, turnMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
 			if err != nil {
 				return err
 			}
+			// Keep the committed verdict available for a best-effort wake after
+			// h.write returns. The callback may run again if the store is busy.
+			filedMsg = turnMsg
 			if filedMsg != nil && filedMsg.TaskID != "" {
 				switch filedMsg.Kind {
 				case store.KindReply:
@@ -1247,6 +1260,11 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		return h.writeStopDecision(env.Stdout, reason)
 	})
 	if err == nil {
+		if filedMsg != nil && filedMsg.Wakes && filedMsg.To != store.User {
+			wakeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			nudgeWaiting(wakeCtx, env, h.d.root, h.d.seed(), h.agents, map[string]bool{filedMsg.To: true})
+			cancel()
+		}
 		notifyTask(ctx, env, h.d.taskCommand, taskStatus, taskMsg)
 		nudgeUnblocked(ctx, env, h.d.root, h.d.seed(), h.d.taskCommand, unblockedAsks)
 	}

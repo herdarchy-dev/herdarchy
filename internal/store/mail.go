@@ -305,9 +305,10 @@ const FiledDue = 15 * time.Minute
 //     was itself filed on VerdictBlocked or VerdictQuestion: its asker is
 //     the role that waits for the answer.
 //   - With VerdictBlocked or VerdictQuestion it is an ask to the asker,
-//     once for each ask. When an ask was filed on ask already, or ask was
-//     itself filed so, it is a note that wakes nobody: otherwise two roles
-//     could trade asks and replies without end.
+//     once for each ask. A later verdict on that same ask is a waking note
+//     so the asker hears the update. When ask was itself filed on a verdict,
+//     it is a note that wakes nobody: otherwise two roles could trade asks
+//     and replies without end.
 //   - With no verdict it is a note. It wakes the asker when the Stop hook
 //     already asked for a verdict on ask, as RequestVerdict records: this
 //     end then sets ask aside and nothing asks again, so the asker must
@@ -335,6 +336,8 @@ func (t *Tx) FileTurnEnd(role string, ask *Message, verdict, text, actor string)
 		if filed == 0 {
 			due := t.now.Add(FiledDue)
 			m.Kind, m.Due = KindAsk, &due
+		} else {
+			m.Wakes = true
 		}
 	}
 	sent, err := t.Send(m, actor)
