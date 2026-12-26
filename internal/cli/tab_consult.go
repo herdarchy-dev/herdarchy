@@ -426,23 +426,6 @@ func consultAgentName(paneID string) string {
 	return "consult-" + hex.EncodeToString(sum[:4])
 }
 
-func clearConsultTabTitle(ctx context.Context, client herdr.Client, paneID string) {
-	panes, err := client.PaneList(ctx, "")
-	if err != nil {
-		return
-	}
-	for _, pane := range panes {
-		if pane.PaneID != paneID || pane.TabID == "" {
-			continue
-		}
-		tab, err := client.TabGet(ctx, pane.TabID)
-		if err == nil && strings.HasPrefix(tab.Label, "💬 ") {
-			_ = client.TabRename(ctx, pane.TabID, strings.TrimPrefix(tab.Label, "💬 "))
-		}
-		return
-	}
-}
-
 func tabConsultHerdrFailure(operation string, err error) *failure {
 	code, exit := "herdr_unavailable", ExitTempFail
 	if errors.Is(err, herdr.ErrNotFound) {

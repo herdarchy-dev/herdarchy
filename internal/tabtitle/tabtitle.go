@@ -14,7 +14,7 @@ const (
 
 var reANSI = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
-// Input is the current state used to project one managed pane's tab label.
+// Input is the current state for one managed pane's tab label.
 type Input struct {
 	Tier, Role, RoleState string
 	Consult               bool
@@ -25,68 +25,48 @@ type Input struct {
 	QuestionWaiting       bool
 }
 
-// Project returns the deterministic label for managed roles and consultations.
-// A false managed result means callers must leave the tab label untouched.
+// Project returns a deterministic label and whether the pane is managed.
 func Project(in Input) (label string, managed bool) {
 	managed = in.Consult || in.Role != ""
 	if !managed {
 		return "", false
 	}
-
 	name := in.Role
 	if in.Consult {
-		name = firstNonEmpty(in.ConsultTitle, cwdBase(in.CWD), "consult")
+		name = strings.TrimSpace(in.ConsultTitle)
+		if name == "" {
+			name = filepath.Base(strings.TrimSpace(in.CWD))
+		}
+		if name == "." || name == string(filepath.Separator) {
+			name = "consult"
+		}
 	}
 	name = CleanText(name)
 
 	prefix := ""
 	if in.Consult {
 		prefix = "💬 "
-	} else {
-		switch in.Tier {
-		case "meta", "lead":
-			prefix = "🤖 "
-		}
+	} else if in.Tier == "meta" || in.Tier == "lead" {
+		prefix = "🤖 "
 	}
 
 	status := strings.TrimSpace(in.AgentStatus)
+	emoji := "💤"
 	switch {
 	case (in.RoleState == "collected" || in.RoleState == "closed") && status != "working":
-		return prefix + "🏁 " + name, true
+		emoji = "🏁"
 	case status == "blocked":
-		return prefix + "✋ " + name, true
+		emoji = "✋"
 	case in.QuestionWaiting || TerminalNeedsUserInput(in.TerminalTitle):
-		return prefix + "❓ " + name, true
+		emoji = "❓"
 	case isErrorStatus(status) || (in.APIError && status != "working" && !in.TurnBusy):
-		return prefix + "🚨 " + name, true
+		emoji = "🚨"
 	case status == "working" || in.TurnBusy:
-		return prefix + "🚧 " + name, true
+		emoji = "🚧"
 	case status == "done":
-		return prefix + "✅ " + name, true
-	default:
-		return prefix + "💤 " + name, true
+		emoji = "✅"
 	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func cwdBase(cwd string) string {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return ""
-	}
-	base := filepath.Base(cwd)
-	if base == "." || base == string(filepath.Separator) {
-		return ""
-	}
-	return base
+	return prefix + emoji + " " + name, true
 }
 
 func isErrorStatus(status string) bool {
@@ -95,8 +75,7 @@ func isErrorStatus(status string) bool {
 		strings.Contains(status, "429") || strings.Contains(status, "403")
 }
 
-// CleanText removes ANSI escapes and controls, normalizes whitespace, trims
-// repeated leading status prefixes, and caps the label fragment length.
+// CleanText strips control sequences and caps a normalized label fragment.
 func CleanText(value string) string {
 	s := reANSI.ReplaceAllString(value, "")
 	s = strings.Map(func(r rune) rune {
@@ -159,8 +138,7 @@ func trimTruncatedTitle(s string) string {
 	return s
 }
 
-// TerminalNeedsUserInput recognizes common terminal titles for an active
-// permission or confirmation prompt.
+// TerminalNeedsUserInput recognizes common permission or confirmation prompts.
 func TerminalNeedsUserInput(title string) bool {
 	s := strings.ToLower(strings.TrimSpace(reANSI.ReplaceAllString(title, "")))
 	for _, marker := range []string{

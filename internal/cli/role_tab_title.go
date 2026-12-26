@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -110,6 +111,23 @@ func syncAllManagedTabTitles(ctx context.Context, env Env) {
 	}
 }
 
+func clearConsultTabTitle(ctx context.Context, client herdr.Client, paneID string) {
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return
+	}
+	for _, pane := range panes {
+		if pane.PaneID != paneID || pane.TabID == "" {
+			continue
+		}
+		tab, err := client.TabGet(ctx, pane.TabID)
+		if err == nil && strings.HasPrefix(tab.Label, "💬 ") {
+			_ = client.TabRename(ctx, pane.TabID, strings.TrimPrefix(tab.Label, "💬 "))
+		}
+		return
+	}
+}
+
 func syncPaneTitleFromState(ctx context.Context, env Env, client herdr.Client, pane herdr.Pane) {
 	if pane.PaneID == "" || pane.TabID == "" {
 		return
@@ -162,7 +180,7 @@ func tabTitleInput(ctx context.Context, env Env, pane herdr.Pane) (tabtitle.Inpu
 		}
 		in.TurnBusy = turn.Turn == store.TurnBusy
 		in.APIError = turn.APIError
-		in.QuestionWaiting = turn.UserAnswerBlocked
+		in.QuestionWaiting = turn.UserAnswerBlocked && !in.TurnBusy
 		return nil
 	})
 	return in, true
