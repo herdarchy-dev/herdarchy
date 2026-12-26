@@ -114,7 +114,7 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		}
 		target := &agents[i]
 		if all && target.WorkspaceID != "" && workspaces[target.WorkspaceID] {
-			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused, "active roles share a workspace; arrange one role at a time", "")
+			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused, "active roles share a workspace; move one role to a separate workspace before using --all", "")
 		}
 		workspaces[target.WorkspaceID] = true
 		targets[role.Role] = target
@@ -127,9 +127,6 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 			effectiveLabel = strings.TrimSpace(d.cfg.Handoff.MetaTabLabel)
 			if labelSet {
 				effectiveLabel = strings.TrimSpace(label)
-			}
-			if err := validateMetaTabLabel(effectiveLabel); err != nil {
-				return reject("invalid_invocation", "cli", ExitError, fmt.Sprintf("invalid Meta tab label: %v", err), "Fix handoff.meta_tab_label in config or pass a valid --label.")
 			}
 		}
 		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)

@@ -28,6 +28,7 @@ type leadFirstTabTestPane struct {
 }
 
 const leadFirstTabAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"}]}}`
+const leadFirstTabSharedAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
 
 type leadFirstTabTestRunner struct {
 	agents string
@@ -274,7 +275,7 @@ func TestSessionStartLeadFirstTabEnabledAndDisabled(t *testing.T) {
 		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
 			h, r := leadFirstTabHarness(t, enabled)
 			seedLeadFirstTabLead(t, h, "w2:p-lead", "w2:t2")
-			r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"}]}}`
+			r.agents = leadFirstTabAgents
 
 			result := h.start("w2:p-lead")
 			if result.code != ExitOK {
@@ -317,7 +318,7 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
+	r.agents = leadFirstTabSharedAgents
 	if code := h.run("role", "arrange", "worker-sample"); code != ExitRefused {
 		t.Fatalf("worker arrange exit=%d, want %d", code, ExitRefused)
 	}
@@ -339,7 +340,7 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 		t.Fatal("role arrange failed")
 	}
 	r.calls = nil
-	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
+	r.agents = leadFirstTabSharedAgents
 	if code := h.run("role", "arrange", "lead-layout", "--label", "custom"); code != ExitError {
 		t.Fatalf("invalid label exit=%d, want %d", code, ExitError)
 	}
