@@ -97,10 +97,13 @@ type Message struct {
 	// Wakes says whether an idle recipient is woken for the message. Asks
 	// and replies always wake.
 	Wakes bool
-	// Due is set for asks, may be set for replies, and is nil for notes.
-	Due    *time.Time
-	State  string
-	SentAt time.Time
+	// Due is nil while waiting or when no deadline applies.
+	Due *time.Time
+	// DueAfterSec and Prerequisites configure a dependency-gated ask.
+	DueAfterSec   int64
+	Prerequisites []string
+	State         string
+	SentAt        time.Time
 }
 
 // MaxAskDue is the maximum duration ahead of now permitted on an ask or forward.
@@ -119,10 +122,8 @@ func CheckAskDue(due, now time.Time) error {
 	return nil
 }
 
-// Send stores m as a new message from m.From to m.To, sent now by actor,
-// and returns it as stored: with a new ID, state sent and SentAt now. An
-// ask needs a due time after now, a reply may have one, and a note has
-// none. Asks and replies always wake.
+// Send stores m from m.From to m.To and returns it with a new ID, SentAt
+// now, and state sent or waiting. Gated asks get a due time once prerequisites are satisfied.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	return t.send(m, actor, true)
 }
@@ -171,10 +172,18 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			return Message{}, err
 		}
 	}
+	if len(m.Prerequisites) > 0 {
+		if m.Kind != KindAsk || m.To == User || m.Due != nil || m.DueAfterSec <= 0 ||
+			m.DueAfterSec > int64(MaxAskDue/time.Second) {
+			return Message{}, newError(CodeDepInvalid, "a dependency-gated ask needs a positive due delay no greater than %s", MaxAskDue)
+		}
+	} else if m.DueAfterSec != 0 {
+		return Message{}, newError(CodeDepInvalid, "due-after requires prerequisite references")
+	}
 	switch {
 	case isAskKind(m.Kind) && m.To == User && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "mail to %s has no due time", User)
-	case isAskKind(m.Kind) && m.To != User && m.Due == nil:
+	case isAskKind(m.Kind) && m.To != User && m.Due == nil && len(m.Prerequisites) == 0:
 		return Message{}, newError(CodeMailDue, "a %s needs a due time", m.Kind)
 	case m.Kind == KindNote && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "a %s has no due time", m.Kind)
@@ -185,6 +194,9 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 	}
 	m.ID = uuid.NewString()
 	m.State = StateSent
+	if len(m.Prerequisites) > 0 {
+		m.State = StateWaiting
+	}
 	m.SentAt = t.now.UTC()
 	m.Wakes = m.Wakes || m.Kind != KindNote
 	var due *string
@@ -199,15 +211,41 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 		s := m.TaskID
 		taskID = &s
 	}
+	var dueAfterSec any
+	if m.DueAfterSec > 0 {
+		dueAfterSec = m.DueAfterSec
+	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO messages (message_id, sender, recipient, kind, re, task_id, body, wakes, due, state, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.From, m.To, m.Kind, m.Re, taskID, m.Body, m.Wakes, due, m.State, Stamp(m.SentAt))
+		INSERT INTO messages (message_id, sender, recipient, kind, re, task_id, body, wakes, due, due_after_sec, state, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.From, m.To, m.Kind, m.Re, taskID, m.Body, m.Wakes, due, dueAfterSec, m.State, Stamp(m.SentAt))
 	if err != nil {
 		return Message{}, err
 	}
 	if err := t.event(m.ID, m.State, actor); err != nil {
 		return m, err
+	}
+	if m.State == StateWaiting {
+		consumer := DepRef{Kind: "ask", Value: m.ID}
+		for _, ref := range m.Prerequisites {
+			provider, err := ParseDepRef(ref)
+			if err != nil {
+				return m, err
+			}
+			if _, err := t.AddDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: m.From}); err != nil {
+				return m, err
+			}
+		}
+		for _, ref := range m.Prerequisites {
+			if err := t.evaluateLocalProvider(ref, actor); err != nil {
+				return m, err
+			}
+		}
+		updated, err := t.Message(m.ID)
+		if err != nil {
+			return m, err
+		}
+		m.State, m.Due = updated.State, updated.Due
 	}
 	if err := t.relayBack(m); err != nil {
 		return m, err
@@ -536,7 +574,7 @@ func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
 // Close closes the open message id for role, by actor, and sends reason to
 // the other role in a note on it, which it returns:
 //   - Only the sender closes an ask or forward, which withdraws it. The
-//     note wakes the recipient (except for User, where it is closed at once).
+//     note wakes the recipient unless the ask was waiting or to User.
 //   - Only the recipient closes a reply or a note. The note wakes nobody.
 //
 // Anything else is refused with mail_cannot_close.
@@ -550,13 +588,13 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 		return Message{}, err
 	case m == nil:
 		return Message{}, newError(CodeMailClose, "there is no message %s", id)
-	case m.State != StateSent && m.State != StateDelivered:
+	case m.State != StateSent && m.State != StateDelivered && m.State != StateWaiting:
 		return Message{}, newError(CodeMailClose, "%s %s is %s already", m.Kind, id, m.State)
 	}
 	note := Message{From: role, Kind: KindNote, Re: &m.ID, Body: reason}
 	switch {
 	case isAskKind(m.Kind) && m.From == role:
-		note.To, note.Wakes = m.To, m.To != User
+		note.To, note.Wakes = m.To, m.To != User && m.State != StateWaiting
 	case isAskKind(m.Kind):
 		e := newError(CodeMailClose, "%s %s is from %s to %s: only its sender can close it", m.Kind, id, m.From, m.To)
 		if m.To == role {
@@ -608,13 +646,32 @@ func (t *Tx) ReturnAsk(m *Message, actor string) error {
 }
 
 func (t *Tx) setState(m *Message, state, actor string) error {
-	_, err := t.tx.ExecContext(t.ctx,
-		`UPDATE messages SET state = ? WHERE message_id = ?`, state, m.ID)
+	var err error
+	if m.State == StateWaiting && state == StateClosed {
+		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=?,due=? WHERE message_id=?`, state, Stamp(t.now), m.ID)
+	} else {
+		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=? WHERE message_id=?`, state, m.ID)
+	}
 	if err != nil {
 		return err
 	}
 	m.State = state
-	return t.event(m.ID, state, actor)
+	if err := t.event(m.ID, state, actor); err != nil {
+		return err
+	}
+	if state == StateAnswered || state == StateClosed {
+		if isAskKind(m.Kind) {
+			if err := t.evaluateLocalProvider("ask:"+m.ID, actor); err != nil {
+				return err
+			}
+		}
+		if m.Kind == KindAsk && m.Re == nil && m.TaskID != "" {
+			if err := t.evaluateLocalProvider("task:"+m.TaskID, actor); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *Tx) event(id, state, actor string) error {
@@ -937,7 +994,7 @@ func (s *Snapshot) Message(id string) (*Message, error) {
 // messages returns the messages selected by where, which follows FROM.
 func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT message_id, sender, recipient, kind, re, task_id, body, wakes, due, state, sent_at
+		SELECT message_id, sender, recipient, kind, re, task_id, body, wakes, due, due_after_sec, state, sent_at
 		FROM messages `+where, args...)
 	if err != nil {
 		return nil, err
@@ -947,12 +1004,14 @@ func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var taskID, due sql.NullString
+		var dueAfterSec sql.NullInt64
 		var sent string
 		if err := rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Re, &taskID,
-			&m.Body, &m.Wakes, &due, &m.State, &sent); err != nil {
+			&m.Body, &m.Wakes, &due, &dueAfterSec, &m.State, &sent); err != nil {
 			return nil, err
 		}
 		m.TaskID = taskID.String
+		m.DueAfterSec = dueAfterSec.Int64
 		if m.SentAt, err = parseTime(sent); err != nil {
 			return nil, err
 		}

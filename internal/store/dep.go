@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +83,9 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	var cycle bool
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
 		SELECT ? UNION SELECT e.provider_ref FROM dep_edges e JOIN reachable r ON e.consumer_ref = r.ref
+			AND NOT EXISTS (SELECT 1 FROM messages WHERE 'ask:'||message_id=e.consumer_ref AND state<>'waiting')
+		UNION SELECT 'ask:' || m.message_id FROM messages m JOIN reachable r ON r.ref = 'task:' || m.task_id
+			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL AND m.state='waiting' AND m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
 	if err != nil {
 		return DepEdge{}, err
@@ -154,6 +159,139 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 		detail=excluded.detail, checked_at=excluded.checked_at`, p.String(), observed, nullIfEmpty(fingerprint), detail, Stamp(t.now))
 	if err != nil {
 		return fmt.Errorf("upsert dependency observation: %w", err)
+	}
+	return nil
+}
+
+// UnblockedRecipients returns recipients whose dependency-gated asks were unblocked.
+func (t *Tx) UnblockedRecipients() []string {
+	return append([]string(nil), t.unblockedRecipients...)
+}
+
+func (t *Tx) evaluateLocalProvider(ref, actor string) error {
+	p, err := ParseDepRef(ref)
+	if err != nil {
+		return nil
+	}
+	state := ""
+	switch p.Kind {
+	case "ask":
+		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE message_id=? AND kind IN ('ask','forward')`, p.Value).Scan(&state)
+	case "task":
+		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1`, p.Value).Scan(&state)
+	case "decision":
+		var status, answer string
+		err = t.tx.QueryRowContext(t.ctx, `SELECT status,answer FROM decisions WHERE decision_key=?`, p.Value).Scan(&status, &answer)
+		if err == nil && status == DecisionAnswered {
+			state = "satisfied"
+			if isDeniedAnswer(answer) {
+				state = "failed"
+			}
+		} else if err == nil && status == DecisionOpen {
+			state = "pending"
+		}
+	case "evidence":
+		if kind, target, ok := strings.Cut(p.Value, ":"); ok {
+			var found bool
+			err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE kind=? AND target=? AND status='pass')`, kind, target).Scan(&found)
+			if err == nil && found {
+				state = "satisfied"
+			}
+		} else {
+			var status string
+			err = t.tx.QueryRowContext(t.ctx, `SELECT status FROM evidence WHERE evidence_id=?`, p.Value).Scan(&status)
+			if err == nil && status == EvidencePass {
+				state = "satisfied"
+			}
+		}
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if p.Kind == "ask" || p.Kind == "task" {
+		switch state {
+		case StateAnswered:
+			state = "satisfied"
+		case StateClosed:
+			state = "failed"
+		default:
+			return nil
+		}
+	}
+	if state == "" {
+		return nil
+	}
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT e.edge_id,m.message_id
+		FROM dep_edges e JOIN messages m ON e.consumer_ref='ask:'||m.message_id WHERE e.consumer_kind='ask' AND m.state='waiting' AND e.provider_ref=? AND e.state<>? ORDER BY e.consumer_ref,e.edge_id`, p.String(), state)
+	if err != nil {
+		return err
+	}
+	type affected struct{ id, consumer string }
+	var edges []affected
+	for rows.Next() {
+		var e affected
+		if err := rows.Scan(&e.id, &e.consumer); err != nil {
+			rows.Close()
+			return err
+		}
+		edges = append(edges, e)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	failedProvider := ""
+	if state == "failed" {
+		failedProvider = p.String()
+	}
+	for i, e := range edges {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
+			return err
+		}
+		if i == len(edges)-1 || edges[i+1].consumer != e.consumer {
+			if err := t.evaluateConsumer(e.consumer, actor, failedProvider); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
+	ref := "ask:" + id
+	m, err := t.Message(id)
+	if err != nil {
+		return err
+	}
+	var failed, pending int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT sum(state='failed'),sum(state<>'satisfied') FROM dep_edges WHERE consumer_ref=?`, ref).
+		Scan(&failed, &pending); err != nil {
+		return err
+	}
+	if failed > 0 {
+		if failedProvider == "" {
+			return nil
+		}
+		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true,
+			Body: "Prerequisite failed: " + failedProvider}, actor)
+		return err
+	}
+	if pending != 0 {
+		return nil
+	}
+	due := t.now.Add(time.Duration(m.DueAfterSec) * time.Second)
+	_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state='sent',due=? WHERE message_id=?`, Stamp(due), m.ID)
+	if err != nil {
+		return err
+	}
+	if err := t.event(m.ID, StateSent, actor); err != nil {
+		return err
+	}
+	if !slices.Contains(t.unblockedRecipients, m.To) {
+		t.unblockedRecipients = append(t.unblockedRecipients, m.To)
 	}
 	return nil
 }
