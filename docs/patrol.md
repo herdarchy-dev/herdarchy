@@ -89,6 +89,8 @@ Patrol reads this token from the Lead's entry in `herdr agent list`, treating an
 
 Panes marked with `herdarchy-consult=1` are excluded from Patrol findings and automated cleanup actions. Mark a manually opened pane with `herdarchy tab consult --mark <pane_id>`, and remove the mark with `herdarchy tab consult --mark <pane_id> --clear`.
 
+Use `herdarchy tab consult handoff` from a marked pane to send a waking ask or note. It uses a deterministic sender derived from the pane ID and does not register the consultation pane as a tracked role.
+
 ## Configure
 
 Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`), overridden by `private.toml` in the same directory:
