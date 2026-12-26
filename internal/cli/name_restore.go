@@ -10,11 +10,8 @@ import (
 
 // restoreDroppedAgentName restores a blank live name only when the local role
 // record and current handoff state identify one safe, unambiguous role owner.
-func restoreDroppedAgentName(ctx context.Context, client herdr.Client, d deployment, agents []herdr.Agent, index int, allAgents []herdr.Agent) bool {
-	if index < 0 || index >= len(agents) {
-		return false
-	}
-	a := agents[index]
+func restoreDroppedAgentName(ctx context.Context, client herdr.Client, d deployment, target *herdr.Agent, liveAgents []herdr.Agent) bool {
+	a := *target
 	paneID := a.PaneID
 	if strings.TrimSpace(a.Name) != "" || strings.TrimSpace(a.Agent) == "" || paneID == "" {
 		return false
@@ -43,10 +40,7 @@ func restoreDroppedAgentName(ctx context.Context, client herdr.Client, d deploym
 			role = ""
 			return nil
 		}
-		if allAgents == nil {
-			allAgents = agents
-		}
-		for _, other := range allAgents {
+		for _, other := range liveAgents {
 			if strings.TrimSpace(other.Name) == role {
 				role = ""
 				return nil
@@ -69,6 +63,6 @@ func restoreDroppedAgentName(ctx context.Context, client herdr.Client, d deploym
 	if err := client.AgentRename(ctx, paneID, role); err != nil {
 		return false
 	}
-	agents[index].Name = role
+	target.Name = role
 	return true
 }

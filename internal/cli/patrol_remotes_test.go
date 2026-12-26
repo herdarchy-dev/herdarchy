@@ -63,6 +63,7 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var remoteCommands []string
 	runner := &patrolRemotesRunner{
 		localAgents: `{"result":{"agents":[
 			{"name":"meta","agent":"claude","pane_id":"w1:p1","agent_status":"working"},
@@ -79,6 +80,7 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 			{"label":"gpu-down","target":"gpu-down","enabled":true}
 		]`,
 		sshFn: func(target, remoteCmd string) ([]byte, error) {
+			remoteCommands = append(remoteCommands, remoteCmd)
 			if !strings.Contains(remoteCmd, "patrol --local-snapshot") {
 				return nil, errors.New("unexpected remote cmd: " + remoteCmd)
 			}
@@ -117,6 +119,9 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 	code, out, errOut := runCLI("patrol", "--remotes", "--every", "2m", "--dry-run", "--json")
 	if code != ExitOK {
 		t.Fatalf("dry-run exit=%d, stderr=%s", code, errOut)
+	}
+	if len(remoteCommands) != 3 || strings.Count(strings.Join(remoteCommands, "\n"), "--dry-run") != 3 {
+		t.Fatalf("dry-run remote commands lack --dry-run: %v", remoteCommands)
 	}
 	if _, err := os.Stat(feedPath); !os.IsNotExist(err) {
 		t.Fatalf("dry-run must not write feed file")

@@ -242,7 +242,7 @@ func TestDroppedNameRestoreRejectsUnsafeState(t *testing.T) {
 				}
 				return
 			}
-			if restoreDroppedAgentName(context.Background(), f.client, f.d, f.agents, 0, f.agents) {
+			if restoreDroppedAgentName(context.Background(), f.client, f.d, &f.agents[0], f.agents) {
 				t.Fatal("unsafe name was restored")
 			}
 			f.assertNoRename(t)

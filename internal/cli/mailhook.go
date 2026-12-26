@@ -336,7 +336,8 @@ func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...s
 		}
 		return hook{}, f
 	}
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
 	if err != nil {
 		return hook{}, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
 			next: "Retry when 'herdr agent list' answers."}
@@ -347,14 +348,13 @@ func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...s
 		}
 		return registeredHook(ctx, env, d, a, sessionID)
 	}
-	client := herdr.Client{Runner: env.Runner}
 	for i, a := range agents {
 		if a.PaneID != pane {
 			continue
 		}
 		if !paneCwdMismatch(a, cwd) {
 			if strings.TrimSpace(a.Name) == "" {
-				if restoreDroppedAgentName(ctx, client, d, agents, i, agents) {
+				if restoreDroppedAgentName(ctx, client, d, &agents[i], agents) {
 					return bind(agents[i])
 				}
 				return hook{}, errNoHook

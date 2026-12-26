@@ -126,7 +126,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	if allowRestore && hasDeployment {
 		for i := range patrolAgents {
 			if strings.TrimSpace(patrolAgents[i].Name) == "" {
-				restoreDroppedAgentName(ctx, client, d, patrolAgents, i, agents)
+				restoreDroppedAgentName(ctx, client, d, &patrolAgents[i], agents)
 			}
 		}
 	}
