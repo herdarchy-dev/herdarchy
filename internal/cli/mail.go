@@ -544,7 +544,9 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
-	flushUnblockedRelays(ctx, env, d.root, unblockedAsks)
+	if a.re != "" || len(unblockedAsks) > 0 {
+		flushUnblockedRelays(ctx, env, d.root, unblockedAsks)
+	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {

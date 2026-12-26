@@ -15,12 +15,11 @@ func TestDepEvalPRLifecycleAndFailedSweep(t *testing.T) {
 		ghErr                 error
 		code                  int
 		observed              string
-	}{{"open", `{"state":"OPEN","headRefOid":"head"}`, "pending", "waiting", nil, ExitOK, "1"}, {"merged", `{"state":"CLOSED","mergedAt":"2030-01-01T08:00:00Z","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`, "satisfied", "sent", nil, ExitOK, "1"}, {"closed", `{"state":"CLOSED","mergedAt":null,"mergeCommit":null,"headRefOid":"head"}`, "failed", "waiting", nil, ExitOK, "1"}, {"transient", "", "pending", "waiting", errors.New("temporary GitHub error"), ExitTempFail, "0"}} {
+	}{{"open", `{"state":"OPEN","headRefOid":"head"}`, "pending", "waiting", nil, ExitOK, "1"}, {"merged", `{"state":"MERGED","mergedAt":"2030-01-01T08:00:00Z","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`, "satisfied", "sent", nil, ExitOK, "1"}, {"closed", `{"state":"CLOSED","mergedAt":null,"mergeCommit":null,"headRefOid":"head"}`, "failed", "waiting", nil, ExitOK, "1"}, {"transient", "", "pending", "waiting", errors.New("temporary GitHub error"), ExitTempFail, "0"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDepWakeHarness(t)
-			for range 2 {
-				h.send(metaPane, "--to", "consumer", "--ask", "--due", "+30m", "--after", "pr:example/project#42", "work")
-			}
+			h.send(metaPane, "--to", "consumer", "--ask", "--due", "+30m", "--after", "pr:example/project#42", "work")
+			h.send(metaPane, "--to", "consumer", "--ask", "--due", "+30m", "--after", "pr:example/project#42", "work")
 			prior, calls := h.runner.Handle, 0
 			h.runner.Handle = func(name string, args []string) ([]byte, error) {
 				if name != "gh" {

@@ -18,8 +18,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-const mailSweepLong = `Run one sweep pass: evaluate pending PR dependencies, read 'herdr agent list',
-find the open mail that no role is acting on, and rewrite the Inbox feed file
+const mailSweepLong = `Run one sweep pass: evaluate pending PR dependencies and flush pending relays.
+Read 'herdr agent list', find open mail that no role is acting on, and rewrite the Inbox feed file
 $HOME/.local/state/inbox/feeds/herdarchy-mail.json with one line for each
 message found. A line leaves the feed at the first pass in which its cause
 no longer holds.
@@ -32,8 +32,7 @@ no longer holds.
             answered, or a reply that its recipient has not closed.
             The line shows at once, whatever herdr shows of the role.
   blocked   The recipient of a shown ask filed a BLOCKED or QUESTION note
-            on it since it was shown. The line shows at once.
-  dep_failed  A waiting ask with a failed prerequisite stays open and sends one waking note to its sender.
+            on it since shown; dep_failed marks waiting asks with failed prerequisites.
   unread    A role that herdr shows idle, done or blocked has unread mail
             that wakes it and is not past due, for 2 passes in a row. One
             line for each role stands for all of it; for meta it says that
@@ -224,7 +223,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	}
 	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
 	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, unblocked)
+	flushUnblockedRelays(ctx, env, d.root, nil)
 	if evalErr != nil {
 		r.failure = storeFailure(evalErr)
 		failedPass(dir, seen, env.Now(), feedOpts, r.failure, false)
@@ -324,9 +323,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	r.outcome, r.data = OutcomeOK, out
 	if len(depEval.Warnings) > 0 {
 		r.outcome = OutcomePartial
-		r.failure = &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail,
-			message: strings.Join(depEval.Warnings, "; "),
-			next:    "Retry 'herdarchy mail sweep' after GitHub CLI can read the pending pull requests."}
+		r.failure = depEvalPartial("mail sweep", depEval.Warnings)
 	}
 	if herdrErr != nil {
 		message := herdrErr.Error()

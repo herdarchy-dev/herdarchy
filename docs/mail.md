@@ -74,8 +74,7 @@ The body can also come from inline arguments or `--file PATH`. The recipient's n
 Flags determine the message kind, deadline, and threading:
 
 - `--to ROLE --ask --due T`: Sends an ask. `T` is a relative duration (`+30m`, `+2h`) or an RFC 3339 timestamp that must be in the future and at most 4 hours ahead (`MaxAskDue = 4h`; longer deadlines fail with `mail_invalid_due`). Relayed asks and forwards from remote machines enforce the same cap; if clock skew causes a temporary rejection, the sending machine keeps the relay queued and retries on the next `mail sync-remotes` until the deadline falls within 4 hours.
-- `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, and `--to user` cannot be combined with it. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. `dep eval` and `mail sweep` evaluate PR refs.
-- `--machine LABEL`: Only `meta` may send cross-host mail. With `--after`, the coordinator holds the ask locally and relays it over SSH when its prerequisites are satisfied.
+- `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, and `--to user` cannot be combined with it. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. `dep eval` and `mail sweep` evaluate PR refs. With `--machine LABEL`, `meta` holds the ask locally and relays it over SSH when ready.
 - A `waiting` ask has no active `due` timestamp. Its `--due` duration is held until every prerequisite is satisfied, then starts from the time it is unblocked.
 - `--to ROLE --note`: Sends a note (no `--due` allowed).
 - `--task ID`: Links the message and every reply, forward, or note in its thread to an external task ID (1–128 characters, with no whitespace or control characters). The ID appears in hook headers as `, task ID` and in `--json` output as `task_id`.
@@ -373,7 +372,7 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 ## The sweep: `herdarchy mail sweep`
 
-`herdarchy mail sweep` evaluates pending PR dependencies, checks `herdr agent list` and the local store, identifies open mail that no agent is acting on, and rewrites the Inbox feed file with one row per finding. A waiting ask with a failed prerequisite stays open, appears as `dep_failed`, and sends one waking note to its sender. A finding leaves the feed on the first pass where its cause no longer holds.
+`herdarchy mail sweep` evaluates pending PR dependencies, flushes pending outbound relays, checks `herdr agent list` and the local store, identifies open mail that no agent is acting on, and rewrites the Inbox feed file with one row per finding. A waiting ask with a failed prerequisite stays open, appears as `dep_failed`, and sends one waking note to its sender. A finding leaves the feed on the first pass where its cause no longer holds.
 
 Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
 
@@ -400,7 +399,6 @@ Each finding is assigned a cause that determines when it appears in the Inbox fe
 | `unread`       | A waiting agent has unread waking mail that is not past due                                | On the 2nd consecutive pass            |
 | `hook_failure` | A waiting (`idle`, `done`, or `blocked`) Codex session shows the exact plugin hook approval failure | At once; restart the session           |
 | `silent`       | A waiting agent has filed nothing its asker can act on                                     | As described below                     |
-| `dep_failed`   | A waiting ask has at least one failed prerequisite                                        | At once                                |
 
 An agent counts as _waiting_ when `herdr` reports its state as `idle`, `done`, or `blocked`. Each task message produces at most one status row, though an exact `hook_failure` can add a separate restart finding.
 

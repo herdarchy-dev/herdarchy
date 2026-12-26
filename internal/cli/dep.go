@@ -135,6 +135,11 @@ type depEvalSummary struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+func depEvalPartial(command string, warnings []string) *failure {
+	return &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail,
+		message: strings.Join(warnings, "; "), next: fmt.Sprintf("Retry 'herdarchy %s' after GitHub CLI can read the pending pull requests.", command)}
+}
+
 func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string) (depEvalSummary, []store.Message, error) {
 	var edges []store.DepEdge
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -183,7 +188,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 			}
 			detail = "state=" + view.State + " mergedAt=" + view.MergedAt
 			switch {
-			case strings.EqualFold(view.State, "MERGED"), strings.EqualFold(view.State, "CLOSED") && (view.MergedAt != "" || view.MergeCommit != nil && view.MergeCommit.OID != ""):
+			case strings.EqualFold(view.State, "MERGED"):
 				state = "satisfied"
 			case strings.EqualFold(view.State, "CLOSED"):
 				state = "failed"
@@ -220,7 +225,7 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 	}
 	result, unblocked, err := evaluatePendingPRs(ctx, env, d, "dep eval")
 	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, unblocked)
+	flushUnblockedRelays(ctx, env, d.root, nil)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))
 	}
@@ -234,9 +239,7 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 		}}
 	if len(result.Warnings) > 0 {
 		r.outcome = OutcomePartial
-		r.failure = &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail,
-			message: strings.Join(result.Warnings, "; "),
-			next:    "Retry 'herdarchy dep eval' after GitHub CLI can read the pending pull requests."}
+		r.failure = depEvalPartial("dep eval", result.Warnings)
 	}
 	return report(env, asJSON, r)
 }

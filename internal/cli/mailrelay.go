@@ -72,7 +72,6 @@ type remoteSendJSON struct {
 	RelayID         string      `json:"relay_id"`
 	RemoteMessageID string      `json:"remote_message_id,omitempty"`
 	Delivered       bool        `json:"delivered"`
-	Waiting         bool        `json:"waiting,omitempty"`
 }
 
 func safeRelayToken(s string) bool {
@@ -235,7 +234,7 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		return report(env, asJSON, r)
 	}
 	if sent.State == store.StateWaiting {
-		data := remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID, Waiting: true}
+		data := remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
 		r.outcome, r.data = OutcomeOK, data
 		r.human = func(w io.Writer) error {
 			_, err := fmt.Fprintf(w, "queued ask %s for %s@%s; waiting for prerequisites\n", sent.ID, sent.To, rm.Label)
@@ -682,7 +681,11 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
 	var unblocked []store.Message
-	defer func() { flushUnblockedRelays(ctx, env, d.root, unblocked) }()
+	defer func() {
+		if len(unblocked) > 0 {
+			flushUnblockedRelays(ctx, env, d.root, unblocked)
+		}
+	}()
 
 	// Phase A: retry any pending outbound relays to rm.
 	// Continue to Phase B/C even if one pending item hits a non-transport error,

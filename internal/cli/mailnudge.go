@@ -148,11 +148,10 @@ func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, 
 			nudgeWaiting(ctx, env, root, seed, agents, targets)
 		}
 	}
-	flushUnblockedRelays(ctx, env, root, asks)
 }
 
 func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []store.Message) {
-	if len(asks) == 0 {
+	if asks != nil && len(asks) == 0 {
 		return
 	}
 	var queued map[string]string
@@ -166,8 +165,12 @@ func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []stor
 	quiet := env
 	quiet.Stdout, quiet.Stderr = io.Discard, io.Discard
 	labels := map[string]bool{}
+	wanted := map[string]bool{}
 	for _, ask := range asks {
-		if label := queued[ask.ID]; label != "" && !labels[label] {
+		wanted[ask.ID] = true
+	}
+	for id, label := range queued {
+		if (asks == nil || wanted[id]) && !labels[label] {
 			labels[label] = true
 			runMailSyncRemotes(ctx, quiet, label, false)
 		}
