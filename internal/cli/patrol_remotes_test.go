@@ -300,7 +300,7 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 		Runner: runner,
 		Now:    func() time.Time { return time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC) },
 	}
-	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false)
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false, false)
 	if len(readOrder) != maxPaneReadsPerHost {
 		t.Fatalf("pane reads = %d, want cap %d", len(readOrder), maxPaneReadsPerHost)
 	}

@@ -347,12 +347,16 @@ func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...s
 		}
 		return registeredHook(ctx, env, d, a, sessionID)
 	}
-	for _, a := range agents {
+	client := herdr.Client{Runner: env.Runner}
+	for i, a := range agents {
 		if a.PaneID != pane {
 			continue
 		}
 		if !paneCwdMismatch(a, cwd) {
-			if a.Name == "" {
+			if strings.TrimSpace(a.Name) == "" {
+				if restoreDroppedAgentName(ctx, client, d, agents, i, agents) {
+					return bind(agents[i])
+				}
 				return hook{}, errNoHook
 			}
 			return bind(a)

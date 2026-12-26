@@ -569,11 +569,16 @@ func callerName(ctx context.Context, env Env) (name, missing string, agents []he
 	if err != nil {
 		return "", "", nil, err
 	}
-	for _, a := range agents {
+	client := herdr.Client{Runner: env.Runner}
+	for i, a := range agents {
 		if a.PaneID != pane {
 			continue
 		}
-		if a.Name == "" {
+		if strings.TrimSpace(a.Name) == "" {
+			d, deployFailure := loadDeployment(env)
+			if deployFailure == nil && restoreDroppedAgentName(ctx, client, d, agents, i, agents) {
+				return agents[i].Name, "", agents, nil
+			}
 			return "", fmt.Sprintf("the agent in pane %s has no name", pane), agents, nil
 		}
 		return a.Name, "", agents, nil

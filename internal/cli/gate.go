@@ -791,9 +791,16 @@ func resolveGateEventRole(ctx context.Context, env Env, host, cwd string) string
 	if err != nil {
 		return "local"
 	}
-	for _, a := range agents {
+	client := herdr.Client{Runner: env.Runner}
+	for i, a := range agents {
 		if a.PaneID == pane && !paneCwdMismatch(a, cwd) {
-			if a.Name != "" && store.ValidRole(a.Name) == nil {
+			if strings.TrimSpace(a.Name) == "" {
+				if d, f := loadDeployment(env); f == nil {
+					restoreDroppedAgentName(ctx, client, d, agents, i, agents)
+				}
+				a = agents[i]
+			}
+			if strings.TrimSpace(a.Name) != "" && store.ValidRole(a.Name) == nil {
 				return a.Name
 			}
 			return "local"
