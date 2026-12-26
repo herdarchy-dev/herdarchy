@@ -104,8 +104,9 @@ func (t *Tx) RecordEvidence(ev EvidenceRecord) (EvidenceRecord, error) {
 	if err := t.evaluateLocalProvider("evidence:"+ev.EvidenceID, ev.Role); err != nil {
 		return EvidenceRecord{}, err
 	}
-	if ev.Target != "" {
-		if err := t.evaluateLocalProvider("evidence:"+ev.Kind+":"+ev.Target, ev.Role); err != nil {
+	ref := "evidence:" + ev.Kind + ":" + ev.Target
+	if _, err := ParseDepRef(ref); err == nil {
+		if err := t.evaluateLocalProvider(ref, ev.Role); err != nil {
 			return EvidenceRecord{}, err
 		}
 	}
