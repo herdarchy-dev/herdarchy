@@ -537,9 +537,22 @@ func TestWorkerSpawnRefusesADueOverTheCapBeforeOpeningATab(t *testing.T) {
 	}
 }
 
+func TestWorkerSpawnUsesCallerPaneWhenLiveNameIsBlank(t *testing.T) {
+	t.Parallel()
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{agents: `{"result":{"agents":[
+		{"name":"","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}
+	]}}`}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-place", "--kind", "claude")
+	if got := strings.Join(runner.tabArgs, " "); code != ExitOK || !strings.Contains(got, "--workspace w1 --cwd /work") {
+		t.Fatalf("spawn exit=%d, tab args=%q, stderr=%s", code, got, errOut)
+	}
+}
+
 func TestWorkerSpawnCollectAndCleanupFlow(t *testing.T) {
 	t.Parallel()
 	rep := newReplay(t, clock, clock)
+	rep.closeRoles("w1", "lead")
 	wtDir := filepath.Join(rep.home(), "wt-impl")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
 		t.Fatal(err)

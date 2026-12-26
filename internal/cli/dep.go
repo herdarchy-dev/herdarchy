@@ -46,7 +46,7 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON b
 		return depFailure(env, "dep add", asJSON, f)
 	}
 	createdBy := "operator"
-	if role, _, _, err := callerName(ctx, env); err == nil && store.ValidRole(role) == nil {
+	if role, f := callerRole(ctx, env); f == nil {
 		createdBy = role
 	}
 	var edge store.DepEdge

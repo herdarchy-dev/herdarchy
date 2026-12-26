@@ -137,7 +137,7 @@ Inspection and teardown follow the same atomic design. `worker list --tree` disp
 
 A single `prepare → stage → commit | abort` state machine in the `handoffs` table handles both Lead engine switches and Meta's periodic rotation.
 
-Because Herdarchy identifies a role by its `herdr` agent name, `handoff commit` transfers that name from the outgoing pane to the staged pane before rebinding the store record. Commit refuses to run while `herdr` reports the outgoing agent as `working`, preventing an in-progress turn from splitting across two agents, while permitting `unknown` so failover is not blocked when `herdr` cannot classify the outgoing agent. The outgoing agent cannot commit its own handoff; the incoming agent, the parent role, or an operator shell must run `commit`.
+Because `herdr` addresses a role by its agent name while Herdarchy resolves callers by the store's pane binding, `handoff commit` transfers that name from the outgoing pane to the staged pane before rebinding the store record. Commit refuses to run while `herdr` reports the outgoing agent as `working`, preventing an in-progress turn from splitting across two agents, while permitting `unknown` so failover is not blocked when `herdr` cannot classify the outgoing agent. The outgoing agent cannot commit its own handoff; the incoming agent, the parent role, or an operator shell must run `commit`.
 
 ### D-5: Collect and cleanup
 
@@ -157,7 +157,7 @@ Herdarchy runs as a standalone CLI with no long-lived daemon. Agent lifecycle ho
 
 ### D-8: Lead failover (planned; not implemented)
 
-This section describes the planned design for recovering a Lead stopped by a long-lived external limit, such as a multi-hour budget or rate limit. `herdarchy failover start` and `herdarchy failover return` are not implemented. If built, a temporary Lead running a different engine kind would assume the role until the limit clears. Because agents and commands identify a role by the `herdr` agent name of the caller's pane, taking over requires moving that name rather than updating only the store binding.
+This section describes the planned design for recovering a Lead stopped by a long-lived external limit, such as a multi-hour budget or rate limit. `herdarchy failover start` and `herdarchy failover return` are not implemented. If built, a temporary Lead running a different engine kind would assume the role until the limit clears. Because `herdr` addresses a role by its agent name and callers resolve through the store's pane binding, taking over requires moving both.
 
 The planned design uses a manual swap-and-return workflow with a pilot-light standby started only when needed:
 

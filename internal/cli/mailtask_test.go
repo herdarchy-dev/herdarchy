@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 func TestMailTaskLinkageAndTaskCommand(t *testing.T) {
@@ -78,6 +79,19 @@ func TestMailTaskLinkageAndTaskCommand(t *testing.T) {
 	}
 	if code, _, errOut := run("p-lead", "", "store", "init", "--target", "mac"); code != ExitOK {
 		t.Fatalf("store init: %d %s", code, errOut)
+	}
+	if err := store.Write(context.Background(), filepath.Join(home, ".local", "state", "herdarchy"), store.Seed{Target: "mac", MachineID: "local"}, now, func(tx *store.Tx) error {
+		for _, role := range []store.RoleRecord{
+			{Role: "lead", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "p-lead", AgentKind: "claude"},
+			{Role: "w1", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "p-w1", AgentKind: "claude"},
+		} {
+			if _, err := tx.AdoptRole(role); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Invalid --task is refused with ExitRefused (mail_invalid_task).

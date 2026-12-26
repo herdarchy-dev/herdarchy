@@ -145,8 +145,9 @@ func TestLeadRepoGuidanceAppearsAtSessionStartAndCompaction(t *testing.T) {
 
 func registerRepoGuidanceRole(t *testing.T, h *harness, role, tier, repoRoot string) {
 	t.Helper()
+	h.closeRoles("lead", "w1")
 	err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-		_, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: tier, Machine: "local", RepoRoot: repoRoot})
+		_, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: tier, Machine: "local", PaneID: leadPane, TabID: "w1:t3", AgentKind: "claude", RepoRoot: repoRoot})
 		return err
 	})
 	if err != nil {

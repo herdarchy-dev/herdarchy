@@ -6,7 +6,7 @@ Agents send messages with `herdarchy mail send` and never poll the store directl
 
 ## Roles
 
-A role is the `herdr` agent name attached to a pane. Herdarchy resolves the caller's role by looking up `HERDR_PANE_ID` in `herdr agent list`; no CLI flag overrides the caller identity. If that live name is blank, mail attempts to restore it only when the local store has one active role for the pane, its agent kind matches the live process, no other live agent holds the role name, and no open handoff references that role or pane. If those checks fail, mail keeps refusing the unnamed caller.
+A caller's role is the active local SQLite role whose `pane_id` matches `HERDR_PANE_ID`; no CLI flag overrides this identity. A blank live agent name does not affect caller resolution. When no active role is bound to the pane, Herdarchy resolves `meta` only if `herdr` lists that same pane with the exact name `meta`. Caller resolution does not use session IDs or working directories.
 
 - Role names are 1 to 64 characters consisting of letters, digits, `.`, `_`, or `-`, starting with a letter or digit.
 - `user` and `patrol` are reserved names and never represent an agent.
@@ -166,7 +166,7 @@ Each supported host has a symmetric hook-only plugin directory (`plugins/claude/
 
 Remove any manual `herdarchy mail hook` entries from your Claude Code settings after enabling the plugin. Registering the same hook in both settings and the plugin runs it twice per event, causing duplicate `stop` executions to file a turn's last message twice.
 
-Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has no named agent and safe restoration is unavailable. For an unnamed pane, the hook uses the same local-role, agent-kind, name-collision, and open-handoff checks as mail caller resolution. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
+Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has neither an active role row nor the exact Meta bootstrap identity. A blank live agent name does not prevent an active SQLite role from running its hook. In `warn` mode, a named but unregistered agent in the exact pane can still run with a warning. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
 
 Once `[deployment]` names a local target, the machine is enrolled for mail. A missing store or an invalid agent name (such as `user` or `patrol`) then becomes a fault: the hook exits `1` and prints the required next action as described in [Faults](#faults).
 
@@ -175,7 +175,7 @@ Once `[deployment]` names a local target, the machine is enrolled for mail. A mi
 Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy` and use tailored event adapters and wake strategies:
 
 - **Codex (`--host codex`)**: Maps `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`), mapping `turn_id` to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
-  - Codex worker and handoff spawns append `--no-daemon` unless caller arguments explicitly select daemon or remote mode. When a pane ID is stale or points to a different directory, hooks use the input `cwd` to recover the role by matching a unique live-agent CWD, ignoring ambiguous matches and using the host to disambiguate shared directories.
+  - Codex worker and handoff spawns append `--no-daemon` unless caller arguments explicitly select daemon or remote mode. Hook caller identity comes from the active local role bound to `HERDR_PANE_ID`; a stale pane ID does not fall back to session or working-directory matching.
   - The repository ships a hook-only Codex plugin in [`plugins/codex/`](../plugins/codex/), indexed by `.agents/plugins/marketplace.json`, with hooks in [`hooks.json`](../plugins/codex/hooks.json) (referenced by `"hooks": "./hooks.json"`):
 
     ```sh
@@ -339,15 +339,15 @@ A waiter runs until its `--for` limit (default `23h`). If the store still record
 
 #### Following role names
 
-Every fifth store poll (every 10 seconds), `wait` queries `herdr` for its pane's agent name with a 3-second timeout—adding 6 `herdr agent list` calls per minute per waiting session—so it automatically tracks role renames and handoffs.
+Every fifth store poll (every 10 seconds), `wait` resolves its pane's active role again with a 3-second timeout—adding 6 `herdr agent list` calls per minute per waiting session—so it automatically tracks role renames and handoffs.
 
-When the pane's agent name changes, `wait` switches to the new role's turn record while carrying over the previous role's `Interrupt` and API-error mute marks (preserving any active `Esc` suppression). Unread mail for the new role can wake the session immediately on that poll, while mail for the old name no longer wakes it.
+When the pane's active role changes, `wait` switches to the new role's turn record while carrying over the previous role's `Interrupt` and API-error mute marks (preserving any active `Esc` suppression). Unread mail for the new role can wake the session immediately on that poll, while mail for the old name no longer wakes it.
 
-If the new role's turn record belongs to a different session ID, `wait` takes over the record because `herdr` guarantees unique names among live agents, meaning the prior session ended or was renamed. Just as with a new session, asks shown to that prior session return to unread and their askers are notified.
+If the new role's turn record belongs to a different session ID, `wait` takes over the record because a role is bound to one pane, meaning the prior session ended or was renamed. Just as with a new session, asks shown to that prior session return to unread and their askers are notified.
 
-While the waiter's own session has a recorded running turn, `wait` does not track name changes; that turn's hooks record the updated name. If `herdr` no longer lists the pane by ID, `wait` falls back to searching by session as other hooks do, retaining its last known role name if that lookup also fails.
+While the waiter's own session has a recorded running turn, `wait` does not track name changes; that turn's hooks record the updated name. A blank live agent name, or a pane that `herdr` no longer lists, does not affect a role that is still active in the store.
 
-If `herdr` lists the pane with no agent name, `wait` keeps its lock file, wakes for no mail (including mail to the old role name), and exits `0` at its timeout limit. If the pane later receives a role name again, the waiter resumes watching mail for that role.
+If the pane has no active role, `wait` keeps its lock file, wakes for no mail (including mail to the old role name), and exits `0` at its timeout limit. If the pane is later bound to an active role again, the waiter resumes watching mail for that role.
 
 #### Faults and restarts
 
@@ -480,7 +480,7 @@ Store and configuration errors match those documented in [store.md](store.md). U
 
 | Error code          | Cause                                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------- |
-| `mail_no_caller`    | No `HERDR_PANE_ID`, no agent in that pane, or an agent with no name                      |
+| `mail_no_caller`    | No `HERDR_PANE_ID` or no active role is registered to that pane                       |
 | `mail_invalid_role` | A role name that is malformed or reserved                                                |
 | `mail_to_self`      | The recipient is the same as the sender                                                  |
 | `mail_empty_body`   | The message body or close reason is empty                                                |

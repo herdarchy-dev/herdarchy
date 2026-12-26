@@ -94,7 +94,7 @@ herdarchy gate text --file /tmp/pr-body.md
 
 ## Mail and Cross-Host SSH Relay
 
-Caller identity comes strictly from `HERDR_PANE_ID` matched against `herdr agent list`.
+Caller identity comes strictly from the active store role bound to `HERDR_PANE_ID`.
 
 ```bash
 # Local ask (due <= 4h) or note

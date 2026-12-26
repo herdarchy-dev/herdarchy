@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -133,15 +132,12 @@ asks come back no more often than the role answers asks. When another
 session of the role starts, every ask shown to the old one goes back to
 unread, and its asker is told.
 
-The role is the herdr agent name of the pane that HERDR_PANE_ID names. Its
-parent is the sender of its oldest open ask, or meta. Meta files nothing
-at the end of its turns and is shown all its mail at once.
-
-With no HERDR_PANE_ID, deployment config or agent name, a hook does
-nothing and exits 0. A missing store, and an agent name that is not a
-role name, such as user or patrol, are faults. A fault is reported on
-standard error, followed by the next action that a command prints for
-it, if any, with exit 1, and Claude Code goes on. Only wait exits 2.
+The caller role is the active SQLite row for HERDR_PANE_ID, even when its
+live name is blank. With no such row, only an exact pane and name match
+resolves meta. In warn mode, an unregistered name in the exact pane
+warns; a missing store or invalid role faults. A role's parent is the sender
+of its oldest open ask, or meta. Hooks report faults and next actions; only
+wait exits 2. Meta files no turn-end note and sees all unread mail at once.
 After a fault of the Stop hook the role stays recorded as running,
 holding its ask, until a later Stop, StopFailure or Interrupt of the
 session or a session start; wait does not wake it meanwhile.`
@@ -318,20 +314,12 @@ func stopLimit(env Env) int {
 // or Interrupt of another turn finds it held.
 const unfiledWhy = "the turn it was shown to ended without filing an answer"
 
-// resolveHook returns the role and store of the hook, or errNoHook when the
-// pane does not use Herdarchy: it is not a herdr pane, the machine has no
-// deployment config, or herdr names no agent in the pane. If the pane is stale
-// or its CWD differs from the hook input, it falls back to the session and then
-// a unique CWD match. Once the deployment config names a local target, a named
-// agent is a role, so a name that is not a role name is a fault.
-func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...string) (hook, error) {
-	pane := env.Getenv("HERDR_PANE_ID")
-	if pane == "" && sessionID == "" && cwd == "" {
+// resolveHook uses the active pane role, or allows an exact-pane warning
+// path for unregistered agents. Review subprocesses never run mail hooks.
+func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
+	paneID := env.Getenv("HERDR_PANE_ID")
+	if paneID == "" || env.Getenv("HERDARCHY_REVIEW") == "1" {
 		return hook{}, errNoHook
-	}
-	host := ""
-	if len(hosts) > 0 {
-		host = hosts[0]
 	}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -340,88 +328,39 @@ func resolveHook(ctx context.Context, env Env, sessionID, cwd string, hosts ...s
 		}
 		return hook{}, f
 	}
-	client := herdr.Client{Runner: env.Runner}
-	agents, err := client.AgentList(ctx)
+	caller, err := resolveCallerByPane(ctx, env, d)
+	for attempt := 1; attempt < hookAttempts && isStoreCode(err, store.CodeBusy); attempt++ {
+		caller, err = resolveCallerByPane(ctx, env, d)
+	}
+	if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
+		return hook{}, err // wait retries a busy store and restarts for a newer schema.
+	}
+	if err != nil && !errors.Is(err, errUnresolvedCaller) {
+		return hook{}, callerIdentityFailure(err)
+	}
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
-		return hook{}, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
-			next: "Retry when 'herdr agent list' answers."}
+		return hook{}, callerIdentityFailure(err)
 	}
-	bind := func(a herdr.Agent) (hook, error) {
-		if err := store.ValidRole(a.Name); err != nil {
-			return hook{}, storeFailure(err)
-		}
-		h, err := registeredHook(ctx, env, d, a, sessionID)
-		if err == nil {
-			h.agents = agents
-		}
-		return h, err
+	// An active pane role remains authoritative when Herdr's live name is blank.
+	if caller.Role != "" {
+		return hook{d: d, role: caller.Role, paneID: paneID, agents: agents}, nil
 	}
-	for i, a := range agents {
-		if a.PaneID != pane {
+	for _, agent := range agents {
+		if agent.PaneID != paneID {
 			continue
 		}
-		if !paneCwdMismatch(a, cwd) {
-			if strings.TrimSpace(a.Name) == "" {
-				if restoreDroppedAgentName(ctx, client, d, &agents[i], agents) {
-					return bind(agents[i])
-				}
-				return hook{}, errNoHook
-			}
-			return bind(a)
+		if strings.TrimSpace(agent.Name) == "" {
+			return hook{}, errNoHook
 		}
-		break
-	}
-	if sessionID != "" {
-		if matched, ok := matchAgentBySession(ctx, d, agents, sessionID); ok {
-			return bind(matched)
+		if err := store.ValidRole(agent.Name); err != nil {
+			return hook{}, storeFailure(err)
 		}
-	}
-	if matched, ok := matchAgentByCwd(agents, cwd, host); ok {
-		return bind(matched)
+		h, err := registeredHook(ctx, env, d, agent, sessionID)
+		h.agents = agents
+		return h, err
 	}
 	return hook{}, errNoHook
-}
-
-func paneCwdMismatch(a herdr.Agent, cwd string) bool {
-	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(a.CWD) == "" {
-		return false
-	}
-	cleanCWD := filepath.Clean(cwd)
-	if filepath.Clean(a.CWD) == cleanCWD {
-		return false
-	}
-	return strings.TrimSpace(a.ForegroundCWD) == "" || filepath.Clean(a.ForegroundCWD) != cleanCWD
-}
-
-func agentMatchesCWD(a herdr.Agent, cwd string) bool {
-	if strings.TrimSpace(cwd) == "" {
-		return false
-	}
-	cleanCWD := filepath.Clean(cwd)
-	return (a.CWD != "" && filepath.Clean(a.CWD) == cleanCWD) ||
-		(a.ForegroundCWD != "" && filepath.Clean(a.ForegroundCWD) == cleanCWD)
-}
-
-func matchAgentByCwd(agents []herdr.Agent, cwd, host string) (herdr.Agent, bool) {
-	var matches []herdr.Agent
-	for _, a := range agents {
-		if a.Name != "" && agentMatchesCWD(a, cwd) {
-			matches = append(matches, a)
-		}
-	}
-	if len(matches) > 1 && host != "" {
-		var byHost []herdr.Agent
-		for _, a := range matches {
-			if a.Agent == host {
-				byHost = append(byHost, a)
-			}
-		}
-		matches = byHost
-	}
-	if len(matches) != 1 {
-		return herdr.Agent{}, false
-	}
-	return matches[0], true
 }
 
 func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, sessionID string) (hook, error) {
@@ -431,16 +370,11 @@ func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, s
 		registered = found
 		return err
 	}); err != nil {
-		// Let the hook handler own transient store faults. In particular,
-		// `wait` retries a busy store and restarts itself for a newer schema.
-		if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
-			return hook{d: d, role: a.Name, paneID: a.PaneID}, nil
-		}
-		return hook{}, storeFailure(err)
+		return hook{}, err
 	}
 	h := hook{d: d, role: a.Name, paneID: a.PaneID}
-	if registered || a.Name == store.Meta {
-		return h, nil
+	if registered {
+		return hook{}, errNoHook
 	}
 	message := fmt.Sprintf("named agent %q is not registered as a role", a.Name)
 	if d.cfg.Hierarchy.Mode != "enforce" {
@@ -464,44 +398,6 @@ func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, s
 	}
 	return hook{}, &failure{code: "unregistered_role", scope: "hierarchy", exit: ExitError,
 		message: message, next: "Ask meta to adopt this named agent before using mail or spawn."}
-}
-
-func matchAgentBySession(ctx context.Context, d deployment, agents []herdr.Agent, sessionID string) (herdr.Agent, bool) {
-	var byHerdr []herdr.Agent
-	for _, a := range agents {
-		if a.AgentSession != nil && a.AgentSession.Value == sessionID {
-			byHerdr = append(byHerdr, a)
-		}
-	}
-	if len(byHerdr) == 1 && byHerdr[0].Name != "" {
-		return byHerdr[0], true
-	}
-	if len(byHerdr) > 0 {
-		return herdr.Agent{}, false
-	}
-	byRole := map[string][]herdr.Agent{}
-	for _, a := range agents {
-		if a.Name != "" {
-			byRole[a.Name] = append(byRole[a.Name], a)
-		}
-	}
-	var matches []herdr.Agent
-	_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		for role, list := range byRole {
-			if len(list) != 1 {
-				continue
-			}
-			rt, err := s.Turn(role)
-			if err == nil && rt.Session == sessionID {
-				matches = append(matches, list[0])
-			}
-		}
-		return nil
-	})
-	if len(matches) == 1 {
-		return matches[0], true
-	}
-	return herdr.Agent{}, false
 }
 
 // write runs fn in a write transaction, trying again while the store is
@@ -543,7 +439,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			return ExitOK
 		}
 		var h hook
-		h, err = resolveHook(ctx, env, in.SessionID, in.Cwd, host)
+		h, err = resolveHook(ctx, env, in.SessionID)
 		h.host = host
 		switch {
 		case err != nil:

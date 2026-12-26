@@ -16,7 +16,7 @@ func namingHarness(t *testing.T, parent, mode string) *harness {
 	h.init("solo")
 	if parent != store.Meta {
 		if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-			_, err := tx.RegisterRole(store.RoleRecord{Role: parent, ParentRole: store.Meta, Tier: store.TierLead})
+			_, err := tx.RegisterRole(store.RoleRecord{Role: parent, ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "w1:p1"})
 			return err
 		}); err != nil {
 			t.Fatal(err)
