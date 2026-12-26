@@ -174,12 +174,11 @@ func assertLeadTabMovedAndConsultKept(t *testing.T, r *leadFirstTabTestRunner, l
 			if pane.TabID == "w2:t1" || tabLabel(r.tabs, pane.TabID) != originalLabel {
 				t.Fatalf("evicted pane %q lost its tab label", pane.PaneID)
 			}
-			if pane.PaneID == "w2:p-consult" && pane.Tokens["herdarchy-consult"] != "1" {
-				t.Fatalf("consult pane token was lost: %+v", pane)
-			}
 		}
 	}
-	if !slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-consult" }) {
+	if !slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool {
+		return p.PaneID == "w2:p-consult" && p.Tokens["herdarchy-consult"] == "1"
+	}) {
 		t.Fatal("consult pane disappeared")
 	}
 }
@@ -336,9 +335,10 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 	}
 	h.env = map[string]string{"HERDR_PANE_ID": "w2:p-lead"}
 	r.agents = leadFirstTabAgents
-	if code := h.run("role", "arrange"); code != ExitOK {
-		t.Fatalf("role arrange from active pane with stale role: exit=%d", code)
+	if h.run("role", "arrange") != ExitOK {
+		t.Fatal("role arrange failed")
 	}
+	r.calls = nil
 	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
 	if code := h.run("role", "arrange", "lead-layout", "--label", "custom"); code != ExitError {
 		t.Fatalf("invalid label exit=%d, want %d", code, ExitError)
@@ -352,7 +352,6 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 	if strings.Contains(strings.Join(r.calls, "\n"), "pane move") {
 		t.Fatal("shared workspace arrange moved panes")
 	}
-	r.calls = nil
 	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"}]}}`
 	if code := h.run("role", "arrange", "--all"); code != ExitRefused || strings.Contains(strings.Join(r.calls, "\n"), "pane move") || strings.Contains(strings.Join(r.calls, "\n"), "tab rename") {
 		t.Fatalf("missing target mutated layout: exit=%d calls=%v", code, r.calls)

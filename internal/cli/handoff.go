@@ -828,17 +828,15 @@ func newHandoffArrangeMetaCmd(env Env) *cobra.Command {
 }
 
 func validateMetaTabLabel(label string) error {
+	if strings.ContainsFunc(label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return fmt.Errorf("tab label contains control character")
+	}
 	trimmed := strings.TrimSpace(label)
 	if trimmed == "" {
 		return nil
 	}
 	if strings.HasPrefix(trimmed, "-") {
 		return fmt.Errorf("tab label must not start with '-'")
-	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("tab label contains control character")
-		}
 	}
 	return nil
 }

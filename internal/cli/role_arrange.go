@@ -82,11 +82,8 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || role.State != store.RoleActive {
 			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("no active tracked role matches the request")}
-		}
-		if role.State != store.RoleActive {
-			return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("role %q is not active", role.Role)}
 		}
 		if role.Tier != store.TierMeta && role.Tier != store.TierLead {
 			return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q is %s; only active Meta and Lead roles can be arranged", role.Role, role.Tier)}
