@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -204,6 +206,68 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 		for i, want := range tc.want {
 			assertConsultCall(t, h.runner.Calls(), i, want...)
 		}
+	}
+}
+
+func TestTabConsultMarkSetsTitleAndSyncsManagedLabel(t *testing.T) {
+	t.Parallel()
+	h := newTabConsultHarness(t)
+	h.env["XDG_CACHE_HOME"] = filepath.Join(h.configHome, "cache")
+	label := "release-prep"
+	tokens := map[string]string{}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[]}}`), nil
+		case "pane report-metadata":
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--token" {
+					key, value, ok := strings.Cut(args[i+1], "=")
+					if ok {
+						tokens[key] = value
+					}
+				}
+			}
+			return []byte(`{"result":{"ok":true}}`), nil
+		case "pane list":
+			return json.Marshal(map[string]any{"result": map[string]any{"panes": []any{map[string]any{
+				"pane_id": "w-demo:p8", "tab_id": "w-demo:t8", "workspace_id": "w-demo", "agent_status": "idle",
+				"terminal_title_stripped": "zsh", "cwd": "/workspace", "tokens": tokens,
+				"agent_session": map[string]string{"value": "consult-session"},
+			}}}})
+		case "tab get":
+			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]string{"tab_id": "w-demo:t8", "label": label}}})
+		case "tab rename":
+			label = args[3]
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, errors.New("unexpected herdr call")
+		}
+	}
+	if code := h.run("tab", "consult", "--mark", "w-demo:p8", "--label", "Planning room", "--json"); code != ExitOK {
+		t.Fatalf("mark exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	calls := h.runner.Calls()
+	assertConsultCall(t, calls, 0, "herdr", "pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--token", "herdarchy-consult=1")
+	assertConsultCall(t, calls, 1, "herdr", "pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--token", "herdarchy-consult-title=Planning room")
+	assertConsultCall(t, calls, 2, "herdr", "pane", "list")
+	assertConsultCall(t, calls, 3, "herdr", "tab", "get", "w-demo:t8")
+	assertConsultCall(t, calls, 4, "herdr", "tab", "rename", "w-demo:t8", "💬 💤 Planning room")
+	if label != "💬 💤 Planning room" || tokens[consultToken] != "1" || tokens[consultTitleToken] != "Planning room" {
+		t.Fatalf("label=%q tokens=%v", label, tokens)
+	}
+	cachePath, err := tabTitleCachePath(func(key string) string { return h.env[key] }, "consult-session", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := loadTabTitleCache(cachePath); state.LastLabel != label || state.LastActiveTitle != "Planning room" {
+		t.Fatalf("consult title cache = %+v", state)
+	}
+	if err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
+		t.Fatal("--mark --label --clear should be rejected")
 	}
 }
 

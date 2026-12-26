@@ -16,11 +16,21 @@ type handoffTestRunner struct {
 	agents     string
 	failRename string // the exact `herdr agent rename` args that fail
 	renames    []string
+	tabLabels  map[string]string
+	tabRenames []string
 }
 
 func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "list" {
 		return []byte(r.agents), nil
+	}
+	if name == "herdr" && len(args) == 4 && args[0] == "tab" && args[1] == "rename" {
+		if r.tabLabels == nil {
+			r.tabLabels = map[string]string{}
+		}
+		r.tabLabels[args[2]] = args[3]
+		r.tabRenames = append(r.tabRenames, strings.Join(args[2:], " "))
+		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	if name == "herdr" && len(args) == 4 && args[0] == "agent" && args[1] == "rename" {
 		call := strings.Join(args[2:], " ")
@@ -47,7 +57,7 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 		agents: `{"result":{"agents":[
 			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
 			{"name":"other-lead","agent":"codex","pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","agent_status":"idle"},
-			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
+			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working","agent_session":{"value":"session-incoming"}}
 		]}}`,
 	}
 
@@ -155,11 +165,27 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	}
 	runner.agents = strings.Replace(runner.agents, `"agent_status":"blocked"`, `"agent_status":"done"`, 1)
 	runner.failRename, runner.renames = "", nil
+	runner.tabLabels = map[string]string{"w1:t2": "temporary handoff label"}
 	if code, out, errOut := runCLI("w1:p2", "handoff", "commit", "--id", hid, "--json"); code != ExitOK || !strings.Contains(out, `"state":"committed"`) {
 		t.Fatalf("commit exit=%d, out=%s, stderr=%s", code, out, errOut)
 	}
 	if want := []string{"w1:p1 --clear", "w1:p2 meta"}; strings.Join(runner.renames, "|") != strings.Join(want, "|") {
 		t.Fatalf("renames = %q, want %q", runner.renames, want)
+	}
+	if got := runner.tabLabels["w1:t2"]; got != "🤖 🚧 meta" {
+		t.Fatalf("committed tab label = %q, want managed label", got)
+	}
+	cachePath, err := tabTitleCachePath(func(key string) string {
+		if key == "HOME" {
+			return rep.home()
+		}
+		return ""
+	}, "session-incoming", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := loadTabTitleCache(cachePath); state.LastLabel != "🤖 🚧 meta" || state.LastActiveTitle != "meta" {
+		t.Fatalf("handoff title cache = %+v", state)
 	}
 
 	// 5. worker list confirms meta is now bound to w1:p2 (codex).

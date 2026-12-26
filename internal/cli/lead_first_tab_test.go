@@ -209,7 +209,7 @@ func TestHandoffCommitLeadFirstTabArrangesLead(t *testing.T) {
 	joined := strings.Join(r.calls, "\n")
 	if !strings.Contains(joined, "herdr pane move w2:p-target --tab w2:t1 --split right --no-focus") ||
 		!strings.Contains(joined, "herdr pane move w2:p-consult --new-tab --no-focus") ||
-		strings.Contains(joined, "tab rename") {
+		!strings.Contains(joined, "herdr tab rename w2:t1 🤖 💤 lead-layout") {
 		t.Fatalf("lead handoff layout calls = %s", joined)
 	}
 }

@@ -275,7 +275,7 @@ func TestPatrolDetectsLeadTabMissingBotPrefix(t *testing.T) {
 				{"tab_id":"w2:t1","workspace_id":"w2","label":"1"},
 				{"tab_id":"w3:t1","workspace_id":"w3","label":"lead-bare"},
 				{"tab_id":"w4:t1","workspace_id":"w4","label":"🤖 ✅ lead-ok"},
-				{"tab_id":"w5:t1","workspace_id":"w5","label":"🤖 Custom Lead"}
+				{"tab_id":"w5:t1","workspace_id":"w5","label":"release-prep"}
 			]}}`), nil
 		case "pane read":
 			return []byte(""), nil

@@ -164,7 +164,7 @@ func clearTabTitleAPIErrorBestEffort(ctx context.Context, env Env, sessionID str
 	syncTabTitleHook(ctx, env, tabTitleHookPayload{HookEventName: "ModelRequestOK", SessionID: sessionID})
 }
 
-func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool) {
+func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear, force bool) {
 	client := herdr.Client{Runner: env.Runner}
 	panes, err := client.PaneList(ctx, "")
 	if err != nil {
@@ -190,7 +190,7 @@ func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool
 		}
 		return
 	}
-	if !tabtitle.CanReplace(tab.Label, "", "", "consult") {
+	if !force && !tabtitle.CanReplace(tab.Label, "", "", "consult") {
 		return
 	}
 	title := tabtitle.ResolveTitle(strings.TrimSpace(pane.Tokens[consultTitleToken]), pane.TerminalTitleStripped, tabtitle.UsefulTerminalTitle(tab.Label), "", "", pane.CWD)
@@ -200,8 +200,50 @@ func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool
 	}
 	label := tabtitle.FormatLabel("", status, title, "consult")
 	if tab.Label != label {
-		_ = client.TabRename(ctx, pane.TabID, label)
+		if err := client.TabRename(ctx, pane.TabID, label); err != nil {
+			return
+		}
 	}
+	cacheManagedTabTitle(ctx, env, pane.AgentSession, label, title, status)
+}
+
+func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.RoleRecord, session *herdr.AgentSession, status, tabID string) {
+	if tabID == "" {
+		return
+	}
+	rec.TabID = tabID
+	title := roleTitle(rec.Role, "")
+	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
+		title = roleTitle(data.Role, data.AskBody)
+	}
+	event := ""
+	if status == "" {
+		event = "Stop"
+	}
+	label := tabtitle.FormatLabel(event, status, title, rec.Tier)
+	if err := (herdr.Client{Runner: env.Runner}).TabRename(ctx, tabID, label); err != nil {
+		return
+	}
+	cacheManagedTabTitle(ctx, env, session, label, title, status)
+}
+
+func cacheManagedTabTitle(ctx context.Context, env Env, session *herdr.AgentSession, label, title, status string) {
+	if session == nil || strings.TrimSpace(session.Value) == "" || env.Getenv == nil {
+		return
+	}
+	cacheFile, err := tabTitleCachePath(env.Getenv, session.Value, true)
+	if err != nil {
+		return
+	}
+	_ = withTabTitleLock(cacheFile, func() error {
+		state := loadTabTitleCache(cacheFile)
+		state.SessionID = session.Value
+		state.Event = status
+		state.LastLabel = label
+		state.LastActiveTitle = title
+		saveTabTitleCache(cacheFile, state)
+		return nil
+	})
 }
 
 type trackedTabTitle struct {

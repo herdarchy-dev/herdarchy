@@ -49,7 +49,7 @@ type tabConsultJSON struct {
 func newTabConsultCmd(env Env) *cobra.Command {
 	var o tabConsultOptions
 	cmd := &cobra.Command{
-		Use:   "consult [--workspace ID|LABEL --cwd DIR --kind KIND] [--pane PANE_ID] [--mark PANE_ID [--clear]] [--launcher PATH] [-- AGENT_ARGS...]",
+		Use:   "consult [--workspace ID|LABEL --cwd DIR --kind KIND] [--pane PANE_ID] [--mark PANE_ID [--label TITLE] [--clear]] [--launcher PATH] [-- AGENT_ARGS...]",
 		Short: "Open, relaunch, mark, or clear a human-facing consultation pane",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -109,8 +109,14 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 				r.failure = tabConsultHerdrFailure("pane metadata", err)
 				return report(env, o.asJSON, r)
 			}
+		} else if strings.TrimSpace(o.label) != "" {
+			title := tabtitle.CleanText(o.label)
+			if err := client.PaneReportMetadata(ctx, strings.TrimSpace(o.mark), consultTitleToken, title); err != nil {
+				r.failure = tabConsultHerdrFailure("pane metadata", err)
+				return report(env, o.asJSON, r)
+			}
 		}
-		syncConsultTabTitle(ctx, env, strings.TrimSpace(o.mark), o.clear)
+		syncConsultTabTitle(ctx, env, strings.TrimSpace(o.mark), o.clear, strings.TrimSpace(o.label) != "")
 		action := "marked"
 		if o.clear {
 			action = "cleared"
@@ -271,7 +277,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	syncConsultTabTitle(ctx, env, paneID, false)
+	syncConsultTabTitle(ctx, env, paneID, false, false)
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}
 	return finishTabConsult(env, r, o.asJSON, data, fmt.Sprintf("launched %s consultation agent in pane %s", o.kind, paneID))
@@ -283,8 +289,14 @@ func validateTabConsultOptions(o tabConsultOptions, mode string) error {
 	}
 	kindValid := o.kind == "agy" || o.kind == "claude" || o.kind == "codex"
 	if mode == "mark" {
-		if strings.TrimSpace(o.mark) == "" || o.pane != "" || o.workspace != "" || o.cwd != "" || o.kind != "" || o.label != "" || o.launcherSet || len(o.extraArgs) > 0 {
-			return errors.New("--mark accepts only a pane ID and optional --clear")
+		if strings.TrimSpace(o.mark) == "" || o.pane != "" || o.workspace != "" || o.cwd != "" || o.kind != "" || o.launcherSet || len(o.extraArgs) > 0 {
+			return errors.New("--mark accepts a pane ID, optional --label, and optional --clear")
+		}
+		if strings.HasPrefix(strings.TrimSpace(o.label), "-") || strings.ContainsFunc(o.label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return errors.New("--label must be plain title text")
+		}
+		if o.clear && strings.TrimSpace(o.label) != "" {
+			return errors.New("--label cannot be combined with --clear")
 		}
 		return nil
 	}
