@@ -1630,11 +1630,33 @@ func verdictLine(text string) (string, string) {
 			}
 			r, _ := utf8.DecodeRuneInString(rest)
 			if rest == "" || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+				if v == store.VerdictBlocked && negatedBlocked(rest) {
+					continue
+				}
 				return v, line
 			}
 		}
 	}
 	return "", ""
+}
+
+func negatedBlocked(rest string) bool {
+	rest = strings.TrimLeft(rest, " \t")
+	lower := strings.ToLower(rest)
+	for _, prefix := range []string{"is not", "was not", "not"} {
+		if !strings.HasPrefix(lower, prefix) {
+			continue
+		}
+		rest := lower[len(prefix):]
+		if rest == "" {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(rest)
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			return true
+		}
+	}
+	return strings.HasPrefix(rest, "では") || strings.HasPrefix(rest, "なし")
 }
 
 // deliverText renders msgs, oldest first, and says that the turn's last

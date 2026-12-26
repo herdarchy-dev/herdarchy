@@ -837,6 +837,15 @@ func (p *sweeper) pastDue(msgs []store.Message) error {
 		if m.Due == nil || p.now.Before(*m.Due) || p.taken[m.ID] {
 			continue
 		}
+		if m.Kind == store.KindReply {
+			sender, ok, err := p.s.Role(m.From)
+			if err != nil {
+				return err
+			}
+			if ok && (sender.State == store.RoleClosed || sender.State == store.RoleCollected) {
+				continue
+			}
+		}
 		title := fmt.Sprintf("%s has not answered %s's ask, due %s: %s",
 			m.To, m.From, p.clock(*m.Due), excerpt(m.Body, 60))
 		if m.Kind == store.KindReply {
