@@ -151,7 +151,10 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 		_ = depValue(tx.Reply("worker", a1.ID, "done", "test"))
 		r := depValue(tx.Send(depTask(depWait("task:rework-a"), "rework-b"), "test"))
 		_ = depValue(tx.Reply("worker", r.ID, "done", "test"))
-		_ = depValue(tx.Send(depTask(depWait("task:rework-b"), "rework-a"), "test"))
+		a2 := depValue(tx.Send(depTask(depWait("task:rework-b"), "rework-a"), "test"))
+		depCheck(t, a2.State == store.StateSent, a2)
+		a3 := depValue(tx.Send(depTask(depWait("ask:"+r.ID), "rework-a"), "test"))
+		depCheck(t, a3.State == store.StateSent, a3)
 	})
 	depCheck(t, storetest.Rows(t, root, `SELECT state||'|'||due FROM messages WHERE message_id=?`, closed.ID)[0] == "closed|"+store.Stamp(mailClock.Add(time.Second)), closed.ID)
 }

@@ -83,6 +83,7 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	var cycle bool
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
 		SELECT ? UNION SELECT e.provider_ref FROM dep_edges e JOIN reachable r ON e.consumer_ref = r.ref
+			AND NOT EXISTS (SELECT 1 FROM messages WHERE 'ask:'||message_id=e.consumer_ref AND state<>'waiting')
 		UNION SELECT 'ask:' || m.message_id FROM messages m JOIN reachable r ON r.ref = 'task:' || m.task_id
 			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL AND m.state='waiting' AND m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
@@ -246,18 +247,14 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if state == "failed" {
 		failedProvider = p.String()
 	}
-	consumers := []string{}
-	for _, e := range edges {
-		if len(consumers) == 0 || consumers[len(consumers)-1] != e.consumer {
-			consumers = append(consumers, e.consumer)
-		}
+	for i, e := range edges {
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
 			return err
 		}
-	}
-	for _, consumer := range consumers {
-		if err := t.evaluateConsumer(consumer, actor, failedProvider); err != nil {
-			return err
+		if i == len(edges)-1 || edges[i+1].consumer != e.consumer {
+			if err := t.evaluateConsumer(e.consumer, actor, failedProvider); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
