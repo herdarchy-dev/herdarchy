@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -94,20 +95,20 @@ func runWorkspaceSort(ctx context.Context, env Env, dryRun, remotes, localOnly, 
 		data.Machines = &machineOrder{Before: before, After: after, Changed: changed}
 	}
 	if remotes && !localOnly {
-		rows, err := listRemoteMachinesStrict(ctx, env)
+		rows, err := remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
 		if err != nil {
 			r.failure = &failure{code: "remote_list_failed", scope: "herdr", message: err.Error(), next: "Check the enabled SSH machine list."}
 			return report(env, asJSON, r)
 		}
 		for _, m := range rows {
-			command := remotePathSetup + " workspace sort --local-only --machines=false"
+			command := remote.PathSetup + " workspace sort --local-only --machines=false"
 			if dryRun {
 				command += " --dry-run"
 			}
 			if asJSON {
 				command += " --json"
 			}
-			out, err := runRemoteSSH(ctx, env, m.Target, command, remoteSweepTimeout)
+			out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, m.Target, command, remoteSweepTimeout)
 			row := remoteSortResult{Machine: m.Label, Output: strings.TrimSpace(string(out))}
 			if err != nil {
 				row.Error = err.Error()
@@ -420,11 +421,11 @@ func sortWorkspacesQuiet(ctx context.Context, env Env, includeRemotes bool) {
 	if !includeRemotes {
 		return
 	}
-	machines, err := listRemoteMachinesStrict(ctx, env)
+	machines, err := remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
 	if err != nil {
 		return
 	}
 	for _, m := range machines {
-		_, _ = runRemoteSSH(ctx, env, m.Target, remotePathSetup+" workspace sort --local-only --machines=false", remoteSweepTimeout)
+		_, _ = remote.RunSSH(ctx, env.Runner, env.Getenv, m.Target, remote.PathSetup+" workspace sort --local-only --machines=false", remoteSweepTimeout)
 	}
 }

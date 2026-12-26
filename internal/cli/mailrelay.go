@@ -14,17 +14,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
-	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const (
 	remoteRelayTimeout = 15 * time.Second
 	maxRelayPayloadB64 = 65536
 	ackRelayBatchSize  = 100
-	remotePathSetup    = `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy`
 )
 
 // relayPayload is one message carried over SSH. ReRemoteID is the
@@ -76,46 +74,6 @@ type remoteSendJSON struct {
 	Delivered       bool        `json:"delivered"`
 }
 
-// errRemoteConfig marks a herdarchy config error that stopped an ssh call.
-var errRemoteConfig = errors.New("herdarchy config is invalid")
-
-// remoteConnectTimeout is the ssh ConnectTimeout: remote.connect_timeout_seconds
-// from the config. An unreadable or invalid config is an error.
-func remoteConnectTimeout(env Env) (time.Duration, error) {
-	secs := config.Default().Remote.ConnectTimeoutSeconds
-	if dir, err := xdg.ConfigDir(env.Getenv); err == nil {
-		cfg, err := config.Load(dir)
-		if err != nil {
-			return 0, fmt.Errorf("%w: %w", errRemoteConfig, err)
-		}
-		secs = cfg.Remote.ConnectTimeoutSeconds
-	}
-	return time.Duration(secs) * time.Second, nil
-}
-
-// runRemoteSSH runs remoteCmd on target. The call's deadline is the ssh
-// connect timeout plus commandTimeout, so a connect failure is reported by ssh
-// itself, and a context deadline means that the remote command was slow.
-func runRemoteSSH(ctx context.Context, env Env, target, remoteCmd string, commandTimeout time.Duration) ([]byte, error) {
-	if !validSSHTarget(target) {
-		return nil, fmt.Errorf("unsafe ssh target %q", target)
-	}
-	connect, err := remoteConnectTimeout(env)
-	if err != nil {
-		return nil, err
-	}
-	rctx, cancel := context.WithTimeout(ctx, connect+commandTimeout)
-	defer cancel()
-	return env.Runner.Run(rctx, "ssh",
-		"-o", "BatchMode=yes",
-		"-o", fmt.Sprintf("ConnectTimeout=%d", int(connect/time.Second)),
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
-		"-o", "ControlPersist=no",
-		"--", target, remoteCmd,
-	)
-}
-
 func safeRelayToken(s string) bool {
 	if s == "" || s[0] == '-' || len(s) > 128 {
 		return false
@@ -140,17 +98,17 @@ func encodeRelayPayload(p relayPayload) (string, error) {
 	return b64, nil
 }
 
-func findRemoteMachine(ctx context.Context, env Env, label string) (remoteMachine, *failure) {
-	if !safeRemoteLabelRe.MatchString(label) {
-		return remoteMachine{}, &failure{
+func findRemoteMachine(ctx context.Context, env Env, label string) (remote.Machine, *failure) {
+	if !remote.ValidLabel(label) {
+		return remote.Machine{}, &failure{
 			code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: fmt.Sprintf("invalid --machine %q", label),
 			next:    "Pass a machine label listed by 'herdr machine list --json'.",
 		}
 	}
-	machines, err := listRemoteMachinesStrict(ctx, env)
+	machines, err := remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
 	if err != nil {
-		return remoteMachine{}, &failure{
+		return remote.Machine{}, &failure{
 			code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 			message: err.Error(),
 			next:    "Verify 'herdr machine list --json' succeeds and retry.",
@@ -161,7 +119,7 @@ func findRemoteMachine(ctx context.Context, env Env, label string) (remoteMachin
 			return m, nil
 		}
 	}
-	return remoteMachine{}, &failure{
+	return remote.Machine{}, &failure{
 		code: "invalid_invocation", scope: "cli", exit: ExitError,
 		message: fmt.Sprintf("remote machine %q is not registered or not enabled in herdr", label),
 		next:    "Run 'herdr machine list --json' to see enabled remote machines.",
@@ -173,8 +131,8 @@ func deliverPayloadOverSSH(ctx context.Context, env Env, target string, p relayP
 	if err != nil {
 		return "", err
 	}
-	remoteCmd := remotePathSetup + " mail receive-relay --payload-b64 " + shellQuote(b64) + " --json"
-	out, err := runRemoteSSH(ctx, env, target, remoteCmd, remoteRelayTimeout)
+	remoteCmd := remote.PathSetup + " mail receive-relay --payload-b64 " + shellQuote(b64) + " --json"
+	out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, target, remoteCmd, remoteRelayTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -603,17 +561,17 @@ func runMailSyncRemotes(ctx context.Context, env Env, onlyMachine string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	var machines []remoteMachine
+	var machines []remote.Machine
 	if onlyMachine != "" {
 		rm, mf := findRemoteMachine(ctx, env, onlyMachine)
 		if mf != nil {
 			r.failure = mf
 			return report(env, asJSON, r)
 		}
-		machines = []remoteMachine{rm}
+		machines = []remote.Machine{rm}
 	} else {
 		var err error
-		machines, err = listRemoteMachinesStrict(ctx, env)
+		machines, err = remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
 		if err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
@@ -662,36 +620,26 @@ func runMailSyncRemotes(ctx context.Context, env Env, onlyMachine string, asJSON
 	return report(env, asJSON, r)
 }
 
-func syncMachines(ctx context.Context, env Env, d deployment, machines []remoteMachine) []syncMachineResult {
+func syncMachines(ctx context.Context, env Env, d deployment, machines []remote.Machine) []syncMachineResult {
 	results := make([]syncMachineResult, len(machines))
 	if len(machines) == 0 {
 		return results
 	}
-	workers := min(remoteSweepConcurrency, len(machines))
-	sem := make(chan struct{}, workers)
-	var wg sync.WaitGroup
 	var storeMu sync.Mutex
 	var wakeMu sync.Mutex
 	wakeTargets := map[string]bool{}
 
-	for i, m := range machines {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(idx int, rm remoteMachine) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			res, wake := syncOneMachine(ctx, env, d, rm, &storeMu)
-			results[idx] = res
-			if len(wake) > 0 {
-				wakeMu.Lock()
-				for role := range wake {
-					wakeTargets[role] = true
-				}
-				wakeMu.Unlock()
+	remote.ForEachBounded(machines, remote.SweepConcurrency, func(idx int, rm remote.Machine) {
+		res, wake := syncOneMachine(ctx, env, d, rm, &storeMu)
+		results[idx] = res
+		if len(wake) > 0 {
+			wakeMu.Lock()
+			for role := range wake {
+				wakeTargets[role] = true
 			}
-		}(i, m)
-	}
-	wg.Wait()
+			wakeMu.Unlock()
+		}
+	})
 
 	if len(wakeTargets) > 0 {
 		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
@@ -709,7 +657,7 @@ func appendSyncErr(res *syncMachineResult, msg string) {
 	}
 }
 
-func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
+func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
 
@@ -762,7 +710,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 	}
 
 	// Phase B: pull pending meta-bound messages from rm.
-	out, err := runRemoteSSH(ctx, env, rm.Target, remotePathSetup+" mail export-relay --json", remoteRelayTimeout)
+	out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, rm.Target, remote.PathSetup+" mail export-relay --json", remoteRelayTimeout)
 	if err != nil {
 		appendSyncErr(&res, fmt.Sprintf("export-relay: %v", err))
 		return res, wake
@@ -856,7 +804,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 	for start := 0; start < len(ackIDs); start += ackRelayBatchSize {
 		chunk := ackIDs[start:min(start+ackRelayBatchSize, len(ackIDs))]
 		var cmd strings.Builder
-		cmd.WriteString(remotePathSetup)
+		cmd.WriteString(remote.PathSetup)
 		cmd.WriteString(" mail ack-relay --machine ")
 		cmd.WriteString(shellQuote(d.seed().MachineID))
 		cmd.WriteString(" --json --")
@@ -864,7 +812,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 			cmd.WriteByte(' ')
 			cmd.WriteString(shellQuote(id))
 		}
-		ackOut, err := runRemoteSSH(ctx, env, rm.Target, cmd.String(), remoteRelayTimeout)
+		ackOut, err := remote.RunSSH(ctx, env.Runner, env.Getenv, rm.Target, cmd.String(), remoteRelayTimeout)
 		if err != nil {
 			appendSyncErr(&res, fmt.Sprintf("ack-relay: %v", err))
 			return res, wake
@@ -891,7 +839,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remoteMachine
 	return res, wake
 }
 
-func syncRemotesQuiet(ctx context.Context, env Env, machines []remoteMachine) {
+func syncRemotesQuiet(ctx context.Context, env Env, machines []remote.Machine) {
 	if len(machines) == 0 {
 		return
 	}
