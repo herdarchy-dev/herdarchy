@@ -225,9 +225,7 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if err != nil {
 		return err
 	}
-	type affected struct {
-		id, consumer, failedProvider string
-	}
+	type affected struct{ id, consumer string }
 	var edges []affected
 	for rows.Next() {
 		var e affected
@@ -244,21 +242,21 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	consumers := []affected{}
+	failedProvider := ""
+	if state == "failed" {
+		failedProvider = p.String()
+	}
+	consumers := []string{}
 	for _, e := range edges {
-		if len(consumers) == 0 || consumers[len(consumers)-1].consumer != e.consumer {
-			provider := ""
-			if state == "failed" {
-				provider = p.String()
-			}
-			consumers = append(consumers, affected{consumer: e.consumer, failedProvider: provider})
+		if len(consumers) == 0 || consumers[len(consumers)-1] != e.consumer {
+			consumers = append(consumers, e.consumer)
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
 			return err
 		}
 	}
-	for _, c := range consumers {
-		if err := t.evaluateConsumer(c.consumer, actor, c.failedProvider); err != nil {
+	for _, consumer := range consumers {
+		if err := t.evaluateConsumer(consumer, actor, failedProvider); err != nil {
 			return err
 		}
 	}

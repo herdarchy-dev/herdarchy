@@ -48,6 +48,7 @@ func TestLocalDependenciesSatisfiedAtSend(t *testing.T) {
 		waiting = depValue(tx.Send(depWait("ask:"+p.ID, "task:task-1", "decision:release", "evidence:"+ev.EvidenceID, "evidence:run:build"), "test"))
 		depCheck(t, waiting.State == store.StateSent && waiting.Due != nil && waiting.Due.Equal(mailClock.Add(time.Minute)) && len(waiting.Prerequisites) == 5 && waiting.Prerequisites[0] == "ask:"+p.ID, waiting)
 		later := depValue(tx.Send(depWait("evidence:run:after"), "test"))
+		depCheck(t, later.State == store.StateWaiting, later)
 		_ = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: "meta", Kind: store.EvidenceRun, Target: "after", Status: store.EvidencePass}))
 		depCheck(t, depValue(tx.Message(later.ID)).State == store.StateSent, later.ID)
 	})
