@@ -183,7 +183,7 @@ Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` so hooks do not run twice for one event.
 
-- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a fixed nudge (`"📥 Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed."`) **only** after `herdr pane read` confirms the input box is empty (no typed text, multiline draft, picker, or dialog). The `Stop` hook still delivers the actual mail body, and Claude Code panes are never nudged.
+- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane. After `mail hook stop` commits a waking turn ending, it also nudges the asker. These nudges use a fixed prompt ("📥 Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed.") and are sent **only** after `herdr pane read` confirms the input box is empty (no typed text, multiline draft, picker, or dialog). The `Stop` hook delivers the actual mail body, and Claude Code panes are never nudged.
 
 ### How the mail is shown
 
@@ -228,7 +228,7 @@ Herdarchy extracts a turn's verdict from the first word of the last or first non
 
 Replies and follow-up asks created by a verdict carry a 15-minute due time so the original asker responds promptly; the only exception is a reply to an ask that was itself filed on `BLOCKED` or `QUESTION`, which carries no due time. For tracked implementation roles running in a linked worktree, filing `DONE` via the `Stop` hook, `mail reply`, or `mail send --re` requires passing evidence bound to the exact current HEAD (or an explicit evidence waiver), or Herdarchy refuses the verdict.
 
-An ask may produce a `BLOCKED` or `QUESTION` follow-up ask only once. Any subsequent `BLOCKED` or `QUESTION` verdict on the same ask—or on an ask that was itself filed on `BLOCKED` or `QUESTION`—is stored as a non-waking note, and the original ask keeps its existing due time.
+An ask may produce a `BLOCKED` or `QUESTION` follow-up ask only once. A subsequent `BLOCKED` or `QUESTION` verdict on that same regular ask is stored as a waking note (`wakes=1`), so the asker hears the update immediately. A verdict on an ask that was itself filed on `BLOCKED` or `QUESTION` stays a non-waking note (`wakes=0`) to prevent ping-pong. In both cases, the original ask keeps its existing due time.
 
 When a `BLOCKED` or `QUESTION` ask is answered with `DONE` or `mail send --re`, the underlying set-aside ask returns to unread unless a running turn currently holds it. The `Stop` hook then presents it alongside other open asks using the priority order in [What the Stop hook shows](#what-the-stop-hook-shows).
 
