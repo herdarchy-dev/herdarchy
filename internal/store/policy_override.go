@@ -2,7 +2,7 @@ package store
 
 import (
 	"database/sql"
-	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,7 +40,8 @@ func ValidOverrideKeyValue(key, value string) error {
 	kindValue := value == "claude" || value == "codex" || value == "agy"
 	valid := (key == OverrideWorkerKind || key == OverrideReviewBackend) && kindValue
 	if strings.HasPrefix(key, OverrideMaxConcurrentPrefix) && validOverrideKey(key) {
-		valid = value != "" && strings.Trim(value, "0123456789") == ""
+		n, err := strconv.Atoi(value)
+		valid = value != "" && strings.Trim(value, "0123456789") == "" && err == nil && n >= 0
 	}
 	if !valid {
 		return newError(CodePolicyRefused, "invalid policy override %q=%q", key, value)
@@ -53,16 +54,14 @@ func validOverrideKey(key string) bool {
 		key == OverrideMaxConcurrentPrefix+"claude" || key == OverrideMaxConcurrentPrefix+"codex" || key == OverrideMaxConcurrentPrefix+"agy"
 }
 func nonemptyActor(actor string) (string, error) {
-	actor = strings.TrimSpace(actor)
-	if actor == "" {
-		return "", newError(CodePolicyRefused, "policy override actor must not be empty")
+	if actor = strings.TrimSpace(actor); actor != "" {
+		return actor, nil
 	}
-	return actor, nil
+	return "", newError(CodePolicyRefused, "policy override actor must not be empty")
 }
-func scanPolicyOverride(row interface{ Scan(...any) error }) (PolicyOverride, error) {
-	var o PolicyOverride
-	err := row.Scan(&o.Key, &o.Value, &o.ExpiresAt, &o.Reason, &o.SetBy, &o.CreatedAt, &o.UpdatedAt)
-	return o, err
+func scanPolicyOverride(row interface{ Scan(...any) error }) (o PolicyOverride, err error) {
+	err = row.Scan(&o.Key, &o.Value, &o.ExpiresAt, &o.Reason, &o.SetBy, &o.CreatedAt, &o.UpdatedAt)
+	return
 }
 
 const policyOverrideColumns = `override_key,value,expires_at,reason,set_by,created_at,updated_at`
@@ -116,29 +115,29 @@ func readPolicyOverrides(rows *sql.Rows) ([]PolicyOverride, error) {
 	}
 	return out, rows.Err()
 }
+func policyOverridesAt(list []PolicyOverride, now time.Time, expired bool) ([]PolicyOverride, error) {
+	out := []PolicyOverride{}
+	for _, o := range list {
+		until, err := time.Parse(time.RFC3339Nano, o.ExpiresAt)
+		if err != nil {
+			return nil, err
+		}
+		if now.Before(until) != expired {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
 
 // ClearPolicyOverride removes one existing override and records the action.
 func (tx *Tx) ClearPolicyOverride(key, reason, actor string) (bool, error) {
 	if !validOverrideKey(key) {
 		return false, newError(CodePolicyRefused, "invalid policy override key %q", key)
 	}
-	actor, err := nonemptyActor(actor)
-	if err != nil {
-		return false, err
-	}
-	o, err := scanPolicyOverride(tx.tx.QueryRowContext(tx.ctx, `SELECT `+policyOverrideColumns+` FROM policy_overrides WHERE override_key=?`, key))
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, classify(err)
-	}
-	if err := tx.clearPolicyOverride(o, "clear", strings.TrimSpace(reason), actor); err != nil {
-		return false, err
-	}
-	return true, nil
+	list, err := tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides WHERE override_key=?`, "clear", reason, actor, nil, key)
+	return len(list) > 0, err
 }
-func (tx *Tx) clearPolicyOverrides(query, action, reason, actor string, args ...any) ([]PolicyOverride, error) {
+func (tx *Tx) clearPolicyOverrides(query, action, reason, actor string, expiredAt *time.Time, args ...any) ([]PolicyOverride, error) {
 	actor, err := nonemptyActor(actor)
 	if err != nil {
 		return nil, err
@@ -150,6 +149,12 @@ func (tx *Tx) clearPolicyOverrides(query, action, reason, actor string, args ...
 	list, err := readPolicyOverrides(rows)
 	if err != nil {
 		return nil, classify(err)
+	}
+	if expiredAt != nil {
+		list, err = policyOverridesAt(list, *expiredAt, true)
+		if err != nil {
+			return nil, classify(err)
+		}
 	}
 	for _, o := range list {
 		why := reason
@@ -165,7 +170,7 @@ func (tx *Tx) clearPolicyOverrides(query, action, reason, actor string, args ...
 
 // ClearAllPolicyOverrides removes all active overrides and records each clear.
 func (tx *Tx) ClearAllPolicyOverrides(reason, actor string) (int, error) {
-	overrides, err := tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides ORDER BY override_key`, "clear", reason, actor)
+	overrides, err := tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides ORDER BY override_key`, "clear", reason, actor, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -174,17 +179,21 @@ func (tx *Tx) ClearAllPolicyOverrides(reason, actor string) (int, error) {
 
 // ClearExpiredPolicyOverrides removes overrides expiring at or before now and records each expiration.
 func (tx *Tx) ClearExpiredPolicyOverrides(now time.Time, actor string) ([]PolicyOverride, error) {
-	return tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides WHERE expires_at<=? ORDER BY override_key`, "expired", "", actor, Stamp(now))
+	return tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides ORDER BY override_key`, "expired", "", actor, &now)
 }
 
 // ActivePolicyOverrides returns overrides whose expiry is after now.
 func (s *Snapshot) ActivePolicyOverrides(now time.Time) ([]PolicyOverride, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT `+policyOverrideColumns+` FROM policy_overrides WHERE expires_at>? ORDER BY override_key`, Stamp(now))
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT `+policyOverrideColumns+` FROM policy_overrides ORDER BY override_key`)
 	if err != nil {
 		return nil, classify(err)
 	}
-	out, err := readPolicyOverrides(rows)
-	return out, classify(err)
+	list, err := readPolicyOverrides(rows)
+	if err != nil {
+		return nil, classify(err)
+	}
+	active, err := policyOverridesAt(list, now, false)
+	return active, classify(err)
 }
 
 // ListPolicyOverrideEvents returns the newest events first; nonpositive limits return none.

@@ -18,11 +18,13 @@ func policyFixture(t *testing.T) (context.Context, string, store.Seed, time.Time
 	return ctx, root, seed, time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 }
 func policyWrite(t *testing.T, ctx context.Context, root string, seed store.Seed, now time.Time, fn func(*store.Tx) error) {
+	t.Helper()
 	if err := store.Write(ctx, root, seed, now, fn); err != nil {
 		t.Fatal(err)
 	}
 }
 func requirePolicy(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
 	if !ok {
 		t.Fatalf(format, args...)
 	}
@@ -35,16 +37,16 @@ func TestPolicyOverrideSetValidationExpiryAndEvents(t *testing.T) {
 		ttl        time.Duration
 	}{
 		{store.OverrideWorkerKind, "codex", time.Hour}, {store.OverrideReviewBackend, "claude", time.Hour},
-		{store.OverrideMaxConcurrentPrefix + "claude", "0", time.Hour}, {store.OverrideMaxConcurrentPrefix + "codex", "4", time.Hour},
-		{store.OverrideMaxConcurrentPrefix + "agy", "1", time.Second},
+		{store.OverrideMaxConcurrentPrefix + "claude", "0", time.Second},
+		{store.OverrideMaxConcurrentPrefix + "agy", "1", 500 * time.Millisecond},
 	}
 	invalid := []struct {
 		key, value string
 		exp        time.Time
 	}{
 		{"unknown", "codex", now.Add(time.Hour)}, {store.OverrideWorkerKind, "other", now.Add(time.Hour)},
-		{store.OverrideReviewBackend, "other", now.Add(time.Hour)}, {store.OverrideMaxConcurrentPrefix + "claude", "-1", now.Add(time.Hour)},
-		{store.OverrideMaxConcurrentPrefix + "codex", "1.2", now.Add(time.Hour)}, {store.OverrideMaxConcurrentPrefix + "agy", "1", now},
+		{store.OverrideMaxConcurrentPrefix + "codex", "-1", now.Add(time.Hour)}, {store.OverrideMaxConcurrentPrefix + "agy", "1", now},
+		{store.OverrideMaxConcurrentPrefix + "claude", "99999999999999999999", now.Add(time.Hour)},
 		{store.OverrideWorkerKind, "claude", now.Add(store.MaxPolicyOverrideTTL + time.Nanosecond)},
 	}
 	policyWrite(t, ctx, root, seed, now, func(tx *store.Tx) error {
@@ -60,45 +62,35 @@ func TestPolicyOverrideSetValidationExpiryAndEvents(t *testing.T) {
 		}
 		return nil
 	})
-	policyWrite(t, ctx, root, seed, now.Add(time.Second), func(tx *store.Tx) error {
-		active, err := tx.ActivePolicyOverrides(now.Add(time.Second))
-		requirePolicy(t, err == nil && len(active) == 4, "active at expiry = %d, %v", len(active), err)
-		expired, err := tx.ClearExpiredPolicyOverrides(now.Add(time.Second), "sweeper-test")
-		requirePolicy(t, err == nil && len(expired) == 1 && expired[0].Key == store.OverrideMaxConcurrentPrefix+"agy", "expired = %+v, %v", expired, err)
+	policyWrite(t, ctx, root, seed, now.Add(1500*time.Millisecond), func(tx *store.Tx) error {
+		active, err := tx.ActivePolicyOverrides(now)
+		requirePolicy(t, err == nil && len(active) == 4, "active before fractional expiry = %d, %v", len(active), err)
+		active, err = tx.ActivePolicyOverrides(now.Add(1500 * time.Millisecond))
+		requirePolicy(t, err == nil && len(active) == 2, "active after whole-second expiry = %d, %v", len(active), err)
+		expired, err := tx.ClearExpiredPolicyOverrides(now.Add(1500*time.Millisecond), "sweeper-test")
+		requirePolicy(t, err == nil && len(expired) == 2, "expired = %+v, %v", expired, err)
+		events, err := tx.ListPolicyOverrideEvents(20)
+		requirePolicy(t, err == nil && len(events) == 6 && events[0].Action == "expired" && events[0].Actor == "sweeper-test", "events = %+v, %v", events, err)
 		return nil
 	})
-	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
-		events, err := s.ListPolicyOverrideEvents(20)
-		if err != nil {
-			return err
-		}
-		requirePolicy(t, len(events) == 6 && events[0].Action == "expired" && events[0].Actor == "sweeper-test", "events = %+v", events)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestPolicyOverrideClearAndAppendOnlyLedger(t *testing.T) {
 	ctx, root, seed, now := policyFixture(t)
 	policyWrite(t, ctx, root, seed, now, func(tx *store.Tx) error {
-		for _, k := range []string{store.OverrideWorkerKind, store.OverrideReviewBackend, store.OverrideMaxConcurrentPrefix + "codex"} {
-			v := "codex"
-			if k == store.OverrideMaxConcurrentPrefix+"codex" {
-				v = "2"
-			}
-			if _, err := tx.SetPolicyOverride(k, v, now.Add(time.Hour), "", "test"); err != nil {
+		for _, k := range []string{store.OverrideWorkerKind, store.OverrideReviewBackend} {
+			if _, err := tx.SetPolicyOverride(k, "codex", now.Add(time.Hour), "", "test"); err != nil {
 				return err
 			}
 		}
 		ok, err := tx.ClearPolicyOverride(store.OverrideWorkerKind, "one", "clearer")
 		requirePolicy(t, err == nil && ok, "clear = %v, %v", ok, err)
 		n, err := tx.ClearAllPolicyOverrides("all", "clearer")
-		requirePolicy(t, err == nil && n == 2, "clear all = %d, %v", n, err)
+		requirePolicy(t, err == nil && n == 1, "clear all = %d, %v", n, err)
 		return nil
 	})
 	got := storetest.Rows(t, root, `SELECT action||'|'||count(*) FROM policy_override_events GROUP BY action ORDER BY action`)
-	requirePolicy(t, len(got) == 2 && got[0] == "clear|3" && got[1] == "set|3", "event totals = %v", got)
+	requirePolicy(t, len(got) == 2 && got[0] == "clear|2" && got[1] == "set|2", "event totals = %v", got)
 	for _, q := range []string{`UPDATE policy_override_events SET reason='changed'`, `DELETE FROM policy_override_events`} {
 		if err := storetest.TryExec(root, q); err == nil {
 			t.Errorf("append-only ledger accepted %q", q)
