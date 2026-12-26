@@ -46,7 +46,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 			if err != nil || !found {
 				return nil
 			}
-			title := roleTitle(data.Role, data.AskBody)
+			title := roleTitle(data.Role, data.AskBody, data.Tier)
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(roleTitleOutput{
 					Role: data.Role, Tier: data.Tier, Title: title, AskID: data.AskID,
@@ -61,7 +61,10 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 	return cmd
 }
 
-func roleTitle(role, body string) string {
+func roleTitle(role, body, tier string) string {
+	if tier == store.TierLead {
+		return role
+	}
 	ask := ""
 	for _, line := range strings.Split(body, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
@@ -84,9 +87,9 @@ func adoptedTabTitle(ctx context.Context, root string, rec store.RoleRecord) str
 }
 
 func adoptedTabTitleWithStatus(ctx context.Context, root string, rec store.RoleRecord, status string) string {
-	title := roleTitle(rec.Role, "")
+	title := roleTitle(rec.Role, "", rec.Tier)
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
-		title = roleTitle(data.Role, data.AskBody)
+		title = roleTitle(data.Role, data.AskBody, data.Tier)
 	}
 	event := ""
 	if status == "" {

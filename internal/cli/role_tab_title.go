@@ -118,7 +118,7 @@ func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload)
 			if data, found, err := store.RoleTitleForPane(ctx, stateRoot, pane.PaneID); err == nil && found {
 				roleName = data.Role
 				roleTier = data.Tier
-				roleTitleText = roleTitle(data.Role, data.AskBody)
+				roleTitleText = roleTitle(data.Role, data.AskBody, data.Tier)
 			}
 		}
 		if pane.Tokens[consultToken] == "1" {
@@ -211,9 +211,9 @@ func syncHandoffTabTitle(ctx context.Context, env Env, root string, rec store.Ro
 	if tabID == "" {
 		return
 	}
-	title := roleTitle(rec.Role, "")
+	title := roleTitle(rec.Role, "", rec.Tier)
 	if data, found, err := store.RoleTitleForPane(ctx, root, rec.PaneID); err == nil && found {
-		title = roleTitle(data.Role, data.AskBody)
+		title = roleTitle(data.Role, data.AskBody, data.Tier)
 	}
 	event := ""
 	if status == "" {
@@ -314,9 +314,9 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 			rec, isTracked := tracked[pane.PaneID]
 			if isTracked {
 				roleName, tier = rec.record.Role, rec.record.Tier
-				roleTitleText = roleTitle(rec.record.Role, "")
+				roleTitleText = roleTitle(rec.record.Role, "", rec.record.Tier)
 				if data, found, rerr := store.RoleTitleForPane(ctx, stateRoot, pane.PaneID); rerr == nil && found {
-					roleTitleText = roleTitle(data.Role, data.AskBody)
+					roleTitleText = roleTitle(data.Role, data.AskBody, data.Tier)
 				}
 			}
 			if pane.Tokens[consultToken] == "1" {

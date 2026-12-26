@@ -130,7 +130,7 @@ func TestWorkerAdoptSyncsGenericTabTitle(t *testing.T) {
 		{name: "numeric label uses role name", label: "1", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
 		{name: "shell label uses role name", label: "zsh", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
 		{name: "bare role label adds bot prefix", label: "lead-example", wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
-		{name: "tool label with open ask uses role title", label: "codex", withAsk: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example: Inspect build cach"}},
+		{name: "terminal label with open ask uses role name", label: "terminal", withAsk: true, wantRename: []string{"tab", "rename", "w1:t2", "🤖 💤 lead-example"}},
 		{name: "manual label preserved", label: "release-prep"},
 		{name: "meta emoji label preserved", label: "🤖 Meta"},
 		{name: "tab list failure is non-fatal", label: "zsh", failList: true},

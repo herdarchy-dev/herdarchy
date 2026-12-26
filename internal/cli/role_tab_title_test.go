@@ -204,7 +204,7 @@ func TestRoleTabTitleTrackedRolesAndHerdrEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ role, tier, label, want string }{
 		{"meta", store.TierMeta, "🤖 Meta", "🤖 🚧 meta: Plan sprint"},
-		{"lead-demo", store.TierLead, "zsh", "🤖 🚧 lead-demo: Plan sprint"},
+		{"lead-demo", store.TierLead, "zsh", "🤖 🚧 lead-demo"},
 		{"worker-a", store.TierWorker, "zsh", "🚧 worker-a: Plan sprint"},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {

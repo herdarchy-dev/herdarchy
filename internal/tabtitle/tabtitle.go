@@ -96,7 +96,39 @@ func CleanText(value string) string {
 	}
 	runes := []rune(s)
 	if len(runes) > MaxTitleRunes {
-		return string(runes[:MaxTitleRunes])
+		return trimTruncatedTitle(string(runes[:MaxTitleRunes]))
+	}
+	return s
+}
+
+func trimTruncatedTitle(s string) string {
+	runes := []rune(s)
+	openStart, openLength := -1, 0
+	for i := 0; i < len(runes); {
+		if runes[i] != '`' {
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(runes) && runes[end] == '`' {
+			end++
+		}
+		length := end - i
+		if openStart < 0 {
+			openStart, openLength = i, length
+		} else if length == openLength {
+			openStart, openLength = -1, 0
+		}
+		i = end
+	}
+	if openStart >= 0 {
+		s = string(runes[:openStart])
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, ":")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return FallbackTitle
 	}
 	return s
 }
