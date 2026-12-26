@@ -54,7 +54,7 @@ Agent hooks and the Herdr plugin project current pane state into each managed ta
 | 💬     | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
 | none   | A Worker or any other agent                                                                                            |
 
-Status priority is `🏁` for a collected or closed role that is not working, then `✋` blocked, `❓` waiting for a question or terminal input, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise.
+Status priority is `🏁` for a collected or closed role that is not working, then `✋` blocked, `❓` terminal input, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise.
 
 Meta, Lead, and Worker labels use the role name only; incoming asks do not change that name. A marked consultation uses its explicit title, then the working-directory name, then `consult`. Unmanaged panes—including shell tabs and manually named tabs—are left alone. A managed role label is projected from current Herdr and store state, so a stale or corrupted label is repaired on the next sync. `tab consult --clear` explicitly removes the `💬 ` prefix when clearing a consultation mark.
 

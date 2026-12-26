@@ -26,7 +26,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "title",
-		Short: "Print a role's short title for a pane",
+		Short: "Print an active role's name for a pane",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			paneID := pane
@@ -38,7 +38,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 				return nil
 			}
 			data, found, err := store.RoleTitleForPane(cmd.Context(), root, paneID)
-			if err != nil || !found {
+			if err != nil || !found || data.RoleState != store.RoleActive {
 				return nil
 			}
 			title := data.Role

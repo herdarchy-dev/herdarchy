@@ -124,6 +124,8 @@ func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
 	if code := h.run("role", "title"); code != ExitOK || h.stdout.String() != "worker\n" {
 		t.Fatalf("exit = %d, stdout %q, stderr %q", code, h.stdout.String(), h.stderr.String())
 	}
+	storetest.Exec(t, h.storeRoot(), `UPDATE roles SET state='collected' WHERE role='worker'`)
+	assertRoleTitleEmpty(t, h)
 }
 
 func TestRoleTitleEmptyForUnknownPaneMissingStoreAndNewerSchema(t *testing.T) {

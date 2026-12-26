@@ -180,7 +180,6 @@ func tabTitleInput(ctx context.Context, env Env, pane herdr.Pane) (tabtitle.Inpu
 		}
 		in.TurnBusy = turn.Turn == store.TurnBusy
 		in.APIError = turn.APIError
-		in.QuestionWaiting = turn.UserAnswerBlocked && !in.TurnBusy
 		return nil
 	})
 	return in, true

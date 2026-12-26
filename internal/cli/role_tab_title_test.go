@@ -83,9 +83,6 @@ func TestManagedTabTitleProjectionRepairsAndSkipsUnmanaged(t *testing.T) {
 				return err
 			}
 		}
-		if err := tx.SetTurn(store.Meta, store.RoleTurn{Session: "meta-session", Turn: store.TurnBusy, UserAnswerBlocked: true}); err != nil {
-			return err
-		}
 		_, err := tx.Send(store.Message{ID: "ask-child", From: "worker-a", To: store.Meta, Kind: store.KindAsk,
 			Body: "Review an unrelated change", Wakes: true, Due: &due}, "test")
 		return err
