@@ -85,10 +85,10 @@ func TestLocalDependenciesWaitForLatestRootAndLastPrerequisite(t *testing.T) {
 	}
 	at := mailClock.Add(25 * time.Second)
 	depDo(t, root, at, func(tx *store.Tx) {
-		depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting && len(tx.UnblockedRecipients()) == 0, waiting.ID)
+		depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting && len(tx.UnblockedAsks()) == 0, waiting.ID)
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes"}))
 		m := depValue(tx.Message(waiting.ID))
-		depCheck(t, m.State == store.StateSent && len(tx.UnblockedRecipients()) == 1 && m.Due.Equal(at.Add(time.Minute)), m)
+		depCheck(t, m.State == store.StateSent && len(tx.UnblockedAsks()) == 1 && m.Due.Equal(at.Add(time.Minute)), m)
 	})
 }
 
@@ -113,7 +113,7 @@ func TestLocalDecisionDependencyCanChangeWhileWaiting(t *testing.T) {
 				if tc.reopen {
 					_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?", SupersedeReason: "reopen"}))
 					_ = depValue(tx.Reply("worker", p.ID, "done", "test"))
-					depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting && len(tx.UnblockedRecipients()) == 0, waiting.ID)
+					depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting && len(tx.UnblockedAsks()) == 0, waiting.ID)
 				}
 				_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: tc.to}))
 				if tc.want == "satisfied" && !tc.reopen {
@@ -124,7 +124,7 @@ func TestLocalDecisionDependencyCanChangeWhileWaiting(t *testing.T) {
 				if tc.want == "satisfied" {
 					state, recipients = store.StateSent, 1
 				}
-				depCheck(t, m.State == state && len(tx.UnblockedRecipients()) == recipients, m)
+				depCheck(t, m.State == state && len(tx.UnblockedAsks()) == recipients, m)
 			})
 			depCheck(t, storetest.Rows(t, root, `SELECT state FROM dep_edges WHERE consumer_ref=? AND provider_ref='decision:gate'`, "ask:"+waiting.ID)[0] == tc.want && storetest.Rows(t, root, `SELECT count(*) FROM messages WHERE re=? AND sender='worker' AND recipient='meta' AND kind='note' AND wakes=1`, waiting.ID)[0] == tc.notes, tc)
 		})

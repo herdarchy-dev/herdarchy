@@ -17,7 +17,7 @@ func newDepAddCmd(env Env) *cobra.Command {
 	run := func(c *cobra.Command, _ []string) error {
 		return done(runDepAdd(c.Context(), env, consumer, provider, asJSON))
 	}
-	cmd := &cobra.Command{Use: "add --consumer REF --provider REF", Short: "Add a dependency edge", Args: cobra.NoArgs, RunE: run}
+	cmd := &cobra.Command{Use: "add --consumer REF --provider REF", Short: "Add a dependency edge", Long: "Add a dependency edge. References use ask:ID, task:ID, decision:KEY, evidence:ID, evidence:KIND:TARGET, or pr:OWNER/REPO#N. PR references are not evaluated yet and remain pending until their edge is removed.", Args: cobra.NoArgs, RunE: run}
 	cmd.Flags().StringVar(&consumer, "consumer", "", "dependency consumer reference")
 	cmd.Flags().StringVar(&provider, "provider", "", "prerequisite provider reference")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")

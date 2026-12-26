@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -182,17 +181,6 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 		return fmt.Errorf("upsert dependency observation: %w", err)
 	}
 	return nil
-}
-
-// UnblockedRecipients returns recipients whose dependency-gated asks were unblocked.
-func (t *Tx) UnblockedRecipients() []string {
-	var roles []string
-	for _, m := range t.unblockedAsks {
-		if !slices.Contains(roles, m.To) {
-			roles = append(roles, m.To)
-		}
-	}
-	return roles
 }
 
 func (t *Tx) UnblockedAsks() []Message {
