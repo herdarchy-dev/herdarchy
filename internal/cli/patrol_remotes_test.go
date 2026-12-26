@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,7 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var remoteDryRunCommands atomic.Int32
 	runner := &patrolRemotesRunner{
 		localAgents: `{"result":{"agents":[
 			{"name":"meta","agent":"claude","pane_id":"w1:p1","agent_status":"working"},
@@ -79,6 +81,9 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 			{"label":"gpu-down","target":"gpu-down","enabled":true}
 		]`,
 		sshFn: func(target, remoteCmd string) ([]byte, error) {
+			if strings.Contains(remoteCmd, "--dry-run") {
+				remoteDryRunCommands.Add(1)
+			}
 			if !strings.Contains(remoteCmd, "patrol --local-snapshot") {
 				return nil, errors.New("unexpected remote cmd: " + remoteCmd)
 			}
@@ -117,6 +122,9 @@ func TestPatrolRemotesAggregatesInfraBlockedQuotaAndWritesFeed(t *testing.T) {
 	code, out, errOut := runCLI("patrol", "--remotes", "--every", "2m", "--dry-run", "--json")
 	if code != ExitOK {
 		t.Fatalf("dry-run exit=%d, stderr=%s", code, errOut)
+	}
+	if remoteDryRunCommands.Load() != 3 {
+		t.Fatalf("remote commands with --dry-run = %d, want 3", remoteDryRunCommands.Load())
 	}
 	if _, err := os.Stat(feedPath); !os.IsNotExist(err) {
 		t.Fatalf("dry-run must not write feed file")
@@ -300,7 +308,7 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 		Runner: runner,
 		Now:    func() time.Time { return time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC) },
 	}
-	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false)
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false, false)
 	if len(readOrder) != maxPaneReadsPerHost {
 		t.Fatalf("pane reads = %d, want cap %d", len(readOrder), maxPaneReadsPerHost)
 	}

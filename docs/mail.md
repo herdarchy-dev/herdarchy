@@ -6,7 +6,7 @@ Agents send messages with `herdarchy mail send` and never poll the store directl
 
 ## Roles
 
-A role is the `herdr` agent name attached to a pane. Herdarchy resolves the caller's role by looking up `HERDR_PANE_ID` in `herdr agent list`; no CLI flag overrides the caller identity.
+A role is the `herdr` agent name attached to a pane. Herdarchy resolves the caller's role by looking up `HERDR_PANE_ID` in `herdr agent list`; no CLI flag overrides the caller identity. If that live name is blank, mail attempts to restore it only when the local store has one active role for the pane, its agent kind matches the live process, no other live agent holds the role name, and no open handoff references that role or pane. If those checks fail, mail keeps refusing the unnamed caller.
 
 - Role names are 1 to 64 characters consisting of letters, digits, `.`, `_`, or `-`, starting with a letter or digit.
 - `user` and `patrol` are reserved names and never represent an agent.
@@ -156,7 +156,7 @@ Each supported host has a symmetric hook-only plugin directory (`plugins/claude/
 
 Remove any manual `herdarchy mail hook` entries from your Claude Code settings after enabling the plugin. Registering the same hook in both settings and the plugin runs it twice per event, causing duplicate `stop` executions to file a turn's last message twice.
 
-Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has no named agent. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
+Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has no named agent and safe restoration is unavailable. For an unnamed pane, the hook uses the same local-role, agent-kind, name-collision, and open-handoff checks as mail caller resolution. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
 
 Once `[deployment]` names a local target, the machine is enrolled for mail. A missing store or an invalid agent name (such as `user` or `patrol`) then becomes a fault: the hook exits `1` and prints the required next action as described in [Faults](#faults).
 

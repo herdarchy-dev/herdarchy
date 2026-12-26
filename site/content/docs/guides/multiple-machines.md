@@ -49,7 +49,7 @@ By default, `herdarchy patrol` inspects every enabled remote host unless you pas
 connect_timeout_seconds = 30
 ```
 
-One finding requires direct intervention on the host where the role runs: `name_dropped` means a tracked role still occupies its pane, but its herdr name is empty and mail cannot be delivered to it. Restore the role name on that machine with:
+`name_dropped` means a tracked role still occupies its pane, but its herdr name is empty and safe automatic restoration was unavailable. A normal patrol pass attempts to restore the name on that host when the local role, agent kind, live-name collision, and open-handoff checks are clear. `--dry-run` and `--check-clean` report the finding without changing the name. If it remains after a normal pass, restore it on that machine with:
 
 ```sh
 herdarchy worker adopt ROLE --pane PANE_ID

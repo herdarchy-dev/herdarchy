@@ -787,13 +787,20 @@ func resolveGateEventRole(ctx context.Context, env Env, host, cwd string) string
 	if pane == "" || strings.TrimSpace(cwd) == "" {
 		return resolveEvidenceRole(ctx, env, "")
 	}
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	client := herdr.Client{Runner: env.Runner}
+	agents, err := client.AgentList(ctx)
 	if err != nil {
 		return "local"
 	}
-	for _, a := range agents {
+	for i, a := range agents {
 		if a.PaneID == pane && !paneCwdMismatch(a, cwd) {
-			if a.Name != "" && store.ValidRole(a.Name) == nil {
+			if strings.TrimSpace(a.Name) == "" {
+				if d, f := loadDeployment(env); f == nil {
+					restoreDroppedAgentName(ctx, client, d, &agents[i], agents)
+				}
+				a = agents[i]
+			}
+			if strings.TrimSpace(a.Name) != "" && store.ValidRole(a.Name) == nil {
 				return a.Name
 			}
 			return "local"

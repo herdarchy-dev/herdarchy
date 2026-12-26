@@ -179,9 +179,10 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
 
 - `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--check-clean] [--every DURATION] [--notify-meta=true] [--json]` — Checks local and enabled remote `herdr` hosts, refreshes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
   - **Finding categories**: Classifies transport/SSH errors, sign-in/auth expiration, API-error/quota failures, enforcer liveness, Lead health (including placement drift with `herdarchy role move` hints), blocked agents, empty-shell workspaces and tabs, and leftover tabs.
+  - **Dropped names**: A normal patrol pass restores an unnamed live agent only when one active local role matches its pane and agent kind, no live agent holds that role name, and no open handoff references the role or pane. `--dry-run`, `--check-clean`, and `--local-snapshot --dry-run` report `name_dropped` without restoring the name.
   - **Home workspace exemption**: The home `~` workspace is exempt from `empty_shell_workspace`; patrol preserves one idle bare-shell tab there as an anchor and reports additional ones as `empty_shell_tab`.
   - **Read-only check mode**: `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
-- `herdarchy patrol --local-snapshot` — Internal helper invoked over SSH by `patrol --remotes`.
+- `herdarchy patrol --local-snapshot` — Internal helper invoked over SSH by `patrol --remotes`; a normal snapshot may restore a safely matched dropped name, while `--dry-run` keeps it read-only.
 
 ### Review (`review`)
 
