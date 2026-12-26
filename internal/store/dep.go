@@ -81,8 +81,8 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	if err != nil {
 		return DepEdge{}, err
 	}
-	if ValidTaskID(e.Condition) != nil || strings.TrimSpace(e.CreatedBy) == "" {
-		return DepEdge{}, newError(CodeDepInvalid, "dependency condition and creator must be non-empty")
+	if e.Condition != "complete" || strings.TrimSpace(e.CreatedBy) == "" {
+		return DepEdge{}, newError(CodeDepInvalid, "dependency condition must be complete and creator must be non-empty")
 	}
 	var cycle bool
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
@@ -130,7 +130,7 @@ func (t *Tx) RemoveDepEdge(id string) (bool, error) {
 		return false, err
 	}
 	n, err := r.RowsAffected()
-	if err == nil && n > 0 && strings.HasPrefix(consumer, "ask:") {
+	if err == nil && strings.HasPrefix(consumer, "ask:") {
 		err = t.evaluateConsumer(strings.TrimPrefix(consumer, "ask:"), "dep rm", "")
 	}
 	return n != 0, err
@@ -287,7 +287,7 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	if err != nil {
 		return err
 	}
-	if m.State != StateWaiting {
+	if m == nil || m.State != StateWaiting {
 		return nil
 	}
 	var failed, pending int

@@ -403,6 +403,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 
 	var msg store.Message
 	var dup bool
+	var unblocked []string
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		msg, dup, werr = tx.ReceiveInboundRelay(store.InboundRelayInput{
@@ -416,6 +417,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 			Body:            p.Body,
 			Due:             due,
 		}, "mail receive-relay")
+		unblocked = tx.UnblockedRecipients()
 		return werr
 	})
 	if err != nil {
@@ -424,10 +426,9 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 	}
 
 	if !dup && msg.Wakes && msg.To != store.User {
-		if agents, aerr := (herdr.Client{Runner: env.Runner}).AgentList(ctx); aerr == nil {
-			nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{msg.To: true})
-		}
+		unblocked = append(unblocked, msg.To)
 	}
+	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
 
 	data := receiveRelayJSON{Message: toMessageJSON(msg), Duplicate: dup}
 	r.outcome, r.data = OutcomeOK, data
@@ -764,6 +765,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		}
 		var stored store.Message
 		var dup bool
+		var unblocked []string
 		storeMu.Lock()
 		ierr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 			var err error
@@ -778,6 +780,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 				Body:            em.Body,
 				Due:             due,
 			}, "mail sync-remotes")
+			unblocked = tx.UnblockedRecipients()
 			return err
 		})
 		storeMu.Unlock()
@@ -792,6 +795,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			if stored.Wakes && stored.To != store.User {
 				wake[stored.To] = true
 			}
+			addNudgeTargets(wake, unblocked)
 		}
 		ackIDs = append(ackIDs, em.RemoteMessageID)
 	}

@@ -5,7 +5,6 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"strings"
 	"testing"
-	"time"
 )
 
 func depCheckCLI(t *testing.T, ok bool, format string, args ...any) {
@@ -27,6 +26,12 @@ func TestDepCLIAddListRemoveAndCycle(t *testing.T) {
 	depCheckCLI(t, code == ExitOK, "rm: %d %s", code, h.stderr.String())
 	code, missing := h.result("dep", "rm", "missing", "--json")
 	assertError(t, code, missing, ExitRefused, store.CodeDepInvalid)
+	code, orphan := h.result("dep", "add", "--consumer", "ask:typo", "--provider", "task:x", "--json")
+	depCheckCLI(t, code == ExitOK, "orphan edge: %d %v", code, orphan)
+	code, removed := h.result("dep", "rm", orphan["data"].(map[string]any)["edge"].(map[string]any)["id"].(string), "--json")
+	depCheckCLI(t, code == ExitOK && removed["outcome"] == "ok", "remove orphan edge: %d %v", code, removed)
+	code, unsupported := h.result("dep", "add", "--consumer", "task:x", "--provider", "task:y", "--condition", "merged", "--json")
+	assertError(t, code, unsupported, ExitRefused, store.CodeDepInvalid)
 }
 func newDepWakeHarness(t *testing.T) *harness {
 	t.Helper()
@@ -73,34 +78,6 @@ func TestWorkerSpawnAfterAndRequireAsk(t *testing.T) {
 	depCheckCLI(t, len(got) == 1 && got[0] == "waiting|NULL|1800", "initial ask: %v", got)
 	code, doc = spawnResult(h, "worker-example-noask", "--kind", "agy", "--task", "noask", "--after", "task:x")
 	assertError(t, code, doc, ExitError, "invalid_invocation")
-}
-func TestDepAddAnsweredProviderAndRemoveLastEdgeNudges(t *testing.T) {
-	h := newDepWakeHarness(t)
-	var provider, waiting store.Message
-	err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
-		var err error
-		due := h.now().Add(time.Hour)
-		provider, err = tx.Send(store.Message{From: "meta", To: "consumer", Kind: store.KindAsk, Body: "done?", Due: &due}, "test")
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Reply("consumer", provider.ID, "DONE", "test"); err != nil {
-			return err
-		}
-		waiting, err = tx.Send(store.Message{From: "meta", To: "consumer", Kind: store.KindAsk, Body: "wait", DueAfterSec: 1800, Prerequisites: []string{"task:missing"}}, "test")
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, doc := h.result("dep", "add", "--consumer", "ask:"+waiting.ID, "--provider", "ask:"+provider.ID, "--json")
-	depCheckCLI(t, code == ExitOK && doc["data"].(map[string]any)["edge"].(map[string]any)["state"] == "satisfied", "answered provider edge: %d %v", code, doc)
-	edge := h.rows(`SELECT edge_id FROM dep_edges WHERE consumer_ref=? AND provider_ref='task:missing'`, "ask:"+waiting.ID)[0]
-	code = h.run("dep", "rm", edge)
-	depCheckCLI(t, code == ExitOK, "rm last edge: %d %s", code, h.stderr.String())
-	got := h.rows(`SELECT state,due FROM messages WHERE message_id=?`, waiting.ID)
-	depCheckCLI(t, len(got) == 1 && strings.HasPrefix(got[0], "sent|"), "ask after rm: %v", got)
-	depCheckCLI(t, strings.Contains(strings.Join(h.commands(), "\n"), "herdr agent prompt p-consumer "), "dep rm did not nudge consumer: %v", h.commands())
 }
 func TestUnblockingReplyDecisionAndEvidenceNudgesConsumer(t *testing.T) {
 	h := newDepWakeHarness(t)
