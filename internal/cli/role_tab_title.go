@@ -122,7 +122,7 @@ func syncTabTitleHook(ctx context.Context, env Env, payload tabTitleHookPayload)
 			}
 		}
 		if pane.Tokens[consultToken] == "1" {
-			roleName, roleTier, roleTitleText = "", "consult", ""
+			roleName, roleTier, roleTitleText = "", "consult", strings.TrimSpace(pane.Tokens[consultTitleToken])
 		}
 		if !tabtitle.CanReplace(tab.Label, state.LastLabel, roleName, roleTier) {
 			return nil
@@ -193,7 +193,7 @@ func syncConsultTabTitle(ctx context.Context, env Env, paneID string, clear bool
 	if !tabtitle.CanReplace(tab.Label, "", "", "consult") {
 		return
 	}
-	title := tabtitle.ResolveTitle("", pane.TerminalTitleStripped, tabtitle.UsefulTerminalTitle(tab.Label), "", "", pane.CWD)
+	title := tabtitle.ResolveTitle(strings.TrimSpace(pane.Tokens[consultTitleToken]), pane.TerminalTitleStripped, tabtitle.UsefulTerminalTitle(tab.Label), "", "", pane.CWD)
 	status := pane.Status
 	if status == "" || status == string(herdr.Unknown) {
 		status = string(herdr.Idle)
@@ -279,7 +279,7 @@ func syncTabTitleHerdrEvent(ctx context.Context, env Env) {
 				}
 			}
 			if pane.Tokens[consultToken] == "1" {
-				tier, roleName, roleTitleText = "consult", "", ""
+				tier, roleName, roleTitleText = "consult", "", strings.TrimSpace(pane.Tokens[consultTitleToken])
 			}
 			if !tabtitle.CanReplace(tab.Label, state.LastLabel, roleName, tier) {
 				return

@@ -104,16 +104,55 @@ func TestTabConsultResolvesWorkspaceByIDAndLabelOrEnvironment(t *testing.T) {
 
 func TestTabConsultUsesSpawnSettingsForNewLaunch(t *testing.T) {
 	h := newTabConsultHarness(t)
+	label := ""
+	var renamed []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "prepare" {
+			return nil, nil
+		}
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "workspace list":
+			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+		case "tab create":
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--label" {
+					label = args[i+1]
+				}
+			}
+			return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
+		case "pane report-metadata", "agent start":
+			return []byte(`{"result":{"ok":true}}`), nil
+		case "pane process-info":
+			return []byte(consultShellReady), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo","agent_status":"idle","terminal_title_stripped":"codex exec --resume noisy-session","tokens":{"herdarchy-consult":"1","herdarchy-consult-title":"consultation"}}]}}`), nil
+		case "tab get":
+			return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","label":"` + label + `"}}}`), nil
+		case "tab rename":
+			label = args[3]
+			renamed = append(renamed, label)
+			return []byte(`{"result":{"ok":true}}`), nil
+		default:
+			return nil, nil
+		}
+	}
 	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex", "--label", "consultation", "--json", "--", "--user-flag", "hello world"); code != ExitOK {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	calls := h.runner.Calls()
 	assertConsultCall(t, calls, 0, "herdr", "workspace", "list")
 	assertConsultCall(t, calls, 1, "prepare", "--ensure")
-	assertConsultCall(t, calls, 2, "herdr", "tab", "create", "--no-focus", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--label", "consultation", "--env", "CONSULT_ENV=ready")
+	assertConsultCall(t, calls, 2, "herdr", "tab", "create", "--no-focus", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--label", "💬 💤 consultation", "--env", "CONSULT_ENV=ready")
 	assertConsultCall(t, calls, 3, "herdr", "pane", "report-metadata", "w-demo:p1", "--source", "herdarchy", "--token", "herdarchy-consult=1")
-	assertConsultCall(t, calls, 4, "herdr", "pane", "process-info", "--pane", "w-demo:p1")
-	if len(calls) != 6 || calls[5].Name != "herdr" || !slices.Equal(calls[5].Args, []string{"agent", "start", consultAgentName("w-demo:p1"), "--kind", "codex", "--pane", "w-demo:p1", "--timeout", "60000", "--", "--configured", "value", "--user-flag", "hello world", "--no-daemon"}) {
+	assertConsultCall(t, calls, 4, "herdr", "pane", "report-metadata", "w-demo:p1", "--source", "herdarchy", "--token", "herdarchy-consult-title=consultation")
+	assertConsultCall(t, calls, 5, "herdr", "pane", "process-info", "--pane", "w-demo:p1")
+	assertConsultCall(t, calls, 6, "herdr", "agent", "start", consultAgentName("w-demo:p1"), "--kind", "codex", "--pane", "w-demo:p1", "--timeout", "60000", "--", "--configured", "value", "--user-flag", "hello world", "--no-daemon")
+	assertConsultCall(t, calls, 7, "herdr", "pane", "list")
+	assertConsultCall(t, calls, 8, "herdr", "tab", "get", "w-demo:t1")
+	if len(calls) != 9 || label != "💬 💤 consultation" || len(renamed) != 0 {
 		t.Fatalf("agent start = %+v", calls)
 	}
 }
@@ -148,10 +187,13 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 
 	for _, tc := range []struct {
 		args []string
-		want []string
+		want [][]string
 	}{
-		{args: []string{"--mark", "w-demo:p2"}, want: []string{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--token", "herdarchy-consult=1"}},
-		{args: []string{"--mark", "w-demo:p2", "--clear"}, want: []string{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--clear-token", "herdarchy-consult"}},
+		{args: []string{"--mark", "w-demo:p2"}, want: [][]string{{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--token", "herdarchy-consult=1"}}},
+		{args: []string{"--mark", "w-demo:p2", "--clear"}, want: [][]string{
+			{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--clear-token", "herdarchy-consult"},
+			{"herdr", "pane", "report-metadata", "w-demo:p2", "--source", "herdarchy", "--clear-token", "herdarchy-consult-title"},
+		}},
 	} {
 		h.runner = &commandtest.Fake{Handle: func(name string, args []string) ([]byte, error) {
 			return []byte(`{"result":{"ok":true}}`), nil
@@ -159,7 +201,9 @@ func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 		if code := h.run(append([]string{"tab", "consult"}, tc.args...)...); code != ExitOK {
 			t.Fatalf("args=%v exit=%d stdout=%s stderr=%s", tc.args, code, h.stdout.String(), h.stderr.String())
 		}
-		assertConsultCall(t, h.runner.Calls(), 0, tc.want...)
+		for i, want := range tc.want {
+			assertConsultCall(t, h.runner.Calls(), i, want...)
+		}
 	}
 }
 
