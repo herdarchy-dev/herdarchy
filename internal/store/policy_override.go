@@ -215,6 +215,6 @@ func (s *Snapshot) ListPolicyOverrideEvents(limit int) ([]PolicyOverrideEvent, e
 // ActiveLocalWorkerCountByKind counts active local worker-tier roles of kind.
 func (s *Snapshot) ActiveLocalWorkerCountByKind(kind string) (int, error) {
 	var count int
-	err := s.tx.QueryRowContext(s.ctx, `SELECT count(*) FROM roles WHERE tier=? AND state=? AND machine='local' AND agent_kind=?`, TierWorker, RoleActive, kind).Scan(&count)
+	err := s.tx.QueryRowContext(s.ctx, `SELECT count(*) FROM roles WHERE tier=? AND state=? AND machine IN ('local',(SELECT machine_id FROM store WHERE singleton=1)) AND agent_kind=?`, TierWorker, RoleActive, kind).Scan(&count)
 	return count, classify(err)
 }

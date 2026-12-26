@@ -118,7 +118,7 @@ func TestPolicyOverrideSchemaChecksAndLocalWorkerCount(t *testing.T) {
 		`INSERT INTO roles(role,tier,machine,agent_kind,state,created_at,updated_at) VALUES('meta','meta','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`,
 		`INSERT INTO roles(role,parent_role,tier,machine,agent_kind,state,created_at,updated_at) VALUES
 		 ('lead-test','meta','lead','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
-		 ('worker-one','meta','worker','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
+		 ('worker-one','meta','worker','test-machine','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
 		 ('worker-two','meta','worker','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
 		 ('worker-closed','meta','worker','local','claude','closed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
 		 ('worker-remote','meta','worker','machine-remote','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
