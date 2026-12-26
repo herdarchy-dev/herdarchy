@@ -423,7 +423,7 @@ func (t *Tx) Forward(from, id, to, body, actor string) (Message, error) {
 	}
 	var openForwards int
 	if err := t.tx.QueryRowContext(t.ctx,
-		`SELECT count(*) FROM messages WHERE re = ? AND kind = 'forward' AND state IN ('sent', 'delivered')`,
+		`SELECT count(*) FROM messages WHERE re = ? AND kind = 'forward' AND `+unsettledMessageStatePredicate("state"),
 		orig.ID).Scan(&openForwards); err != nil {
 		return Message{}, err
 	}
@@ -663,7 +663,7 @@ func (s *Snapshot) HasOpenForward(id string) (bool, error) {
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM messages
-			WHERE re = ? AND kind = 'forward' AND state IN ('sent', 'delivered')
+			WHERE re = ? AND kind = 'forward' AND `+unsettledMessageStatePredicate("state")+`
 		)`, id).Scan(&has)
 	return has, err
 }
@@ -684,7 +684,7 @@ func (s *Snapshot) NextAsk(role string) (*Message, error) {
 	msgs, err := s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward') AND (state = 'sent'
 			OR state = 'delivered' AND NOT EXISTS (SELECT 1 FROM messages f
 				WHERE f.re = messages.message_id AND f.kind IN ('ask', 'forward')
-					AND f.state IN ('sent', 'delivered')))
+					AND `+unsettledMessageStatePredicate("f.state")+`))
 			ORDER BY state = 'delivered', coalesce((SELECT max(event_id) FROM message_events e
 				WHERE e.message_id = messages.message_id AND e.state = 'delivered'), 0), seq LIMIT 1`, role)
 	if err != nil || len(msgs) == 0 {
@@ -696,14 +696,14 @@ func (s *Snapshot) NextAsk(role string) (*Message, error) {
 // OpenUserAsks returns open asks and forwards addressed to User, oldest first.
 func (s *Snapshot) OpenUserAsks() ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
-		AND state IN ('sent', 'delivered') ORDER BY seq`, User)
+		AND `+unsettledMessageStatePredicate("state")+` ORDER BY seq`, User)
 }
 
 // OpenUserAsksBefore returns open asks and forwards addressed to User whose
 // initial sent event occurred at or before eventID, oldest first.
 func (s *Snapshot) OpenUserAsksBefore(eventID int64) ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND kind IN ('ask', 'forward')
-		AND state IN ('sent', 'delivered')
+		AND `+unsettledMessageStatePredicate("state")+`
 		AND (SELECT min(event_id) FROM message_events e
 		     WHERE e.message_id = messages.message_id AND e.state = 'sent') <= ?
 		ORDER BY seq`, User, eventID)
@@ -917,7 +917,7 @@ func (s *Snapshot) ParentOf(role string) (string, error) {
 	var parent string
 	err := s.tx.QueryRowContext(s.ctx, `
 		SELECT sender FROM messages
-		WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind = 'ask' AND re IS NULL
+		WHERE recipient = ? AND `+unsettledMessageStatePredicate("state")+` AND kind = 'ask' AND re IS NULL
 		ORDER BY seq LIMIT 1`, role).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meta, nil

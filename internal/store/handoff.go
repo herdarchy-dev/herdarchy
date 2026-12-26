@@ -113,7 +113,7 @@ func (s *Snapshot) Handoffs(role string, includeClosed bool) ([]HandoffRecord, e
 
 // OpenAsksForRole returns open asks/forwards addressed to role, oldest first.
 func (s *Snapshot) OpenAsksForRole(role string) ([]Message, error) {
-	return s.messages(`WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind IN ('ask', 'forward') ORDER BY seq`, role)
+	return s.messages(`WHERE recipient = ? AND `+unsettledMessageStatePredicate("state")+` AND kind IN ('ask', 'forward') ORDER BY seq`, role)
 }
 
 // PrepareHandoff starts a new handoff for role in state preparing.

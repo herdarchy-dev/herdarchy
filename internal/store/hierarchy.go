@@ -325,7 +325,7 @@ func (s *Snapshot) OpenAsksCount(role string) (int, error) {
 	var n int
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT count(*) FROM messages
-		 WHERE recipient = ? AND state IN ('sent', 'delivered') AND kind IN ('ask', 'forward')`,
+		 WHERE recipient = ? AND `+unsettledMessageStatePredicate("state")+` AND kind IN ('ask', 'forward')`,
 		role,
 	).Scan(&n)
 	if err != nil {

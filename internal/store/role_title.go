@@ -51,7 +51,7 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			SELECT m2.seq FROM messages m2
 			LEFT JOIN verdict_requests vr ON vr.message_id = m2.message_id
 			WHERE m2.recipient = r.role
-			  AND m2.state IN ('sent', 'delivered')
+			  AND `+deliverableMessageStatePredicate("m2.state")+`
 			  AND m2.kind IN ('ask', 'forward')
 			ORDER BY (vr.at IS NULL), vr.at DESC, m2.seq
 			LIMIT 1

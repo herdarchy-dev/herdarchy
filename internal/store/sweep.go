@@ -121,7 +121,7 @@ func (s *Snapshot) Watching(causes []Cause) (map[Finding]int, error) {
 // SweepMessages returns the messages the sweep looks at, oldest first:
 // every open message with a due time, which includes every open ask, and all unread mail that wakes.
 func (s *Snapshot) SweepMessages() ([]Message, error) {
-	return s.messages(`WHERE state IN ('sent', 'delivered')
+	return s.messages(`WHERE ` + deliverableMessageStatePredicate("state") + `
 		AND (due IS NOT NULL OR recipient = 'user' OR state = 'sent' AND wakes = 1) ORDER BY seq`)
 }
 
