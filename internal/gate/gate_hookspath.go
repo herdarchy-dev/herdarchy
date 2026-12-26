@@ -1,4 +1,4 @@
-package cli
+package gate
 
 import (
 	"regexp"
@@ -24,13 +24,13 @@ var (
 	reHooksPathKey   = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
 )
 
-// hooksPathReadOnly reports whether the raw, untrimmed cmd is an exact
+// HooksPathReadOnly reports whether the raw, untrimmed cmd is an exact
 // read-only `git config` query: `git config` (or `git config get|list`), flags
 // from a fixed set, at most one read form, then at most one key or pattern
 // word, which must be last. The command may hold only [A-Za-z0-9._=/-] and
 // single spaces, with no leading or trailing space. Anything else is not
 // proven to be a read.
-func hooksPathReadOnly(cmd string) bool {
+func HooksPathReadOnly(cmd string) bool {
 	if !reHooksPathBytes.MatchString(cmd) ||
 		strings.HasPrefix(cmd, " ") || strings.HasSuffix(cmd, " ") || strings.Contains(cmd, "  ") {
 		return false
