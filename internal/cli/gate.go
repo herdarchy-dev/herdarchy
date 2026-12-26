@@ -247,7 +247,6 @@ var (
 	reOutboundWrite         = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:gh\s+pr\s+(?:create|edit|comment|review)|gh\s+issue\s+(?:create|edit|comment)|gh\s+release\s+(?:create|edit)|git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|\S+))?\s+commit)\b`)
 	reGitDashC              = regexp.MustCompile(`\bgit\s+-C(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))\s+([A-Za-z0-9_-]+)\b`)
 	reChezmoiSourceDir      = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reLineContinuation      = regexp.MustCompile(`\\(?:\r\n|\r|\n)`)
 	reHookBypassNoVer       = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*--no-verify\b`)
 	reHookBypassShortN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*(?:[\s']-[` + gatecore.CommitBoolShortFlags + `]*n[A-Za-z]*(?:$|[\s'=;|&)}` + "`" + `])|"-[` + gatecore.CommitBoolShortFlags + `]*n[A-Za-z]*")`)
 	reHookBypassAliasN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?i:alias)\.[^\s=;&|\n]+(?:=|\s+["'])[^\n]*\bcommit\b[^;&|\n]*[\s'"]-[` + gatecore.CommitBoolShortFlags + `]*n`)
@@ -315,7 +314,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 
 	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
-	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
+	normCmd := gatecore.ReLineContinuation.ReplaceAllString(cmdText, "")
 	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !gatecore.LiftsRefusal(cmdText, re) }
 	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !gatecore.LiftsRefusal(cmdText, re) }
 
