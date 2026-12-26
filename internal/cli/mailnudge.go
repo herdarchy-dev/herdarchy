@@ -143,24 +143,16 @@ func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, 
 			targets[role] = true
 		}
 	}
-	if len(targets) == 0 {
-		flushUnblockedRelays(ctx, env, root, asks)
-		return
-	}
-	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
-		nudgeWaiting(ctx, env, root, seed, agents, targets)
+	if len(targets) > 0 {
+		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+			nudgeWaiting(ctx, env, root, seed, agents, targets)
+		}
 	}
 	flushUnblockedRelays(ctx, env, root, asks)
 }
 
 func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []store.Message) {
-	ids := map[string]bool{}
-	for _, m := range asks {
-		if m.State == store.StateSent {
-			ids[m.ID] = true
-		}
-	}
-	if len(ids) == 0 {
+	if len(asks) == 0 {
 		return
 	}
 	var queued map[string]string
@@ -171,16 +163,14 @@ func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []stor
 	}); err != nil {
 		return
 	}
-	labels := map[string]bool{}
-	for id := range ids {
-		if label := queued[id]; label != "" {
-			labels[label] = true
-		}
-	}
 	quiet := env
 	quiet.Stdout, quiet.Stderr = io.Discard, io.Discard
-	for label := range labels {
-		runMailSyncRemotes(ctx, quiet, label, false)
+	labels := map[string]bool{}
+	for _, ask := range asks {
+		if label := queued[ask.ID]; label != "" && !labels[label] {
+			labels[label] = true
+			runMailSyncRemotes(ctx, quiet, label, false)
+		}
 	}
 }
 

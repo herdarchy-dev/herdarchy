@@ -681,6 +681,8 @@ func appendSyncErr(res *syncMachineResult, msg string) {
 func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
+	var unblocked []store.Message
+	defer func() { flushUnblockedRelays(ctx, env, d.root, unblocked) }()
 
 	// Phase A: retry any pending outbound relays to rm.
 	// Continue to Phase B/C even if one pending item hits a non-transport error,
@@ -812,6 +814,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			res.Duplicates++
 		} else {
 			res.Imported++
+			unblocked = append(unblocked, unblockedAsks...)
 			notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
 			if stored.Wakes && stored.To != store.User {
 				wake[stored.To] = true

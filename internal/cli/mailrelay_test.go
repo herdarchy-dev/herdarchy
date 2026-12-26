@@ -81,9 +81,6 @@ func (r *pairRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
 	}
-	if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
-		return []byte(`{"state":"CLOSED","mergedAt":"2030-01-01T08:00:00Z","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`), nil
-	}
 	if name == "ssh" {
 		if r.pair.failSSH {
 			return nil, errors.New("ssh: Connection timed out")
@@ -204,19 +201,11 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 		t.Fatalf("mac sweep must not flag outbound-relayed remote role as gone: %s", out)
 	}
 
-	// 3a. A machine-bound ask stays in the local queue until its PR prerequisite is merged.
-	sshBefore := len(pair.sshCalls)
-	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents,
-		"mail", "send", "--machine", "worker-box", "--to", "lead-remote", "--ask", "--due", "+30m",
-		"--after", "pr:example/project#42", "--json", "Wait for the release")
-	var held struct {
-		Data remoteSendJSON `json:"data"`
-	}
-	if code != ExitOK || json.Unmarshal([]byte(out), &held) != nil || !held.Data.Waiting || held.Data.Message.State != store.StateWaiting || len(pair.sshCalls) != sshBefore {
-		t.Fatalf("held remote ask exit=%d out=%s ssh=%d stderr=%s", code, out, len(pair.sshCalls), errOut)
-	}
-	if code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "dep", "eval", "--json"); code != ExitOK || !strings.Contains(out, `"updated":1`) || strings.Count(strings.Join(pair.sshCalls[sshBefore:], "\n"), "mail receive-relay") != 1 {
-		t.Fatalf("ready remote ask was not relayed once: exit=%d out=%s ssh=%v stderr=%s", code, out, pair.sshCalls[sshBefore:], errOut)
+	body := "Held until imported reply"
+	before := len(pair.sshCalls)
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "send", "--machine", "worker-box", "--to", "lead-remote", "--ask", "--due", "+30m", "--after", "ask:"+sendResp.Data.Message.ID, "--json", body)
+	if code != ExitOK || len(pair.sshCalls) != before || pair.mac.rows(`SELECT state FROM messages WHERE body=?`, body)[0] != "waiting" {
+		t.Fatalf("held import-dependent ask exit=%d out=%s err=%s", code, out, errOut)
 	}
 
 	// 4. Offline SSH queues outbound locally (OutcomePartial / ExitTempFail), then sync-remotes flushes it!
@@ -260,6 +249,9 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	m := syncResp.Data.Machines[0]
 	if m.FlushedOutbound != 1 || m.Imported != 2 || m.Duplicates != 0 || m.Acked != 2 || m.Error != "" {
 		t.Fatalf("unexpected sync result: %+v", m)
+	}
+	if got := pair.remote.rows(`SELECT count(*) FROM messages WHERE kind='ask' AND body=?`, body); len(got) != 1 || got[0] != "1" {
+		t.Fatalf("imported reply did not relay held ask once: %v", got)
 	}
 
 	// 7. Second sync-remotes is a clean no-op (0 flushed, 0 imported, 0 acked).
@@ -351,6 +343,28 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	code, out, errOut = pair.runLocal(pair.remote, "", pair.remoteAgents, "mail", "receive-relay", "--payload-stdin", "--json")
 	if code != ExitOK || !strings.Contains(out, `"duplicate":false`) {
 		t.Fatalf("receive-relay --payload-stdin exit=%d out=%s err=%s", code, out, errOut)
+	}
+	due := pair.now.Add(30 * time.Minute)
+	var localProvider store.Message
+	if err := store.Write(context.Background(), pair.mac.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, pair.now, func(tx *store.Tx) error {
+		var err error
+		localProvider, err = tx.Send(store.Message{From: "local-lead", To: "meta", Kind: store.KindAsk, Due: &due, Body: "Local provider"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localBody := "Held until local reply"
+	before = len(pair.sshCalls)
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "send", "--machine", "worker-box", "--to", "lead-remote", "--ask", "--due", "+30m", "--after", "ask:"+localProvider.ID, "--json", localBody)
+	if code != ExitOK || len(pair.sshCalls) != before || pair.mac.rows(`SELECT state FROM messages WHERE body=?`, localBody)[0] != "waiting" {
+		t.Fatalf("local held ask exit=%d out=%s ssh=%v err=%s", code, out, pair.sshCalls[before:], errOut)
+	}
+	before = len(pair.sshCalls)
+	if code, _, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "send", "--re", localProvider.ID, "Complete"); code != ExitOK {
+		t.Fatalf("mail send --re exit=%d: %s", code, errOut)
+	}
+	if n := strings.Count(strings.Join(pair.sshCalls[before:], "\n"), "mail receive-relay"); n != 1 || pair.remote.rows(`SELECT count(*) FROM messages WHERE body=?`, localBody)[0] != "1" {
+		t.Fatalf("local unblock relayed %q %d times", localBody, n)
 	}
 }
 

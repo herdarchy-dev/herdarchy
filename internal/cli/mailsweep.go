@@ -18,8 +18,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-const mailSweepLong = `Run one sweep pass: read 'herdr agent list', find the open mail that no
-role is acting on, and rewrite the Inbox feed file
+const mailSweepLong = `Run one sweep pass: evaluate pending PR dependencies, read 'herdr agent list',
+find the open mail that no role is acting on, and rewrite the Inbox feed file
 $HOME/.local/state/inbox/feeds/herdarchy-mail.json with one line for each
 message found. A line leaves the feed at the first pass in which its cause
 no longer holds.
@@ -33,6 +33,7 @@ no longer holds.
             The line shows at once, whatever herdr shows of the role.
   blocked   The recipient of a shown ask filed a BLOCKED or QUESTION note
             on it since it was shown. The line shows at once.
+  dep_failed  A waiting ask with a failed prerequisite stays open and sends one waking note to its sender.
   unread    A role that herdr shows idle, done or blocked has unread mail
             that wakes it and is not past due, for 2 passes in a row. One
             line for each role stands for all of it; for meta it says that
@@ -75,8 +76,7 @@ until the feed is written again, and a pass that reads herdr writes none.
 With --every D, the feed declares a liveness bound of 2*D so Inbox reports
 the sweep stopped if the feed stops updating.
 
-Exit status: 0 the pass ran, 1 error, 75 the store busy, or herdr
-unavailable after a partial pass.`
+Exit status: 0 the pass ran, 1 error, 75 the store busy, herdr unavailable after a partial pass, or GitHub CLI errors leave PR dependencies pending with warnings.`
 
 func newMailSweepCmd(env Env) *cobra.Command {
 	var asJSON, printFeed, remotes, withPatrol, notifyMeta, autoCleanup bool
@@ -223,6 +223,8 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
 	}
 	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	flushUnblockedRelays(ctx, env, d.root, unblocked)
 	if evalErr != nil {
 		r.failure = storeFailure(evalErr)
 		failedPass(dir, seen, env.Now(), feedOpts, r.failure, false)
@@ -314,8 +316,6 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		failedPass(dir, seen, now, feedOpts, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, unblocked)
 	if herdrErr == nil {
 		notifyBlockedRolesForAgentsBestEffort(ctx, env, d, agents, false)
 		dispatchTransientRetries(ctx, env, d.root, agents)
@@ -479,7 +479,7 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	if err := p.blocked(msgs); err != nil {
 		return nil, err
 	}
-	if err := p.depFailed(); err != nil {
+	if err := p.depFailed(nil); err != nil {
 		return nil, err
 	}
 	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CausePastDue, store.CauseBlocked, store.CauseDepFailed}, p.found)
@@ -578,35 +578,30 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]b
 		}
 	}
 	p := &sweeper{s: s, roles: roles, hookFailed: hookFailed, now: now, outbound: outbound, paused: paused, taken: map[string]bool{}}
-	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.blocked, p.unread, p.silent} {
+	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.blocked, p.depFailed, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
 		}
 	}
-	if err := p.depFailed(); err != nil {
-		return nil, err
-	}
 	return p.found, nil
 }
 
-func (p *sweeper) depFailed() error {
+func (p *sweeper) depFailed(_ []store.Message) error {
 	edges, err := p.s.ListDepEdges()
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
 	for _, e := range edges {
-		if e.Consumer.Kind != "ask" || e.State != "failed" || seen[e.Consumer.Value] {
+		if e.Consumer.Kind != "ask" || e.State != "failed" || p.taken[e.Consumer.Value] {
 			continue
 		}
 		m, err := p.s.Message(e.Consumer.Value)
 		if err != nil {
 			return err
 		}
-		if m == nil || m.State != store.StateWaiting || p.taken[m.ID] {
+		if m == nil || m.State != store.StateWaiting {
 			continue
 		}
-		seen[m.ID] = true
 		p.add(m, store.CauseDepFailed, 1,
 			fmt.Sprintf("%s's ask is waiting on a failed prerequisite: %s", m.From, e.Provider.String()),
 			fmt.Sprintf("Ask %s remains open in waiting state. Its failed prerequisite is %s.", m.ID, e.Provider.String()))

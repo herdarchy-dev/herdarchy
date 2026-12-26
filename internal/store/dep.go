@@ -191,7 +191,11 @@ func (t *Tx) ObserveDepProvider(ref, state string, observed bool, fingerprint, d
 	if state != "satisfied" && state != "failed" {
 		return 0, nil
 	}
-	r, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE provider_ref=? AND state='pending'`, state, Stamp(t.now), ref)
+	return t.advanceDepProvider(ref, state, actor, true)
+}
+
+func (t *Tx) advanceDepProvider(ref, state, actor string, pendingOnly bool) (int, error) {
+	r, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE provider_ref=? AND state<>? AND (?=0 OR state='pending')`, state, Stamp(t.now), ref, state, pendingOnly)
 	if err != nil {
 		return 0, err
 	}
@@ -288,43 +292,8 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if state == "" {
 		return nil
 	}
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT e.edge_id,m.message_id
-		FROM dep_edges e JOIN messages m ON e.consumer_ref='ask:'||m.message_id WHERE e.consumer_kind='ask' AND m.state='waiting' AND e.provider_ref=? AND e.state<>? ORDER BY e.consumer_ref,e.edge_id`, p.String(), state)
-	if err != nil {
-		return err
-	}
-	type affected struct{ id, consumer string }
-	var edges []affected
-	for rows.Next() {
-		var e affected
-		if err := rows.Scan(&e.id, &e.consumer); err != nil {
-			rows.Close()
-			return err
-		}
-		edges = append(edges, e)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	failedProvider := ""
-	if state == "failed" {
-		failedProvider = p.String()
-	}
-	for i, e := range edges {
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
-			return err
-		}
-		if i == len(edges)-1 || edges[i+1].consumer != e.consumer {
-			if err := t.evaluateConsumer(e.consumer, actor, failedProvider); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err = t.advanceDepProvider(p.String(), state, actor, false)
+	return err
 }
 
 func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
@@ -343,9 +312,7 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	}
 	if failed > 0 {
 		if failedProvider == "" {
-			if err := t.tx.QueryRowContext(t.ctx, `SELECT provider_ref FROM dep_edges WHERE consumer_ref=? AND state='failed' ORDER BY edge_id LIMIT 1`, ref).Scan(&failedProvider); err != nil {
-				return err
-			}
+			return nil
 		}
 		body := "Prerequisite failed: " + failedProvider
 		var exists bool

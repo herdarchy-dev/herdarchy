@@ -219,11 +219,11 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 		return depFailure(env, "dep eval", asJSON, f)
 	}
 	result, unblocked, err := evaluatePendingPRs(ctx, env, d, "dep eval")
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	flushUnblockedRelays(ctx, env, d.root, unblocked)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))
 	}
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
-	flushUnblockedRelays(ctx, env, d.root, unblocked)
 	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
 	}
