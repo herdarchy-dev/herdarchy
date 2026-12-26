@@ -396,3 +396,34 @@ func lockWaiter(path string) (func(), error) {
 	}
 	return nil, fmt.Errorf("%s keeps changing", path)
 }
+
+// wakeNotice is what wait prints when mail wakes the role. The mail itself
+// is shown by the hooks of the woken turn, one ask per turn. When the turn
+// that takes the wake in can show no more, because it filed its end or is
+// past its 8th Stop, the next turn shows it. With several asks unread, each
+// is shown in a woken turn of its own, which gets a notice of its own.
+const wakeNotice = "Herdarchy: new mail for %s. It is shown by the end of this turn or of a later one.\n"
+
+// rearmNotice is what wait prints when it wakes an idle session at its
+// limit: the Stop hook of that turn starts a new waiter.
+const rearmNotice = "Herdarchy: the mail waiter for %s has reached its time limit. " +
+	"This turn only starts a new one: end it.\n"
+
+// waitRestartNotice is what wait prints when the executable was replaced or
+// the store schema is newer than this build.
+const waitRestartNotice = "Herdarchy: the mail waiter is restarting because the herdarchy executable or store schema was updated. " +
+	"This turn only restarts the mail waiter; there is no new mail. End this turn.\n"
+
+// flockRetry tries the waiter lock of f a few times: patrol's probe holds
+// it for an instant, and a waiter that starts then must not take the probe
+// for a live waiter.
+func flockRetry(f *os.File) error {
+	var err error
+	for range 3 {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
+}
