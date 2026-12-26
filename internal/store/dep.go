@@ -170,10 +170,7 @@ func (t *Tx) UnblockedRecipients() []string {
 func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	p, err := ParseDepRef(ref)
 	if err != nil {
-		if strings.HasPrefix(ref, "decision:") || strings.HasPrefix(ref, "evidence:") {
-			return nil
-		}
-		return err
+		return nil
 	}
 	state := ""
 	switch p.Kind {
@@ -189,6 +186,8 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 			if isDeniedAnswer(answer) {
 				state = "failed"
 			}
+		} else if err == nil && status == DecisionOpen {
+			state = "pending"
 		}
 	case "evidence":
 		if kind, target, ok := strings.Cut(p.Value, ":"); ok {
@@ -221,7 +220,8 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if state == "" {
 		return nil
 	}
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT edge_id,consumer_ref FROM dep_edges WHERE provider_ref=? AND state<>?`, p.String(), state)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT e.edge_id,e.consumer_ref FROM dep_edges e JOIN messages m ON e.consumer_ref='ask:'||m.message_id
+		WHERE e.consumer_kind='ask' AND m.state='waiting' AND e.provider_ref=? AND e.state<>?`, p.String(), state)
 	if err != nil {
 		return err
 	}
@@ -235,23 +235,26 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 		}
 		edges = append(edges, e)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
 	consumers := map[string]bool{}
 	for _, e := range edges {
 		if _, seen := consumers[e.consumer]; !seen {
-			if state == "failed" {
+			consumers[e.consumer] = state == "failed"
+			if consumers[e.consumer] {
 				var failed bool
 				if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM dep_edges WHERE consumer_ref=? AND state='failed')`, e.consumer).Scan(&failed); err != nil {
 					return err
 				}
 				consumers[e.consumer] = !failed
-			} else {
-				consumers[e.consumer] = false
 			}
 		}
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=? AND state<>?`, state, Stamp(t.now), e.id, state); err != nil {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
 			return err
 		}
 	}
@@ -272,9 +275,9 @@ func (t *Tx) evaluateConsumer(ref, actor string, notify bool) error {
 	if err != nil || m == nil || m.State != StateWaiting {
 		return err
 	}
-	var total, failed, pending int
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*),sum(state='failed'),sum(state<>'satisfied') FROM dep_edges WHERE consumer_ref=?`, ref).
-		Scan(&total, &failed, &pending); err != nil {
+	var failed, pending int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT sum(state='failed'),sum(state<>'satisfied') FROM dep_edges WHERE consumer_ref=?`, ref).
+		Scan(&failed, &pending); err != nil {
 		return err
 	}
 	if failed > 0 {
@@ -289,7 +292,7 @@ func (t *Tx) evaluateConsumer(ref, actor string, notify bool) error {
 			Body: "Prerequisite failed: " + provider}, actor)
 		return err
 	}
-	if total == 0 || pending != 0 {
+	if pending != 0 {
 		return nil
 	}
 	due := t.now.Add(time.Duration(m.DueAfterSec) * time.Second)

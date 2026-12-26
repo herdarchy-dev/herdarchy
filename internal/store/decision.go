@@ -188,6 +188,9 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 		in.Answer = ""
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = t.now.UTC()
+		if err := t.evaluateLocalProvider("decision:"+in.DecisionKey, "decision"); err != nil {
+			return DecisionRecord{}, err
+		}
 		return in, nil
 	}
 

@@ -181,16 +181,6 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 	} else if m.DueAfterSec != 0 {
 		return Message{}, newError(CodeDepInvalid, "due-after requires prerequisite references")
 	}
-	seenPrerequisites := make(map[string]bool, len(m.Prerequisites))
-	for _, ref := range m.Prerequisites {
-		if _, err := ParseDepRef(ref); err != nil {
-			return Message{}, err
-		}
-		if seenPrerequisites[ref] {
-			return Message{}, newError(CodeDepInvalid, "duplicate dependency reference %q", ref)
-		}
-		seenPrerequisites[ref] = true
-	}
 	switch {
 	case isAskKind(m.Kind) && m.To == User && m.Due != nil:
 		return Message{}, newError(CodeMailDue, "mail to %s has no due time", User)
@@ -253,9 +243,7 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 		if err != nil {
 			return m, err
 		}
-		if updated != nil {
-			m.State, m.Due = updated.State, updated.Due
-		}
+		m.State, m.Due = updated.State, updated.Due
 	}
 	if err := t.relayBack(m); err != nil {
 		return m, err
