@@ -13,6 +13,7 @@ import (
 func depWait(refs ...string) store.Message {
 	return store.Message{From: "meta", To: "worker", Kind: store.KindAsk, Body: "work", Prerequisites: refs, DueAfterSec: 60}
 }
+func depTask(m store.Message, id string) store.Message { m.TaskID = id; return m }
 func depDo(t *testing.T, root string, now time.Time, fn func(*store.Tx)) {
 	t.Helper()
 	if err := write(root, now, func(tx *store.Tx) error { fn(tx); return nil }); err != nil {
@@ -85,21 +86,18 @@ func TestLocalDependenciesWaitForLatestRootAndLastPrerequisite(t *testing.T) {
 }
 
 func TestLocalDependencyCycleOnSend(t *testing.T) {
-	err := write(mailStore(t), mailClock, func(tx *store.Tx) error {
-		m := depWait("task:self")
-		m.TaskID = "self"
-		_, e := tx.Send(m, "test")
-		return e
-	})
+	m := depWait("task:self")
+	m.TaskID = "self"
+	err := write(mailStore(t), mailClock, func(tx *store.Tx) error { _, e := tx.Send(m, "test"); return e })
 	var se *store.Error
 	depCheck(t, errors.As(err, &se) && se.Code == store.CodeDepCycle, err)
 }
 
 func TestLocalDecisionDependencyCanChangeWhileWaiting(t *testing.T) {
 	for _, tc := range []struct {
-		from, to, want string
-		reopen         bool
-	}{{"approved", "rejected", "failed", false}, {"rejected", "approved", "satisfied", false}, {"approved", "approved", "satisfied", true}} {
+		from, to, want, notes string
+		reopen                bool
+	}{{"approved", "rejected", "failed", "1", false}, {"rejected", "approved", "satisfied", "1", false}, {"approved", "approved", "satisfied", "0", true}} {
 		t.Run(tc.from+"-to-"+tc.to, func(t *testing.T) {
 			root := mailStore(t)
 			var p, waiting store.Message
@@ -123,7 +121,7 @@ func TestLocalDecisionDependencyCanChangeWhileWaiting(t *testing.T) {
 				}
 				depCheck(t, m.State == state && len(tx.UnblockedRecipients()) == recipients, m)
 			})
-			depCheck(t, storetest.Rows(t, root, `SELECT state FROM dep_edges WHERE consumer_ref=? AND provider_ref='decision:gate'`, "ask:"+waiting.ID)[0] == tc.want && (storetest.Rows(t, root, `SELECT count(*) FROM messages WHERE re=? AND sender='worker' AND recipient='meta' AND kind='note' AND wakes=1`, waiting.ID)[0] == "0") == tc.reopen, tc)
+			depCheck(t, storetest.Rows(t, root, `SELECT state FROM dep_edges WHERE consumer_ref=? AND provider_ref='decision:gate'`, "ask:"+waiting.ID)[0] == tc.want && storetest.Rows(t, root, `SELECT count(*) FROM messages WHERE re=? AND sender='worker' AND recipient='meta' AND kind='note' AND wakes=1`, waiting.ID)[0] == tc.notes, tc)
 		})
 	}
 }
@@ -132,20 +130,19 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 	root := mailStore(t)
 	var old, waiting, closed store.Message
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
-		m := ask("meta", "worker", "old")
-		m.TaskID = "task-r"
+		m := depTask(depWait("task:task-u"), "task-r")
 		old = depValue(tx.Send(m, "test"))
 		waiting = depValue(tx.Send(depWait("task:task-r"), "test"))
 		p := depValue(tx.Send(ask("meta", "worker", "close"), "test"))
 		closed = depValue(tx.Send(depWait("ask:"+p.ID), "test"))
 		_ = depValue(tx.Close("meta", old.ID, "withdrawn", "test"))
 		depCheck(t, !depValue(tx.Close("meta", closed.ID, "withdrawn", "test")).Wakes, closed.ID)
-		m = ask("meta", "worker", "reissued")
-		m.TaskID = "task-r"
-		latest := depValue(tx.Send(m, "test"))
+		latest := depValue(tx.Send(depTask(ask("meta", "worker", "reissued"), "task-r"), "test"))
+		reverse := depValue(tx.Send(depTask(depWait("task:task-r"), "task-u"), "test"))
 		_ = depValue(tx.Reply("worker", latest.ID, "done", "test"))
 		got := depValue(tx.Message(waiting.ID))
 		depCheck(t, got != nil && got.State == store.StateSent && got.Due.Equal(mailClock.Add(time.Minute+time.Second)), got)
+		depCheck(t, depValue(tx.Message(reverse.ID)).State == store.StateSent, reverse.ID)
 	})
 	depCheck(t, storetest.Rows(t, root, `SELECT state||'|'||due FROM messages WHERE message_id=?`, closed.ID)[0] == "closed|"+store.Stamp(mailClock.Add(time.Second)), closed.ID)
 }

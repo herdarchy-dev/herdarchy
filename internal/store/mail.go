@@ -97,8 +97,9 @@ type Message struct {
 	// Wakes says whether an idle recipient is woken for the message. Asks
 	// and replies always wake.
 	Wakes bool
-	// Due is set for asks, may be set for replies, and is nil for notes.
-	Due           *time.Time
+	// Due is the deadline, nil while waiting or when none applies.
+	Due *time.Time
+	// DueAfterSec and Prerequisites configure a dependency-gated ask.
 	DueAfterSec   int64
 	Prerequisites []string
 	State         string
@@ -122,9 +123,8 @@ func CheckAskDue(due, now time.Time) error {
 }
 
 // Send stores m as a new message from m.From to m.To, sent now by actor,
-// and returns it as stored: with a new ID, state sent and SentAt now. An
-// ask needs a due time after now, a reply may have one, and a note has
-// none. Asks and replies always wake.
+// and returns it as stored: with a new ID, SentAt now, and state sent or
+// waiting. A gated ask gets its due time after prerequisites are satisfied.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	return t.send(m, actor, true)
 }
@@ -229,7 +229,10 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 	if m.State == StateWaiting {
 		consumer := DepRef{Kind: "ask", Value: m.ID}
 		for _, ref := range m.Prerequisites {
-			provider, _ := ParseDepRef(ref)
+			provider, err := ParseDepRef(ref)
+			if err != nil {
+				return m, err
+			}
 			if _, err := t.AddDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: m.From}); err != nil {
 				return m, err
 			}
@@ -586,7 +589,7 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 		return Message{}, err
 	case m == nil:
 		return Message{}, newError(CodeMailClose, "there is no message %s", id)
-	case m.State != StateSent && m.State != StateDelivered && !(m.State == StateWaiting && isAskKind(m.Kind)):
+	case m.State != StateSent && m.State != StateDelivered && m.State != StateWaiting:
 		return Message{}, newError(CodeMailClose, "%s %s is %s already", m.Kind, id, m.State)
 	}
 	note := Message{From: role, Kind: KindNote, Re: &m.ID, Body: reason}
@@ -648,9 +651,6 @@ func (t *Tx) setState(m *Message, state, actor string) error {
 	if m.State == StateWaiting && state == StateClosed {
 		due := t.now.UTC()
 		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=?,due=? WHERE message_id=?`, state, Stamp(due), m.ID)
-		if err == nil {
-			m.Due = &due
-		}
 	} else {
 		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=? WHERE message_id=?`, state, m.ID)
 	}
