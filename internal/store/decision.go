@@ -297,21 +297,18 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		in.Status = DecisionAnswered
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = t.now.UTC()
-		if err := t.evaluateLocalProvider("decision:"+in.DecisionKey, "decision"); err != nil {
-			return DecisionRecord{}, err
+	} else {
+		if _, err := t.tx.ExecContext(t.ctx, `
+			INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+			in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
+			DecisionAnswered, in.MessageID, nowStamp, nowStamp); err != nil {
+			return DecisionRecord{}, fmt.Errorf("insert answered decision %s: %w", in.DecisionKey, err)
 		}
-		return in, nil
-	}
-	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
-		in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
-		DecisionAnswered, in.MessageID, nowStamp, nowStamp); err != nil {
-		return DecisionRecord{}, fmt.Errorf("insert answered decision %s: %w", in.DecisionKey, err)
+		in.CreatedAt = t.now.UTC()
+		in.UpdatedAt = t.now.UTC()
 	}
 	in.Status = DecisionAnswered
-	in.CreatedAt = t.now.UTC()
-	in.UpdatedAt = t.now.UTC()
 	if err := t.evaluateLocalProvider("decision:"+in.DecisionKey, "decision"); err != nil {
 		return DecisionRecord{}, err
 	}

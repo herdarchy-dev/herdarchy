@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +83,8 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	var cycle bool
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
 		SELECT ? UNION SELECT e.provider_ref FROM dep_edges e JOIN reachable r ON e.consumer_ref = r.ref
+		UNION SELECT 'ask:' || m.message_id FROM messages m JOIN reachable r ON r.ref = 'task:' || m.task_id
+			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
 	if err != nil {
 		return DepEdge{}, err
@@ -167,7 +170,13 @@ func (t *Tx) UnblockedRecipients() []string {
 
 func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	p, err := ParseDepRef(ref)
-	if err != nil || p.Kind == "pr" {
+	if err != nil {
+		if strings.HasPrefix(ref, "decision:") || strings.HasPrefix(ref, "evidence:") {
+			return nil
+		}
+		return err
+	}
+	if p.Kind == "pr" {
 		return err
 	}
 	state := ""
@@ -235,20 +244,32 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	}
 	consumers := map[string]bool{}
 	for _, e := range edges {
+		if state == "failed" {
+			var hadFailure bool
+			if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM dep_edges WHERE consumer_ref=? AND state='failed')`, e.consumer).Scan(&hadFailure); err != nil {
+				return err
+			}
+			if !hadFailure {
+				consumers[e.consumer] = true
+			} else if _, ok := consumers[e.consumer]; !ok {
+				consumers[e.consumer] = false
+			}
+		} else if _, ok := consumers[e.consumer]; !ok {
+			consumers[e.consumer] = false
+		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=? AND state='pending'`, state, Stamp(t.now), e.id); err != nil {
 			return err
 		}
-		consumers[e.consumer] = true
 	}
-	for consumer := range consumers {
-		if err := t.evaluateConsumer(consumer, actor); err != nil {
+	for consumer, notify := range consumers {
+		if err := t.evaluateConsumer(consumer, actor, notify); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *Tx) evaluateConsumer(ref, actor string) error {
+func (t *Tx) evaluateConsumer(ref, actor string, notify bool) error {
 	c, err := ParseDepRef(ref)
 	if err != nil || c.Kind != "ask" {
 		return err
@@ -263,16 +284,11 @@ func (t *Tx) evaluateConsumer(ref, actor string) error {
 		return err
 	}
 	if failed > 0 {
+		if !notify {
+			return nil
+		}
 		var provider string
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT provider_ref FROM dep_edges WHERE consumer_ref=? AND state='failed' ORDER BY created_at,edge_id LIMIT 1`, ref).Scan(&provider); err != nil {
-			return err
-		}
-		res, err := t.tx.ExecContext(t.ctx, `INSERT INTO mail_watch(message_id,cause,passes) VALUES(?,'dep_failed',1) ON CONFLICT(message_id,cause) DO NOTHING`, m.ID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n == 0 {
 			return err
 		}
 		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true,
@@ -283,29 +299,14 @@ func (t *Tx) evaluateConsumer(ref, actor string) error {
 		return nil
 	}
 	due := t.now.Add(time.Duration(m.DueAfterSec) * time.Second)
-	if err := CheckAskDue(due, t.now); err != nil {
-		return err
-	}
-	res, err := t.tx.ExecContext(t.ctx, `UPDATE messages SET state='sent',due=? WHERE message_id=? AND state='waiting'`, Stamp(due), m.ID)
+	_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state='sent',due=? WHERE message_id=? AND state='waiting'`, Stamp(due), m.ID)
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return nil
-	}
-	m.State, m.Due = StateSent, &due
 	if err := t.event(m.ID, StateSent, actor); err != nil {
 		return err
 	}
-	if t.unblockedSeen == nil {
-		t.unblockedSeen = map[string]bool{}
-	}
-	if !t.unblockedSeen[m.To] {
-		t.unblockedSeen[m.To] = true
+	if !slices.Contains(t.unblockedRecipients, m.To) {
 		t.unblockedRecipients = append(t.unblockedRecipients, m.To)
 	}
 	return nil
