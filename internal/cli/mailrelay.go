@@ -72,6 +72,7 @@ type remoteSendJSON struct {
 	RelayID         string      `json:"relay_id"`
 	RemoteMessageID string      `json:"remote_message_id,omitempty"`
 	Delivered       bool        `json:"delivered"`
+	Waiting         bool        `json:"waiting,omitempty"`
 }
 
 func safeRelayToken(s string) bool {
@@ -176,7 +177,11 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	m := store.Message{From: from, To: a.to, Kind: a.kind, TaskID: a.taskID, Body: body}
 	if a.kind == store.KindAsk && a.due != "" {
 		at, _ := parseDue(a.due, now)
-		m.Due = &at
+		if len(a.after) > 0 {
+			m.Prerequisites, m.DueAfterSec = a.after, dueAfterSeconds(at, now)
+		} else {
+			m.Due = &at
+		}
 	}
 
 	// Pre-flight size check before touching the local store.
@@ -189,8 +194,13 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		TaskID:          m.TaskID,
 		Body:            m.Body,
 	}
-	if m.Due != nil {
-		ds := store.Stamp(*m.Due)
+	previewDue := m.Due
+	if previewDue == nil && m.DueAfterSec > 0 {
+		at := now.Add(time.Duration(m.DueAfterSec) * time.Second)
+		previewDue = &at
+	}
+	if previewDue != nil {
+		ds := store.Stamp(*previewDue)
 		preview.Due = &ds
 	}
 	if _, err := encodeRelayPayload(preview); err != nil {
@@ -215,13 +225,22 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		if werr != nil {
 			return werr
 		}
-		if sent.Kind == store.KindAsk && sent.TaskID != "" {
+		if sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
 		return nil
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	if sent.State == store.StateWaiting {
+		data := remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID, Waiting: true}
+		r.outcome, r.data = OutcomeOK, data
+		r.human = func(w io.Writer) error {
+			_, err := fmt.Fprintf(w, "queued ask %s for %s@%s; waiting for prerequisites\n", sent.ID, sent.To, rm.Label)
+			return err
+		}
 		return report(env, asJSON, r)
 	}
 

@@ -222,6 +222,12 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		syncIdleWorkerModelNames(ctx, env, d, agents)
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
 	}
+	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
+	if evalErr != nil {
+		r.failure = storeFailure(evalErr)
+		failedPass(dir, seen, env.Now(), feedOpts, r.failure, false)
+		return report(env, asJSON, r)
+	}
 	now := env.Now()
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
@@ -308,15 +314,27 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		failedPass(dir, seen, now, feedOpts, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	flushUnblockedRelays(ctx, env, d.root, unblocked)
 	if herdrErr == nil {
 		notifyBlockedRolesForAgentsBestEffort(ctx, env, d, agents, false)
 		dispatchTransientRetries(ctx, env, d.root, agents)
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
 	}
 	r.outcome, r.data = OutcomeOK, out
-	if herdrErr != nil {
+	if len(depEval.Warnings) > 0 {
 		r.outcome = OutcomePartial
-		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: herdrErr.Error(),
+		r.failure = &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail,
+			message: strings.Join(depEval.Warnings, "; "),
+			next:    "Retry 'herdarchy mail sweep' after GitHub CLI can read the pending pull requests."}
+	}
+	if herdrErr != nil {
+		message := herdrErr.Error()
+		if len(depEval.Warnings) > 0 {
+			message += "; GitHub dependency evaluation: " + strings.Join(depEval.Warnings, "; ")
+		}
+		r.outcome = OutcomePartial
+		r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: message,
 			next: "Retry when 'herdr agent list' answers. This pass wrote the past_due lines; " +
 				"the gone, unread and silent lines are as the last pass that read herdr left them."}
 	}
@@ -461,17 +479,22 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 	if err := p.blocked(msgs); err != nil {
 		return nil, err
 	}
-	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CausePastDue, store.CauseBlocked}, p.found)
+	if err := p.depFailed(); err != nil {
+		return nil, err
+	}
+	fresh, err := watch(tx, []store.Cause{store.CauseUserAsk, store.CausePastDue, store.CauseBlocked, store.CauseDepFailed}, p.found)
 	if err != nil {
 		return nil, err
 	}
-	var userLines, blockedLines, pastDueLines []sweepLineJSON
+	var userLines, blockedLines, pastDueLines, depLines []sweepLineJSON
 	for _, l := range fresh {
 		switch l.Cause {
 		case string(store.CauseUserAsk):
 			userLines = append(userLines, l)
 		case string(store.CauseBlocked):
 			blockedLines = append(blockedLines, l)
+		case string(store.CauseDepFailed):
+			depLines = append(depLines, l)
 		default:
 			pastDueLines = append(pastDueLines, l)
 		}
@@ -486,6 +509,7 @@ func pastDuePass(tx *store.Tx, dir, source string, now time.Time) ([]sweepLineJS
 			}
 		}
 	}
+	lines = append(lines, depLines...)
 	return lines, nil
 }
 
@@ -559,7 +583,35 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]b
 			return nil, err
 		}
 	}
+	if err := p.depFailed(); err != nil {
+		return nil, err
+	}
 	return p.found, nil
+}
+
+func (p *sweeper) depFailed() error {
+	edges, err := p.s.ListDepEdges()
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, e := range edges {
+		if e.Consumer.Kind != "ask" || e.State != "failed" || seen[e.Consumer.Value] {
+			continue
+		}
+		m, err := p.s.Message(e.Consumer.Value)
+		if err != nil {
+			return err
+		}
+		if m == nil || m.State != store.StateWaiting || p.taken[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		p.add(m, store.CauseDepFailed, 1,
+			fmt.Sprintf("%s's ask is waiting on a failed prerequisite: %s", m.From, e.Provider.String()),
+			fmt.Sprintf("Ask %s remains open in waiting state. Its failed prerequisite is %s.", m.ID, e.Provider.String()))
+	}
+	return nil
 }
 
 func (p *sweeper) add(m *store.Message, cause store.Cause, after int, title, detail string) {

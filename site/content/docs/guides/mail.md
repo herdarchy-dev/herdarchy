@@ -12,11 +12,11 @@ Herdarchy mail routes asks, forwards, replies, and notes between named agent rol
 
 Herdarchy supports four message kinds, each with distinct routing and wake behavior:
 
-| Kind      | Use                                             | Effect                                                      |
-| --------- | ----------------------------------------------- | ----------------------------------------------------------- |
-| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                        |
-| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                  |
-| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                          |
+| Kind      | Use                                             | Effect                                                                               |
+| --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                                                 |
+| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                                           |
+| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                                                   |
 | `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system and consultation handoff notes do. |
 
 ## Send an ask or note
@@ -37,7 +37,7 @@ herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.
 
 Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
-Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`; PR refs are not evaluated yet and stay pending until the edge is removed. Inspect, add, or remove edges with `herdarchy dep list`, `herdarchy dep add`, and `herdarchy dep rm`.
+Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. The `dep eval` command and `mail sweep` evaluate PR refs. With `--machine LABEL`, a held ask stays on the coordinator and is relayed over SSH when ready. Inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`.
 
 ## Forward, reply and close
 
@@ -93,5 +93,6 @@ On macOS, `herdarchy service install --every 2m` installs a background LaunchAge
 | `unread`       | A waiting role has unread waking mail for two passes in a row.                    |
 | `silent`       | A waiting role has not filed a response the sender can act on.                    |
 | `hook_failure` | A waiting Codex pane shows the exact hook approval failure. Restart that session. |
+| `dep_failed`   | A waiting ask has a failed prerequisite; the ask stays open.                      |
 
 These commands and sweep causes cover routine mail operations across roles. For the hook state machine, `StopFailure` and `Interrupt` muting, transient disconnect retries, the 8-Stop cap, and the internals of `wait` and the feed, see [Mail Internals](/docs/architecture/mail-internals/).

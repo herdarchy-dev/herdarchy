@@ -54,7 +54,7 @@ func TestMailSendAfterWaitsAndRejectsUnsupportedModes(t *testing.T) {
 	depCheckCLI(t, len(got) == 1 && got[0] == "waiting|NULL|1800" && !strings.Contains(strings.Join(h.commands(), "\n"), "agent prompt"), "waiting ask: %v", got)
 	code = h.run(append([]string{"mail", "send"}, args...)...)
 	depCheckCLI(t, code == ExitOK && strings.Contains(h.stdout.String(), "waiting for prerequisites"), "human send: %d %q", code, h.stdout.String())
-	for _, bad := range [][]string{{"--to", "consumer", "--note", "--after", "task:x", "x"}, {"--to", "user", "--ask", "--after", "task:x", "x"}, {"--to", "consumer", "--ask", "--due", "+1m", "--machine", "remote", "--after", "task:x", "x"}, {"--re", "missing", "--after", "task:x", "x"}} {
+	for _, bad := range [][]string{{"--to", "consumer", "--note", "--after", "task:x", "x"}, {"--to", "user", "--ask", "--after", "task:x", "x"}, {"--re", "missing", "--after", "task:x", "x"}} {
 		code = h.run(append([]string{"mail", "send"}, bad...)...)
 		depCheckCLI(t, code == ExitError && strings.Contains(h.stderr.String(), "--after"), "unsupported %v: %d %s", bad, code, h.stderr.String())
 	}

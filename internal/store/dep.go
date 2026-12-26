@@ -183,6 +183,54 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 	return nil
 }
 
+// ObserveDepProvider records an external observation and advances its pending edges.
+func (t *Tx) ObserveDepProvider(ref, state string, observed bool, fingerprint, detail, actor string) (int, error) {
+	if err := t.UpsertDepObservation(ref, observed, fingerprint, detail); err != nil {
+		return 0, err
+	}
+	if state != "satisfied" && state != "failed" {
+		return 0, nil
+	}
+	r, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE provider_ref=? AND state='pending'`, state, Stamp(t.now), ref)
+	if err != nil {
+		return 0, err
+	}
+	n, err := r.RowsAffected()
+	if err != nil || n == 0 {
+		return int(n), err
+	}
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT DISTINCT m.message_id FROM dep_edges e JOIN messages m ON e.consumer_ref='ask:'||m.message_id WHERE e.provider_ref=? AND e.state=? AND m.state='waiting'`, ref, state)
+	if err != nil {
+		return int(n), err
+	}
+	var asks []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return int(n), err
+		}
+		asks = append(asks, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return int(n), err
+	}
+	if err := rows.Close(); err != nil {
+		return int(n), err
+	}
+	failedProvider := ""
+	if state == "failed" {
+		failedProvider = ref
+	}
+	for _, id := range asks {
+		if err := t.evaluateConsumer(id, actor, failedProvider); err != nil {
+			return int(n), err
+		}
+	}
+	return int(n), nil
+}
+
 func (t *Tx) UnblockedAsks() []Message {
 	return append([]Message(nil), t.unblockedAsks...)
 }
@@ -295,10 +343,17 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	}
 	if failed > 0 {
 		if failedProvider == "" {
-			return nil
+			if err := t.tx.QueryRowContext(t.ctx, `SELECT provider_ref FROM dep_edges WHERE consumer_ref=? AND state='failed' ORDER BY edge_id LIMIT 1`, ref).Scan(&failedProvider); err != nil {
+				return err
+			}
 		}
-		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true,
-			Body: "Prerequisite failed: " + failedProvider}, actor)
+		body := "Prerequisite failed: " + failedProvider
+		var exists bool
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE kind='note' AND re=? AND sender=? AND recipient=? AND wakes=1 AND body=?)`,
+			m.ID, m.To, m.From, body).Scan(&exists); err != nil || exists {
+			return err
+		}
+		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true, Body: body}, actor)
 		return err
 	}
 	if pending != 0 {

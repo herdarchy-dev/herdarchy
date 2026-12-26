@@ -81,6 +81,9 @@ func (r *pairRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
 	}
+	if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
+		return []byte(`{"state":"CLOSED","mergedAt":"2030-01-01T08:00:00Z","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`), nil
+	}
 	if name == "ssh" {
 		if r.pair.failSSH {
 			return nil, errors.New("ssh: Connection timed out")
@@ -199,6 +202,21 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	}
 	if strings.Contains(out, `"cause":"gone"`) {
 		t.Fatalf("mac sweep must not flag outbound-relayed remote role as gone: %s", out)
+	}
+
+	// 3a. A machine-bound ask stays in the local queue until its PR prerequisite is merged.
+	sshBefore := len(pair.sshCalls)
+	code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents,
+		"mail", "send", "--machine", "worker-box", "--to", "lead-remote", "--ask", "--due", "+30m",
+		"--after", "pr:example/project#42", "--json", "Wait for the release")
+	var held struct {
+		Data remoteSendJSON `json:"data"`
+	}
+	if code != ExitOK || json.Unmarshal([]byte(out), &held) != nil || !held.Data.Waiting || held.Data.Message.State != store.StateWaiting || len(pair.sshCalls) != sshBefore {
+		t.Fatalf("held remote ask exit=%d out=%s ssh=%d stderr=%s", code, out, len(pair.sshCalls), errOut)
+	}
+	if code, out, errOut = pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "dep", "eval", "--json"); code != ExitOK || !strings.Contains(out, `"updated":1`) || strings.Count(strings.Join(pair.sshCalls[sshBefore:], "\n"), "mail receive-relay") != 1 {
+		t.Fatalf("ready remote ask was not relayed once: exit=%d out=%s ssh=%v stderr=%s", code, out, pair.sshCalls[sshBefore:], errOut)
 	}
 
 	// 4. Offline SSH queues outbound locally (OutcomePartial / ExitTempFail), then sync-remotes flushes it!

@@ -14,8 +14,9 @@ herdarchy
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
 │   ├── list                  List stored decisions and approvals
 │   └── record                Record the user's answer or approval bound to the exact HEAD SHA
-├── dep                       Add, remove, and inspect dependency edges
+├── dep                       Add, remove, inspect, and evaluate dependency edges
 │   ├── add                   Add a dependency edge
+│   ├── eval                  Evaluate pending external pull request dependencies
 │   ├── list                  List dependency edges with optional filters
 │   └── rm                    Remove a dependency edge by ID
 ├── evidence                  Record and inspect verifiable execution/PR/deploy/render/waiver evidence
@@ -128,7 +129,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
   - **PR, merge, and commit checks**: Enforces `--match-head-commit` (parsed from top-level words of the merge command), approval, and `ACCEPT` review on `gh pr merge`; verifies reviewed PR-body draft hashes on public `gh pr create`; and lints `gh pr`/`issue`/`release` writes and `git commit`.
   - **Inert-text lifting**: Pattern checks govern refusals and lift a match only when the entire input parses as a single simple command from a short list that never executes its input (such as `cat`, `grep`, `echo`, or `git commit`) and the matched text sits inside a quoted-delimiter heredoc body or a single-quoted argument.
   - **Orchestration guards**: Refuses direct agent CLI launches via `herdr pane run` unless `HERDARCHY_INTERNAL=1`, directing callers to `herdarchy worker spawn` (for Workers and Leads) or `herdarchy review` (for isolated read-only reviews). Under `[hierarchy] mode = enforce`, also refuses direct `herdr pane move --workspace` / `--new-workspace` commands (unless `HERDARCHY_INTERNAL=1` or lifted as inert text) and directs callers to `herdarchy role move`.
-- `herdarchy dep add --consumer REF --provider REF [--json]` adds an edge (default `complete`) and refuses cycles with exit `2`; refs use `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, or `pr:OWNER/REPO#N`. PR refs are not evaluated yet and remain pending until their edge is removed. `herdarchy dep rm EDGE_ID [--json]` removes an edge; `herdarchy dep list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--json]` lists matching edges.
+- `herdarchy dep add --consumer REF --provider REF [--json]`, `herdarchy dep eval [--json]`, `herdarchy dep list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--json]`, and `herdarchy dep rm EDGE_ID [--json]` add, evaluate, inspect, and remove edges. Refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. Merged PRs satisfy edges and release ready asks; closed unmerged PRs fail edges and leave asks open; transient GitHub CLI errors leave edges pending.
 - `herdarchy gate text` — Lints outbound PR, commit, or report text for quality and denylist violations.
 
 For `chezmoi apply` commands that pass a bare source name to a wrapper taking source names, map those names under `[gate].chezmoi_sources` in `private.toml`:
@@ -172,8 +173,8 @@ See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, com
 - `herdarchy mail hook ...` — Internal entry point for agent lifecycle hooks (`--host claude|codex|agy`).
 - `herdarchy mail receive-relay` — Internal entry point for ingesting inbound SSH relay payloads.
 - `herdarchy mail reply ID BODY|-` — Answers an open ask or forward and relays the answer down forwarded chains.
-- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with repeatable `--after REF` prerequisites and optional `--task ID`), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`); `--machine LABEL` uses SSH relay. `--after` cannot be combined with `--note`, `--re`, `--to user`, or `--machine`.
-- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — Audits unhandled mail and writes findings to the Inbox feed JSON.
+- `herdarchy mail send` — Sends an ask (`--to ROLE --ask --due T`, at most 4 hours ahead, with repeatable `--after REF` prerequisites and optional `--task ID`), a note (`--to ROLE --note`), or a direct answer/closure (`--re ID`); `--machine LABEL` uses SSH relay. A machine-bound ask with `--after` stays on the coordinator until its prerequisites are satisfied.
+- `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — Evaluates pending PR dependencies, audits unhandled mail, and writes Inbox findings. A waiting ask with a failed prerequisite appears as `dep_failed`, remains open, and sends one waking note to its sender.
   - **Findings**: `BLOCKED`/`QUESTION` notes on shown asks produce a `blocked` line, and the exact Codex hook approval failure produces a restart finding instead of `silent`.
   - **Remote and patrol flags**: `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`.
   - **Auto-cleanup**: `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR exists and HEAD is merged or on the default branch. It fetches GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep, keeping the worktree if any GitHub query or default-branch fetch fails. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.

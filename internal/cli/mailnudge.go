@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -143,13 +144,44 @@ func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, 
 		}
 	}
 	if len(targets) == 0 {
+		flushUnblockedRelays(ctx, env, root, asks)
 		return
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
-	if err != nil {
+	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
+		nudgeWaiting(ctx, env, root, seed, agents, targets)
+	}
+	flushUnblockedRelays(ctx, env, root, asks)
+}
+
+func flushUnblockedRelays(ctx context.Context, env Env, root string, asks []store.Message) {
+	ids := map[string]bool{}
+	for _, m := range asks {
+		if m.State == store.StateSent {
+			ids[m.ID] = true
+		}
+	}
+	if len(ids) == 0 {
 		return
 	}
-	nudgeWaiting(ctx, env, root, seed, agents, targets)
+	var queued map[string]string
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		var err error
+		queued, err = s.OutboundRelayMessageIDs()
+		return err
+	}); err != nil {
+		return
+	}
+	labels := map[string]bool{}
+	for id := range ids {
+		if label := queued[id]; label != "" {
+			labels[label] = true
+		}
+	}
+	quiet := env
+	quiet.Stdout, quiet.Stderr = io.Discard, io.Discard
+	for label := range labels {
+		runMailSyncRemotes(ctx, quiet, label, false)
+	}
 }
 
 // recoverStuckBusyTurn transitions a stuck busy turn back to idle using the

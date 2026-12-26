@@ -382,8 +382,7 @@ func (s *Snapshot) PendingOutboundRelays(remoteMachine string) ([]PendingOutboun
 		       rr.local_message_id, rr.remote_message_id, rr.state, rr.updated_at
 		FROM remote_relays rr
 		JOIN messages m ON m.message_id = rr.local_message_id
-		WHERE rr.direction = ? AND rr.state = ? AND rr.remote_machine = ?
-		  AND `+unsettledMessageStatePredicate("m.state")+`
+		WHERE rr.direction = ? AND rr.state = ? AND rr.remote_machine = ? AND `+deliverableMessageStatePredicate("m.state")+`
 		ORDER BY m.seq`,
 		RelayOutbound, RelayPending, remoteMachine,
 	)
