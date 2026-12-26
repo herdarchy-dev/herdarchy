@@ -62,6 +62,21 @@ func newReplay(t *testing.T, start, firstPass time.Time) *replay {
 	return r
 }
 
+func newActiveReplay(t *testing.T, start, firstPass time.Time) *replay {
+	t.Helper()
+	r := newReplay(t, start, firstPass)
+	if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, start, func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{
+			Role: "w1", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local",
+			PaneID: workerPane, TabID: "w1:t2", AgentKind: "claude",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 // list makes herdr list the roles in status, unless herdr is down.
 func (r *replay) list() {
 	r.t.Helper()
@@ -448,7 +463,7 @@ func TestMailSweepReplayBlockedAskHeldByMeta(t *testing.T) {
 // that holds no ask shows instead.
 func TestMailSweepReplayDoneHeldByMeta(t *testing.T) {
 	t.Parallel()
-	r := newReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
+	r := newActiveReplay(t, hm(t, "21:30:00"), hm(t, "21:31:30"))
 	r.ask("Open the PR for the lexer")
 	r.at = hm(t, "21:30:10")
 	r.showAsks(workerPane)
@@ -476,6 +491,45 @@ func TestMailSweepReplayDoneHeldByMeta(t *testing.T) {
 		"22:07:30 "+silent,
 		"22:09:30 "+silent,
 	))
+}
+
+func TestMailSweepDropsPastDueReplyFromEndedRole(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{store.RoleClosed, store.RoleCollected} {
+		t.Run(state, func(t *testing.T) {
+			r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			r.ask("Build the parser")
+			r.at = hm(t, "09:00:10")
+			r.showAsks(workerPane)
+			r.set("w1", "working")
+			r.do(hm(t, "09:01:00"))
+			r.stopAgain(workerPane, "DONE w1: parser ready")
+			reply := r.filedBy("w1", "reply")
+
+			r.set("w1", "working")
+			if lines := r.sweepLinesAt(hm(t, "09:20:00")); !hasSweepLine(lines, reply, string(store.CausePastDue)) {
+				t.Fatalf("active role's reply was not past due: %+v", lines)
+			}
+			if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
+				_, err := tx.CollectRole("w1", state == store.RoleClosed, true)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if lines := r.sweepLinesAt(hm(t, "09:22:00")); hasSweepLine(lines, reply, string(store.CausePastDue)) {
+				t.Fatalf("ended role's reply remained past due: %+v", lines)
+			}
+		})
+	}
+}
+
+func hasSweepLine(lines []sweepLine, id, cause string) bool {
+	for _, line := range lines {
+		if line.MessageID == id && line.Cause == cause {
+			return true
+		}
+	}
+	return false
 }
 
 // A stale herdr: a worker stops on an API error, and herdr keeps showing it
@@ -562,7 +616,7 @@ func TestMailSweepReplayDoneLeftOpenThenANewAsk(t *testing.T) {
 	t.Parallel()
 	for _, closed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("reply closed %v", closed), func(t *testing.T) {
-			r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 			r.ask("Write the docs")
 			r.at = hm(t, "09:00:10")
 			r.showAsks(workerPane)
@@ -629,7 +683,7 @@ func TestMailSweepWaitsOnItsOwnAskOverAnOlderAsk(t *testing.T) {
 // that ask was sent before the DONE.
 func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
 	t.Parallel()
-	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Write the docs")
 	r.ask("Then the tests")
 	r.at = hm(t, "09:00:10")
@@ -669,7 +723,7 @@ func TestMailSweepReplaySecondAskAfterADoneLeftOpen(t *testing.T) {
 // past_due lines of its DONE and of its own ask show.
 func TestMailSweepReplayOwnAskAfterTheShownAskWithADoneLeftOpen(t *testing.T) {
 	t.Parallel()
-	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Write the docs")
 	r.ask("Then the tests")
 	r.at = hm(t, "09:00:10")
@@ -710,7 +764,7 @@ func TestMailSweepReplayOwnAskAfterTheShownAskWithADoneLeftOpen(t *testing.T) {
 // 09:10, the 2nd pass after the stop.
 func TestMailSweepReplaySetAsideAskBackAfterADoneLeftOpen(t *testing.T) {
 	t.Parallel()
-	r := newReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+	r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
 	r.ask("Fix the CI")
 	r.at = hm(t, "09:00:10")
 	r.showAsks(workerPane)
