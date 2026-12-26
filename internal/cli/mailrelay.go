@@ -403,7 +403,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 
 	var msg store.Message
 	var dup bool
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		msg, dup, werr = tx.ReceiveInboundRelay(store.InboundRelayInput{
@@ -417,7 +417,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 			Body:            p.Body,
 			Due:             due,
 		}, "mail receive-relay")
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		return werr
 	})
 	if err != nil {
@@ -425,10 +425,11 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 		return report(env, asJSON, r)
 	}
 
+	var wakeRole string
 	if !dup && msg.Wakes && msg.To != store.User {
-		unblocked = append(unblocked, msg.To)
+		wakeRole = msg.To
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks, wakeRole)
 
 	data := receiveRelayJSON{Message: toMessageJSON(msg), Duplicate: dup}
 	r.outcome, r.data = OutcomeOK, data
@@ -765,7 +766,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		}
 		var stored store.Message
 		var dup bool
-		var unblocked []string
+		var unblockedAsks []store.Message
 		storeMu.Lock()
 		ierr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 			var err error
@@ -780,7 +781,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 				Body:            em.Body,
 				Due:             due,
 			}, "mail sync-remotes")
-			unblocked = tx.UnblockedRecipients()
+			unblockedAsks = tx.UnblockedAsks()
 			return err
 		})
 		storeMu.Unlock()
@@ -792,10 +793,11 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			res.Duplicates++
 		} else {
 			res.Imported++
+			notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
 			if stored.Wakes && stored.To != store.User {
 				wake[stored.To] = true
 			}
-			addNudgeTargets(wake, unblocked)
+			addUnblockedAskTargets(wake, unblockedAsks)
 		}
 		ackIDs = append(ackIDs, em.RemoteMessageID)
 	}

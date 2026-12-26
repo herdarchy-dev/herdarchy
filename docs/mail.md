@@ -65,6 +65,7 @@ Flags determine the message kind, deadline, and threading:
 
 - `--to ROLE --ask --due T`: Sends an ask. `T` is a relative duration (`+30m`, `+2h`) or an RFC 3339 timestamp that must be in the future and at most 4 hours ahead (`MaxAskDue = 4h`; longer deadlines fail with `mail_invalid_due`). Relayed asks and forwards from remote machines enforce the same cap; if clock skew causes a temporary rejection, the sending machine keeps the relay queued and retries on the next `mail sync-remotes` until the deadline falls within 4 hours.
 - `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, `--to user`, and `--machine` cannot be combined with it. Use `herdarchy dep list` to inspect edges.
+- A `waiting` ask has no active `due` timestamp. Its `--due` duration is held until every prerequisite is satisfied, then starts from the time it is unblocked.
 - `--to ROLE --note`: Sends a note (no `--due` allowed).
 - `--task ID`: Links the message and every reply, forward, or note in its thread to an external task ID (1–128 characters, with no whitespace or control characters). The ID appears in hook headers as `, task ID` and in `--json` output as `task_id`.
 - `--re ID`: Responds to a message addressed to the caller by messaging its original sender. `--re` cannot be combined with `--to`, `--ask`, `--note`, `--due`, or `--task`.

@@ -12,22 +12,21 @@ func newDepCmd(env Env) *cobra.Command {
 	return newParent("dep", "Add, remove, and inspect dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env))
 }
 func newDepAddCmd(env Env) *cobra.Command {
-	var consumer, provider, condition string
+	var consumer, provider string
 	var asJSON bool
 	run := func(c *cobra.Command, _ []string) error {
-		return done(runDepAdd(c.Context(), env, consumer, provider, condition, asJSON))
+		return done(runDepAdd(c.Context(), env, consumer, provider, asJSON))
 	}
-	cmd := &cobra.Command{Use: "add --consumer REF --provider REF [--condition NAME]", Short: "Add a dependency edge", Args: cobra.NoArgs, RunE: run}
+	cmd := &cobra.Command{Use: "add --consumer REF --provider REF", Short: "Add a dependency edge", Args: cobra.NoArgs, RunE: run}
 	cmd.Flags().StringVar(&consumer, "consumer", "", "dependency consumer reference")
 	cmd.Flags().StringVar(&provider, "provider", "", "prerequisite provider reference")
-	cmd.Flags().StringVar(&condition, "condition", "complete", "provider condition that satisfies the dependency")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
 func depFailure(env Env, command string, asJSON bool, f *failure) int {
 	return report(env, asJSON, reply{command: command, outcome: OutcomeError, failure: f})
 }
-func runDepAdd(ctx context.Context, env Env, consumer, provider, condition string, asJSON bool) int {
+func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON bool) int {
 	c, err := store.ParseDepRef(consumer)
 	p, providerErr := store.ParseDepRef(provider)
 	if err == nil {
@@ -45,16 +44,16 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider, condition strin
 		createdBy = role
 	}
 	var edge store.DepEdge
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-		edge, err = tx.AddDepEdge(store.DepEdge{Consumer: c, Provider: p, Condition: condition, CreatedBy: createdBy})
-		unblocked = tx.UnblockedRecipients()
+		edge, err = tx.AddDepEdge(store.DepEdge{Consumer: c, Provider: p, Condition: "complete", CreatedBy: createdBy})
+		unblockedAsks = tx.UnblockedAsks()
 		return err
 	})
 	if err != nil {
 		return depFailure(env, "dep add", asJSON, storeFailure(err))
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	out := depEdgeJSON(edge)
 	r := reply{command: "dep add", outcome: OutcomeOK, data: map[string]any{"edge": out}, human: func(w io.Writer) error { _, err := fmt.Fprintln(w, "added dependency", out["id"]); return err }}
 	return report(env, asJSON, r)
@@ -72,11 +71,11 @@ func runDepRm(ctx context.Context, env Env, id string, asJSON bool) int {
 		return depFailure(env, "dep rm", asJSON, f)
 	}
 	var removed bool
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var err error
 		removed, err = tx.RemoveDepEdge(id)
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		return err
 	})
 	if err != nil {
@@ -85,7 +84,7 @@ func runDepRm(ctx context.Context, env Env, id string, asJSON bool) int {
 	if !removed {
 		return depFailure(env, "dep rm", asJSON, &failure{code: store.CodeDepInvalid, scope: "dependency", exit: ExitRefused, message: fmt.Sprintf("dependency edge %q does not exist", id), next: "Run 'herdarchy dep list' to inspect edge IDs."})
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	r := reply{command: "dep rm", outcome: OutcomeOK, data: map[string]any{"edge_id": id, "removed": true}, human: func(w io.Writer) error { _, err := fmt.Fprintf(w, "removed dependency %s\n", id); return err }}
 	return report(env, asJSON, r)
 }
@@ -103,15 +102,6 @@ func newDepListCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 func runDepList(ctx context.Context, env Env, consumer, provider, state string, asJSON bool) int {
-	if _, err := store.ParseDepRef(consumer); consumer != "" && err != nil {
-		return depFailure(env, "dep list", asJSON, storeFailure(err))
-	}
-	if _, err := store.ParseDepRef(provider); provider != "" && err != nil {
-		return depFailure(env, "dep list", asJSON, storeFailure(err))
-	}
-	if state != "" && state != "pending" && state != "satisfied" && state != "failed" {
-		return depFailure(env, "dep list", asJSON, &failure{code: store.CodeDepInvalid, scope: "dependency", exit: ExitRefused, message: fmt.Sprintf("invalid dependency state %q", state), next: "Filter by pending, satisfied, or failed."})
-	}
 	d, f := loadDeployment(env)
 	if f != nil {
 		return depFailure(env, "dep list", asJSON, f)

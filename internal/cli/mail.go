@@ -37,7 +37,8 @@ func newMailCmd(env Env) *cobra.Command {
 const mailSendLong = `Send an ask or a note from the caller's role to the role that --to names,
 or send on a message to the caller.
 
-  --ask --due T  an ask. The recipient's hooks deliver it, and the last
+  --ask --due T  an ask. Use repeatable --after REF to wait for prerequisites.
+                 The recipient's hooks deliver it, and the last
                  message of the recipient's turn is filed on it: DONE
                  answers it. T is +DURATION, such as +30m, or an RFC 3339
                  time.
@@ -64,7 +65,7 @@ func newMailSendCmd(env Env) *cobra.Command {
 	var after []string
 	var isAsk, isNote, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "send (--to ROLE (--ask --due T | --note) [--task ID] [--machine LABEL] | --re ID) BODY...|-",
+		Use:   "send (--to ROLE (--ask --due T [--after REF...] | --note) [--task ID] [--machine LABEL] | --re ID) BODY...|-",
 		Short: "Send an ask or a note to a role, or answer or close mail",
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
@@ -261,7 +262,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	}
 	var replies []store.Message
 	var taskStatus string
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		taskStatus = ""
 		var err error
@@ -275,7 +276,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			}
 		}
 		replies, err = tx.Reply(caller, id, body, "mail reply")
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		if err != nil {
 			return err
 		}
@@ -294,13 +295,14 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	if len(replies) > 0 {
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &replies[0])
 	}
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
 	targets := map[string]bool{}
 	for _, m := range replies {
 		if m.Wakes && m.To != store.User {
 			targets[m.To] = true
 		}
 	}
-	addNudgeTargets(targets, unblocked)
+	addUnblockedAskTargets(targets, unblockedAsks)
 	if len(targets) > 0 {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
@@ -483,7 +485,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	var sent store.Message
 	var taskStatus string
 	var cleared []string
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var err error
 		if cleared, err = tx.ClearExpiredPauses(now); err != nil {
@@ -501,7 +503,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				}
 			}
 			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
-			unblocked = tx.UnblockedRecipients()
+			unblockedAsks = tx.UnblockedAsks()
 			if err != nil {
 				return err
 			}
@@ -511,7 +513,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return err
 		}
 		sent, err = tx.Send(m, "mail send")
-		if err == nil && sent.Kind == store.KindAsk && sent.TaskID != "" {
+		if err == nil && sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
 		return err
@@ -524,7 +526,8 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return report(env, asJSON, r)
 	}
 	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
-	if (sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting) || len(cleared) > 0 || len(unblocked) > 0 {
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
+	if (sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting) || len(cleared) > 0 || len(unblockedAsks) > 0 {
 		var targets map[string]bool
 		if a.re == "" || !sent.Wakes {
 			targets = map[string]bool{}
@@ -534,7 +537,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			for _, role := range cleared {
 				targets[role] = true
 			}
-			addNudgeTargets(targets, unblocked)
+			addUnblockedAskTargets(targets, unblockedAsks)
 		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}

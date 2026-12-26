@@ -149,7 +149,7 @@ func runEvidenceExec(
 	outputHash := "sha256:" + hex.EncodeToString(sum[:])
 
 	var rec store.EvidenceRecord
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
@@ -165,7 +165,7 @@ func runEvidenceExec(
 		if werr != nil {
 			return werr
 		}
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -182,7 +182,7 @@ func runEvidenceExec(
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -373,7 +373,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 	outputHash := "sha256:" + hex.EncodeToString(sum[:])
 
 	var rec store.EvidenceRecord
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
@@ -389,7 +389,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		if werr != nil {
 			return werr
 		}
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -406,7 +406,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -564,7 +564,7 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 	outputHash := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
 
 	var rec store.EvidenceRecord
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
@@ -581,7 +581,7 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 		if werr != nil {
 			return werr
 		}
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -598,7 +598,7 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,

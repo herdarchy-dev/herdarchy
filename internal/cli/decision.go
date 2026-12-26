@@ -145,18 +145,18 @@ func runDecisionRecord(ctx context.Context, env Env, in store.DecisionRecord, cw
 		in.HeadSHA = resolveGitHead(ctx, env.Runner, cwd)
 	}
 	var rec store.DecisionRecord
-	var unblocked []string
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordDecision(in)
-		unblocked = tx.UnblockedRecipients()
+		unblockedAsks = tx.UnblockedAsks()
 		return werr
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), unblocked)
+	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	r.outcome, r.data = OutcomeOK, rec
 	r.human = func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "decision %s ANSWERED head=%s answer=%q\n", rec.DecisionKey, shortSHA(rec.HeadSHA), rec.Answer)

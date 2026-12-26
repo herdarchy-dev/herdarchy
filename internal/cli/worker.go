@@ -759,10 +759,6 @@ func placementRefusal(message, next string) *failure {
 
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
-	if len(o.after) > 0 && !o.askSet {
-		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires --ask", next: "Pass an initial ask with --ask, or omit --after."}
-		return report(env, o.asJSON, r)
-	}
 	for _, ref := range o.after {
 		if _, err := store.ParseDepRef(ref); err != nil {
 			r.failure = storeFailure(err)
@@ -908,6 +904,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 				next:    "Write a non-empty ask body in the prompt file."}
 			return report(env, o.asJSON, r)
 		}
+	}
+	if len(o.after) > 0 && initialBody == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires an initial ask", next: "Pass --ask or --prompt-file with --after, or omit --after."}
+		return report(env, o.asJSON, r)
 	}
 	if o.taskLinkID != "" {
 		if initialBody == "" {
@@ -1221,7 +1221,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			if werr != nil {
 				return werr
 			}
-			if initialMsg.TaskID != "" {
+			if initialMsg.TaskID != "" && initialMsg.State != store.StateWaiting {
 				taskStatus = taskStatusWorking
 			}
 		}

@@ -186,7 +186,17 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 
 // UnblockedRecipients returns recipients whose dependency-gated asks were unblocked.
 func (t *Tx) UnblockedRecipients() []string {
-	return append([]string(nil), t.unblockedRecipients...)
+	var roles []string
+	for _, m := range t.unblockedAsks {
+		if !slices.Contains(roles, m.To) {
+			roles = append(roles, m.To)
+		}
+	}
+	return roles
+}
+
+func (t *Tx) UnblockedAsks() []Message {
+	return append([]Message(nil), t.unblockedAsks...)
 }
 
 func (t *Tx) evaluateLocalProvider(ref, actor string) error {
@@ -314,8 +324,7 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	if err := t.event(m.ID, StateSent, actor); err != nil {
 		return err
 	}
-	if !slices.Contains(t.unblockedRecipients, m.To) {
-		t.unblockedRecipients = append(t.unblockedRecipients, m.To)
-	}
+	m.State, m.Due = StateSent, &due
+	t.unblockedAsks = append(t.unblockedAsks, *m)
 	return nil
 }

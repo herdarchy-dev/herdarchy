@@ -123,22 +123,32 @@ func nudgeWaiting(
 	}
 }
 
-func addNudgeTargets(targets map[string]bool, roles []string) {
-	for _, role := range roles {
-		targets[role] = true
+func addUnblockedAskTargets(targets map[string]bool, asks []store.Message) {
+	for _, m := range asks {
+		targets[m.To] = true
 	}
 }
-
-func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, roles []string) {
-	if len(roles) == 0 {
+func notifyUnblockedTasks(ctx context.Context, env Env, taskCommand string, asks []store.Message) {
+	for i := range asks {
+		notifyTask(ctx, env, taskCommand, taskStatusWorking, &asks[i])
+	}
+}
+func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, taskCommand string, asks []store.Message, roles ...string) {
+	notifyUnblockedTasks(ctx, env, taskCommand, asks)
+	targets := map[string]bool{}
+	addUnblockedAskTargets(targets, asks)
+	for _, role := range roles {
+		if role != "" {
+			targets[role] = true
+		}
+	}
+	if len(targets) == 0 {
 		return
 	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
 		return
 	}
-	targets := map[string]bool{}
-	addNudgeTargets(targets, roles)
 	nudgeWaiting(ctx, env, root, seed, agents, targets)
 }
 
