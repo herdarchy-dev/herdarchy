@@ -254,7 +254,7 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			return m, err
 		}
 		if updated != nil {
-			m = *updated
+			m.State, m.Due = updated.State, updated.Due
 		}
 	}
 	if err := t.relayBack(m); err != nil {
@@ -584,7 +584,7 @@ func (t *Tx) SendOn(role, id, body, actor string) (Message, error) {
 // Close closes the open message id for role, by actor, and sends reason to
 // the other role in a note on it, which it returns:
 //   - Only the sender closes an ask or forward, which withdraws it. The
-//     note wakes the recipient (except for User, where it is closed at once).
+//     note wakes the recipient unless the ask was waiting or to User.
 //   - Only the recipient closes a reply or a note. The note wakes nobody.
 //
 // Anything else is refused with mail_cannot_close.
@@ -598,13 +598,13 @@ func (t *Tx) Close(role, id, reason, actor string) (Message, error) {
 		return Message{}, err
 	case m == nil:
 		return Message{}, newError(CodeMailClose, "there is no message %s", id)
-	case m.State != StateSent && m.State != StateDelivered:
+	case m.State != StateSent && m.State != StateDelivered && !(m.State == StateWaiting && isAskKind(m.Kind)):
 		return Message{}, newError(CodeMailClose, "%s %s is %s already", m.Kind, id, m.State)
 	}
 	note := Message{From: role, Kind: KindNote, Re: &m.ID, Body: reason}
 	switch {
 	case isAskKind(m.Kind) && m.From == role:
-		note.To, note.Wakes = m.To, m.To != User
+		note.To, note.Wakes = m.To, m.To != User && m.State != StateWaiting
 	case isAskKind(m.Kind):
 		e := newError(CodeMailClose, "%s %s is from %s to %s: only its sender can close it", m.Kind, id, m.From, m.To)
 		if m.To == role {
@@ -656,8 +656,16 @@ func (t *Tx) ReturnAsk(m *Message, actor string) error {
 }
 
 func (t *Tx) setState(m *Message, state, actor string) error {
-	_, err := t.tx.ExecContext(t.ctx,
-		`UPDATE messages SET state = ? WHERE message_id = ?`, state, m.ID)
+	var err error
+	if m.State == StateWaiting && state == StateClosed {
+		due := t.now.UTC()
+		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=?,due=? WHERE message_id=?`, state, Stamp(due), m.ID)
+		if err == nil {
+			m.Due = &due
+		}
+	} else {
+		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=? WHERE message_id=?`, state, m.ID)
+	}
 	if err != nil {
 		return err
 	}

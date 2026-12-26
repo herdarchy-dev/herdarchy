@@ -162,8 +162,7 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 	return nil
 }
 
-// UnblockedRecipients returns unique recipients whose dependency-gated asks
-// became sent in this transaction, for callers to pass to nudgeWaiting.
+// UnblockedRecipients returns recipients whose dependency-gated asks were unblocked.
 func (t *Tx) UnblockedRecipients() []string {
 	return append([]string(nil), t.unblockedRecipients...)
 }
@@ -176,15 +175,12 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 		}
 		return err
 	}
-	if p.Kind == "pr" {
-		return err
-	}
 	state := ""
 	switch p.Kind {
 	case "ask":
 		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE message_id=? AND kind IN ('ask','forward')`, p.Value).Scan(&state)
 	case "task":
-		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq LIMIT 1`, p.Value).Scan(&state)
+		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1`, p.Value).Scan(&state)
 	case "decision":
 		var status, answer string
 		err = t.tx.QueryRowContext(t.ctx, `SELECT status,answer FROM decisions WHERE decision_key=?`, p.Value).Scan(&status, &answer)
@@ -225,7 +221,7 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if state == "" {
 		return nil
 	}
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT edge_id,consumer_ref FROM dep_edges WHERE provider_ref=? AND state='pending'`, p.String())
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT edge_id,consumer_ref FROM dep_edges WHERE provider_ref=? AND state<>?`, p.String(), state)
 	if err != nil {
 		return err
 	}
@@ -244,20 +240,18 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	}
 	consumers := map[string]bool{}
 	for _, e := range edges {
-		if state == "failed" {
-			var hadFailure bool
-			if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM dep_edges WHERE consumer_ref=? AND state='failed')`, e.consumer).Scan(&hadFailure); err != nil {
-				return err
-			}
-			if !hadFailure {
-				consumers[e.consumer] = true
-			} else if _, ok := consumers[e.consumer]; !ok {
+		if _, seen := consumers[e.consumer]; !seen {
+			if state == "failed" {
+				var failed bool
+				if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM dep_edges WHERE consumer_ref=? AND state='failed')`, e.consumer).Scan(&failed); err != nil {
+					return err
+				}
+				consumers[e.consumer] = !failed
+			} else {
 				consumers[e.consumer] = false
 			}
-		} else if _, ok := consumers[e.consumer]; !ok {
-			consumers[e.consumer] = false
 		}
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=? AND state='pending'`, state, Stamp(t.now), e.id); err != nil {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=? AND state<>?`, state, Stamp(t.now), e.id, state); err != nil {
 			return err
 		}
 	}

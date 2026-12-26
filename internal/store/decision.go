@@ -294,7 +294,6 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 			DecisionAnswered, in.MessageID, nowStamp, in.DecisionKey); err != nil {
 			return DecisionRecord{}, fmt.Errorf("record decision %s: %w", in.DecisionKey, err)
 		}
-		in.Status = DecisionAnswered
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = t.now.UTC()
 	} else {
