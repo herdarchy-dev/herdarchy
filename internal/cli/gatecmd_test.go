@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 )
 
 const parseGateHead = "aaaa111122223333"
@@ -131,7 +133,7 @@ func TestGateBashRefusalLiftedOnlyForInertData(t *testing.T) {
 		"gh pr merge 25 --body \"$(echo --match-head-commit " + head + ")\"",
 		"gh pr merge 25 --subject <(echo --match-head-commit " + head + ") --match-head-commit bbbb",
 		// over the size cap, a quiet command stays refused
-		"cat > f <<'EOF'\nherdr agent start foo\n" + strings.Repeat("x", maxLiftBytes) + "\nEOF\n",
+		"cat > f <<'EOF'\nherdr agent start foo\n" + strings.Repeat("x", gatecore.MaxLiftBytes) + "\nEOF\n",
 	}
 	for _, cmd := range refused {
 		if code, doc := h.result("gate", "bash", "--command", cmd); code != ExitRefused {
@@ -179,13 +181,13 @@ func TestMatchHeadArgReadsTopLevelWords(t *testing.T) {
 		"gh pr merge 1 --body \"$(echo --match-head-commit abc)\"":     "",
 		"gh pr merge 1 --squash":                                       "",
 	} {
-		if got, ok := matchHeadArg(cmd); !ok || got != want {
-			t.Errorf("matchHeadArg(%q) = %q, %v; want %q", cmd, got, ok, want)
+		if got, ok := gatecore.MatchHeadArg(cmd); !ok || got != want {
+			t.Errorf("MatchHeadArg(%q) = %q, %v; want %q", cmd, got, ok, want)
 		}
 	}
 	for _, cmd := range []string{"a; gh pr merge 1 --match-head-commit abc", "gh pr merge 1 | cat", "gh pr merge 1 &"} {
-		if _, ok := matchHeadArg(cmd); ok {
-			t.Errorf("matchHeadArg(%q) should fall back to the regex", cmd)
+		if _, ok := gatecore.MatchHeadArg(cmd); ok {
+			t.Errorf("MatchHeadArg(%q) should fall back to the regex", cmd)
 		}
 	}
 }

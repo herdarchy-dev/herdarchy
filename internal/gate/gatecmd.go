@@ -1,4 +1,4 @@
-package cli
+package gate
 
 import (
 	"path/filepath"
@@ -10,15 +10,15 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// maxLiftBytes bounds the text the parser looks at; longer text keeps the
+// MaxLiftBytes bounds the text the parser looks at; longer text keeps the
 // regex result unchanged.
-const maxLiftBytes = 16 << 10
+const MaxLiftBytes = 16 << 10
 
 type textSpan struct{ a, b int }
 
 const maxShellCommandDepth = 24
 
-func refusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
+func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
 func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 	if depth > maxShellCommandDepth {
@@ -219,7 +219,7 @@ func isShellNameStart(c byte) bool { return c == '_' || c >= 'a' && c <= 'z' || 
 // parseSimple parses text that is exactly one simple command and nothing else:
 // no list, pipe, background job, coprocess, group or function.
 func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
-	if len(text) > maxLiftBytes {
+	if len(text) > MaxLiftBytes {
 		return nil, nil, false
 	}
 	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
@@ -234,11 +234,11 @@ func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
 	return s, call, true
 }
 
-// leadingCdCwd returns the directory selected by an exact leading `cd WORD &&`
+// LeadingCdCwd returns the directory selected by an exact leading `cd WORD &&`
 // prefix at the head of a left-associative `&&` chain. The command text itself
 // remains unchanged for all policy checks.
-func leadingCdCwd(text, cwd string) string {
-	if len(text) > maxLiftBytes {
+func LeadingCdCwd(text, cwd string) string {
+	if len(text) > MaxLiftBytes {
 		return cwd
 	}
 	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
@@ -304,12 +304,12 @@ func containsCD(node syntax.Node) bool {
 	return found
 }
 
-// liftsRefusal reports whether a regex match of re can be dismissed: the whole
+// LiftsRefusal reports whether a regex match of re can be dismissed: the whole
 // text is one simple command from a small allowlist of commands that never run
 // their input, and re no longer matches after masking quoted-delimiter heredoc
 // bodies and non-flag single-quoted argument interiors. Everything else keeps
 // the regex refusal.
-func liftsRefusal(text string, re *regexp.Regexp) bool {
+func LiftsRefusal(text string, re *regexp.Regexp) bool {
 	s, call, ok := parseSimple(text)
 	if !ok || len(call.Assigns) > 0 {
 		return false
@@ -410,10 +410,10 @@ func safeGitGrepArgs(args []string) bool {
 	return true
 }
 
-// commitBoolShortFlags covers ASCII letters except git commit's value-taking
+// CommitBoolShortFlags covers ASCII letters except git commit's value-taking
 // short options (-C, -F, -S, -c, -m, -t, -u). Boolean flags such as -s and -o
 // stay included so clusters like -sn and -on are still caught.
-const commitBoolShortFlags = "A-BD-EG-RT-Za-bd-ln-sv-z"
+const CommitBoolShortFlags = "A-BD-EG-RT-Za-bd-ln-sv-z"
 
 func isQuotedFlag(s string) bool {
 	if len(s) < 2 || s[0] != '-' {
@@ -425,13 +425,13 @@ func isQuotedFlag(s string) bool {
 	return (s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z')
 }
 
-var reCommitShortNWord = regexp.MustCompile(`^-[` + commitBoolShortFlags + `]*n`)
+var reCommitShortNWord = regexp.MustCompile(`^-[` + CommitBoolShortFlags + `]*n`)
 
-// hasGitHookSkipAST walks parsed CallExprs on raw cmd text (unwrapping env and
+// HasGitHookSkipAST walks parsed CallExprs on raw cmd text (unwrapping env and
 // command) to catch quoted, spliced, escaped, or ANSI-C encoded git hook-skip
 // flags and global -c/--config-env hook overrides that regex rules can miss.
-func hasGitHookSkipAST(cmd string) bool {
-	if len(cmd) > maxLiftBytes || !strings.Contains(cmd, "git") {
+func HasGitHookSkipAST(cmd string) bool {
+	if len(cmd) > MaxLiftBytes || !strings.Contains(cmd, "git") {
 		return false
 	}
 	f, err := syntax.NewParser().Parse(strings.NewReader(cmd), "")
@@ -660,10 +660,10 @@ func literalParts(parts []syntax.WordPart) bool {
 	return true
 }
 
-// matchHeadArg reads --match-head-commit from the top-level argument words of
+// MatchHeadArg reads --match-head-commit from the top-level argument words of
 // a single simple command; the last occurrence wins, as in gh. ok is false when
 // the text is anything else, and the caller keeps the regex extraction.
-func matchHeadArg(cmd string) (sha string, ok bool) {
+func MatchHeadArg(cmd string) (sha string, ok bool) {
 	_, call, ok := parseSimple(cmd)
 	if !ok {
 		return "", false

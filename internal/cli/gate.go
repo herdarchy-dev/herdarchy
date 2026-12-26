@@ -249,8 +249,8 @@ var (
 	reChezmoiSourceDir      = regexp.MustCompile(`\bchezmoi\b[^;&|\n]*(?:--source|-S)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))`)
 	reLineContinuation      = regexp.MustCompile(`\\(?:\r\n|\r|\n)`)
 	reHookBypassNoVer       = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?:commit|push)\b[^;&|\n]*--no-verify\b`)
-	reHookBypassShortN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*(?:[\s']-[` + commitBoolShortFlags + `]*n[A-Za-z]*(?:$|[\s'=;|&)}` + "`" + `])|"-[` + commitBoolShortFlags + `]*n[A-Za-z]*")`)
-	reHookBypassAliasN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?i:alias)\.[^\s=;&|\n]+(?:=|\s+["'])[^\n]*\bcommit\b[^;&|\n]*[\s'"]-[` + commitBoolShortFlags + `]*n`)
+	reHookBypassShortN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*(?:[\s']-[` + gatecore.CommitBoolShortFlags + `]*n[A-Za-z]*(?:$|[\s'=;|&)}` + "`" + `])|"-[` + gatecore.CommitBoolShortFlags + `]*n[A-Za-z]*")`)
+	reHookBypassAliasN      = regexp.MustCompile(`\bgit\b[^;&|\n]*\b(?i:alias)\.[^\s=;&|\n]+(?:=|\s+["'])[^\n]*\bcommit\b[^;&|\n]*[\s'"]-[` + gatecore.CommitBoolShortFlags + `]*n`)
 	reHookBypassNoVerPrefix = regexp.MustCompile(`\bgit\b[^\n;|&]*?[\s'"]--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?(?:$|[\s'"=;|&)}` + "`" + `])`)
 	reHookBypassCfgPath     = regexp.MustCompile(`(?i)(?:-c\s*["']?core\.hooksPath\s*=|\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\bcore\.hooksPath\b|GIT_CONFIG_PARAMETERS\s*=[^;&|\n]*hooksPath|GIT_CONFIG_KEY_\d+\s*=\s*["']?core\.hooksPath|GIT_CONFIG_GLOBAL\s*=|\bHUSKY\s*=\s*0\b)`)
 	reHookBypassHookCfg     = regexp.MustCompile(`(?i)\bgit\b[^\n;|&]*(?:(?:(?:-c[ \t]+|--config-env(?:=|[ \t]+))["']?(?:core\.hooksPath|hook\.[^\s"'=]+)|-c["']?(?:core\.hooksPath|hook\.[^\s"'=]+=))|\bconfig\b[^\n;|&]*(?:\bhook\.[^\s"'=]+|[\s'"](?:--ed(?:i(?:t)?)?|-e|edit)(?:$|[\s'";|&)}` + "`" + `])))`)
@@ -316,8 +316,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
 	normCmd := reLineContinuation.ReplaceAllString(cmdText, "")
-	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !liftsRefusal(cmdText, re) }
-	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !liftsRefusal(cmdText, re) }
+	refuses := func(re *regexp.Regexp) bool { return re.MatchString(cmdText) && !gatecore.LiftsRefusal(cmdText, re) }
+	refusesNorm := func(re *regexp.Regexp) bool { return re.MatchString(normCmd) && !gatecore.LiftsRefusal(cmdText, re) }
 
 	// Load config strictly so malformed config files never fail open.
 	cfg, cf := loadGateConfig(env)
@@ -335,7 +335,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				next: "Use 'herdarchy worker spawn NAME --as worker --kind claude|codex|agy [--implementation --repo PATH --branch BRANCH]'."}
 			return finish()
 		}
-		if refusesHerdrPaneRunAgent(cmdText) {
+		if gatecore.RefusesHerdrPaneRunAgent(cmdText) {
 			msg := "direct agent CLI launch via 'herdr pane run' is refused"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
@@ -405,10 +405,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	if reHookBypassNoVer.MatchString(normCmd) ||
 		refusesNorm(reHookBypassShortN) ||
 		refusesNorm(reHookBypassAliasN) ||
-		hasGitHookSkipAST(cmdText) ||
+		gatecore.HasGitHookSkipAST(cmdText) ||
 		refusesNorm(reHookBypassNoVerPrefix) ||
-		(refusesNorm(reHookBypassCfgPath) && !hooksPathReadOnly(commandStr)) ||
-		(refusesNorm(reHookBypassHookCfg) && !hooksPathReadOnly(commandStr)) ||
+		(refusesNorm(reHookBypassCfgPath) && !gatecore.HooksPathReadOnly(commandStr)) ||
+		(refusesNorm(reHookBypassHookCfg) && !gatecore.HooksPathReadOnly(commandStr)) ||
 		(reGitGrepExecOpt.MatchString(normCmd) && reHookBypassMention.MatchString(normCmd)) ||
 		refusesNorm(reHookBypassSkipEnv) ||
 		reHookBypassEnvU.MatchString(normCmd) {
@@ -431,7 +431,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	}
 	var gatedOps []gatedOp
 	if refuses(reGHPRMerge) {
-		effectiveDir := leadingCdCwd(cmdText, cwd)
+		effectiveDir := gatecore.LeadingCdCwd(cmdText, cwd)
 		for _, seg := range reCmdSplit.Split(cmdText, -1) {
 			if !reGHPRMerge.MatchString(seg) {
 				continue
@@ -589,7 +589,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 3. Outbound text lint on `gh pr/issue/release` writes and `git commit`,
 	//    followed by PR-body draft hash verification on public `gh pr create`.
-	effectiveDir := leadingCdCwd(cmdText, cwd)
+	effectiveDir := gatecore.LeadingCdCwd(cmdText, cwd)
 	if reOutboundWrite.MatchString(cmdText) {
 		denylist := strings.TrimSpace(denylistOverride)
 		if denylist == "" {
@@ -818,7 +818,7 @@ func formatLintSummary(findings []lint.Finding) string {
 }
 
 func extractMatchHeadCommit(cmd string) string {
-	if sha, ok := matchHeadArg(cmd); ok {
+	if sha, ok := gatecore.MatchHeadArg(cmd); ok {
 		return sha
 	}
 	m := reMatchHeadCommit.FindStringSubmatch(cmd)
