@@ -22,7 +22,6 @@ type Input struct {
 	AgentStatus           string
 	TerminalTitle         string
 	TurnBusy, APIError    bool
-	QuestionWaiting       bool
 }
 
 // Project returns a deterministic label and whether the pane is managed.
@@ -57,7 +56,7 @@ func Project(in Input) (label string, managed bool) {
 		emoji = "🏁"
 	case status == "blocked":
 		emoji = "✋"
-	case in.QuestionWaiting || TerminalNeedsUserInput(in.TerminalTitle):
+	case TerminalNeedsUserInput(in.TerminalTitle):
 		emoji = "❓"
 	case isErrorStatus(status) || (in.APIError && status != "working" && !in.TurnBusy):
 		emoji = "🚨"
@@ -144,7 +143,7 @@ func TerminalNeedsUserInput(title string) bool {
 	for _, marker := range []string{
 		"waiting for input", "waiting for your input", "awaiting input", "awaiting your response",
 		"needs input", "needs your input", "input required", "approval required",
-		"permission required", "press enter to continue", "continue? (y/n)", "(y/n)", "(y/n)?",
+		"permission required", "press enter to continue", "(y/n)",
 	} {
 		if strings.Contains(s, marker) {
 			return true

@@ -61,11 +61,11 @@ func TestProjectStatusPriority(t *testing.T) {
 		input Input
 		want  string
 	}{
-		{name: "collected outranks blocked and question", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "blocked", QuestionWaiting: true, APIError: true}, want: "🏁 worker-a"},
+		{name: "collected outranks blocked and question", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "blocked", TerminalTitle: "Permission required", APIError: true}, want: "🏁 worker-a"},
 		{name: "closed outranks errors unless working", input: Input{Role: "lead-a", Tier: "lead", RoleState: "closed", AgentStatus: "idle", APIError: true}, want: "🤖 🏁 lead-a"},
 		{name: "working keeps collected role active", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "working"}, want: "🚧 worker-a"},
-		{name: "blocked outranks question", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "blocked", QuestionWaiting: true}, want: "✋ worker-a"},
-		{name: "question outranks API error", input: Input{Role: "meta", Tier: "meta", AgentStatus: "failed", QuestionWaiting: true}, want: "🤖 ❓ meta"},
+		{name: "blocked outranks question", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "blocked", TerminalTitle: "Permission required"}, want: "✋ worker-a"},
+		{name: "question outranks API error", input: Input{Role: "meta", Tier: "meta", AgentStatus: "failed", TerminalTitle: "Permission required"}, want: "🤖 ❓ meta"},
 		{name: "terminal prompt outranks API error", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "error", TerminalTitle: "Permission required"}, want: "❓ worker-a"},
 		{name: "error status", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "failed"}, want: "🚨 worker-a"},
 		{name: "API error while idle", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "idle", APIError: true}, want: "🚨 worker-a"},
