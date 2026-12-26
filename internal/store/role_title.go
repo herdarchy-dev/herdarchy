@@ -7,16 +7,15 @@ import (
 	"time"
 )
 
-// RoleTitle is the identity and lifecycle state of the role owning a pane.
+// RoleTitle is the identity of the active role owning a pane.
 type RoleTitle struct {
-	Role      string
-	Tier      string
-	RoleState string
+	Role string
+	Tier string
 }
 
 // RoleTitleForPane reads the current title data for pane from the local
-// store. It performs one read-only query with a 200ms busy timeout and does
-// not migrate, create, or modify the store.
+// store. It returns active roles only. It performs one read-only query with a
+// 200ms busy timeout and does not migrate, create, or modify the store.
 func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, error) {
 	if pane == "" {
 		return RoleTitle{}, false, nil
@@ -39,16 +38,16 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			FROM goose_db_version
 			WHERE is_applied = 1
 		), matching_role AS (
-			SELECT role, tier, state FROM roles
+			SELECT role, tier FROM roles
 			WHERE pane_id = ? AND state = 'active'
 			ORDER BY role
 			LIMIT 1
 		)
-		SELECT r.role, r.tier, r.state
+		SELECT r.role, r.tier
 		FROM schema_version v
 		JOIN matching_role r ON 1 = 1
 		WHERE v.version = ?`, pane, SchemaVersion).
-		Scan(&title.Role, &title.Tier, &title.RoleState)
+		Scan(&title.Role, &title.Tier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTitle{}, false, nil
 	}

@@ -175,7 +175,7 @@ func tabTitleInput(ctx context.Context, env Env, pane herdr.Pane) (tabtitle.Inpu
 	if err != nil || !found {
 		return tabtitle.Input{}, false
 	}
-	in.Role, in.Tier, in.RoleState = role.Role, role.Tier, role.RoleState
+	in.Role, in.Tier = role.Role, role.Tier
 	if pane.AgentSession == nil || pane.AgentSession.Value == "" {
 		return in, true
 	}

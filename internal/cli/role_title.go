@@ -38,7 +38,7 @@ func newRoleTitleCmd(env Env) *cobra.Command {
 				return nil
 			}
 			data, found, err := store.RoleTitleForPane(cmd.Context(), root, paneID)
-			if err != nil || !found || data.RoleState != store.RoleActive {
+			if err != nil || !found {
 				return nil
 			}
 			title := data.Role
