@@ -131,20 +131,28 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		}
 		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
 		changed := arranged.TabID != "" && (saved.PaneID != target.PaneID || saved.TabID != arranged.TabID || arranged.WorkspaceID != "" && saved.WorkspaceID != arranged.WorkspaceID)
-		saved.PaneID = target.PaneID
+		tabID, workspaceID := saved.TabID, saved.WorkspaceID
 		if arranged.TabID != "" {
-			saved.TabID = arranged.TabID
-			if arranged.WorkspaceID != "" {
-				saved.WorkspaceID = arranged.WorkspaceID
-			}
+			tabID = arranged.TabID
+		}
+		if arranged.WorkspaceID != "" {
+			workspaceID = arranged.WorkspaceID
 		}
 		if changed {
 			if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-				return tx.RebindRolePane(saved.Role, target.PaneID, saved.TabID, saved.WorkspaceID, saved.AgentKind)
+				current, ok, err := tx.Role(saved.Role)
+				if err != nil {
+					return err
+				}
+				if !ok || current.State != store.RoleActive || current.Tier != saved.Tier || current.PaneID != saved.PaneID || current.TabID != saved.TabID || current.WorkspaceID != saved.WorkspaceID {
+					return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q changed while arranging; refresh state and retry", saved.Role), Next: "Refresh the role state and retry."}
+				}
+				return tx.RebindRolePane(saved.Role, target.PaneID, tabID, workspaceID, saved.AgentKind)
 			}); err != nil {
 				return fail(storeFailure(err))
 			}
 		}
+		saved.PaneID, saved.TabID, saved.WorkspaceID = target.PaneID, tabID, workspaceID
 		if arrangeErr == nil && arranged.TabID != "" && effectiveLabel == "" {
 			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, arranged.TabID)
 		}

@@ -139,15 +139,12 @@ func syncAdoptedTabTitle(ctx context.Context, client herdr.Client, root string, 
 }
 
 func syncLeadTabTitle(ctx context.Context, env Env, root string, rec store.RoleRecord) {
-	var session *herdr.AgentSession
-	status := ""
 	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
 		for _, agent := range agents {
 			if agent.PaneID == rec.PaneID {
-				session, status = agent.AgentSession, agent.Status
-				break
+				syncHandoffTabTitle(ctx, env, root, rec, agent.AgentSession, agent.Status, rec.TabID)
+				return
 			}
 		}
 	}
-	syncHandoffTabTitle(ctx, env, root, rec, session, status, rec.TabID)
 }

@@ -492,8 +492,7 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	arrangeLead := d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead
-	if arrangeLead {
+	if d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead {
 		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, saved.PaneID, saved.TabID, saved.WorkspaceID, true, "")
 		tabID, workspaceID := arranged.TabID, arranged.WorkspaceID
 		if tabID == "" {
