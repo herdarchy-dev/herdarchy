@@ -232,9 +232,9 @@ func restoreMovedTabTitle(ctx context.Context, env Env, client herdr.Client, roo
 	if err == nil && !tabtitle.CanReplace(tab.Label, "", rec.Role, rec.Tier) {
 		return ""
 	}
-	roleTitleText := roleTitle(rec.Role, "")
+	roleTitleText := roleTitle(rec.Role, "", rec.Tier)
 	if data, found, rerr := store.RoleTitleForPane(ctx, root, rec.PaneID); rerr == nil && found {
-		roleTitleText = roleTitle(data.Role, data.AskBody)
+		roleTitleText = roleTitle(data.Role, data.AskBody, data.Tier)
 	}
 	event := ""
 	if moved.Status == "" {

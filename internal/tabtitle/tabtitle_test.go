@@ -91,6 +91,46 @@ func TestCleanTextAndUsefulTerminalTitle(t *testing.T) {
 	}
 }
 
+func TestCleanTextTruncatesWithoutDanglingFragments(t *testing.T) {
+	t.Parallel()
+	balanced := strings.Repeat("a", 23) + " `ok`" + strings.Repeat("b", 20)
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{
+			name:  "trailing colon",
+			input: strings.Repeat("a", MaxTitleRunes-1) + ":rest",
+			want:  strings.Repeat("a", MaxTitleRunes-1),
+		},
+		{
+			name:  "unclosed backtick fragment",
+			input: strings.Repeat("a", 26) + " `" + strings.Repeat("b", 20),
+			want:  strings.Repeat("a", 26),
+		},
+		{
+			name:  "dangling backtick",
+			input: strings.Repeat("a", MaxTitleRunes-2) + " `rest",
+			want:  strings.Repeat("a", MaxTitleRunes-2),
+		},
+		{
+			name:  "balanced code fragment",
+			input: balanced,
+			want:  string([]rune(balanced)[:MaxTitleRunes]),
+		},
+		{
+			name:  "untruncated colon is preserved",
+			input: "release:",
+			want:  "release:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CleanText(tc.input); got != tc.want {
+				t.Fatalf("CleanText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFirstNonEmptyLineAndResolveTitle(t *testing.T) {
 	t.Parallel()
 	for _, nudge := range []string{

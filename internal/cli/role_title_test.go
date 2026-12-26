@@ -126,6 +126,21 @@ func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
 	}
 }
 
+func TestRoleTitleUsesAskBodyExceptForLeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role, tier, body, want string
+	}{
+		{role: "lead-example", tier: store.TierLead, body: "Inspect build cache", want: "lead-example"},
+		{role: "worker-example", tier: store.TierWorker, body: "Inspect build cache", want: "worker-example: Inspect build cache"},
+		{role: "meta", tier: store.TierMeta, body: "Inspect build cache", want: "meta: Inspect build cache"},
+	} {
+		if got := roleTitle(tc.role, tc.body, tc.tier); got != tc.want {
+			t.Errorf("roleTitle(%q, %q, %q) = %q, want %q", tc.role, tc.body, tc.tier, got, tc.want)
+		}
+	}
+}
+
 func TestRoleTitleFollowsMostRecentlyShownOpenMessage(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
