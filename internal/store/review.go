@@ -229,7 +229,7 @@ func (s *Snapshot) ActiveAskForRole(role string) (Message, bool, error) {
 		return Message{}, false, nil
 	}
 	msgs, err := s.messages(
-		`WHERE recipient = ? AND kind IN ('ask', 'forward') AND state IN ('sent', 'delivered') ORDER BY seq DESC LIMIT 1`,
+		`WHERE recipient = ? AND kind IN ('ask', 'forward') AND `+deliverableMessageStatePredicate("state")+` ORDER BY seq DESC LIMIT 1`,
 		role,
 	)
 	if err != nil || len(msgs) == 0 {

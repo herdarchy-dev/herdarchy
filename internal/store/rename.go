@@ -112,7 +112,7 @@ func RenameRole(ctx context.Context, root string, seed Seed, now time.Time, old,
 		}{
 			{`UPDATE roles SET parent_role=? WHERE parent_role=?`, []any{new, old}},
 			{`UPDATE roles SET role=? WHERE role=?`, []any{new, old}},
-			{`UPDATE messages SET sender=CASE WHEN sender=? THEN ? ELSE sender END, recipient=CASE WHEN recipient=? THEN ? ELSE recipient END WHERE state IN ('sent','delivered') AND (sender=? OR recipient=?)`, []any{old, new, old, new, old, old}},
+			{`UPDATE messages SET sender=CASE WHEN sender=? THEN ? ELSE sender END, recipient=CASE WHEN recipient=? THEN ? ELSE recipient END WHERE ` + unsettledMessageStatePredicate("state") + ` AND (sender=? OR recipient=?)`, []any{old, new, old, new, old, old}},
 			{`UPDATE handoffs SET role=?,updated_at=? WHERE role=? AND state IN ('preparing','staged')`, []any{new, Stamp(now), old}},
 			{`UPDATE evidence SET role=? WHERE role=?`, []any{new, old}},
 		}
