@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -260,7 +261,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			return err
 		}
 		if isOpenAskToRole(orig, caller) {
-			if evErr := checkDoneEvidenceInTx(tx, caller, orig.TaskID, isImpl, headSHA); evErr != nil {
+			if evErr := gatecore.CheckDoneEvidenceInTx(tx, caller, orig.TaskID, isImpl, headSHA); evErr != nil {
 				return evErr
 			}
 		}
@@ -475,7 +476,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				return err
 			}
 			if isOpenAskToRole(orig, from) {
-				if evErr := checkDoneEvidenceInTx(tx, from, orig.TaskID, isImpl, headSHA); evErr != nil {
+				if evErr := gatecore.CheckDoneEvidenceInTx(tx, from, orig.TaskID, isImpl, headSHA); evErr != nil {
 					return evErr
 				}
 			}

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
@@ -533,9 +533,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
 				if commonDir != "" {
 					for _, branchOverride := range reviewBranches {
-						if _, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, gop.dir, branchOverride, "", headSHA); revFail != nil {
-							record(false, revFail.message)
-							r.failure = revFail
+						if _, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, gop.dir, branchOverride, "", headSHA); err != nil {
+							record(false, err.Error())
+							r.failure = reviewGateFailure(err)
 							return finish()
 						}
 					}
@@ -572,37 +572,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				key := strings.TrimSpace(approvalKey)
 				if gop.op == "merge" {
 					key = gop.approvalKey
-					if supplied := strings.TrimSpace(approvalKey); supplied != "" && supplied != key {
-						checkErr = &store.Error{Code: store.CodeApprovalRequired,
-							Err: fmt.Errorf("no approval for this PR: expected decision key %q, supplied key %q does not match", key, supplied)}
-						return nil
-					}
 				}
-				if key != "" || gop.op == "merge" {
-					rec, err := s.CheckApproval(key, headSHA)
-					if err != nil {
-						var se *store.Error
-						if gop.op == "merge" && errors.As(err, &se) && se.Code == store.CodeApprovalRequired {
-							checkErr = &store.Error{Code: store.CodeApprovalRequired,
-								Err: fmt.Errorf("no approval for this PR: no recorded approval for decision key %q", key)}
-						} else {
-							checkErr = err
-						}
-						return nil
-					}
-					if rec.Kind != store.DecisionApproval || !strings.EqualFold(strings.TrimSpace(rec.Operation), gop.op) {
-						checkErr = &store.Error{
-							Code: store.CodeApprovalRequired,
-							Err: fmt.Errorf("approval key %q (kind=%s, operation=%q) does not authorize operation %q",
-								key, rec.Kind, rec.Operation, gop.op),
-						}
-					} else if gop.op == "merge" && strings.TrimSpace(rec.Prompt) == "" {
-						checkErr = &store.Error{Code: store.CodeApprovalRequired,
-							Err: fmt.Errorf("merge decision %q is missing its approval ask", key)}
-					}
-					return nil
-				}
-				_, checkErr = s.CheckApprovalByOperation(gop.op, headSHA)
+				_, checkErr = gatecore.CheckOperationApproval(s, key, approvalKey, gop.op, headSHA, gop.op == "merge")
 				return nil
 			}); err != nil {
 				r.failure = storeFailure(err)
@@ -918,9 +889,9 @@ func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cm
 			next:    "Run 'herdarchy review --pr-body <draft-file>' inside the repository before creating the PR.",
 		}
 	}
-	rev, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, cwd, "", "", headSHA)
-	if revFail != nil {
-		return revFail
+	rev, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", headSHA)
+	if err != nil {
+		return reviewGateFailure(err)
 	}
 	if rev.PRBodyHash == "" {
 		return &failure{

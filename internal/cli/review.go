@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -483,9 +484,9 @@ func runReviewCheck(ctx context.Context, env Env, headSHA, baseRef, cwd string, 
 		return report(env, asJSON, r)
 	}
 
-	rec, carriedOver, cf := verifyAcceptedReviewOrRangeDiff(ctx, env, d, gitCommonDir, cwd, "", baseRef, headSHA)
-	if cf != nil {
-		r.failure = cf
+	rec, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, "", baseRef, headSHA)
+	if err != nil {
+		r.failure = reviewGateFailure(err)
 		return report(env, asJSON, r)
 	}
 	r.outcome = OutcomeOK
@@ -506,96 +507,16 @@ func runReviewCheck(ctx context.Context, env Env, headSHA, baseRef, cwd string, 
 	return report(env, asJSON, r)
 }
 
-func verifyAcceptedReviewOrRangeDiff(ctx context.Context, env Env, d deployment, gitCommonDir, cwd, branchOverride, baseRef, headSHA string) (store.ReviewRecord, bool, *failure) {
-	var exactRec store.ReviewRecord
-	var exactFound bool
-	var branchRec store.ReviewRecord
-	var branchFound bool
-	branch := strings.TrimSpace(branchOverride)
-	if branch == "" {
-		branch = resolveGitBranch(ctx, env.Runner, cwd)
+func reviewGateFailure(err error) *failure {
+	var gateErr *gatecore.ReviewError
+	if errors.As(err, &gateErr) {
+		return &failure{code: gateErr.Code, scope: "review", exit: ExitRefused, message: gateErr.Message, next: gateErr.Next}
 	}
-	expectedBase := resolveMergeBaseForCheck(ctx, env.Runner, cwd, baseRef, headSHA)
-
-	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		if _, err := s.Enrollment(d.seed()); err != nil {
-			return err
-		}
-		var rerr error
-		exactRec, exactFound, rerr = s.LatestReviewForHead(gitCommonDir, headSHA)
-		if rerr != nil {
-			return rerr
-		}
-		if branch != "" {
-			branchRec, branchFound, rerr = s.LatestReviewForBranch(gitCommonDir, branch)
-			if rerr != nil {
-				return rerr
-			}
-		}
-		return nil
-	}); err != nil {
-		return store.ReviewRecord{}, false, storeFailure(err)
-	}
-
-	if exactFound {
-		if exactRec.Verdict != store.VerdictAccept {
-			return store.ReviewRecord{}, false, &failure{
-				code:    store.CodeReviewRejected,
-				scope:   "review",
-				exit:    ExitRefused,
-				message: fmt.Sprintf("latest review for HEAD %s is REJECT (%s)", shortSHA(headSHA), exactRec.ReviewID),
-				next:    "Fix the blocker findings, commit, and re-run 'herdarchy review'.",
-			}
-		}
-		// Prevent --base HEAD~1 partial-diff bypass: when a target merge-base is resolvable,
-		// the recorded review's base_sha MUST match it.
-		if expectedBase != "" && (exactRec.BaseSHA == "" || exactRec.BaseSHA != expectedBase) {
-			return store.ReviewRecord{}, false, &failure{
-				code:    store.CodeReviewRequired,
-				scope:   "review",
-				exit:    ExitRefused,
-				message: fmt.Sprintf("review for HEAD %s used base %s, which does not match target merge-base %s", shortSHA(headSHA), shortSHA(exactRec.BaseSHA), shortSHA(expectedBase)),
-				next:    "Re-run 'herdarchy review' against the target base branch.",
-			}
-		}
-		return exactRec, false, nil
-	}
-
-	// Attempt linear rebase carry-over strictly from the newest review on the same branch.
-	if branchFound && branchRec.Verdict == store.VerdictAccept && branchRec.BaseSHA != "" && branchRec.HeadSHA != "" {
-		if expectedBase != "" {
-			ok, _ := review.VerifyRangeDiffUnchanged(ctx, env.Runner, cwd, branchRec.BaseSHA, branchRec.HeadSHA, expectedBase, headSHA)
-			if ok {
-				return branchRec, true, nil
-			}
-		}
-	}
-
-	return store.ReviewRecord{}, false, &failure{
-		code:    store.CodeReviewRequired,
-		scope:   "review",
-		exit:    ExitRefused,
-		message: fmt.Sprintf("no ACCEPT review recorded for HEAD %s", shortSHA(headSHA)),
-		next:    "Run 'herdarchy review' to obtain an ACCEPT verdict for the current HEAD.",
-	}
+	return storeFailure(err)
 }
 
 func resolveGitBranch(ctx context.Context, runner command.Runner, cwd string) string {
 	return vcs.ResolveBranch(ctx, runner, cwd)
-}
-
-func resolveMergeBaseForCheck(ctx context.Context, runner command.Runner, cwd, baseRef, headSHA string) string {
-	if runner == nil {
-		return ""
-	}
-	ref := strings.TrimSpace(baseRef)
-	if ref == "" {
-		ref = vcs.ResolveFirstRef(ctx, runner, cwd, []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"})
-	}
-	if ref == "" {
-		return ""
-	}
-	return vcs.ResolveFirstMergeBase(ctx, runner, cwd, []string{ref}, headSHA)
 }
 
 func newReviewListCmd(env Env) *cobra.Command {
