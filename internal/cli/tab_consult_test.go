@@ -259,13 +259,6 @@ func TestTabConsultMarkSetsTitleAndSyncsManagedLabel(t *testing.T) {
 	if label != "💬 💤 Planning room" || tokens[consultToken] != "1" || tokens[consultTitleToken] != "Planning room" {
 		t.Fatalf("label=%q tokens=%v", label, tokens)
 	}
-	cachePath, err := tabTitleCachePath(func(key string) string { return h.env[key] }, "consult-session", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state := loadTabTitleCache(cachePath); state.LastLabel != label || state.LastActiveTitle != "Planning room" {
-		t.Fatalf("consult title cache = %+v", state)
-	}
 	if err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
 		t.Fatal("--mark --label --clear should be rejected")
 	}

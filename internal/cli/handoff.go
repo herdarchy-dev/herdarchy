@@ -19,7 +19,6 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
-	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 const maxHandoffNotesBytes = 128 * 1024
@@ -722,7 +721,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	}
 	roleRecord.PaneID = target.PaneID
 	if !leadArrangementFailed {
-		syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
+		syncPaneTabTitle(ctx, env, roleRecord.PaneID)
 	}
 
 	r.outcome, r.data = OutcomeOK, committed
@@ -1002,7 +1001,7 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 		if firstTabID != "" {
 			cleanLabel := strings.TrimSpace(firstTabLabel)
 			evictedTabLabel := cleanLabel
-			if tabtitle.IsGenericTabLabel(cleanLabel) || strings.HasPrefix(cleanLabel, "🤖") ||
+			if strings.HasPrefix(cleanLabel, "🤖") ||
 				cleanLabel == trimmedLabel || validateMetaTabLabel(firstTabLabel) != nil {
 				evictedTabLabel = ""
 			}
@@ -1111,6 +1110,6 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 		return tx.RebindRolePane(roleName, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
 	})
 	if err == nil && roleName != store.Meta && arrangedRole.Tier == store.TierLead {
-		syncHandoffTabTitle(mctx, env, h.d.root, arrangedRole, target.AgentSession, target.Status, res.TabID)
+		syncPaneTabTitle(mctx, env, arrangedRole.PaneID)
 	}
 }

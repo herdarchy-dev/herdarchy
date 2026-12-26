@@ -12,7 +12,6 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
-	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 func newRoleMoveCmd(env Env) *cobra.Command {
@@ -185,7 +184,12 @@ func runRoleMove(ctx context.Context, env Env, roleName, wsID, label, parent str
 		return report(env, asJSON, r)
 	}
 	if movedInHerdr && movedAgent != nil {
-		restoredTitle = restoreMovedTabTitle(ctx, env, client, d.root, updated, *movedAgent)
+		syncPaneTabTitle(ctx, env, updated.PaneID)
+		if updated.TabID != "" {
+			if tab, err := client.TabGet(ctx, updated.TabID); err == nil {
+				restoredTitle = tab.Label
+			}
+		}
 	}
 	data := map[string]any{"role": updated.Role, "tier": updated.Tier, "pane_id": updated.PaneID, "workspace_id": updated.WorkspaceID, "tab_id": updated.TabID, "parent_role": updated.ParentRole, "moved_workspace": movedInHerdr}
 	if closedEmptyTab != "" {
@@ -222,50 +226,6 @@ func findSoleIdleShellTab(ctx context.Context, client herdr.Client, wsID string,
 		return ""
 	}
 	return tabs[0].TabID
-}
-
-func restoreMovedTabTitle(ctx context.Context, env Env, client herdr.Client, root string, rec store.RoleRecord, moved herdr.Agent) string {
-	if rec.TabID == "" {
-		return ""
-	}
-	tab, err := client.TabGet(ctx, rec.TabID)
-	if err == nil && !tabtitle.CanReplace(tab.Label, "", rec.Role, rec.Tier) {
-		return ""
-	}
-	roleTitleText := roleTitle(rec.Role, "", rec.Tier)
-	if data, found, rerr := store.RoleTitleForPane(ctx, root, rec.PaneID); rerr == nil && found {
-		roleTitleText = roleTitle(data.Role, data.AskBody, data.Tier)
-	}
-	event := ""
-	if moved.Status == "" {
-		event = "Stop"
-	}
-	apply := func(state *tabTitleCache) string {
-		title := tabtitle.ResolveTitle(roleTitleText, "", state.LastActiveTitle, "", "", moved.CWD)
-		label := tabtitle.FormatLabel(event, moved.Status, title, rec.Tier)
-		if err := client.TabRename(ctx, rec.TabID, label); err != nil {
-			return ""
-		}
-		state.LastLabel = label
-		state.LastActiveTitle = title
-		return label
-	}
-	if moved.AgentSession != nil && moved.AgentSession.Value != "" {
-		if cacheFile, cerr := tabTitleCachePath(env.Getenv, moved.AgentSession.Value, true); cerr == nil {
-			out := ""
-			_ = withTabTitleLock(cacheFile, func() error {
-				state := loadTabTitleCache(cacheFile)
-				state.SessionID = moved.AgentSession.Value
-				if out = apply(&state); out != "" {
-					saveTabTitleCache(cacheFile, state)
-				}
-				return nil
-			})
-			return out
-		}
-	}
-	var state tabTitleCache
-	return apply(&state)
 }
 
 func findMovedAgent(agents []herdr.Agent, wsID string, prev herdr.Agent, roleName string) *herdr.Agent {

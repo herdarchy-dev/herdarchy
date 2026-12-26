@@ -7,12 +7,11 @@ import (
 	"time"
 )
 
-// RoleTitle is the role identity and the open ask or forward most recently shown to it.
+// RoleTitle is the identity and lifecycle state of the role owning a pane.
 type RoleTitle struct {
-	Role    string
-	Tier    string
-	AskBody string
-	AskID   string
+	Role      string
+	Tier      string
+	RoleState string
 }
 
 // RoleTitleForPane reads the current title data for pane from the local
@@ -40,24 +39,16 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			FROM goose_db_version
 			WHERE is_applied = 1
 		), matching_role AS (
-			SELECT role, tier FROM roles
-			WHERE pane_id = ? AND state = 'active'
-			ORDER BY role LIMIT 1
-		)
-		SELECT r.role, r.tier, COALESCE(m.body, ''), COALESCE(m.message_id, '')
-		FROM schema_version v
-		JOIN matching_role r ON 1 = 1
-		LEFT JOIN messages m ON m.seq = (
-			SELECT m2.seq FROM messages m2
-			LEFT JOIN verdict_requests vr ON vr.message_id = m2.message_id
-			WHERE m2.recipient = r.role
-			  AND `+deliverableMessageStatePredicate("m2.state")+`
-			  AND m2.kind IN ('ask', 'forward')
-			ORDER BY (vr.at IS NULL), vr.at DESC, m2.seq
+			SELECT role, tier, state FROM roles
+			WHERE pane_id = ? AND state IN ('active', 'collected', 'closed')
+			ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'collected' THEN 1 ELSE 2 END, role
 			LIMIT 1
 		)
+		SELECT r.role, r.tier, r.state
+		FROM schema_version v
+		JOIN matching_role r ON 1 = 1
 		WHERE v.version = ?`, pane, SchemaVersion).
-		Scan(&title.Role, &title.Tier, &title.AskBody, &title.AskID)
+		Scan(&title.Role, &title.Tier, &title.RoleState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTitle{}, false, nil
 	}

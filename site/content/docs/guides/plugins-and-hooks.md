@@ -46,7 +46,7 @@ When a Herdr event fires, the plugin searches for `herdarchy` on `PATH` and then
 
 ### Tab labels
 
-Agent hooks and the Herdr plugin format each managed tab label as `prefix status title`—for example, `🤖 🚧 lead-example: Fix the login bug`. The prefix identifies whether the pane holds a top-level role, a consultation session, or a Worker:
+Agent hooks and the Herdr plugin project current pane state into each managed tab label as `prefix status name`—for example, `🤖 🚧 lead-example`. The prefix identifies whether the pane holds a top-level role, a consultation session, or a Worker:
 
 | Prefix | Tab                                                                                                                    |
 | ------ | ---------------------------------------------------------------------------------------------------------------------- |
@@ -54,27 +54,9 @@ Agent hooks and the Herdr plugin format each managed tab label as `prefix status
 | 💬     | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
 | none   | A Worker or any other agent                                                                                            |
 
-The status emoji reflects the agent's current turn or lifecycle state:
+Status priority is `🏁` for a collected or closed role that is not working, then `✋` blocked, `❓` waiting for a question or terminal input, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise.
 
-| Status | Meaning                                                                                                                                |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 🚧     | Working on a turn                                                                                                                      |
-| ✋     | Blocked: waiting for approval or input. A fixed notice replaces the title. Older labels use ⛔, which is still recognized              |
-| ✅     | The turn ended                                                                                                                         |
-| 💤     | Idle                                                                                                                                   |
-| 🚨     | An API error ended the turn, such as a 429 or 403 response. A successful model request retry clears it and restores the working status |
-| 🏁     | Finished: the role was collected with `worker collect --keep-open`, or its record is closed                                            |
-
-Herdarchy derives the title segment from the role record or terminal metadata and truncates every title at 32 characters. For a tracked role, the title combines the role's name with the first line of its open ask. For untracked tabs, Herdarchy uses the first useful value from this fallback order:
-
-1. the terminal title;
-2. the last title that the tab had;
-3. the first line of the prompt;
-4. the name of the working directory.
-
-To prevent noisy tab bars, Herdarchy skips terminal titles that look like file paths, shell prompts, or raw command lines. Specifically, a terminal title is ignored when it starts with `env`, `cd`, or `KEY=VALUE`, or when it contains flags (`-x`, `--name`) or shell operators (`&&`, `||`, `;`, `|`).
-
-Manual tab renames are preserved so Herdarchy never overwrites labels you choose yourself. Once Herdarchy has set a tab's label, it only updates that label if the current text still matches what Herdarchy last wrote. Before setting a label for the first time, Herdarchy replaces only default names, the role's own name, or labels that already carry a status emoji.
+Meta, Lead, and Worker labels use the role name only; incoming asks do not change that name. A marked consultation uses its explicit title, then the working-directory name, then `consult`. Unmanaged panes—including shell tabs and manually named tabs—are left alone. A managed role label is projected from current Herdr and store state, so a stale or corrupted label is repaired on the next sync. `tab consult --clear` explicitly removes the `💬 ` prefix when clearing a consultation mark.
 
 ## Worker names follow the model
 

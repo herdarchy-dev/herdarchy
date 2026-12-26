@@ -117,7 +117,11 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 				return report(env, o.asJSON, r)
 			}
 		}
-		syncConsultTabTitle(ctx, env, strings.TrimSpace(o.mark), o.clear, strings.TrimSpace(o.label) != "")
+		if o.clear {
+			clearConsultTabTitle(ctx, client, strings.TrimSpace(o.mark))
+		} else {
+			syncPaneTabTitle(ctx, env, strings.TrimSpace(o.mark))
+		}
 		action := "marked"
 		if o.clear {
 			action = "cleared"
@@ -199,7 +203,9 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		initialLabel := ""
 		if strings.TrimSpace(o.label) != "" {
 			consultTitle = tabtitle.CleanText(o.label)
-			initialLabel = tabtitle.FormatLabel("", string(herdr.Idle), consultTitle, "consult")
+			initialLabel, _ = tabtitle.Project(tabtitle.Input{
+				Consult: true, ConsultTitle: consultTitle, CWD: cwd, AgentStatus: string(herdr.Idle),
+			})
 		}
 		ref, createErr := client.TabCreate(ctx, workspaceID, cwd, initialLabel, paneEnv)
 		if createErr != nil {
@@ -278,7 +284,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	syncConsultTabTitle(ctx, env, paneID, false, false)
+	syncPaneTabTitle(ctx, env, paneID)
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}
 	return finishTabConsult(env, r, o.asJSON, data, fmt.Sprintf("launched %s consultation agent in pane %s", o.kind, paneID))
@@ -418,6 +424,23 @@ func resolveConsultWorkspace(ctx context.Context, env Env, client herdr.Client, 
 func consultAgentName(paneID string) string {
 	sum := sha256.Sum256([]byte(paneID))
 	return "consult-" + hex.EncodeToString(sum[:4])
+}
+
+func clearConsultTabTitle(ctx context.Context, client herdr.Client, paneID string) {
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return
+	}
+	for _, pane := range panes {
+		if pane.PaneID != paneID || pane.TabID == "" {
+			continue
+		}
+		tab, err := client.TabGet(ctx, pane.TabID)
+		if err == nil && strings.HasPrefix(tab.Label, "💬 ") {
+			_ = client.TabRename(ctx, pane.TabID, strings.TrimPrefix(tab.Label, "💬 "))
+		}
+		return
+	}
 }
 
 func tabConsultHerdrFailure(operation string, err error) *failure {

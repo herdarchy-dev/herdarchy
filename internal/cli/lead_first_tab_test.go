@@ -85,6 +85,13 @@ func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...str
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
 		return nil, errors.New("unknown pane: " + line)
+	case "tab get":
+		for _, tab := range r.tabs {
+			if tab.TabID == args[2] {
+				return json.Marshal(map[string]any{"result": map[string]any{"tab": tab}})
+			}
+		}
+		return nil, errors.New("unknown tab: " + line)
 	case "tab rename":
 		for i := range r.tabs {
 			if r.tabs[i].TabID == args[2] {
@@ -241,7 +248,7 @@ func runHandoffCommitLeadFirstTab(t *testing.T, outgoingFirst bool) {
 		t.Fatalf("committed lead binding = %v, want [w2:p-target|w2:t1]", got)
 	}
 	joined := strings.Join(r.calls, "\n")
-	if !strings.Contains(joined, "herdr pane move w2:p-target --tab w2:t1 --split right --no-focus") || !strings.Contains(joined, "herdr tab rename w2:t1 🤖 💤 lead-layout") {
+	if !strings.Contains(joined, "herdr pane move w2:p-target --tab w2:t1 --split right --no-focus") || (!outgoingFirst && !strings.Contains(joined, "herdr tab rename w2:t1 🤖 💤 lead-layout")) {
 		t.Fatalf("lead handoff layout calls = %s", joined)
 	}
 	if outgoingFirst {

@@ -31,7 +31,7 @@ func seedRoleTitleStore(t *testing.T, h *harness, pane string) string {
 	return filepath.Join(root, store.FileName)
 }
 
-func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
+func TestRoleTitleIgnoresOpenAskPreview(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	path := seedRoleTitleStore(t, h, "pane-1")
@@ -50,7 +50,7 @@ func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
 	if code := h.run("role", "title"); code != ExitOK {
 		t.Fatalf("exit = %d, stderr %q", code, h.stderr.String())
 	}
-	want := "worker: " + strings.Repeat("a", 39) + "…\n"
+	want := "worker\n"
 	if got := h.stdout.String(); got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
@@ -61,7 +61,7 @@ func TestRoleTitleFallsBackToOldestOpenAskAndTruncates(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("decode JSON %q: %v", h.stdout.String(), err)
 	}
-	if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: strings.TrimSuffix(want, "\n"), AskID: "oldest"}) {
+	if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: "worker"}) {
 		t.Fatalf("JSON = %#v", got)
 	}
 	after, err := os.ReadFile(path)
@@ -126,21 +126,6 @@ func TestRoleTitleWithoutOpenAskIsRoleName(t *testing.T) {
 	}
 }
 
-func TestRoleTitleUsesAskBodyExceptForLeads(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		role, tier, body, want string
-	}{
-		{role: "lead-example", tier: store.TierLead, body: "Inspect build cache", want: "lead-example"},
-		{role: "worker-example", tier: store.TierWorker, body: "Inspect build cache", want: "worker-example: Inspect build cache"},
-		{role: "meta", tier: store.TierMeta, body: "Inspect build cache", want: "meta: Inspect build cache"},
-	} {
-		if got := roleTitle(tc.role, tc.body, tc.tier); got != tc.want {
-			t.Errorf("roleTitle(%q, %q, %q) = %q, want %q", tc.role, tc.body, tc.tier, got, tc.want)
-		}
-	}
-}
-
 func TestRoleTitleFollowsMostRecentlyShownOpenMessage(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -200,12 +185,8 @@ func TestRoleTitleFollowsMostRecentlyShownOpenMessage(t *testing.T) {
 			if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
 				t.Fatalf("decode JSON %q: %v", h.stdout.String(), err)
 			}
-			wantTitle := "worker"
-			if tt.wantBody != "" {
-				wantTitle += ": " + tt.wantBody
-			}
-			if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: wantTitle, AskID: tt.wantID}) {
-				t.Fatalf("JSON = %#v, want role/title/id %q/%q/%q", got, "worker", wantTitle, tt.wantID)
+			if got != (roleTitleJSON{Role: "worker", Tier: "worker", Title: "worker"}) {
+				t.Fatalf("JSON = %#v, want title to remain the role name", got)
 			}
 		})
 	}

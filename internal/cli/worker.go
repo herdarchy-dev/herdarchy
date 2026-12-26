@@ -515,10 +515,10 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		if arrangeErr != nil {
 			warnings = append(warnings, fmt.Sprintf("lead %q first-tab layout warning: %v", saved.Role, arrangeErr))
 		} else {
-			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, saved.TabID)
+			syncPaneTabTitle(ctx, env, saved.PaneID)
 		}
 	} else {
-		syncAdoptedTabTitle(ctx, client, d.root, saved)
+		syncPaneTabTitle(ctx, env, saved.PaneID)
 	}
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 
@@ -1240,11 +1240,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	if saved.Tier == store.TierLead {
-		syncLeadTabTitle(ctx, env, d.root, saved)
-	} else {
-		syncAdoptedTabTitle(ctx, client, d.root, saved)
-	}
+	syncPaneTabTitle(ctx, env, saved.PaneID)
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 	sortWorkspacesQuiet(ctx, env, false)
 
@@ -1546,7 +1542,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		return report(env, asJSON, r)
 	}
 	if keepOpen && env.Getenv != nil && env.Getenv("HERDR_ENV") == "1" {
-		syncTabTitleHerdrEvent(ctx, env)
+		syncAllManagedTabTitles(ctx, env)
 	}
 
 	// Step 2: execute requested herdr teardown using the freshly updated record,
