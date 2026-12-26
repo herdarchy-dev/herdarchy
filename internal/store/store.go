@@ -7,7 +7,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"embed"
@@ -15,15 +14,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/database"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
-
-	"github.com/herdarchy-dev/herdarchy/internal/config"
 )
 
 // FileName is the database file in the state root.
@@ -31,7 +27,7 @@ const FileName = "state.sqlite3"
 
 // SchemaVersion is the schema this build reads and writes: the version of
 // the last migration in migrations/.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // BusyTimeout bounds how long one invocation waits for a lock.
 const BusyTimeout = time.Second
@@ -109,20 +105,7 @@ func newError(code string, format string, args ...any) *Error {
 type Seed struct {
 	Target    string
 	MachineID string
-	Routes    []Route
 }
-
-// Route is an expected peer route.
-type Route struct {
-	ID        string
-	MachineID string
-	StoreID   string
-	// Kinds are the covered evidence kinds, in the order of Kinds.
-	Kinds []string
-}
-
-// Kinds are the evidence kinds a route can cover, in display order.
-var Kinds = config.CoverageKinds
 
 // Identity is the persisted enrollment.
 type Identity struct {
@@ -130,29 +113,11 @@ type Identity struct {
 	MachineID      string
 	Target         string
 	TargetRevision int64
-	// Routes are ordered by ID.
-	Routes []Route
 }
 
 // Matches reports whether the identity records the enrollment in seed.
 func (id Identity) Matches(seed Seed) bool {
-	routes := normalize(seed.Routes)
-	return id.MachineID == seed.MachineID && id.Target == seed.Target &&
-		slices.EqualFunc(id.Routes, routes, func(a, b Route) bool {
-			return a.ID == b.ID && a.MachineID == b.MachineID &&
-				a.StoreID == b.StoreID && slices.Equal(a.Kinds, b.Kinds)
-		})
-}
-
-// normalize orders routes by ID and kinds by Kinds.
-func normalize(routes []Route) []Route {
-	out := make([]Route, len(routes))
-	for i, r := range routes {
-		r.Kinds = config.SortCoverage(r.Kinds)
-		out[i] = r
-	}
-	slices.SortFunc(out, func(a, b Route) int { return cmp.Compare(a.ID, b.ID) })
-	return out
+	return id.MachineID == seed.MachineID && id.Target == seed.Target
 }
 
 //go:embed migrations/*.sql

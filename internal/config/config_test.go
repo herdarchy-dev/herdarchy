@@ -24,7 +24,7 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("cfg = %+v, want defaults %+v", cfg, Default())
 	}
-	if cfg.Patrol.DueToken != "due" || cfg.Patrol.ConfirmPasses != 2 || cfg.Patrol.NoWaiterAfter != 10*time.Minute {
+	if cfg.Patrol.DueToken != "due" || cfg.Patrol.NoWaiterAfter != 10*time.Minute {
 		t.Fatalf("defaults = %+v", cfg.Patrol)
 	}
 	if cfg.Mail.EffectiveTransientRetryMax() != 2 || cfg.Mail.EffectiveTransientRetryCooldown() != 5*time.Second {
@@ -73,11 +73,7 @@ func TestPrivateFileOverridesPublicFile(t *testing.T) {
 	writeFile(t, dir, PublicFile, `
 [patrol]
 leads = ["lead-a"]
-confirm_passes = 3
 no_waiter_after = "7m"
-
-[notify]
-title = "public title"
 
 [mail]
 transient_retry_max = 0
@@ -86,9 +82,6 @@ transient_retry_cooldown_seconds = 0
 	writeFile(t, dir, PrivateFile, `
 [patrol]
 leads = ["lead-b", "lead-c"]
-
-[notify]
-queue_command = "/usr/local/bin/example-queue"
 `)
 	cfg, err := Load(dir)
 	if err != nil {
@@ -98,10 +91,8 @@ queue_command = "/usr/local/bin/example-queue"
 		Patrol: Patrol{
 			Leads:         []string{"lead-b", "lead-c"},
 			DueToken:      "due",
-			ConfirmPasses: 3,
 			NoWaiterAfter: 7 * time.Minute,
 		},
-		Notify:    Notify{Title: "public title", QueueCommand: "/usr/local/bin/example-queue"},
 		Mail:      Mail{TransientRetryMax: intPointer(0), TransientRetryCooldownSeconds: intPointer(0)},
 		Worker:    Worker{DiffBudget: 400},
 		Hierarchy: Hierarchy{Mode: "warn"},
@@ -119,8 +110,6 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"unknown key":                    {"[patrol]\nlead = [\"lead-a\"]\n", "unknown keys: patrol.lead"},
 		"removed ignore_workspaces key":  {"[patrol]\nignore_workspaces = [\"consult\"]\n", "unknown keys: patrol.ignore_workspaces"},
 		"bad syntax":                     {"[patrol\n", PublicFile},
-		"wrong type":                     {"[patrol]\nconfirm_passes = \"two\"\n", "confirm_passes"},
-		"zero passes":                    {"[patrol]\nconfirm_passes = 0\n", "confirm_passes must be at least 1"},
 		"zero no_waiter":                 {"[patrol]\nno_waiter_after = \"0s\"\n", "no_waiter_after must be positive"},
 		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
@@ -131,7 +120,6 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty mode":                     {"[hierarchy]\nmode = \"\"\n", "hierarchy.mode"},
 		"bad glob":                       {"[naming.engines]\n\"model-[\" = \"alpha\"\n", "is not a valid model pattern"},
 		"bad engine":                     {"[naming.engines]\nopus = \"Opus-5\"\n", "must match [a-z][a-z0-9]*"},
-		"empty title":                    {"[notify]\ntitle = \"\"\n", "notify.title"},
 		"meta tab ctrl":                  {"[handoff]\nmeta_tab_label = \"bad\\u0007label\"\n", "handoff.meta_tab_label"},
 		"meta tab dash":                  {"[handoff]\nmeta_tab_label = \"-bad\"\n", "handoff.meta_tab_label"},
 		"zero connect":                   {"[remote]\nconnect_timeout_seconds = 0\n", "remote.connect_timeout_seconds"},
@@ -146,6 +134,42 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 			writeFile(t, dir, PublicFile, tc.text)
 			_, err := Load(dir)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsRemovedLegacyConfigKeys(t *testing.T) {
+	legacyTargetField := "expected_" + "peer_" + "routes"
+	legacyPeerTable := "[peer_" + "routes.peer-a]\nmachine_id = \"remote\"\n"
+	legacyPeerPath := "peer_" + "routes.peer-a.machine_id"
+	legacyNotifyTable := "[" + "notify" + "]\ntitle = \"herdarchy\"\n"
+	legacyNotifyPath := "notify.title"
+	legacyConfirmKey := "confirm_" + "passes"
+	cases := map[string]struct{ text, want string }{
+		"expected peer routes": {
+			"[deployment]\nlocal_target = \"t\"\n[targets.t]\nmachine_id = \"local\"\n" + legacyTargetField + " = []\n",
+			"unknown keys: targets.t." + legacyTargetField,
+		},
+		"peer route table": {
+			legacyPeerTable,
+			legacyPeerPath,
+		},
+		"notify table": {
+			legacyNotifyTable,
+			legacyNotifyPath,
+		},
+		"patrol confirm passes": {
+			"[patrol]\n" + legacyConfirmKey + " = 2\n",
+			"unknown keys: patrol." + legacyConfirmKey,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, tc.text)
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})

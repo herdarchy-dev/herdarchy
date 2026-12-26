@@ -45,7 +45,7 @@ Running `herdarchy store init` creates the state root automatically if it does n
 
 ## Upgrade the schema
 
-The current store schema is version 16 (`SchemaVersion = 16`). Upgrade an older enrolled store with:
+The current store schema is version 17 (`SchemaVersion = 17`). Upgrade an older enrolled store with:
 
 ```sh
 herdarchy store migrate
@@ -66,13 +66,13 @@ Herdarchy checks file ownership and permissions before opening configuration or 
 
 Commands such as `store init` and `status` exit `0` on success, `1` on general errors, and `75` when the store is busy. Match the reported error code before taking recovery steps:
 
-| Code                 | Recovery                                                                                                                                                                                                           |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Code                 | Recovery                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `store_missing`      | Stop and confirm the state path and configuration. Run `store init` only after confirming that this machine has no existing store; a different `HOME`, `XDG_STATE_HOME`, or `state_root` can hide the store in use. |
-| `schema_unsupported` | The store is older than this build or has no schema record. Back up and upgrade an enrolled store with `herdarchy store migrate`.                                                                                  |
-| `schema_too_new`     | Use a build that supports the store's schema. Do not migrate it with an older build.                                                                                                                               |
-| `store_busy`         | Wait for the other operation to finish, then retry.                                                                                                                                                                |
-| `store_unsafe_path`  | Check ownership, permissions, and symbolic links. If the cause is an out-of-WAL store, follow the recovery below.                                                                                                  |
+| `schema_unsupported` | The store is older than this build or has no schema record. Back up and upgrade an enrolled store with `herdarchy store migrate`.                                                                                   |
+| `schema_too_new`     | Use a build that supports the store's schema. Do not migrate it with an older build.                                                                                                                                |
+| `store_busy`         | Wait for the other operation to finish, then retry.                                                                                                                                                                 |
+| `store_unsafe_path`  | Check ownership, permissions, and symbolic links. If the cause is an out-of-WAL store, follow the recovery below.                                                                                                   |
 
 When `store_unsafe_path` indicates an out-of-WAL store at the default state root, recover the database with a single `sqlite3` call:
 

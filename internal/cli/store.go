@@ -73,13 +73,7 @@ func resolveRoot(env Env, local config.Local) (deployment, *failure) {
 }
 
 func (d deployment) seed() store.Seed {
-	s := store.Seed{Target: d.local.Target, MachineID: d.local.MachineID}
-	for _, r := range d.local.Routes {
-		s.Routes = append(s.Routes, store.Route{
-			ID: r.ID, MachineID: r.MachineID, StoreID: r.StoreID, Kinds: r.Coverage,
-		})
-	}
-	return s
+	return store.Seed{Target: d.local.Target, MachineID: d.local.MachineID}
 }
 
 // reportStore is the next action for a store that only the user can set
@@ -158,15 +152,15 @@ func newStoreCmd(env Env) *cobra.Command {
 }
 
 const storeInitLong = `Create the store of the local target that private.toml names in
-[deployment] local_target, and seed its identity: a new store ID, the
-target's machine ID and expected peer routes. TARGET must be that target.
+[deployment] local_target, and seed its identity: a new store ID and the
+target's machine ID. TARGET must be that target.
 
 The store is state.sqlite3 in the target's state_root, or in
 $XDG_STATE_HOME/herdarchy (default ~/.local/state/herdarchy). Missing
 directories are created with mode 0700.
 
 Running it again for the same target returns the same store ID. A store
-enrolled for another machine, target or set of routes is refused.`
+enrolled for another machine or target is refused.`
 
 func newStoreInitCmd(env Env) *cobra.Command {
 	var target string

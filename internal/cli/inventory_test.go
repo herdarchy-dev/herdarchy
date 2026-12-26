@@ -15,25 +15,16 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
-const peerStore = "00000000-0000-4000-8000-000000000002"
-
-// labConfig enrolls target "lab" on machine host-a, expecting reports from
-// route-1 on host-b.
+// labConfig enrolls target "lab" on machine host-a.
 const labConfig = `
 [deployment]
 local_target = "lab"
 
 [targets.lab]
 machine_id = "host-a"
-expected_peer_routes = ["route-1"]
-
-[peer_routes.route-1]
-machine_id = "host-b"
-store_id = "` + peerStore + `"
-coverage = ["reports"]
 `
 
-// soloConfig enrolls target "solo" with no expected peers.
+// soloConfig enrolls target "solo" on the local machine.
 const soloConfig = "[deployment]\nlocal_target = \"solo\"\n[targets.solo]\nmachine_id = \"local\"\n"
 
 func (h *harness) storeRoot() string { return filepath.Join(h.stateHome, "herdarchy") }
@@ -163,7 +154,6 @@ func TestStoreInitRefusals(t *testing.T) {
 		"no config":       {"", nil, []string{"--target", "lab"}, "config_missing"},
 		"no deployment":   {"[patrol]\nleads = [\"lead-a\"]\n", nil, []string{"--target", "lab"}, "config_missing"},
 		"invalid config":  {labConfig + "[targets.extra]\n", nil, []string{"--target", "lab"}, "config_invalid"},
-		"empty route ID":  {strings.ReplaceAll(labConfig, "route-1", `""`), nil, []string{"--target", "lab"}, "config_invalid"},
 		"unprotected config": {labConfig, func(h *harness) {
 			if err := os.Chmod(filepath.Join(h.configHome, "herdarchy", "private.toml"), 0o644); err != nil {
 				h.t.Fatal(err)
@@ -399,7 +389,7 @@ func TestStatusOfALabStore(t *testing.T) {
 	h.config(labConfig)
 	id := h.init("lab")
 
-	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}}`
+	data := `{"store_id":"` + id + `","machine_id":"host-a","coverage":{"local":{"status":"available"}}}`
 	code, doc := h.result("status")
 	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil || doc["schema_version"] != 1.0 || doc["operation_id"] != nil {
 		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
@@ -424,7 +414,7 @@ func TestStatusOfASoloStore(t *testing.T) {
 	h := newHarness(t)
 	h.config(soloConfig)
 	id := h.init("solo")
-	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available","kinds":["inventory","reports","observations"]}}}`
+	data := `{"store_id":"` + id + `","machine_id":"local","coverage":{"local":{"status":"available"}}}`
 	code, doc := h.result("status")
 	if code != ExitOK || doc["outcome"] != "ok" || doc["error"] != nil {
 		t.Fatalf("exit %d, result %v; want ok with exit 0", code, doc)
@@ -451,11 +441,6 @@ func TestStatusRefusals(t *testing.T) {
 			h.config(labConfig)
 			h.init("lab")
 			h.config(strings.Replace(labConfig, `machine_id = "host-a"`, `machine_id = "host-c"`, 1))
-		}, ExitError, "store_enrollment_mismatch"},
-		"other routes": {func(h *harness) {
-			h.config(labConfig)
-			h.init("lab")
-			h.config(strings.Replace(labConfig, `coverage = ["reports"]`, `coverage = ["reports", "inventory"]`, 1))
 		}, ExitError, "store_enrollment_mismatch"},
 		"unenrolled": {func(h *harness) {
 			h.config(labConfig)

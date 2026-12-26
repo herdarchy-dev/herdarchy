@@ -54,8 +54,7 @@ type coverageJSON struct {
 }
 
 type localCoverage struct {
-	Status string   `json:"status"`
-	Kinds  []string `json:"kinds"`
+	Status string `json:"status"`
 }
 
 // newIdentity returns the local identity and availability of enrollment id.
@@ -64,7 +63,7 @@ func newIdentity(id store.Identity) identity {
 		StoreID:   id.StoreID,
 		MachineID: id.MachineID,
 		Coverage: coverageJSON{
-			Local: localCoverage{Status: "available", Kinds: store.Kinds},
+			Local: localCoverage{Status: "available"},
 		},
 	}
 }

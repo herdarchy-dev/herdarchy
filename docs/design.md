@@ -12,13 +12,13 @@ Herdarchy moves the deterministic parts of multi-agent orchestration into a sing
 
 Herdarchy organizes every session into a five-role hierarchy with distinct responsibilities.
 
-| Role             | Responsibility                                                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| User             | Sets requirements; gives final approval for scope changes, merges, config changes, deletions, and paid jobs              |
-| Meta             | Oversees all projects and machines; handles symptoms reported by patrol; relays messages verbatim; owns the task tree    |
-| Lead (Task Lead) | Plans one project, splits it into tasks, delegates to Workers, collects and checks results, arranges independent review  |
-| Worker           | Researches, implements, tests, or drafts in its own environment; writes to GitHub only after approval                    |
-| Reviewer         | Performs a one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT`                           |
+| Role             | Responsibility                                                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| User             | Sets requirements; gives final approval for scope changes, merges, config changes, deletions, and paid jobs             |
+| Meta             | Oversees all projects and machines; handles symptoms reported by patrol; relays messages verbatim; owns the task tree   |
+| Lead (Task Lead) | Plans one project, splits it into tasks, delegates to Workers, collects and checks results, arranges independent review |
+| Worker           | Researches, implements, tests, or drafts in its own environment; writes to GitHub only after approval                   |
+| Reviewer         | Performs a one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT`                          |
 
 Communication normally flows through `User → Meta → Lead → Worker`. The User may also talk to a Lead directly; a direct thread stays between the two, and Meta neither copies nor takes over that conversation.
 
@@ -60,21 +60,21 @@ The mail `Stop` hook blocks at all only so Herdarchy can deliver mail without ty
 
 Configuration files live under `$XDG_CONFIG_HOME/herdarchy/` and split shared defaults from machine-specific values:
 
-- `herdarchy.toml` holds general settings, such as patrol's `confirm_passes`.
+- `herdarchy.toml` holds general settings, such as patrol's `due_token` and `no_waiter_after`.
 - `private.toml` overrides `herdarchy.toml` with environment-specific values, including agent names and deployment tables. The public codebase contains no defaults for environment-specific values.
 - Deployment tables, which select the machine's local store, are read only from `private.toml`.
 
 Runtime state lives under `$XDG_STATE_HOME/herdarchy/`, with one authoritative source of truth for each class of data:
 
-| Information                                                                                                                                                           | Source of truth                                                                                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Workspaces, tabs, panes, agent state                                                                                                                                  | `herdr` on each machine; patrol, the mail commands, and the mail sweep read it live                                              |
-| A Lead's next due time                                                                                                                                                | The Lead's pane metadata (`due` token)                                                                                           |
-| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode)                                                                                              |
-| Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                                                                         |
-| Active patrol findings for human visibility                                                                                                                           | Optional local JSON feed under `$HOME/.local/state/inbox/feeds/` for an external Inbox app to display (`herdarchy-patrol.json`)  |
+| Information                                                                                                                                                           | Source of truth                                                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Workspaces, tabs, panes, agent state                                                                                                                                  | `herdr` on each machine; patrol, the mail commands, and the mail sweep read it live                                             |
+| A Lead's next due time                                                                                                                                                | The Lead's pane metadata (`due` token)                                                                                          |
+| Task tree, open blockers, parent-child links with machine ID, handoff transactions, evidence, HEAD-bound decisions/approvals, enforcer events, patrol episode notices | Herdarchy's SQLite store (WAL mode)                                                                                             |
+| Mail between roles, and each role's agent session and turn                                                                                                            | Herdarchy's SQLite store                                                                                                        |
+| Active patrol findings for human visibility                                                                                                                           | Optional local JSON feed under `$HOME/.local/state/inbox/feeds/` for an external Inbox app to display (`herdarchy-patrol.json`) |
 
-The SQLite store is `state.sqlite3` inside the local target's state root, created exclusively by `herdarchy store init` under an exclusive lock. The store uses schema version 16 (`SchemaVersion = 16`), with explicit migrations, `STRICT` tables, and `CHECK` constraints. Ordinary commands reject an older store with `schema_unsupported` until `herdarchy store migrate` backs it up and upgrades it, and they reject a newer store with `schema_too_new`.
+The SQLite store is `state.sqlite3` inside the local target's state root, created exclusively by `herdarchy store init` under an exclusive lock. The store uses schema version 17 (`SchemaVersion = 17`), with explicit migrations, `STRICT` tables, and `CHECK` constraints. Ordinary commands reject an older store with `schema_unsupported` until `herdarchy store migrate` backs it up and upgrades it, and they reject a newer store with `schema_too_new`.
 
 Before opening `state.sqlite3` read-write, every store command validates file permissions, SQLite header integrity, and WAL mode through a read-only check. See the [Store guide](../site/content/docs/guides/store.md) for setup and recovery steps, and [Store Internals](store.md) for the exact protection, corruption, and WAL checks.
 

@@ -13,9 +13,8 @@ var now = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
 
 func rules(leads ...string) config.Patrol {
 	return config.Patrol{
-		Leads:         leads,
-		DueToken:      "due",
-		ConfirmPasses: 2,
+		Leads:    leads,
+		DueToken: "due",
 	}
 }
 
