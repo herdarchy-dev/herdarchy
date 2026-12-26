@@ -26,7 +26,8 @@ const (
 	// CausePastDue: an open message is past its due time.
 	CausePastDue Cause = "past_due"
 	// CauseUnread: waking mail stays unread.
-	CauseUnread Cause = "unread"
+	CauseUnread    Cause = "unread"
+	CauseDepFailed Cause = "dep_failed"
 )
 
 // Finding is a cause that holds for one message in a sweep pass.
@@ -44,7 +45,7 @@ type Watched struct {
 
 // Causes is every cause, in the order in which they take a message: a
 // message has a finding of the first cause that holds for it.
-var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseBlocked, CauseUnread, CauseHookFailure, CauseSilent}
+var Causes = []Cause{CauseUserAsk, CauseGone, CausePastDue, CauseBlocked, CauseUnread, CauseHookFailure, CauseSilent, CauseDepFailed}
 
 // Watch records one sweep pass that decided the causes in decided. Each
 // finding in holding gains a pass, and one that did not hold in the last
