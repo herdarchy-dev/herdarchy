@@ -37,7 +37,7 @@ herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.
 
 Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
-Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`; PR refs are not evaluated yet and stay pending until the edge is removed. Inspect, add, or remove edges with `herdarchy dep list`, `herdarchy dep add`, and `herdarchy dep rm`.
+Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Failed prerequisites surface as `dep_failed` and keep asks waiting. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. The `dep eval` command and `mail sweep` evaluate PR refs and flush pending relays. With `--machine LABEL`, a held ask stays on the coordinator until ready; Stop hooks queue its relay without waiting for SSH. Inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`.
 
 ## Forward, reply and close
 

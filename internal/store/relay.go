@@ -340,13 +340,11 @@ func (t *Tx) ReceiveInboundRelay(in InboundRelayInput, actor string) (Message, b
 
 // OutboundRelayMessageIDs returns local message IDs that were sent to a remote
 // machine via outbound relay, mapped to their remote machine label.
-func (s *Snapshot) OutboundRelayMessageIDs() (map[string]string, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT local_message_id, remote_machine
-		FROM remote_relays
-		WHERE direction = ?`,
-		RelayOutbound,
-	)
+func (s *Snapshot) OutboundRelayMessageIDs(pendingOnly ...bool) (map[string]string, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT local_message_id, remote_machine FROM remote_relays
+		WHERE direction=? AND (?=0 OR (state=? AND EXISTS (SELECT 1 FROM messages m
+		WHERE m.message_id=remote_relays.local_message_id AND `+deliverableMessageStatePredicate("m.state")+`)))`,
+		RelayOutbound, len(pendingOnly) > 0 && pendingOnly[0], RelayPending)
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -382,8 +380,7 @@ func (s *Snapshot) PendingOutboundRelays(remoteMachine string) ([]PendingOutboun
 		       rr.local_message_id, rr.remote_message_id, rr.state, rr.updated_at
 		FROM remote_relays rr
 		JOIN messages m ON m.message_id = rr.local_message_id
-		WHERE rr.direction = ? AND rr.state = ? AND rr.remote_machine = ?
-		  AND `+unsettledMessageStatePredicate("m.state")+`
+		WHERE rr.direction = ? AND rr.state = ? AND rr.remote_machine = ? AND `+deliverableMessageStatePredicate("m.state")+`
 		ORDER BY m.seq`,
 		RelayOutbound, RelayPending, remoteMachine,
 	)

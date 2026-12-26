@@ -47,7 +47,8 @@ or send on a message to the caller.
                  external task. Inherited automatically by replies, forwards
                  and notes on the message.
   --machine M    deliver over SSH to a role on enabled remote herdr machine M
-                 (only meta may send cross-host mail).
+                 (only meta may send cross-host mail). With --after, hold
+                 the ask locally until its prerequisites are satisfied.
   --re ID        on an open ask to the caller: the reply to its sender,
                  which answers the ask, as a DONE does. On an open reply
                  to the caller: a note to its sender that wakes nobody,
@@ -70,9 +71,6 @@ func newMailSendCmd(env Env) *cobra.Command {
 		Long:  mailSendLong,
 		Args:  cobra.MinimumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if len(after) > 0 && cmd.Flags().Changed("machine") {
-				return errors.New("--machine cannot be combined with --after")
-			}
 			if len(after) > 0 && (!isAsk || to == store.User) {
 				return errors.New("--after requires --ask to a role")
 			}
@@ -306,6 +304,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	if len(targets) > 0 {
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
+	flushOutboundRelays(ctx, env, d, append(replies, unblockedAsks...))
 	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
 	for _, m := range replies[1:] {
 		out.Relayed = append(out.Relayed, toMessageJSON(m))
@@ -545,6 +544,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		}
 		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
+	flushOutboundRelays(ctx, env, d, append([]store.Message{sent}, unblockedAsks...))
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
 	r.human = func(w io.Writer) error {

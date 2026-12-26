@@ -176,7 +176,11 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	m := store.Message{From: from, To: a.to, Kind: a.kind, TaskID: a.taskID, Body: body}
 	if a.kind == store.KindAsk && a.due != "" {
 		at, _ := parseDue(a.due, now)
-		m.Due = &at
+		if len(a.after) > 0 {
+			m.Prerequisites, m.DueAfterSec = a.after, dueAfterSeconds(at, now)
+		} else {
+			m.Due = &at
+		}
 	}
 
 	// Pre-flight size check before touching the local store.
@@ -189,8 +193,13 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		TaskID:          m.TaskID,
 		Body:            m.Body,
 	}
-	if m.Due != nil {
-		ds := store.Stamp(*m.Due)
+	previewDue := m.Due
+	if previewDue == nil && m.DueAfterSec > 0 {
+		at := now.Add(time.Duration(m.DueAfterSec) * time.Second)
+		previewDue = &at
+	}
+	if previewDue != nil {
+		ds := store.Stamp(*previewDue)
 		preview.Due = &ds
 	}
 	if _, err := encodeRelayPayload(preview); err != nil {
@@ -215,13 +224,21 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		if werr != nil {
 			return werr
 		}
-		if sent.Kind == store.KindAsk && sent.TaskID != "" {
+		if sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
 		return nil
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	if sent.State == store.StateWaiting {
+		r.outcome, r.data = OutcomeOK, remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
+		r.human = func(w io.Writer) error {
+			_, err := fmt.Fprintf(w, "queued ask %s for %s@%s; waiting for prerequisites\n", sent.ID, sent.To, rm.Label)
+			return err
+		}
 		return report(env, asJSON, r)
 	}
 
@@ -632,7 +649,7 @@ func syncMachines(ctx context.Context, env Env, d deployment, machines []remote.
 	wakeTargets := map[string]bool{}
 
 	remote.ForEachBounded(machines, remote.SweepConcurrency, func(idx int, rm remote.Machine) {
-		res, wake := syncOneMachine(ctx, env, d, rm, &storeMu)
+		res, wake := syncOneMachine(ctx, env, d, rm, &storeMu, true)
 		results[idx] = res
 		if len(wake) > 0 {
 			wakeMu.Lock()
@@ -659,9 +676,46 @@ func appendSyncErr(res *syncMachineResult, msg string) {
 	}
 }
 
-func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex) (syncMachineResult, map[string]bool) {
+func flushOutboundRelays(ctx context.Context, env Env, d deployment, asks []store.Message) {
+	wanted, labels := map[string]bool{}, map[string]bool{}
+	for _, m := range asks {
+		wanted[m.ID] = true
+	}
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		queued, err := s.OutboundRelayMessageIDs(true)
+		if err != nil {
+			return err
+		}
+		for id, label := range queued {
+			if asks == nil || wanted[id] {
+				labels[label] = true
+			}
+		}
+		return nil
+	}); err != nil || len(labels) == 0 {
+		return
+	}
+	machines, err := remote.ListMachinesStrict(ctx, env.Runner, io.Discard)
+	if err != nil {
+		return
+	}
+	var storeMu sync.Mutex
+	remote.ForEachBounded(machines, remote.SweepConcurrency, func(_ int, machine remote.Machine) {
+		if labels[machine.Label] {
+			_, _ = syncOneMachine(ctx, env, d, machine, &storeMu, false)
+		}
+	})
+}
+
+func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machine, storeMu *sync.Mutex, pullMeta bool) (syncMachineResult, map[string]bool) {
 	res := syncMachineResult{Machine: rm.Label}
 	wake := map[string]bool{}
+	var unblocked []store.Message
+	defer func() {
+		if len(unblocked) > 0 {
+			flushOutboundRelays(ctx, env, d, unblocked)
+		}
+	}()
 
 	// Phase A: retry any pending outbound relays to rm.
 	// Continue to Phase B/C even if one pending item hits a non-transport error,
@@ -678,7 +732,6 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		res.Error = err.Error()
 		return res, wake
 	}
-
 	for _, p := range pending {
 		payload := relayPayload{
 			RemoteMachine:   d.seed().MachineID,
@@ -709,6 +762,9 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			continue
 		}
 		res.FlushedOutbound++
+	}
+	if !pullMeta {
+		return res, wake
 	}
 
 	// Phase B: pull pending meta-bound messages from rm.
@@ -793,6 +849,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 			res.Duplicates++
 		} else {
 			res.Imported++
+			unblocked = append(unblocked, unblockedAsks...)
 			notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
 			if stored.Wakes && stored.To != store.User {
 				wake[stored.To] = true
