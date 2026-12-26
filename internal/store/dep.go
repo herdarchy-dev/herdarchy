@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"fmt"
 	"regexp"
 	"strings"
@@ -94,7 +93,7 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO dep_edges
 		(edge_id, consumer_kind, consumer_ref, provider_kind, provider_ref, condition, state, bound_fingerprint, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.ID, c.Kind, c.String(), p.Kind, p.String(),
-		e.Condition, e.State, nullableString(e.BoundFingerprint), e.CreatedBy, Stamp(now), Stamp(now))
+		e.Condition, e.State, nullIfEmpty(e.BoundFingerprint), e.CreatedBy, Stamp(now), Stamp(now))
 	if err != nil {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency edge already exists or is invalid: %v", err)
 	}
@@ -152,11 +151,9 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO dep_observations
 		(provider_ref, observed, fingerprint, detail, checked_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(provider_ref) DO UPDATE SET observed=excluded.observed, fingerprint=excluded.fingerprint,
-		detail=excluded.detail, checked_at=excluded.checked_at`, p.String(), observed, nullableString(fingerprint), detail, Stamp(t.now))
+		detail=excluded.detail, checked_at=excluded.checked_at`, p.String(), observed, nullIfEmpty(fingerprint), detail, Stamp(t.now))
 	if err != nil {
 		return fmt.Errorf("upsert dependency observation: %w", err)
 	}
 	return nil
 }
-
-func nullableString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
