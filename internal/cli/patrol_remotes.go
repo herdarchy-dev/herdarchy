@@ -75,7 +75,7 @@ func normalizeAgentState(raw string) herdr.State {
 	}
 }
 
-func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles bool) localPatrolSnapshot {
+func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles, allowRestore bool) localPatrolSnapshot {
 	now := env.Now().UTC()
 	snap := localPatrolSnapshot{
 		CheckedAt: now.Format(patrol.DueLayout),
@@ -121,6 +121,15 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	consult := indexConsultPanes(agents, panes)
 	patrolAgents := filterConsultAgents(agents, consult)
 	snap.AgentCount = len(patrolAgents)
+	d, deploymentErr := loadDeployment(env)
+	hasDeployment := deploymentErr == nil
+	if allowRestore && hasDeployment {
+		for i := range patrolAgents {
+			if strings.TrimSpace(patrolAgents[i].Name) == "" {
+				restoreDroppedAgentName(ctx, client, d, &patrolAgents[i], agents)
+			}
+		}
+	}
 
 	// Evaluate configured Leads + all blocked agents using patrol.Evaluate.
 	evalCfg := patrolCfg
@@ -220,7 +229,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	trackedKnown := map[string]bool{}
 	consultRoles := map[string]bool{}
 	var activeRoles []store.RoleRecord
-	if d, f := loadDeployment(env); f == nil {
+	if hasDeployment {
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -369,8 +378,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	return snap
 }
 
-func runPatrolLocalSnapshot(ctx context.Context, env Env) int {
-	snap := collectLocalPatrolSnapshot(ctx, env, "local", false)
+func runPatrolLocalSnapshot(ctx context.Context, env Env, dryRun bool) int {
+	snap := collectLocalPatrolSnapshot(ctx, env, "local", false, !dryRun)
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return fail(env, ExitError, err)
@@ -398,7 +407,7 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	}
 
 	// 1. Inspect local host first.
-	localSnap := collectLocalPatrolSnapshot(ctx, env, "local", true)
+	localSnap := collectLocalPatrolSnapshot(ctx, env, "local", true, !effectiveDryRun)
 	localHost := remotePatrolHostSummary{
 		Machine:    "local",
 		OK:         localSnap.Error == "",
@@ -440,7 +449,7 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		remoteHosts := make([]remotePatrolHostSummary, len(machines))
 		remoteIssues := make([][]patrolIssue, len(machines))
 		remote.ForEachBounded(machines, remote.SweepConcurrency, func(idx int, rm remote.Machine) {
-			h, issues := inspectRemoteHost(ctx, env, rm)
+			h, issues := inspectRemoteHost(ctx, env, rm, effectiveDryRun)
 			remoteHosts[idx] = h
 			remoteIssues[idx] = issues
 		})
@@ -554,9 +563,13 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	return ExitOK
 }
 
-func inspectRemoteHost(ctx context.Context, env Env, rm remote.Machine) (remotePatrolHostSummary, []patrolIssue) {
+func inspectRemoteHost(ctx context.Context, env Env, rm remote.Machine, dryRun bool) (remotePatrolHostSummary, []patrolIssue) {
 	summary := remotePatrolHostSummary{Machine: rm.Label}
-	out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, rm.Target, remote.PathSetup+" patrol --local-snapshot", remotePatrolTimeout)
+	command := remote.PathSetup + " patrol --local-snapshot"
+	if dryRun {
+		command += " --dry-run"
+	}
+	out, err := remote.RunSSH(ctx, env.Runner, env.Getenv, rm.Target, command, remotePatrolTimeout)
 	var snap localPatrolSnapshot
 	decErr := json.Unmarshal(out, &snap)
 	if err != nil && (decErr != nil || snap.CheckedAt == "") {

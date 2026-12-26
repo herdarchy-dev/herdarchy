@@ -27,7 +27,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if localSnapshot {
-				return done(runPatrolLocalSnapshot(cmd.Context(), env))
+				return done(runPatrolLocalSnapshot(cmd.Context(), env, dryRun))
 			}
 			includeRemotes := remotes && !localOnly
 			return done(runPatrolRemotes(cmd.Context(), env, every, dryRun, asJSON, notifyMeta, includeRemotes, checkClean))

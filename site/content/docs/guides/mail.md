@@ -17,7 +17,7 @@ Herdarchy supports four message kinds, each with distinct routing and wake behav
 | `ask`     | Request an answer by a due time.                | Wakes the recipient.                                        |
 | `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                  |
 | `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                          |
-| `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system notes do. |
+| `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system and consultation handoff notes do. |
 
 ## Send an ask or note
 
@@ -27,6 +27,15 @@ Use `herdarchy mail send` to open a time-bound ask or deliver an informational n
 herdarchy mail send --to worker-example --ask --due +30m "Check the parser."
 herdarchy mail send --to lead-example --note "The API moved to v2."
 ```
+
+A marked consultation pane can hand work to `meta` or an active tracked role. The sender is derived from the pane ID and is not added to the tracked role list. Both handoff asks and notes wake the recipient so its normal hook can show the message:
+
+```sh
+herdarchy tab consult handoff --to meta --note "Please review the plan."
+herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.md
+```
+
+Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
 Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`; PR refs are not evaluated yet and stay pending until the edge is removed. Inspect, add, or remove edges with `herdarchy dep list`, `herdarchy dep add`, and `herdarchy dep rm`.
 
@@ -56,14 +65,14 @@ When a turn is shown an open ask, begin its first or last non-empty line with a 
 | `DONE`                  | A reply that answers the ask.                                                            |
 | `BLOCKED` or `QUESTION` | A new ask to the original sender; the shown ask is set aside until that ask is answered. |
 
-Any response without a verdict keyword is filed as a note. The first time a turn ends without a verdict, the Stop hook prompts once for a verdict; if the turn still ends without one, the hook sets the ask aside and notifies the sender. For a tracked implementation role, `DONE` requires passing evidence bound to the exact current HEAD or an explicit evidence waiver.
+Any response without a verdict keyword is filed as a note. The first time a turn ends without a verdict, the Stop hook prompts once for a verdict; if the turn still ends without one, the hook sets the ask aside and notifies the sender. Once the follow-up ask has been filed, another `BLOCKED` or `QUESTION` on the same regular ask becomes a waking note (`wakes=1`); a verdict on an ask that was itself filed on a verdict stays a quiet note (`wakes=0`) to prevent loops. For a tracked implementation role, `DONE` requires passing evidence bound to the exact current HEAD or an explicit evidence waiver.
 
 ## The hooks
 
 Each agent CLI wakes idle sessions for incoming mail through a different hook mechanism:
 
 - **Claude Code:** `herdarchy mail hook wait` runs through `asyncRewake` and wakes an idle session whenever unread mail qualifies to wake it.
-- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook.
+- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook. After `mail hook stop` commits a waking turn ending, it also nudges the asker using the same empty-input check.
 
 ## Schedule the mail sweep
 

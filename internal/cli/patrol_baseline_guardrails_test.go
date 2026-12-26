@@ -178,7 +178,7 @@ func TestPatrolConsultTokenSuppressesRoleFindings(t *testing.T) {
 
 	marked = false
 	processInfoPanes = nil
-	if code := h.run("patrol", "--local-snapshot"); code != ExitOK {
+	if code := h.run("patrol", "--local-snapshot", "--dry-run"); code != ExitOK {
 		t.Fatalf("unmarked control patrol exit=%d stderr=%s", code, h.stderr.String())
 	}
 	if err := json.Unmarshal(h.stdout.Bytes(), &snap); err != nil {

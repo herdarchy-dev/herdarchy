@@ -220,7 +220,7 @@ func TestPatrolAuditsWorkspaceLabelMismatchAndOrphanWorktrees(t *testing.T) {
 		Runner: h.runner,
 		Now:    func() time.Time { return h.now() },
 	}
-	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false)
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false, false)
 	byKey := map[string]patrolIssue{}
 	for _, iss := range snap.Issues {
 		byKey[iss.Kind+":"+iss.Subject] = iss

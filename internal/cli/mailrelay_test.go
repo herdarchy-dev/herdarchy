@@ -525,7 +525,7 @@ func TestInspectRemoteHostReportsInvalidConfig(t *testing.T) {
 		}
 		return ""
 	}, Runner: runner}
-	summary, issues := inspectRemoteHost(context.Background(), env, remote.Machine{Label: "box", Target: "box"})
+	summary, issues := inspectRemoteHost(context.Background(), env, remote.Machine{Label: "box", Target: "box"}, false)
 	if summary.ErrorCode != "config_invalid" || len(issues) != 1 || issues[0].Kind != "config_invalid" {
 		t.Fatalf("summary = %+v, issues = %+v; want config_invalid", summary, issues)
 	}

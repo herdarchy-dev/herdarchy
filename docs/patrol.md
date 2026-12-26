@@ -22,7 +22,7 @@ Patrol reports actionable symptoms across SSH transport, host health, agent pane
 | `api_reconnecting`                         | Agent pane           | Repeated reconnect loop on the pane                                                                                                                                                                                                                                                                                               |
 | `api_error`                                | Agent pane           | Non-retrying API error stop (transient `Retrying in ...` lines are ignored)                                                                                                                                                                                                                                                       |
 | `enforcer_down`                            | Local role / host    | Live role lacks recent hook liveness events, Codex plugin hook trust is missing, or the exact hook approval failure is visible; restart that session                                                                                                                                                                              |
-| `name_dropped`                             | Local tracked role   | Active tracked role still occupies its pane, but its Herdr name is empty; re-adopt it with `herdarchy worker adopt <role> --pane <pane_id>`                                                                                                                                                                                       |
+| `name_dropped`                             | Local tracked role   | Active tracked role still occupies its pane, but its Herdr name is empty and safe automatic restoration was unavailable; re-adopt it with `herdarchy worker adopt <role> --pane <pane_id>`                                                                                                                                        |
 | `hook_trust_stale`                         | Local host           | The installed Codex plugin's contents no longer match the `trusted_content_hash` its hooks were approved against (patrol computes the fingerprint the way Codex does), so its hooks fail with "plugin contents changed". Re-approve the hooks, then restart every running Codex session: a running session keeps its old approval |
 | `due_passed`                               | Configured Lead      | Lead's `due` pane metadata token is now or in the past                                                                                                                                                                                                                                                                            |
 | `invalid_due`                              | Configured Lead      | Lead's `due` token is not an exact UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)                                                                                                                                                                                                                                                         |
@@ -89,6 +89,8 @@ Patrol reads this token from the Lead's entry in `herdr agent list`, treating an
 
 Panes marked with `herdarchy-consult=1` are excluded from Patrol findings and automated cleanup actions. Mark a manually opened pane with `herdarchy tab consult --mark <pane_id>`, and remove the mark with `herdarchy tab consult --mark <pane_id> --clear`.
 
+Use `herdarchy tab consult handoff` from a marked pane to send a waking ask or note. It uses a deterministic sender derived from the pane ID and does not register the consultation pane as a tracked role.
+
 ## Configure
 
 Patrol reads `herdarchy.toml` in `$XDG_CONFIG_HOME/herdarchy` (default `~/.config/herdarchy`), overridden by `private.toml` in the same directory:
@@ -126,7 +128,7 @@ herdarchy patrol --local-snapshot
 herdarchy patrol --check-clean
 ```
 
-Both `--dry-run` and `--check-clean` skip writing `herdarchy-patrol.json` and notifying `meta`. While `--dry-run` simply prints findings, `--check-clean` also prints per-host finding counts and exits `1` whenever any finding exists or any host check fails. Active Leads running in non-git workspaces labeled `lead-*` or `~` are reported as `misplaced` (`lead_workspace_label_drift`).
+In a normal patrol pass, an unnamed live agent is renamed to its tracked role only when one active local role uniquely matches its pane, the stored and live agent kinds match, no other live agent holds the role name, and no open handoff references that role or pane. When those checks fail, `name_dropped` remains actionable through `herdarchy worker adopt <role> --pane <pane_id>`. Both `--dry-run` and `--check-clean` report `name_dropped` without renaming agents, writing `herdarchy-patrol.json`, or notifying `meta`. While `--dry-run` simply prints findings, `--check-clean` also prints per-host finding counts and exits `1` whenever any finding exists or any host check fails. Active Leads running in non-git workspaces labeled `lead-*` or `~` are reported as `misplaced` (`lead_workspace_label_drift`).
 
 ## Exit status
 

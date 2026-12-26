@@ -122,6 +122,7 @@ Local messaging between roles lives in the SQLite `messages` table and reaches a
 
 - **Claude Code**: Woken by its `wait` (`asyncRewake`) hook without touching the terminal input box.
 - **Codex and Antigravity**: Because neither host supports `asyncRewake` and `herdr` itself is unmodified, idle or done sessions are woken with a short nudge that makes room for the `Stop`-hook mail and tells the agent to carry it out normally, using tools as needed. Herdarchy sends the nudge only when the input box is confirmed empty; message bodies still travel strictly through `--host codex` and `--host agy` hooks.
+- **Consultation handoffs**: A pane marked with `herdarchy-consult=1` can send asks and notes to `meta` or an active tracked role with `tab consult handoff`. Its stable `consult-<hash>` sender is derived from the pane ID, remains outside `roles`, and both message kinds wake the recipient.
 - **Cross-machine messaging (SSH relay)**: Remote hosts run zero daemons, keeping Herdarchy compatible with systemd-less Docker containers. `mail send --machine <host>` relays asks over hardened SSH to the target host's local store, and `mail sweep --remotes` idempotently pulls replies and `meta`-bound asks back to the coordinator.
 
 ### D-3: Command set

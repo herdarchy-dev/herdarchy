@@ -83,7 +83,8 @@ herdarchy
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
 ├── tab                       Manage human-facing tabs in herdr
-│   ├── consult               Open, relaunch, mark, or clear a consultation pane
+│   ├── consult               Open, relaunch, mark, clear, or hand off from a consultation pane
+│   │   └── handoff           Send a waking ask or note from a marked consultation pane
 │   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and planned fixes
 │   └── plan                  Compare live agents with tracked roles and print proposed fixes
@@ -184,9 +185,10 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
 
 - `herdarchy patrol [--remotes=true] [--local-only] [--dry-run] [--check-clean] [--every DURATION] [--notify-meta=true] [--json]` — Checks local and enabled remote `herdr` hosts, refreshes the `herdarchy-patrol.json` Inbox feed, and sends one waking note to `meta` per active episode.
   - **Finding categories**: Classifies transport/SSH errors, sign-in/auth expiration, API-error/quota failures, enforcer liveness, Lead health (including placement drift with `herdarchy role move` hints), blocked agents, empty-shell workspaces and tabs, and leftover tabs.
+  - **Dropped names**: A normal patrol pass restores an unnamed live agent only when one active local role matches its pane and agent kind, no live agent holds that role name, and no open handoff references the role or pane. `--dry-run`, `--check-clean`, and `--local-snapshot --dry-run` report `name_dropped` without restoring the name.
   - **Home workspace exemption**: The home `~` workspace is exempt from `empty_shell_workspace`; patrol preserves one idle bare-shell tab there as an anchor and reports additional ones as `empty_shell_tab`.
   - **Read-only check mode**: `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
-- `herdarchy patrol --local-snapshot` — Internal helper invoked over SSH by `patrol --remotes`.
+- `herdarchy patrol --local-snapshot` — Internal helper invoked over SSH by `patrol --remotes`; a normal snapshot may restore a safely matched dropped name, while `--dry-run` keeps it read-only.
 
 ### Policy overrides (`policy override`)
 
@@ -215,6 +217,7 @@ Commands under `tab` open non-agent shell tabs and manage human consultation pan
 - `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — Opens and marks a consultation pane. Workspace labels resolve when unique, defaulting to `HERDR_WORKSPACE_ID` when omitted; `[spawn.<kind>]` settings apply unless `--launcher` is passed, in which case that path runs directly with the supplied arguments.
 - `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — Marks and relaunches an existing shell pane as a consultation pane.
 - `herdarchy tab consult --mark PANE_ID [--label TITLE] [--clear]` — Sets or clears the consultation mark without launching an agent; `--label` updates the managed consultation title and cannot be combined with `--clear`. Only an operator shell (no tracked role) or `meta` may call `consult`; `lead-*` and `worker-*` callers are refused.
+- `herdarchy tab consult handoff --to ROLE (--ask --due T | --note) [--file PATH | BODY...|-] [--task ID] [--json]` — Sends a message from the `HERDR_PANE_ID` pane only when it has `herdarchy-consult=1`; its sender is `consult-<hash>` derived from the pane ID and is not tracked as a role. `--to` must be `meta` or an active tracked role. Handoff asks use the mail due-time limit; both asks and notes wake the recipient. The body comes from inline arguments, standard input (`-`), or `--file` (exclusive with inline body).
 
 Patrol and cleanup skip panes marked with `herdarchy-consult=1`, including untracked tabs targeted by `cleanup --include-untracked`.
 

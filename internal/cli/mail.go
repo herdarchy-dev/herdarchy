@@ -593,15 +593,20 @@ func callerName(ctx context.Context, env Env) (name, missing string, agents []he
 	if pane == "" {
 		return "", "HERDR_PANE_ID is not set", nil, nil
 	}
-	agents, err = herdr.Client{Runner: env.Runner}.AgentList(ctx)
+	client := herdr.Client{Runner: env.Runner}
+	agents, err = client.AgentList(ctx)
 	if err != nil {
 		return "", "", nil, err
 	}
-	for _, a := range agents {
+	for i, a := range agents {
 		if a.PaneID != pane {
 			continue
 		}
-		if a.Name == "" {
+		if strings.TrimSpace(a.Name) == "" {
+			d, deployFailure := loadDeployment(env)
+			if deployFailure == nil && restoreDroppedAgentName(ctx, client, d, &agents[i], agents) {
+				return agents[i].Name, "", agents, nil
+			}
 			return "", fmt.Sprintf("the agent in pane %s has no name", pane), agents, nil
 		}
 		return a.Name, "", agents, nil

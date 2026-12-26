@@ -1074,13 +1074,65 @@ func TestAQuestionIsAskedOncePerAsk(t *testing.T) {
 		"lead|ask|1|2030-01-01T10:00:00Z|delivered",
 		"w1|ask|1|2030-01-01T09:15:00Z|answered",
 		"lead|reply|1|-|delivered",
-		"w1|note|0|-|sent",
+		"w1|note|1|-|sent",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("messages %q, want %q", got, want)
 	}
-	if got := h.rows(`SELECT count(*) FROM messages WHERE state = 'sent' AND wakes = 1`); got[0] != "0" {
-		t.Fatalf("%s messages still wake an agent, want none", got[0])
+	if got := h.rows(`SELECT count(*) FROM messages WHERE state = 'sent' AND wakes = 1`); got[0] != "1" {
+		t.Fatalf("%s messages still wake an agent, want the subsequent verdict note", got[0])
+	}
+}
+
+func TestSubsequentVerdictWakesIdleParent(t *testing.T) {
+	for _, verdict := range []string{"BLOCKED: still need access.", "QUESTION: which branch?"} {
+		t.Run(verdict, func(t *testing.T) {
+			h := newMailHarness(t)
+			var prompts []string
+			agents := `{"result":{"type":"agent_list","agents":[
+ {"name":"meta","agent":"codex","pane_id":"w1:p1","tab_id":"w1:t1","agent_status":"idle"},
+ {"name":"w1","agent":"claude","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"working"},
+ {"name":"lead","agent":"claude","pane_id":"w1:p3","tab_id":"w1:t3","agent_status":"idle"}]}}`
+			h.runner.Handle = func(name string, args []string) ([]byte, error) {
+				if name != "herdr" {
+					return nil, nil
+				}
+				if slices.Equal(args, []string{"agent", "list"}) {
+					return []byte(agents), nil
+				}
+				if len(args) >= 6 && args[0] == "pane" && args[1] == "read" {
+					return []byte(testCodexIdlePane), nil
+				}
+				if len(args) == 4 && args[0] == "agent" && args[1] == "prompt" {
+					prompts = append(prompts, args[2])
+					return []byte(`{"result":{"ok":true}}`), nil
+				}
+				return nil, nil
+			}
+
+			a := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
+			h.showAsks(workerPane)
+			if r := h.stopAgain(workerPane, "QUESTION: initial detail?"); r.code != ExitOK {
+				t.Fatalf("first verdict: %+v", r)
+			}
+			followup := h.rows(`SELECT message_id FROM messages WHERE sender = 'w1' AND recipient = 'meta' AND kind = 'ask'`)[0]
+			h.send(metaPane, "--re", followup, "DONE: use the main branch")
+			h.prompt(workerPane)
+			assertBlock(t, h.stop(workerPane, "Noted.").stdout, filedOnAsk(a, "meta"))
+			prompts = nil
+
+			if r := h.stopAgain(workerPane, verdict); r.code != ExitOK || r.stderr != "" {
+				t.Fatalf("subsequent verdict: %+v", r)
+			}
+			got := h.rows(`SELECT kind, wakes, state FROM messages WHERE sender = 'w1' AND recipient = 'meta' ORDER BY seq`)
+			want := []string{"ask|1|answered", "note|1|sent"}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("filed messages %q, want %q", got, want)
+			}
+			if !reflect.DeepEqual(prompts, []string{metaPane}) {
+				t.Fatalf("nudges %q, want the idle parent pane %q", prompts, metaPane)
+			}
+		})
 	}
 }
 

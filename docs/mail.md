@@ -6,7 +6,7 @@ Agents send messages with `herdarchy mail send` and never poll the store directl
 
 ## Roles
 
-A role is the `herdr` agent name attached to a pane. Herdarchy resolves the caller's role by looking up `HERDR_PANE_ID` in `herdr agent list`; no CLI flag overrides the caller identity.
+A role is the `herdr` agent name attached to a pane. Herdarchy resolves the caller's role by looking up `HERDR_PANE_ID` in `herdr agent list`; no CLI flag overrides the caller identity. If that live name is blank, mail attempts to restore it only when the local store has one active role for the pane, its agent kind matches the live process, no other live agent holds the role name, and no open handoff references that role or pane. If those checks fail, mail keeps refusing the unnamed caller.
 
 - Role names are 1 to 64 characters consisting of letters, digits, `.`, `_`, or `-`, starting with a letter or digit.
 - `user` and `patrol` are reserved names and never represent an agent.
@@ -22,7 +22,7 @@ Herdarchy supports four message kinds, each with distinct wake behavior.
 | `ask`     | Needs an answer by its due time (no due time when addressed to `user`) | Yes                        |
 | `forward` | Forwards an open ask or forward up the chain; answering it relays down | Yes                        |
 | `reply`   | Answers an ask or forward                                              | Yes                        |
-| `note`    | Informational message requiring no answer                              | Only the three notes below |
+| `note`    | Informational message requiring no answer                              | Only listed exceptions wake |
 
 Each message kind is created by specific commands or hook events:
 
@@ -30,11 +30,12 @@ Each message kind is created by specific commands or hook events:
 - **`reply`**: Created by the `Stop` hook when a turn ends with `DONE`, or by `mail send --re` on an open ask.
 - **`note`**: Created by `mail send --note`, `mail send --re` on an open reply, `mail close`, and lifecycle hooks reporting turn outcomes to the asker.
 
-Most notes are passive, but three specific notes wake their recipient:
+Most notes are passive, but these notes wake their recipient:
 
 - The withdrawal note sent by `mail close` when an asker closes an ask.
 - The note filed when a turn ends without a verdict and sets its ask aside.
 - The note filed on the first `StopFailure` since the agent's last normal `Stop` or session start.
+- A note sent by `tab consult handoff`.
 
 Idle agents wake for waking mail as described in [`wait`](#wait).
 
@@ -60,6 +61,15 @@ herdarchy mail send --to worker-a --ask --due 2030-01-31T09:00:00Z - < brief.md
 herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
 ```
+
+A marked consultation pane can hand work to `meta` or an active tracked role with `herdarchy tab consult handoff`. It derives a stable `consult-<hash>` sender from the pane ID without adding that sender to `roles`. Handoff asks and notes both wake their recipient:
+
+```sh
+herdarchy tab consult handoff --to meta --note "Please review the plan."
+herdarchy tab consult handoff --to worker-a --ask --due +30m --task task-42 - < brief.md
+```
+
+The body can also come from inline arguments or `--file PATH`. The recipient's normal hooks deliver the message.
 
 Flags determine the message kind, deadline, and threading:
 
@@ -156,7 +166,7 @@ Each supported host has a symmetric hook-only plugin directory (`plugins/claude/
 
 Remove any manual `herdarchy mail hook` entries from your Claude Code settings after enabling the plugin. Registering the same hook in both settings and the plugin runs it twice per event, causing duplicate `stop` executions to file a turn's last message twice.
 
-Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has no named agent. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
+Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has no named agent and safe restoration is unavailable. For an unnamed pane, the hook uses the same local-role, agent-kind, name-collision, and open-handoff checks as mail caller resolution. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
 
 Once `[deployment]` names a local target, the machine is enrolled for mail. A missing store or an invalid agent name (such as `user` or `patrol`) then becomes a fault: the hook exits `1` and prints the required next action as described in [Faults](#faults).
 
@@ -185,7 +195,7 @@ Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` so hooks do not run twice for one event.
 
-- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). Instead, `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane with a fixed nudge (`"📥 Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed."`) **only** after `herdr pane read` confirms the input box is empty (no typed text, multiline draft, picker, or dialog). The `Stop` hook still delivers the actual mail body, and Claude Code panes are never nudged.
+- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). `mail send`, `mail forward`, `mail reply`, `mail close`, and `mail sweep` wake an idle or done `codex` or `agy` pane. After `mail hook stop` commits a waking turn ending, it also nudges the asker. These nudges use a fixed prompt ("📥 Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed.") and are sent **only** after `herdr pane read` confirms the input box is empty (no typed text, multiline draft, picker, or dialog). The `Stop` hook delivers the actual mail body, and Claude Code panes are never nudged.
 
 ### How the mail is shown
 
@@ -230,7 +240,7 @@ Herdarchy extracts a turn's verdict from the first word of the last or first non
 
 Replies and follow-up asks created by a verdict carry a 15-minute due time so the original asker responds promptly; the only exception is a reply to an ask that was itself filed on `BLOCKED` or `QUESTION`, which carries no due time. For tracked implementation roles running in a linked worktree, filing `DONE` via the `Stop` hook, `mail reply`, or `mail send --re` requires passing evidence bound to the exact current HEAD (or an explicit evidence waiver), or Herdarchy refuses the verdict.
 
-An ask may produce a `BLOCKED` or `QUESTION` follow-up ask only once. Any subsequent `BLOCKED` or `QUESTION` verdict on the same ask—or on an ask that was itself filed on `BLOCKED` or `QUESTION`—is stored as a non-waking note, and the original ask keeps its existing due time.
+An ask may produce a `BLOCKED` or `QUESTION` follow-up ask only once. A subsequent `BLOCKED` or `QUESTION` verdict on that same regular ask is stored as a waking note (`wakes=1`), so the asker hears the update immediately. A verdict on an ask that was itself filed on `BLOCKED` or `QUESTION` stays a non-waking note (`wakes=0`) to prevent ping-pong. In both cases, the original ask keeps its existing due time.
 
 When a `BLOCKED` or `QUESTION` ask is answered with `DONE` or `mail send --re`, the underlying set-aside ask returns to unread unless a running turn currently holds it. The `Stop` hook then presents it alongside other open asks using the priority order in [What the Stop hook shows](#what-the-stop-hook-shows).
 
