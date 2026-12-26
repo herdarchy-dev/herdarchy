@@ -190,7 +190,7 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
 
 ### Policy overrides (`policy override`)
 
-- `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N ...] --until T --reason TEXT`, `status [--include-expired]`, and `clear (--key KEY | --all) --reason TEXT` manage timed overrides and their audit events.
+- `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N ...] --until T --reason TEXT [--json]`, `status [--include-expired] [--json]`, and `clear (--key KEY | --all) --reason TEXT [--json]` manage timed overrides and their audit events.
 
 ### Review (`review`)
 
