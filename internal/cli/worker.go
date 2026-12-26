@@ -51,6 +51,7 @@ type workerSpawnOpts struct {
 	askSet              bool
 	promptFile          string
 	due                 string
+	after               []string
 	taskLinkID          string
 	timeout             time.Duration
 	allowPolicyOverride bool
@@ -94,6 +95,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.ask, "ask", "", "optional initial ask body to file immediately after startup")
 	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "optional file containing the initial ask body")
 	cmd.Flags().StringVar(&o.due, "due", "+30m", "due time for the initial ask (+DURATION or RFC 3339)")
+	cmd.Flags().StringArrayVar(&o.after, "after", nil, "dependency reference that must complete before the initial ask wakes its recipient (repeatable)")
 	cmd.Flags().StringVar(&o.taskLinkID, "task-id", "", "optional external task ID linked to the initial ask")
 	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "startup timeout, applied to the wait for the new pane's shell and then to herdr agent start")
 	cmd.Flags().BoolVar(&o.allowPolicyOverride, "allow-policy-override", false, "allow explicit agent args that differ from configured [worker] defaults")
@@ -757,6 +759,12 @@ func placementRefusal(message, next string) *failure {
 
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
+	for _, ref := range o.after {
+		if _, err := store.ParseDepRef(ref); err != nil {
+			r.failure = storeFailure(err)
+			return report(env, o.asJSON, r)
+		}
+	}
 	if o.kind != "" && o.kind != "claude" && o.kind != "codex" && o.kind != "agy" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: fmt.Sprintf("--kind must be claude, codex, or agy (got %q)", o.kind),
@@ -897,6 +905,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return report(env, o.asJSON, r)
 		}
 	}
+	if len(o.after) > 0 && initialBody == "" {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: "--after requires an initial ask", next: "Pass --ask or --prompt-file with --after, or omit --after."}
+		return report(env, o.asJSON, r)
+	}
 	if o.taskLinkID != "" {
 		if initialBody == "" {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
@@ -911,6 +923,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	now := env.Now()
 	var dueAt *time.Time
+	var dueAfterSec int64
 	if initialBody != "" {
 		t, err := parseDue(o.due, now)
 		if err == nil {
@@ -923,6 +936,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return report(env, o.asJSON, r)
 		}
 		dueAt = &t
+		if len(o.after) > 0 {
+			dueAfterSec = dueAfterSeconds(t, now)
+			dueAt = nil
+		}
 	}
 
 	d, f := loadDeployment(env)
@@ -1198,18 +1215,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			return werr
 		}
 		if initialBody != "" {
-			initialMsg, werr = tx.Send(store.Message{
-				From:   caller,
-				To:     o.name,
-				Kind:   store.KindAsk,
-				Body:   initialBody,
-				Due:    dueAt,
-				TaskID: o.taskLinkID,
-			}, "worker spawn")
+			ask := store.Message{From: caller, To: o.name, Kind: store.KindAsk, Body: initialBody, Due: dueAt, TaskID: o.taskLinkID}
+			ask.DueAfterSec, ask.Prerequisites = dueAfterSec, o.after
+			initialMsg, werr = tx.Send(ask, "worker spawn")
 			if werr != nil {
 				return werr
 			}
-			if initialMsg.TaskID != "" {
+			if initialMsg.TaskID != "" && initialMsg.State != store.StateWaiting {
 				taskStatus = taskStatusWorking
 			}
 		}
@@ -1223,7 +1235,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 
 	if initialMsg.ID != "" {
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
-		if freshAgents, aerr := client.AgentList(ctx); aerr == nil {
+		if freshAgents, aerr := client.AgentList(ctx); aerr == nil && initialMsg.State != store.StateWaiting {
 			nudgeWaiting(ctx, env, d.root, d.seed(), freshAgents, map[string]bool{o.name: true})
 		}
 	}

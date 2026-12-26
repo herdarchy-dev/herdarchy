@@ -63,7 +63,7 @@ Patrol scopes `no_waiter` findings tightly to active Claude Code sessions:
 - Codex and Antigravity (`agy`) roles are excluded because `mail send` and `mail sweep` nudge their panes instead of using a waiter. Collected, closed, and kindless roles are excluded as well.
 - The `meta` role can appear in the JSON feed for its own unread notes, but Patrol never sends a wake note from `meta` to `meta`.
 
-The episode resolves as soon as the mail is read or a live waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` in the same way as every other finding.
+The episode resolves as soon as the mail is read or a live waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` in the same way as every other finding. Dependency-gated asks in `waiting` do not count as unread mail; inspect their prerequisites with `herdarchy dep list --state pending`.
 
 ## Episodes and `meta` wake notes
 

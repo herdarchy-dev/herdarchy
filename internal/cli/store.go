@@ -133,6 +133,8 @@ func storeFailure(err error) *failure {
 		f.exit = ExitTempFail
 	case strings.HasPrefix(e.Code, "mail_"):
 		f.scope, f.exit = "mail", ExitRefused
+	case strings.HasPrefix(e.Code, "dep_"):
+		f.scope, f.exit, f.next = "dependency", ExitRefused, "Inspect dependency edges with 'herdarchy dep list'."
 	case e.Code == store.CodeHierarchyRefused || e.Code == store.CodeRoleNotFound ||
 		e.Code == store.CodeRoleNotCollectable || e.Code == store.CodeHandoffInvalid ||
 		e.Code == store.CodeEvidenceMissing || e.Code == store.CodeDecisionDuplicate ||

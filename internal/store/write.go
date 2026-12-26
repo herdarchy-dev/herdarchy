@@ -10,8 +10,8 @@ import (
 // Tx is one write transaction on the store. Its reads see its own writes.
 type Tx struct {
 	*Snapshot
-	now                 time.Time
-	unblockedRecipients []string
+	now           time.Time
+	unblockedAsks []Message
 }
 
 // Write calls fn in one IMMEDIATE transaction on the store in root, and

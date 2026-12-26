@@ -1025,6 +1025,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	var taskStatus string
 	var taskMsg *store.Message
 	var filedMsg *store.Message
+	var unblockedAsks []store.Message
 	isImpl, headSHA := false, ""
 	if verdictOf(last) == store.VerdictDone {
 		var headErr error
@@ -1251,6 +1252,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}
+		unblockedAsks = tx.UnblockedAsks()
 		return h.writeStopDecision(env.Stdout, reason)
 	})
 	if err == nil {
@@ -1260,6 +1262,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			cancel()
 		}
 		notifyTask(ctx, env, h.d.taskCommand, taskStatus, taskMsg)
+		nudgeUnblocked(ctx, env, h.d.root, h.d.seed(), h.d.taskCommand, unblockedAsks)
 	}
 	return err
 }
