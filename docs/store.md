@@ -311,6 +311,7 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 | `dep_edges`, `dep_observations`                                                               | Dependency-gated asks and the `herdarchy dep` commands                                                                                     |
 | `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
 | `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
+| `policy_overrides`, `policy_override_events`                                                  | `policy override` commands                                                                                                                 |
 | `role_renames`                                                                                | Automatic Worker model/engine renames and `herdarchy role rename`                                                                          |
 | `remote_relays`                                                                               | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs`                                                                                    | `handoff prepare`, `stage`, `commit`, and `abort`                                                                                          |
@@ -320,4 +321,6 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 | `decisions`                                                                                   | `decision ask` and `decision record` (read by `decision check` and `decision list`)                                                        |
 | `reviews`                                                                                     | `review` (checked by `review check`, `gate pre-push`, `decision ask --operation merge`, and `gate bash`)                                   |
 
-The current SQLite schema is version 18 (`SchemaVersion = 18`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
+The current SQLite schema is version 19 (`SchemaVersion = 19`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
+
+`herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours, and `status --include-expired` shows the 50 newest audit events.

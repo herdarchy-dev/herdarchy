@@ -57,6 +57,11 @@ herdarchy
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
 ├── patrol                    Check local and remote hosts and refresh the patrol Inbox feed
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
+├── policy                    Manage timed local policy overrides
+│   └── override              Set, inspect, or clear worker/review/concurrency overrides
+│       ├── clear             Clear one or all overrides (--key, --all, --reason)
+│       ├── set               Set overrides (--worker-kind, --review-backend, --max-concurrent, --until, --reason)
+│       └── status            Show active overrides (--include-expired)
 ├── review                    Run isolated read-only independent reviews (agy|codex|claude) and check verdicts
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
@@ -183,6 +188,10 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
   - **Home workspace exemption**: The home `~` workspace is exempt from `empty_shell_workspace`; patrol preserves one idle bare-shell tab there as an anchor and reports additional ones as `empty_shell_tab`.
   - **Read-only check mode**: `--check-clean` runs read-only, prints per-host finding counts, and exits non-zero if any finding exists or any host check fails.
 - `herdarchy patrol --local-snapshot` — Internal helper invoked over SSH by `patrol --remotes`; a normal snapshot may restore a safely matched dropped name, while `--dry-run` keeps it read-only.
+
+### Policy overrides (`policy override`)
+
+- `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N ...] --until T --reason TEXT [--json]`, `status [--include-expired] [--json]`, and `clear (--key KEY | --all) --reason TEXT [--json]` manage timed overrides and their audit events.
 
 ### Review (`review`)
 

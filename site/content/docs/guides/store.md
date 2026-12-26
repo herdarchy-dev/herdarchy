@@ -45,13 +45,15 @@ Running `herdarchy store init` creates the state root automatically if it does n
 
 ## Upgrade the schema
 
-The current store schema is version 17 (`SchemaVersion = 17`). Upgrade an older enrolled store with:
+The current store schema is version 19 (`SchemaVersion = 19`). Upgrade an older enrolled store with:
 
 ```sh
 herdarchy store migrate
 ```
 
 Before modifying the database, `herdarchy store migrate` writes a backup of the store with mode `0600`. If a build reports `schema_too_new`, the binary is older than the store; upgrade to a build that supports the store's schema rather than migrating with the older build.
+
+Timed policy overrides are available through `herdarchy policy override`. The store keeps active values in `policy_overrides` and appends set, clear, and expiry actions to `policy_override_events`.
 
 ## File permissions
 
