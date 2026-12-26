@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -1096,7 +1097,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return werr
 				}
 				if !waiting {
-					evErr = checkDoneEvidenceInTx(tx, h.role, ask.TaskID, isImpl, headSHA)
+					evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask.TaskID, isImpl, headSHA)
 				}
 			}
 			if evErr != nil {

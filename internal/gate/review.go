@@ -1,0 +1,104 @@
+package gate
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/review"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
+)
+
+// ReviewError is a deterministic refusal from review verification. Store and
+// command failures are returned unchanged so callers can preserve their usual
+// error reporting.
+type ReviewError struct {
+	Code    string
+	Message string
+	Next    string
+}
+
+func (e *ReviewError) Error() string { return e.Message }
+
+// VerifyAcceptedReviewOrRangeDiff requires the latest ACCEPT review for HEAD,
+// allowing carry-over only when the target-base range-diff is unchanged.
+func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner, root string, seed store.Seed, gitCommonDir, cwd, branchOverride, baseRef, headSHA string) (store.ReviewRecord, bool, error) {
+	var exactRec store.ReviewRecord
+	var exactFound bool
+	var branchRec store.ReviewRecord
+	var branchFound bool
+	branch := strings.TrimSpace(branchOverride)
+	if branch == "" {
+		branch = vcs.ResolveBranch(ctx, runner, cwd)
+	}
+	expectedBase := resolveMergeBaseForCheck(ctx, runner, cwd, baseRef, headSHA)
+
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(seed); err != nil {
+			return err
+		}
+		var rerr error
+		exactRec, exactFound, rerr = s.LatestReviewForHead(gitCommonDir, headSHA)
+		if rerr != nil {
+			return rerr
+		}
+		if branch != "" {
+			branchRec, branchFound, rerr = s.LatestReviewForBranch(gitCommonDir, branch)
+			if rerr != nil {
+				return rerr
+			}
+		}
+		return nil
+	}); err != nil {
+		return store.ReviewRecord{}, false, err
+	}
+
+	if exactFound {
+		if exactRec.Verdict != store.VerdictAccept {
+			return store.ReviewRecord{}, false, &ReviewError{
+				Code:    store.CodeReviewRejected,
+				Message: fmt.Sprintf("latest review for HEAD %s is REJECT (%s)", shortSHA(headSHA), exactRec.ReviewID),
+				Next:    "Fix the blocker findings, commit, and re-run 'herdarchy review'.",
+			}
+		}
+		// Prevent --base HEAD~1 partial-diff bypass when the target merge-base
+		// is resolvable.
+		if expectedBase != "" && (exactRec.BaseSHA == "" || exactRec.BaseSHA != expectedBase) {
+			return store.ReviewRecord{}, false, &ReviewError{
+				Code:    store.CodeReviewRequired,
+				Message: fmt.Sprintf("review for HEAD %s used base %s, which does not match target merge-base %s", shortSHA(headSHA), shortSHA(exactRec.BaseSHA), shortSHA(expectedBase)),
+				Next:    "Re-run 'herdarchy review' against the target base branch.",
+			}
+		}
+		return exactRec, false, nil
+	}
+
+	// Carry over only the newest ACCEPT review on the same branch.
+	if branchFound && branchRec.Verdict == store.VerdictAccept && branchRec.BaseSHA != "" && branchRec.HeadSHA != "" && expectedBase != "" {
+		if ok, _ := review.VerifyRangeDiffUnchanged(ctx, runner, cwd, branchRec.BaseSHA, branchRec.HeadSHA, expectedBase, headSHA); ok {
+			return branchRec, true, nil
+		}
+	}
+
+	return store.ReviewRecord{}, false, &ReviewError{
+		Code:    store.CodeReviewRequired,
+		Message: fmt.Sprintf("no ACCEPT review recorded for HEAD %s", shortSHA(headSHA)),
+		Next:    "Run 'herdarchy review' to obtain an ACCEPT verdict for the current HEAD.",
+	}
+}
+
+func resolveMergeBaseForCheck(ctx context.Context, runner command.Runner, cwd, baseRef, headSHA string) string {
+	if runner == nil {
+		return ""
+	}
+	ref := strings.TrimSpace(baseRef)
+	if ref == "" {
+		ref = vcs.ResolveFirstRef(ctx, runner, cwd, []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"})
+	}
+	if ref == "" {
+		return ""
+	}
+	return vcs.ResolveFirstMergeBase(ctx, runner, cwd, []string{ref}, headSHA)
+}

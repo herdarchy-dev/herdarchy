@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -72,8 +73,8 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, cwd s
 	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") && in.HeadSHA != "" {
 		if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
 			in.GitCommonDir = commonDir
-			if _, carriedOver, cf := verifyAcceptedReviewOrRangeDiff(ctx, env, d, commonDir, cwd, "", "", in.HeadSHA); cf != nil {
-				r.failure = cf
+			if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA); err != nil {
+				r.failure = reviewGateFailure(err)
 				return report(env, asJSON, r)
 			} else if carriedOver {
 				in.ReviewVerifiedByRangeDiff = true

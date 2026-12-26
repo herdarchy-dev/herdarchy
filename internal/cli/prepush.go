@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/vcs"
@@ -220,7 +221,7 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 					if _, err := s.Enrollment(d.seed()); err != nil {
 						return err
 					}
-					if _, err := s.CheckApprovalByOperation("large_diff", u.LocalOID); err == nil {
+					if _, err := gatecore.CheckOperationApproval(s, "", "", "large_diff", u.LocalOID, false); err == nil {
 						approved = true
 					}
 					return nil
@@ -255,10 +256,10 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 			if pushedBranch == u.LocalRef {
 				pushedBranch = ""
 			}
-			_, _, revFail := verifyAcceptedReviewOrRangeDiff(ctx, env, d, gitCommonDir, cwd, pushedBranch, "", u.LocalOID)
-			if revFail != nil {
-				recordGateEventBestEffort(ctx, env, "gate_pre_push", false, revFail.message)
-				r.failure = revFail
+			_, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, pushedBranch, "", u.LocalOID)
+			if err != nil {
+				recordGateEventBestEffort(ctx, env, "gate_pre_push", false, err.Error())
+				r.failure = reviewGateFailure(err)
 				return report(env, asJSON, r)
 			}
 		}

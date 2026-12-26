@@ -832,33 +832,6 @@ func resolveRoleWorktreeHead(ctx context.Context, env Env, root, role string) (i
 	return true, resolveGitHead(ctx, env.Runner, wt), nil
 }
 
-// checkDoneEvidenceInTx enforces the real-target evidence gate for tracked
-// implementation roles reporting completion on an open ask.
-// For an implementation role, an unresolved git HEAD fails closed.
-func checkDoneEvidenceInTx(tx *store.Tx, role, taskID string, isImpl bool, headSHA string) error {
-	if !isImpl {
-		return nil
-	}
-	headSHA = strings.TrimSpace(headSHA)
-	if headSHA == "" {
-		return &store.Error{
-			Code: store.CodeEvidenceMissing,
-			Err:  fmt.Errorf("DONE refused for %s: could not resolve git HEAD for implementation worktree", role),
-		}
-	}
-	ok, _, err := tx.HasFreshEvidence(role, taskID, headSHA)
-	if err != nil {
-		return err
-	}
-	if ok {
-		return nil
-	}
-	return &store.Error{
-		Code: store.CodeEvidenceMissing,
-		Err:  fmt.Errorf("DONE refused for %s: no fresh passing or waived evidence recorded for HEAD %s", role, shortSHA(headSHA)),
-	}
-}
-
 func isOpenAskToRole(orig *store.Message, role string) bool {
 	if orig == nil || orig.To != role {
 		return false
