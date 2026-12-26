@@ -372,8 +372,8 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	for _, want := range []string{
 		"herdr agent rename w1:p1 --clear\nherdr agent rename w1:p2 meta",
 		"herdr pane move w1:p2 --tab w1:t1 --split right --no-focus",
-		"herdr pane move w1:p1 --new-tab --no-focus",
-		"herdr pane move w1:p9 --new-tab --no-focus",
+		"herdr pane move w1:p1 --new-tab --label old --no-focus",
+		"herdr pane move w1:p9 --new-tab --label old --no-focus",
 		"herdr tab rename w1:t1 🤖 Meta",
 	} {
 		if !strings.Contains(joined, want) {

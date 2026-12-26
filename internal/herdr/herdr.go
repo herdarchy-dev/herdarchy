@@ -813,11 +813,20 @@ func (c Client) PaneMoveToTab(ctx context.Context, paneID, tabID, split string) 
 }
 
 // PaneMoveToNewTab moves paneID into a new background tab in its workspace without closing it.
-func (c Client) PaneMoveToNewTab(ctx context.Context, paneID string) error {
+// label preserves a custom source-tab label; an empty label lets herdr assign its numeric default.
+func (c Client) PaneMoveToNewTab(ctx context.Context, paneID, label string) error {
 	if err := safeArg("pane", paneID); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "herdr", "pane", "move", paneID, "--new-tab", "--no-focus"); err != nil {
+	args := []string{"pane", "move", paneID, "--new-tab"}
+	if label != "" {
+		if err := safeArg("label", label); err != nil {
+			return err
+		}
+		args = append(args, "--label", label)
+	}
+	args = append(args, "--no-focus")
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
 		return fmt.Errorf("%w: pane move %s --new-tab: %v", ErrUnavailable, paneID, err)
 	}
 	return nil

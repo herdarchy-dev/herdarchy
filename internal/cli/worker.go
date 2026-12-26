@@ -512,10 +512,12 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		}
 		if arrangeErr != nil {
 			warnings = append(warnings, fmt.Sprintf("lead %q first-tab layout warning: %v", saved.Role, arrangeErr))
+		} else {
+			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, saved.TabID)
 		}
+	} else {
+		syncAdoptedTabTitle(ctx, client, d.root, saved)
 	}
-
-	syncAdoptedTabTitle(ctx, client, d.root, saved)
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 
 	r.outcome = OutcomeOK
@@ -1226,7 +1228,11 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	syncAdoptedTabTitle(ctx, client, d.root, saved)
+	if saved.Tier == store.TierLead {
+		syncLeadTabTitle(ctx, env, d.root, saved)
+	} else {
+		syncAdoptedTabTitle(ctx, client, d.root, saved)
+	}
 	syncDedicatedWorkspaceLabel(ctx, client, d.root, saved)
 	sortWorkspacesQuiet(ctx, env, false)
 

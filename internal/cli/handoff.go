@@ -19,6 +19,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 const maxHandoffNotesBytes = 128 * 1024
@@ -671,6 +672,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 
 	finalTabID := target.TabID
 	finalWorkspaceID := target.WorkspaceID
+	leadArrangementFailed := false
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
 		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
@@ -700,6 +702,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			if arrErr != nil && env.Stderr != nil {
 				_, _ = fmt.Fprintf(env.Stderr, "handoff commit: lead tab layout warning: %v\n", arrErr)
 			}
+			leadArrangementFailed = arrErr != nil
 		}
 	}
 
@@ -718,7 +721,9 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	roleRecord.PaneID = target.PaneID
-	syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
+	if !leadArrangementFailed {
+		syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
+	}
 
 	r.outcome, r.data = OutcomeOK, committed
 	r.human = func(w io.Writer) error {
@@ -823,17 +828,15 @@ func newHandoffArrangeMetaCmd(env Env) *cobra.Command {
 }
 
 func validateMetaTabLabel(label string) error {
+	if strings.ContainsFunc(label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return fmt.Errorf("tab label contains control character")
+	}
 	trimmed := strings.TrimSpace(label)
 	if trimmed == "" {
 		return nil
 	}
 	if strings.HasPrefix(trimmed, "-") {
 		return fmt.Errorf("tab label must not start with '-'")
-	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("tab label contains control character")
-		}
 	}
 	return nil
 }
@@ -985,17 +988,24 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 				}
 			}
 		}
-		var firstTabID string
+		var firstTabID, firstTabLabel string
 		if targetWS != "" {
 			for _, t := range tabs {
 				if t.WorkspaceID != "" && t.WorkspaceID != targetWS {
 					continue
 				}
 				firstTabID = t.TabID
+				firstTabLabel = t.Label
 				break
 			}
 		}
 		if firstTabID != "" {
+			cleanLabel := strings.TrimSpace(firstTabLabel)
+			evictedTabLabel := cleanLabel
+			if tabtitle.IsGenericTabLabel(cleanLabel) || strings.HasPrefix(cleanLabel, "🤖") ||
+				cleanLabel == trimmedLabel || validateMetaTabLabel(firstTabLabel) != nil {
+				evictedTabLabel = ""
+			}
 			if res.TabID != firstTabID {
 				if err := client.PaneMoveToTab(ctx, paneID, firstTabID, "right"); err != nil {
 					return res, err
@@ -1009,7 +1019,7 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 			}
 			for _, p := range panes {
 				if p.TabID == res.TabID && p.PaneID != paneID {
-					if err := client.PaneMoveToNewTab(ctx, p.PaneID); err != nil {
+					if err := client.PaneMoveToNewTab(ctx, p.PaneID, evictedTabLabel); err != nil {
 						return res, err
 					}
 					res.EvictedPanes = append(res.EvictedPanes, p.PaneID)
@@ -1078,6 +1088,7 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 	if (err != nil && !res.Moved) || res.TabID == "" {
 		return
 	}
+	var arrangedRole store.RoleRecord
 	_ = h.write(mctx, env, func(tx *store.Tx) error {
 		cur, ok, rerr := tx.Role(roleName)
 		if rerr != nil {
@@ -1086,6 +1097,10 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 		if roleName != store.Meta && (!ok || cur.State != store.RoleActive || cur.Tier != store.TierLead) {
 			return nil
 		}
+		arrangedRole = cur
+		arrangedRole.PaneID = res.PaneID
+		arrangedRole.TabID = res.TabID
+		arrangedRole.WorkspaceID = res.WorkspaceID
 		if ok && cur.PaneID == res.PaneID && cur.TabID == res.TabID && cur.WorkspaceID == res.WorkspaceID {
 			return nil
 		}
@@ -1095,4 +1110,7 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 		}
 		return tx.RebindRolePane(roleName, res.PaneID, res.TabID, res.WorkspaceID, agentKind)
 	})
+	if err == nil && roleName != store.Meta && arrangedRole.Tier == store.TierLead {
+		syncHandoffTabTitle(mctx, env, h.d.root, arrangedRole, target.AgentSession, target.Status, res.TabID)
+	}
 }

@@ -483,8 +483,8 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	if err := c.PaneMoveToTab(context.Background(), "w1:p2", "w1:t1", "right"); err != nil {
 		t.Fatalf("PaneMoveToTab: %v", err)
 	}
-	if err := c.PaneMoveToNewTab(context.Background(), "w1:p9"); err != nil {
-		t.Fatalf("PaneMoveToNewTab: %v", err)
+	if err := c.PaneMoveToNewTab(context.Background(), "w1:p9", "💬 💤 topic-a"); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.PaneMoveToWorkspace(context.Background(), "w1:p2", "w2"); err != nil {
 		t.Fatalf("PaneMoveToWorkspace: %v", err)
@@ -506,7 +506,7 @@ func TestTabAndPaneLayoutHelpers(t *testing.T) {
 	}
 	// Argument order accepted by herdr 0.9.5: pane ID first, --split required with --tab.
 	if calls[3] != "herdr pane move w1:p2 --tab w1:t1 --split right --no-focus" ||
-		calls[4] != "herdr pane move w1:p9 --new-tab --no-focus" ||
+		calls[4] != "herdr pane move w1:p9 --new-tab --label 💬 💤 topic-a --no-focus" ||
 		calls[5] != "herdr pane move w1:p2 --workspace w2 --new-tab --no-focus" {
 		t.Fatalf("pane move argv = %q, %q, %q", calls[3], calls[4], calls[5])
 	}
