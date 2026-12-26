@@ -77,6 +77,25 @@ func newActiveReplay(t *testing.T, start, firstPass time.Time) *replay {
 	return r
 }
 
+func TestMailSweepPrunesExpiredPolicyOverrides(t *testing.T) {
+	h := newMailHarness(t)
+	c, d := h.result("policy", "override", "set", "--max-concurrent", "codex=1", "--until", "+1s", "--reason", "fixture")
+	if c != ExitOK || d["outcome"] != "ok" {
+		t.Fatalf("set policy override: exit %d, %v", c, d)
+	}
+	h.at = h.now().Add(2 * time.Second)
+	c, d = h.sweep()
+	if c != ExitOK || d["outcome"] != "ok" {
+		t.Fatalf("mail sweep: exit %d, %v", c, d)
+	}
+	if got := h.rows(`SELECT override_key || '|' || action || '|' || actor FROM policy_override_events ORDER BY event_id`); !reflect.DeepEqual(got, []string{"max_concurrent:codex|set|operator", "max_concurrent:codex|expired|sweep"}) {
+		t.Fatalf("policy override events = %v", got)
+	}
+	if got := h.rows(`SELECT override_key FROM policy_overrides`); len(got) != 0 {
+		t.Fatalf("expired overrides remain active: %v", got)
+	}
+}
+
 // list makes herdr list the roles in status, unless herdr is down.
 func (r *replay) list() {
 	r.t.Helper()
