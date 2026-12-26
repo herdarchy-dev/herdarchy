@@ -199,7 +199,7 @@ Commands under `tab` open non-agent shell tabs and manage human consultation pan
 - `herdarchy tab create [--workspace ID] [--cwd PATH] [--label LABEL] [--json]` — Opens a background non-agent shell tab via `herdr tab create --no-focus` without starting an agent or registering a store role. Safe under `[hierarchy] mode = enforce`; defaults `--workspace` to `HERDR_WORKSPACE_ID` and returns `workspace_id`, `tab_id`, and `pane_id`.
 - `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — Opens and marks a consultation pane. Workspace labels resolve when unique, defaulting to `HERDR_WORKSPACE_ID` when omitted; `[spawn.<kind>]` settings apply unless `--launcher` is passed, in which case that path runs directly with the supplied arguments.
 - `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — Marks and relaunches an existing shell pane as a consultation pane.
-- `herdarchy tab consult --mark PANE_ID [--clear]` — Sets or clears the consultation mark without launching an agent. Only an operator shell (no tracked role) or `meta` may call `consult`; `lead-*` and `worker-*` callers are refused.
+- `herdarchy tab consult --mark PANE_ID [--label TITLE] [--clear]` — Sets or clears the consultation mark without launching an agent; `--label` updates the managed consultation title and cannot be combined with `--clear`. Only an operator shell (no tracked role) or `meta` may call `consult`; `lead-*` and `worker-*` callers are refused.
 
 Patrol and cleanup skip panes marked with `herdarchy-consult=1`, including untracked tabs targeted by `cleanup --include-untracked`.
 

@@ -550,6 +550,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return report(env, asJSON, r)
 	}
 	var current store.HandoffRecord
+	var roleRecord store.RoleRecord
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -562,7 +563,8 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %q not found", id)}
 		}
 		current = rec
-		return nil
+		roleRecord, _, err = s.Role(rec.Role)
+		return err
 	}); err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
@@ -715,6 +717,8 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		r.failure.message += undoNames(nameTo)
 		return report(env, asJSON, r)
 	}
+	roleRecord.PaneID = target.PaneID
+	syncHandoffTabTitle(ctx, env, d.root, roleRecord, target.AgentSession, target.Status, finalTabID)
 
 	r.outcome, r.data = OutcomeOK, committed
 	r.human = func(w io.Writer) error {

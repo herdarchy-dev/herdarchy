@@ -11,6 +11,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 )
 
 type launchValues struct{ engine, model, effort string }
@@ -85,7 +86,9 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 		}
 		if r.Tier == store.TierMeta || r.Tier == store.TierLead {
 			tabID := cmp.Or(a.TabID, r.TabID)
-			if lbl, hasTab := tabLabels[tabID]; hasTab && !strings.HasPrefix(strings.TrimSpace(lbl), "🤖") {
+			if lbl, hasTab := tabLabels[tabID]; hasTab &&
+				!strings.HasPrefix(strings.TrimSpace(lbl), "🤖") &&
+				tabtitle.CanReplace(lbl, "", r.Role, r.Tier) {
 				subject := patrol.Printable(r.Role)
 				issues = append(issues, patrolIssue{
 					Machine: machine,
