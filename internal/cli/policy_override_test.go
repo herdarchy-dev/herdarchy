@@ -56,7 +56,7 @@ func TestPolicyOverrideInvalidInputs(t *testing.T) {
 			assertError(t, c, d, tc.exit, tc.code)
 		})
 	}
-	for _, a := range [][]string{{"--reason", "x"}, {"--key", "worker_kind", "--all", "--reason", "x"}} {
+	for _, a := range [][]string{{"--reason", "x"}, {"--key", "worker_kind", "--all", "--reason", "x"}, {"--all=false", "--reason", "x"}} {
 		c, d := h.result(append([]string{"policy", "override", "clear"}, a...)...)
 		assertError(t, c, d, ExitError, "invalid_invocation")
 	}

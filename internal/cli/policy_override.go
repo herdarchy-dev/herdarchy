@@ -121,6 +121,9 @@ func runPolicyOverrideStatus(ctx context.Context, env Env, includeExpired, asJSO
 
 func runPolicyOverrideClear(ctx context.Context, env Env, keySet bool, key string, all bool, reason string, asJSON bool) int {
 	r := reply{command: "policy override clear", outcome: OutcomeError}
+	if keySet == all {
+		return policyFailure(env, asJSON, r, policyOverrideInputFailure(errors.New("pass exactly one of --key or --all")))
+	}
 	if keySet {
 		value := "agy"
 		if strings.HasPrefix(key, store.OverrideMaxConcurrentPrefix) {
