@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -53,7 +52,7 @@ func newTabConsultHandoffCmd(env Env) *cobra.Command {
 				return errors.New("pass a body, '-', or --file PATH")
 			}
 			if o.ask {
-				if _, err := parseDue(o.due, time.Time{}); err != nil {
+				if _, err := parseDue(o.due, env.Now()); err != nil {
 					return err
 				}
 			}

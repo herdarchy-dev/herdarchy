@@ -71,6 +71,9 @@ func TestTabConsultHandoffAskToActiveRole(t *testing.T) {
 	if got := h.rows(`SELECT sender, recipient, kind, body, wakes FROM messages`); strings.Join(got, "\n") != consultAgentName(handoffPaneID)+"|worker-codex-active|ask|Review the change|1" {
 		t.Fatalf("stored handoff = %v", got)
 	}
+	if code, doc = h.result("tab", "consult", "handoff", "--to", "worker-codex-active", "--ask", "--due", "2030-01-01T10:00:00Z", "RFC deadline", "--json"); code != ExitOK || doc["data"].(map[string]any)["due"] != "2030-01-01T10:00:00Z" {
+		t.Fatalf("RFC 3339 handoff due = %v, exit=%d", doc["data"], code)
+	}
 }
 
 func TestTabConsultHandoffNoteUsesUnnamedLauncherIdentityAndNudges(t *testing.T) {
