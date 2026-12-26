@@ -84,7 +84,7 @@ func (t *Tx) AddDepEdge(e DepEdge) (DepEdge, error) {
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
 		SELECT ? UNION SELECT e.provider_ref FROM dep_edges e JOIN reachable r ON e.consumer_ref = r.ref
 		UNION SELECT 'ask:' || m.message_id FROM messages m JOIN reachable r ON r.ref = 'task:' || m.task_id
-			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL AND m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
+			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL AND m.state='waiting' AND m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
 	if err != nil {
 		return DepEdge{}, err
@@ -220,19 +220,18 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if state == "" {
 		return nil
 	}
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT e.edge_id,m.message_id,EXISTS(SELECT 1 FROM dep_edges f WHERE f.consumer_ref=e.consumer_ref AND f.state='failed')
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT e.edge_id,m.message_id
 		FROM dep_edges e JOIN messages m ON e.consumer_ref='ask:'||m.message_id WHERE e.consumer_kind='ask' AND m.state='waiting' AND e.provider_ref=? AND e.state<>? ORDER BY e.consumer_ref,e.edge_id`, p.String(), state)
 	if err != nil {
 		return err
 	}
 	type affected struct {
-		id, consumer string
-		failed       bool
+		id, consumer, failedProvider string
 	}
 	var edges []affected
 	for rows.Next() {
 		var e affected
-		if err := rows.Scan(&e.id, &e.consumer, &e.failed); err != nil {
+		if err := rows.Scan(&e.id, &e.consumer); err != nil {
 			rows.Close()
 			return err
 		}
@@ -245,28 +244,28 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	type consumer struct {
-		ref    string
-		notify bool
-	}
-	consumers := []consumer{}
+	consumers := []affected{}
 	for _, e := range edges {
-		if len(consumers) == 0 || consumers[len(consumers)-1].ref != e.consumer {
-			consumers = append(consumers, consumer{e.consumer, state == "failed" && !e.failed})
+		if len(consumers) == 0 || consumers[len(consumers)-1].consumer != e.consumer {
+			provider := ""
+			if state == "failed" {
+				provider = p.String()
+			}
+			consumers = append(consumers, affected{consumer: e.consumer, failedProvider: provider})
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE edge_id=?`, state, Stamp(t.now), e.id); err != nil {
 			return err
 		}
 	}
 	for _, c := range consumers {
-		if err := t.evaluateConsumer(c.ref, actor, c.notify); err != nil {
+		if err := t.evaluateConsumer(c.consumer, actor, c.failedProvider); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *Tx) evaluateConsumer(id, actor string, notify bool) error {
+func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	ref := "ask:" + id
 	m, err := t.Message(id)
 	if err != nil {
@@ -278,15 +277,11 @@ func (t *Tx) evaluateConsumer(id, actor string, notify bool) error {
 		return err
 	}
 	if failed > 0 {
-		if !notify {
+		if failedProvider == "" {
 			return nil
 		}
-		var provider string
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT provider_ref FROM dep_edges WHERE consumer_ref=? AND state='failed' ORDER BY created_at,edge_id LIMIT 1`, ref).Scan(&provider); err != nil {
-			return err
-		}
 		_, err = t.Send(Message{From: m.To, To: m.From, Kind: KindNote, Re: &m.ID, Wakes: true,
-			Body: "Prerequisite failed: " + provider}, actor)
+			Body: "Prerequisite failed: " + failedProvider}, actor)
 		return err
 	}
 	if pending != 0 {

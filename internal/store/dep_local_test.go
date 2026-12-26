@@ -47,14 +47,18 @@ func TestLocalDependenciesSatisfiedAtSend(t *testing.T) {
 		ev = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: "meta", Kind: store.EvidenceRun, Target: "build", Status: store.EvidencePass}))
 		waiting = depValue(tx.Send(depWait("ask:"+p.ID, "task:task-1", "decision:release", "evidence:"+ev.EvidenceID, "evidence:run:build"), "test"))
 		depCheck(t, waiting.State == store.StateSent && waiting.Due != nil && waiting.Due.Equal(mailClock.Add(time.Minute)) && len(waiting.Prerequisites) == 5 && waiting.Prerequisites[0] == "ask:"+p.ID, waiting)
+		later := depValue(tx.Send(depWait("evidence:run:after"), "test"))
+		_ = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: "meta", Kind: store.EvidenceRun, Target: "after", Status: store.EvidencePass}))
+		depCheck(t, depValue(tx.Message(later.ID)).State == store.StateSent, later.ID)
 	})
 }
 
 func TestLocalDependenciesWaitForLatestRootAndLastPrerequisite(t *testing.T) {
 	root := mailStore(t)
-	var first, latest, waiting store.Message
+	var first, latest, rootOnly, waiting store.Message
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?"}))
+		rootOnly = depValue(tx.Send(depWait("task:task-x"), "test"))
 		for i, verdict := range []string{store.VerdictBlocked, store.VerdictQuestion} {
 			m := ask("meta", "worker", "root")
 			m.TaskID = "task-x"
@@ -65,13 +69,15 @@ func TestLocalDependenciesWaitForLatestRootAndLastPrerequisite(t *testing.T) {
 			child := depValue(tx.FileTurnEnd("worker", &latest, verdict, verdict, "test"))
 			_ = depValue(tx.Reply("meta", child.ID, "resolved", "test"))
 		}
+		depCheck(t, depValue(tx.Message(rootOnly.ID)).State == store.StateWaiting, rootOnly.ID)
 		_ = depValue(tx.Close("meta", first.ID, "withdrawn", "test"))
 		waiting = depValue(tx.Send(depWait("task:task-x", "decision:gate"), "test"))
 		_ = depValue(tx.Reply("worker", latest.ID, "done", "test"))
+		depCheck(t, depValue(tx.Message(rootOnly.ID)).State == store.StateSent, rootOnly.ID)
 	})
 	if err := store.Read(context.Background(), root, func(s *store.Snapshot) error {
 		n, e := s.NextAsk("worker")
-		depCheck(t, e == nil && n == nil, n)
+		depCheck(t, e == nil && n != nil && n.ID == rootOnly.ID, n)
 		return e
 	}); err != nil {
 		t.Fatal(err)
@@ -86,13 +92,11 @@ func TestLocalDependenciesWaitForLatestRootAndLastPrerequisite(t *testing.T) {
 }
 
 func TestLocalDependencyCycleOnSend(t *testing.T) {
-	m := depWait("task:self")
-	m.TaskID = "self"
+	m := depTask(depWait("task:self"), "self")
 	err := write(mailStore(t), mailClock, func(tx *store.Tx) error { _, e := tx.Send(m, "test"); return e })
 	var se *store.Error
 	depCheck(t, errors.As(err, &se) && se.Code == store.CodeDepCycle, err)
 }
-
 func TestLocalDecisionDependencyCanChangeWhileWaiting(t *testing.T) {
 	for _, tc := range []struct {
 		from, to, want, notes string
@@ -130,8 +134,7 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 	root := mailStore(t)
 	var old, waiting, closed store.Message
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
-		m := depTask(depWait("task:task-u"), "task-r")
-		old = depValue(tx.Send(m, "test"))
+		old = depValue(tx.Send(depTask(depWait("task:task-u"), "task-r"), "test"))
 		waiting = depValue(tx.Send(depWait("task:task-r"), "test"))
 		p := depValue(tx.Send(ask("meta", "worker", "close"), "test"))
 		closed = depValue(tx.Send(depWait("ask:"+p.ID), "test"))
@@ -143,6 +146,11 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 		got := depValue(tx.Message(waiting.ID))
 		depCheck(t, got != nil && got.State == store.StateSent && got.Due.Equal(mailClock.Add(time.Minute+time.Second)), got)
 		depCheck(t, depValue(tx.Message(reverse.ID)).State == store.StateSent, reverse.ID)
+		a1 := depValue(tx.Send(depTask(ask("meta", "worker", "rework"), "rework-a"), "test"))
+		_ = depValue(tx.Reply("worker", a1.ID, "done", "test"))
+		r := depValue(tx.Send(depTask(depWait("task:rework-a"), "rework-b"), "test"))
+		_ = depValue(tx.Reply("worker", r.ID, "done", "test"))
+		_ = depValue(tx.Send(depTask(depWait("task:rework-b"), "rework-a"), "test"))
 	})
 	depCheck(t, storetest.Rows(t, root, `SELECT state||'|'||due FROM messages WHERE message_id=?`, closed.ID)[0] == "closed|"+store.Stamp(mailClock.Add(time.Second)), closed.ID)
 }

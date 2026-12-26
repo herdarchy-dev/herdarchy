@@ -97,7 +97,7 @@ type Message struct {
 	// Wakes says whether an idle recipient is woken for the message. Asks
 	// and replies always wake.
 	Wakes bool
-	// Due is the deadline, nil while waiting or when none applies.
+	// Due is nil while waiting or when no deadline applies.
 	Due *time.Time
 	// DueAfterSec and Prerequisites configure a dependency-gated ask.
 	DueAfterSec   int64
@@ -122,9 +122,8 @@ func CheckAskDue(due, now time.Time) error {
 	return nil
 }
 
-// Send stores m as a new message from m.From to m.To, sent now by actor,
-// and returns it as stored: with a new ID, SentAt now, and state sent or
-// waiting. A gated ask gets its due time after prerequisites are satisfied.
+// Send stores m from m.From to m.To and returns it with a new ID, SentAt
+// now, and state sent or waiting. Gated asks get a due time once prerequisites are satisfied.
 func (t *Tx) Send(m Message, actor string) (Message, error) {
 	return t.send(m, actor, true)
 }
@@ -649,8 +648,7 @@ func (t *Tx) ReturnAsk(m *Message, actor string) error {
 func (t *Tx) setState(m *Message, state, actor string) error {
 	var err error
 	if m.State == StateWaiting && state == StateClosed {
-		due := t.now.UTC()
-		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=?,due=? WHERE message_id=?`, state, Stamp(due), m.ID)
+		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=?,due=? WHERE message_id=?`, state, Stamp(t.now), m.ID)
 	} else {
 		_, err = t.tx.ExecContext(t.ctx, `UPDATE messages SET state=? WHERE message_id=?`, state, m.ID)
 	}
