@@ -67,7 +67,7 @@ func runTabTitleHook(ctx context.Context, env Env) {
 		return
 	}
 	switch payload.HookEventName {
-	case "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop", "StopFailure", "APIError", "ModelRequestOK":
+	case "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop", "StopFailure":
 	default:
 		return
 	}
@@ -140,17 +140,23 @@ func syncPaneTitleFromState(ctx context.Context, env Env, client herdr.Client, p
 	if !managed {
 		return
 	}
-	tab, err := client.TabGet(ctx, pane.TabID)
+	renameTabTitleIfNeeded(ctx, client, pane.TabID, label)
+}
+
+func renameTabTitleIfNeeded(ctx context.Context, client herdr.Client, tabID, label string) {
+	if tabID == "" || label == "" {
+		return
+	}
+	tab, err := client.TabGet(ctx, tabID)
 	if err != nil || tab.Label == label {
 		return
 	}
-	_ = client.TabRename(ctx, pane.TabID, label)
+	_ = client.TabRename(ctx, tabID, label)
 }
 
 func tabTitleInput(ctx context.Context, env Env, pane herdr.Pane) (tabtitle.Input, bool) {
 	in := tabtitle.Input{
-		AgentStatus:   pane.Status,
-		TerminalTitle: pane.TerminalTitleStripped,
+		AgentStatus: pane.Status,
 	}
 	if pane.Tokens[consultToken] == "1" {
 		in.Consult = true

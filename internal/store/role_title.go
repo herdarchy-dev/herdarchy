@@ -40,8 +40,8 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 			WHERE is_applied = 1
 		), matching_role AS (
 			SELECT role, tier, state FROM roles
-			WHERE pane_id = ? AND state IN ('active', 'collected', 'closed')
-			ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'collected' THEN 1 ELSE 2 END, role
+			WHERE pane_id = ? AND state = 'active'
+			ORDER BY role
 			LIMIT 1
 		)
 		SELECT r.role, r.tier, r.state

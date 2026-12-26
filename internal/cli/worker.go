@@ -19,6 +19,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
@@ -1541,13 +1542,14 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
+	client := herdr.Client{Runner: env.Runner}
 	if keepOpen && env.Getenv != nil && env.Getenv("HERDR_ENV") == "1" {
-		syncAllManagedTabTitles(ctx, env)
+		label, _ := tabtitle.Project(tabtitle.Input{Tier: updated.Tier, Role: updated.Role, RoleState: updated.State})
+		renameTabTitleIfNeeded(ctx, client, updated.TabID, label)
 	}
 
 	// Step 2: execute requested herdr teardown using the freshly updated record,
 	// then mark closed only when no unremoved worktree remains on disk.
-	client := herdr.Client{Runner: env.Runner}
 	shouldMarkClosed := false
 	if removeWorktree && updated.WorktreePath != "" && updated.WorkspaceID != "" {
 		closedSurface, err := removeWorktreeWithFallback(ctx, env, client, updated)

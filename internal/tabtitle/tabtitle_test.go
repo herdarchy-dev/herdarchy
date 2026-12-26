@@ -61,12 +61,10 @@ func TestProjectStatusPriority(t *testing.T) {
 		input Input
 		want  string
 	}{
-		{name: "collected outranks blocked and question", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "blocked", TerminalTitle: "Permission required", APIError: true}, want: "🏁 worker-a"},
-		{name: "closed outranks errors unless working", input: Input{Role: "lead-a", Tier: "lead", RoleState: "closed", AgentStatus: "idle", APIError: true}, want: "🤖 🏁 lead-a"},
+		{name: "collected outranks blocked and API error", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "blocked", APIError: true}, want: "🏁 worker-a"},
+		{name: "closed has no collected marker", input: Input{Role: "lead-a", Tier: "lead", RoleState: "closed", AgentStatus: "idle"}, want: "🤖 💤 lead-a"},
 		{name: "working keeps collected role active", input: Input{Role: "worker-a", Tier: "worker", RoleState: "collected", AgentStatus: "working"}, want: "🚧 worker-a"},
-		{name: "blocked outranks question", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "blocked", TerminalTitle: "Permission required"}, want: "✋ worker-a"},
-		{name: "question outranks API error", input: Input{Role: "meta", Tier: "meta", AgentStatus: "failed", TerminalTitle: "Permission required"}, want: "🤖 ❓ meta"},
-		{name: "terminal prompt outranks API error", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "error", TerminalTitle: "Permission required"}, want: "❓ worker-a"},
+		{name: "blocked", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "blocked", APIError: true}, want: "✋ worker-a"},
 		{name: "error status", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "failed"}, want: "🚨 worker-a"},
 		{name: "API error while idle", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "idle", APIError: true}, want: "🚨 worker-a"},
 		{name: "working suppresses API error", input: Input{Role: "worker-a", Tier: "worker", AgentStatus: "working", APIError: true}, want: "🚧 worker-a"},
@@ -88,13 +86,13 @@ func TestProjectUsesRoleNameAndConsultFallbacks(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"meta role only", Input{Tier: "meta", Role: "meta", AgentStatus: "idle", TerminalTitle: "unrelated text"}, "🤖 💤 meta", true},
-		{"lead role only", Input{Tier: "lead", Role: "lead-demo", AgentStatus: "idle", TerminalTitle: "unrelated text"}, "🤖 💤 lead-demo", true},
-		{"worker role only", Input{Tier: "worker", Role: "worker-a", AgentStatus: "idle", TerminalTitle: "unrelated text"}, "💤 worker-a", true},
+		{"meta role only", Input{Tier: "meta", Role: "meta", AgentStatus: "idle"}, "🤖 💤 meta", true},
+		{"lead role only", Input{Tier: "lead", Role: "lead-demo", AgentStatus: "idle"}, "🤖 💤 lead-demo", true},
+		{"worker role only", Input{Tier: "worker", Role: "worker-a", AgentStatus: "idle"}, "💤 worker-a", true},
 		{"consult title", Input{Consult: true, ConsultTitle: "Planning room", CWD: "/work/repo", AgentStatus: "idle"}, "💬 💤 Planning room", true},
 		{"consult cwd", Input{Consult: true, CWD: "/work/repo", AgentStatus: "idle"}, "💬 💤 repo", true},
 		{"consult fallback", Input{Consult: true, AgentStatus: "idle"}, "💬 💤 consult", true},
-		{"unmanaged", Input{Tier: "worker", AgentStatus: "working", TerminalTitle: "manual title", CWD: "/work/repo"}, "", false},
+		{"unmanaged", Input{Tier: "worker", AgentStatus: "working", CWD: "/work/repo"}, "", false},
 	} {
 		got, managed := Project(tc.in)
 		if managed != tc.ok || got != tc.want {

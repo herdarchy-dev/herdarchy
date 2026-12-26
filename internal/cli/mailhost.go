@@ -255,8 +255,5 @@ func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error 
 		_, err = tx.Send(m, actor)
 		return err
 	})
-	if err == nil {
-		syncPaneTabTitle(ctx, env, h.paneID)
-	}
 	return err
 }

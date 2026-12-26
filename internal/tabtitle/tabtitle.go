@@ -20,7 +20,6 @@ type Input struct {
 	Consult               bool
 	ConsultTitle, CWD     string
 	AgentStatus           string
-	TerminalTitle         string
 	TurnBusy, APIError    bool
 }
 
@@ -52,12 +51,10 @@ func Project(in Input) (label string, managed bool) {
 	status := strings.TrimSpace(in.AgentStatus)
 	emoji := "💤"
 	switch {
-	case (in.RoleState == "collected" || in.RoleState == "closed") && status != "working":
+	case in.RoleState == "collected" && status != "working":
 		emoji = "🏁"
 	case status == "blocked":
 		emoji = "✋"
-	case TerminalNeedsUserInput(in.TerminalTitle):
-		emoji = "❓"
 	case isErrorStatus(status) || (in.APIError && status != "working" && !in.TurnBusy):
 		emoji = "🚨"
 	case status == "working" || in.TurnBusy:
@@ -86,7 +83,7 @@ func CleanText(value string) string {
 	s = strings.TrimSpace(s)
 	for {
 		trimmed := s
-		for _, prefix := range []string{"🚧", "✋", "⛔", "✅", "💤", "🚨", "🏁", "❓", "🤖", "💬"} {
+		for _, prefix := range []string{"🚧", "✋", "⛔", "✅", "💤", "🚨", "🏁", "🤖", "💬"} {
 			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
 		}
 		if trimmed == s {
@@ -135,19 +132,4 @@ func trimTruncatedTitle(s string) string {
 		return FallbackTitle
 	}
 	return s
-}
-
-// TerminalNeedsUserInput recognizes common permission or confirmation prompts.
-func TerminalNeedsUserInput(title string) bool {
-	s := strings.ToLower(strings.TrimSpace(reANSI.ReplaceAllString(title, "")))
-	for _, marker := range []string{
-		"waiting for input", "waiting for your input", "awaiting input", "awaiting your response",
-		"needs input", "needs your input", "input required", "approval required",
-		"permission required", "press enter to continue", "(y/n)",
-	} {
-		if strings.Contains(s, marker) {
-			return true
-		}
-	}
-	return false
 }

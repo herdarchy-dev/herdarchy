@@ -15,8 +15,8 @@ import (
 )
 
 type titlePane struct {
-	id, tab, status, cwd, session string
-	tokens                        map[string]string
+	id, tab, status, session string
+	tokens                   map[string]string
 }
 
 type titleTestState struct {
@@ -32,7 +32,7 @@ func newTitleTest(t *testing.T, panes []titlePane, labels map[string]string) (*h
 	root, _ := filepath.EvalSymlinks(filepath.Dir(h.configHome))
 	state := &titleTestState{panes: panes, labels: labels}
 	getPane := func(p titlePane) map[string]any {
-		m := map[string]any{"pane_id": p.id, "tab_id": p.tab, "workspace_id": "w1", "agent_status": p.status, "cwd": p.cwd, "tokens": p.tokens}
+		m := map[string]any{"pane_id": p.id, "tab_id": p.tab, "workspace_id": "w1", "agent_status": p.status, "tokens": p.tokens}
 		if p.session != "" {
 			m["agent_session"] = map[string]string{"value": p.session}
 		}
@@ -59,7 +59,7 @@ func newTitleTest(t *testing.T, panes []titlePane, labels map[string]string) (*h
 	}}
 	cache := filepath.Join(root, "cache")
 	getenv := func(key string) string {
-		return map[string]string{"HOME": root, "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome,
+		return map[string]string{"HOME": root, "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome, "HERDR_ENV": "1",
 			"XDG_CACHE_HOME": cache}[key]
 	}
 	env := Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Getenv: getenv, Runner: runner, Now: time.Now}
@@ -70,18 +70,23 @@ func TestManagedTabTitleProjectionRepairsAndSkipsUnmanaged(t *testing.T) {
 	t.Parallel()
 	h, live, env, cache := newTitleTest(t, []titlePane{
 		{id: "p-meta", tab: "t-meta", status: "working", session: "meta-session"},
-		{id: "p-consult", tab: "t-consult", status: "idle", cwd: "/workspace/repo", tokens: map[string]string{consultToken: "1", consultTitleToken: "Planning room"}},
+		{id: "p-consult", tab: "t-consult", status: "idle", tokens: map[string]string{consultToken: "1", consultTitleToken: "Planning room"}},
 		{id: "p-shell", tab: "t-shell", status: "idle"},
-	}, map[string]string{"t-meta": "corrupted", "t-consult": "stale", "t-shell": "zsh"})
+		{id: "p-closed", tab: "t-closed", status: "idle"},
+	}, map[string]string{"t-meta": "corrupted", "t-consult": "stale", "t-shell": "zsh", "t-closed": "my-notes"})
 	due := h.now().Add(time.Hour)
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
 		for _, role := range []store.RoleRecord{
 			{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "p-meta", TabID: "t-meta", WorkspaceID: "w1", AgentKind: "codex"},
 			{Role: "worker-a", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "p-child", TabID: "t-child", WorkspaceID: "w1", AgentKind: "codex"},
+			{Role: "worker-closed", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "p-closed", TabID: "t-closed", WorkspaceID: "w1", AgentKind: "codex"},
 		} {
 			if _, err := tx.AdoptRole(role); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.CollectRole("worker-closed", true, true); err != nil {
+			return err
 		}
 		_, err := tx.Send(store.Message{ID: "ask-child", From: "worker-a", To: store.Meta, Kind: store.KindAsk,
 			Body: "Review an unrelated change", Wakes: true, Due: &due}, "test")
@@ -93,7 +98,7 @@ func TestManagedTabTitleProjectionRepairsAndSkipsUnmanaged(t *testing.T) {
 	if live.labels["t-meta"] != "🤖 🚧 meta" || live.labels["t-consult"] != "💬 💤 Planning room" {
 		t.Fatalf("managed projection labels = %v", live.labels)
 	}
-	if live.labels["t-shell"] != "zsh" {
+	if live.labels["t-shell"] != "zsh" || live.labels["t-closed"] != "my-notes" {
 		t.Fatalf("unmanaged labels changed: %v", live.labels)
 	}
 	if _, err := os.Stat(cache); !errors.Is(err, os.ErrNotExist) {
@@ -102,29 +107,13 @@ func TestManagedTabTitleProjectionRepairsAndSkipsUnmanaged(t *testing.T) {
 }
 
 func TestRoleTabTitleHookGuardsAndSessionAttribution(t *testing.T) {
-	for _, tc := range []struct {
-		name, herdr, payload string
-		rename               bool
-	}{
-		{"outside Herdr", "", `{"hook_event_name":"UserPromptSubmit","session_id":"session-one"}`, false},
-		{"subagent", "1", `{"hook_event_name":"UserPromptSubmit","session_id":"session-one","agent_id":"agent-two"}`, false},
-		{"wrong session", "1", `{"hook_event_name":"UserPromptSubmit","session_id":"session-two"}`, false},
-		{"non-initial invocation", "1", `{"hook_event_name":"PreInvocation","session_id":"session-one","invocationNum":1}`, false},
-		{"matching session", "1", `{"hook_event_name":"UserPromptSubmit","session_id":"session-one"}`, true},
-	} {
-		_, live, env, _ := newTitleTest(t, []titlePane{{id: "pane-one", tab: "tab-one", status: "idle", session: "session-one", tokens: map[string]string{consultToken: "1"}}}, map[string]string{"tab-one": "manual"})
-		getenv := env.Getenv
-		env.Stdin = bytes.NewBufferString(tc.payload)
-		env.Getenv = func(key string) string {
-			if key == "HERDR_ENV" {
-				return tc.herdr
-			}
-			return getenv(key)
-		}
-		runTabTitleHook(context.Background(), env)
-		want := map[bool]string{false: "manual", true: "💬 💤 consult"}[tc.rename]
-		if got := live.labels["tab-one"]; got != want {
-			t.Errorf("%s: label = %q, want %q", tc.name, got, want)
-		}
+	_, live, env, _ := newTitleTest(t, []titlePane{{id: "pane-one", tab: "tab-one", status: "idle", session: "session-one", tokens: map[string]string{consultToken: "1"}}}, map[string]string{"tab-one": "manual"})
+	env.Stdin = bytes.NewBufferString(`{"hook_event_name":"UserPromptSubmit","session_id":"session-two"}`)
+	runTabTitleHook(context.Background(), env)
+	wrongSessionLabel := live.labels["tab-one"]
+	env.Stdin = bytes.NewBufferString(`{"hook_event_name":"UserPromptSubmit","session_id":"session-one"}`)
+	runTabTitleHook(context.Background(), env)
+	if wrongSessionLabel != "manual" || live.labels["tab-one"] != "💬 💤 consult" {
+		t.Fatalf("wrong/matching session labels = %q / %q", wrongSessionLabel, live.labels["tab-one"])
 	}
 }

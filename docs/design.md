@@ -49,7 +49,7 @@ Past operation showed that the following mechanisms caused more harm than they p
 - **Unbounded turn-continuation hooks.** The mail `Stop` hook blocks a turn only within its first 8 Stops, which Claude Code always honors. For a single ask, the hook blocks a non-Meta role at most twice: once to show the ask and once to request a verdict. Meta's turn blocks at each Stop with unread waking mail, showing all of it at once, up to the same 8-Stop ceiling.
 - **Synchronous LLM calls inside hooks.** Gates are fast, deterministic checks.
 - **Idle-screen alerts for Leads.** Patrol reports actionable symptoms only: a passed or invalid `due`, a Lead that is idle, done, or blocked with nothing to wait for, a Lead name with no live agent, blocked agents, and unreachable hosts.
-- **Screen-scraping for restarts or safety checks.** Role ownership and lifecycle state come from structured APIs and explicit state machines. A terminal title may signal that a managed pane is waiting for user input, but it never determines role ownership or a tab's display name.
+- **Screen-scraping for restarts or safety checks.** Role ownership, lifecycle state, and tab labels come from structured APIs and explicit state machines, never from screen text or tab titles.
 - **Silent background garbage collection.** Cleanup is an explicit command protected by safety checks.
 - **Custom shell-parsing or length-limit hooks.** Preflight checks live in the CLI and in standard tools.
 - **An external UI as the source of truth.** An external UI may display Herdarchy's state through an optional one-way adapter, never own it.
