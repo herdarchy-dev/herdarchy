@@ -426,6 +426,7 @@ func isQuotedFlag(s string) bool {
 }
 
 var reCommitShortNWord = regexp.MustCompile(`^-[` + CommitBoolShortFlags + `]*n`)
+var reLineContinuation = regexp.MustCompile(`\\(?:\r\n|\r|\n)`)
 
 // HasGitHookSkipAST walks parsed CallExprs on raw cmd text (unwrapping env and
 // command) to catch quoted, spliced, escaped, or ANSI-C encoded git hook-skip
