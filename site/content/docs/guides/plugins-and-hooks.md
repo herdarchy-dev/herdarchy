@@ -52,7 +52,7 @@ Agent hooks and the Herdr plugin project current pane state into each managed ta
 | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | 🤖     | Meta or a Lead                                                                                                         |
 | 💬     | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
-| none   | A Worker or any other agent                                                                                            |
+| none   | A tracked Worker                                                                                                       |
 
 Status priority is `🏁` for a collected or closed role that is not working, then `✋` blocked, `❓` terminal input, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise.
 

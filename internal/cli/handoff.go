@@ -1002,7 +1002,8 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 			cleanLabel := strings.TrimSpace(firstTabLabel)
 			evictedTabLabel := cleanLabel
 			if strings.HasPrefix(cleanLabel, "🤖") ||
-				cleanLabel == trimmedLabel || validateMetaTabLabel(firstTabLabel) != nil {
+				cleanLabel == trimmedLabel || validateMetaTabLabel(firstTabLabel) != nil ||
+				isDefaultEvictedTabLabel(cleanLabel) {
 				evictedTabLabel = ""
 			}
 			if res.TabID != firstTabID {
@@ -1034,6 +1035,20 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 		res.Renamed = true
 	}
 	return res, nil
+}
+
+func isDefaultEvictedTabLabel(label string) bool {
+	label = strings.ToLower(strings.TrimSpace(label))
+	switch label {
+	case "sh", "bash", "zsh", "fish", "claude", "codex", "agy":
+		return true
+	}
+	for _, r := range label {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return label != ""
 }
 
 func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {

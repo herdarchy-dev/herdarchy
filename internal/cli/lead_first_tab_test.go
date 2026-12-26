@@ -367,7 +367,7 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 }
 
 func TestArrangeRoleTabSanitizesLabels(t *testing.T) {
-	for _, label := range []string{"🤖 💤 lead-layout", "-zsh", "\x01bad", "bad\n"} {
+	for _, label := range []string{"🤖 💤 lead-layout", "-zsh", "\x01bad", "bad\n", "1", "zsh"} {
 		_, r := leadFirstTabHarness(t, true)
 		r.tabs[1].Label = label
 		r.panes[3].TabID = "w2:t1"
