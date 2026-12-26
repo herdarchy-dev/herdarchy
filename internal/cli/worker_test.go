@@ -184,7 +184,7 @@ func TestWorkerSpawnStartsTheAgentOnlyInAnAvailableShell(t *testing.T) {
 			steps = append(steps, c[1]+" "+c[2])
 		}
 	}
-	want := []string{"pane process-info", "pane process-info", "pane process-info", "agent start", "pane process-info", "agent start"}
+	want := []string{"pane process-info", "pane process-info", "pane process-info", "agent start", "pane process-info", "agent start", "pane list"}
 	if !slices.Equal(steps, want) {
 		t.Fatalf("herdr steps = %v, want %v", steps, want)
 	}
@@ -267,7 +267,9 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 				return []byte(panes), nil
 			}
 		}
-		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new"}]}}`), nil
+		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}]}}`), nil
+	case "tab get":
+		return []byte(`{"result":{"tab":{"tab_id":"w-new:t1","workspace_id":"w-new","label":"1"}}}`), nil
 	case "pane move":
 		if r.failArrange {
 			return nil, errors.New("pane move failed")

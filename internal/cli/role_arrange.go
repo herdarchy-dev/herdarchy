@@ -154,7 +154,7 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		}
 		saved.PaneID, saved.TabID, saved.WorkspaceID = target.PaneID, tabID, workspaceID
 		if arrangeErr == nil && arranged.TabID != "" && effectiveLabel == "" {
-			syncHandoffTabTitle(ctx, env, d.root, saved, target.AgentSession, target.Status, arranged.TabID)
+			syncPaneTabTitle(ctx, env, saved.PaneID)
 		}
 		results = append(results, arranged)
 		if arrangeErr != nil {

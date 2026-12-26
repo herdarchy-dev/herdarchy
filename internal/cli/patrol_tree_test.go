@@ -311,7 +311,7 @@ func TestPatrolDetectsLeadTabMissingBotPrefix(t *testing.T) {
 			got[iss.Subject] = true
 		}
 	}
-	if len(got) != 2 || !got["lead-num"] || !got["lead-bare"] {
+	if len(got) != 3 || !got["lead-num"] || !got["lead-bare"] || !got["lead-custom"] {
 		t.Fatalf("unexpected tab_title_missing_prefix findings: %+v (all: %+v)", got, rep.Issues)
 	}
 }

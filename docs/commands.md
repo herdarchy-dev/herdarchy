@@ -74,7 +74,7 @@ herdarchy
 │   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
 │   ├── resume                Clear a role's timed pause and nudge it if eligible
 │   ├── tab-title             Update the owning Herdr tab label from hook stdin or --herdr-event [internal]
-│   └── title                 Print the role name and current open ask or forward for a pane (--pane, --json)
+│   └── title                 Print an active role's name for a pane (--pane, --json)
 ├── service                   macOS LaunchAgent for periodic mail sweep + patrol
 │   ├── install               Install and load LaunchAgent (--every, --remotes, --patrol, --auto-cleanup)
 │   ├── status                Check LaunchAgent install and load state
@@ -234,12 +234,12 @@ Inspect live-versus-tracked role alignment and manage the local SQLite store (se
 ### Roles (`role`)
 
 - `herdarchy role arrange [ROLE | --all] [--label LABEL] [--json]` — Repairs tab placement for an active Meta or Lead by moving it into the first tab without taking focus. With no role, it uses the tracked role in `HERDR_PANE_ID`; `--all` arranges all active local Meta and Lead roles and refuses when selected roles share a workspace. Meta uses `handoff.meta_tab_label` unless `--label` overrides it. Lead labels stay managed (`🤖 ...`), so `--label` is refused for a Lead. The command updates `roles.tab_id`; `handoff arrange-meta` uses the same placement helper.
-- `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — Moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or into a new background workspace (`--new-workspace --no-focus`, without creating a spare shell tab), restores generic tab titles, and/or updates `parent_role` atomically in the local store.
+- `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — Moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or into a new background workspace (`--new-workspace --no-focus`, without creating a spare shell tab), projects the role name and current status onto its tab label, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role pause [--role R] --until RFC3339 [--reason TEXT] [--json]` — Pauses nudges and `unread`/`silent` sweep alerts for an active role (defaulting to `HERDR_PANE_ID`) until a future UTC timestamp; expired pauses clear automatically on the next `mail sweep` or `mail send`.
 - `herdarchy role rename OLD NEW` — Atomically renames a live idle or done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
 - `herdarchy role resume [--role R] [--json]` — Clears a role's timed pause immediately and nudges it if eligible.
-- `herdarchy role tab-title [--herdr-event]` — Internal hook and event entry point that updates the owning Herdr tab label for tracked (`meta`, `lead`, `worker`) and untracked sessions using per-session locked caching and manual-rename protection. Labels start with `🤖` for `meta` and Leads or `💬` for consultation panes, followed by status: `🚧` working, `✋` blocked, `✅` turn ended, `💤` idle, `🚨` API error, or `🏁` collected or closed.
-- `herdarchy role title [--pane PANE_ID] [--json]` — Prints the role name and the open ask or forward most recently shown to that role (falling back to the oldest open ask or forward if none has been shown). `--json` includes `tier` (`meta`, `lead`, or `worker`); `--pane` defaults to `HERDR_PANE_ID`, and missing, unsupported, or unreadable stores or untracked panes print empty output and exit `0`.
+- `herdarchy role tab-title [--herdr-event]` — Internal hook and event entry point that projects current Herdr and store state onto active tracked role and marked consultation tabs. It leaves unmanaged tabs unchanged and derives role labels from the role name alone. Prefixes are `🤖` for Meta and Leads, `💬` for consultations, and none for Workers. Status priority is collected (`🏁`, unless working), blocked (`✋`), error (`🚨`), working (`🚧`), done (`✅`), then idle (`💤`). `worker collect --keep-open` applies `🏁` once; later syncs leave that pane's label unchanged. Configured `handoff.meta_tab_label` and `--label` values from `handoff arrange-meta` or `role arrange` are temporary; the next projection sync replaces them with the managed role label.
+- `herdarchy role title [--pane PANE_ID] [--json]` — Prints the name of an active tracked role. JSON includes `tier`, `title` (the same role name), and `ask_id` (empty); `--pane` defaults to `HERDR_PANE_ID`, and missing, inactive, unsupported, or unreadable stores or untracked panes print empty output and exit `0`.
 
 ### Worker (`worker`)
 

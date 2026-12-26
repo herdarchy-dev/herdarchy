@@ -7,17 +7,15 @@ import (
 	"time"
 )
 
-// RoleTitle is the role identity and the open ask or forward most recently shown to it.
+// RoleTitle is the identity of the active role owning a pane.
 type RoleTitle struct {
-	Role    string
-	Tier    string
-	AskBody string
-	AskID   string
+	Role string
+	Tier string
 }
 
 // RoleTitleForPane reads the current title data for pane from the local
-// store. It performs one read-only query with a 200ms busy timeout and does
-// not migrate, create, or modify the store.
+// store. It returns active roles only. It performs one read-only query with a
+// 200ms busy timeout and does not migrate, create, or modify the store.
 func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, error) {
 	if pane == "" {
 		return RoleTitle{}, false, nil
@@ -42,22 +40,14 @@ func RoleTitleForPane(ctx context.Context, root, pane string) (RoleTitle, bool, 
 		), matching_role AS (
 			SELECT role, tier FROM roles
 			WHERE pane_id = ? AND state = 'active'
-			ORDER BY role LIMIT 1
-		)
-		SELECT r.role, r.tier, COALESCE(m.body, ''), COALESCE(m.message_id, '')
-		FROM schema_version v
-		JOIN matching_role r ON 1 = 1
-		LEFT JOIN messages m ON m.seq = (
-			SELECT m2.seq FROM messages m2
-			LEFT JOIN verdict_requests vr ON vr.message_id = m2.message_id
-			WHERE m2.recipient = r.role
-			  AND `+deliverableMessageStatePredicate("m2.state")+`
-			  AND m2.kind IN ('ask', 'forward')
-			ORDER BY (vr.at IS NULL), vr.at DESC, m2.seq
+			ORDER BY role
 			LIMIT 1
 		)
+		SELECT r.role, r.tier
+		FROM schema_version v
+		JOIN matching_role r ON 1 = 1
 		WHERE v.version = ?`, pane, SchemaVersion).
-		Scan(&title.Role, &title.Tier, &title.AskBody, &title.AskID)
+		Scan(&title.Role, &title.Tier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleTitle{}, false, nil
 	}

@@ -562,15 +562,11 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 				switch step.name {
 				case "prompt":
 					if h.host != hostAgy || in.InvocationNum == 0 {
-						event := "UserPromptSubmit"
-						if h.host == hostAgy {
-							event = "PreInvocation"
-						}
-						syncTabTitleBestEffort(ctx, env, in.SessionID, event)
+						syncPaneTabTitle(ctx, env, h.paneID)
 					}
 				case "stop":
 					if h.host != hostAgy || in.TerminationReason != "ERROR" {
-						syncTabTitleBestEffort(ctx, env, in.SessionID, "Stop")
+						syncPaneTabTitle(ctx, env, h.paneID)
 					}
 				}
 			}
@@ -1432,7 +1428,7 @@ func stopFailureHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	}
 	err := endTurn(ctx, env, h, in, body, true, "hook:stopfailure")
 	if err == nil {
-		syncTabTitleBestEffort(ctx, env, in.SessionID, "StopFailure")
+		syncPaneTabTitle(ctx, env, h.paneID)
 	}
 	return err
 }

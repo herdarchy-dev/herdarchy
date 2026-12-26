@@ -143,6 +143,7 @@ func TestRoleMoveNewWorkspaceClosesEmptyTabAndRestoresTitle(t *testing.T) {
 	}
 	var calls []string
 	curPane, curWS, curTab := "w3:p1", "w3", "w3:t1"
+	tabLabels := map[string]string{"w2:t2": "2", "w9:t1": "1"}
 	dstProc := `{"result":{"process_info":{"shell_pid":10,"foreground_process_group_id":10,"foreground_processes":[{"pid":10,"name":"zsh","argv":["-zsh"]}]}}}`
 	dstTabCount := 1
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
@@ -168,7 +169,12 @@ func TestRoleMoveNewWorkspaceClosesEmptyTabAndRestoresTitle(t *testing.T) {
 			}
 			return []byte(`{"result":{"tabs":[{"tab_id":"w2:t1","workspace_id":"w2","label":"1"}]}}`), nil
 		case "pane list":
-			return []byte(`{"result":{"panes":[{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2"}]}}`), nil
+			if len(args) >= 4 && args[2] == "--workspace" {
+				return []byte(`{"result":{"panes":[{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2"}]}}`), nil
+			}
+			return json.Marshal(map[string]any{"result": map[string]any{"panes": []map[string]any{{
+				"pane_id": curPane, "tab_id": curTab, "workspace_id": curWS, "agent_status": "idle",
+			}}}})
 		case "pane process-info":
 			return []byte(dstProc), nil
 		case "pane move":
@@ -179,8 +185,11 @@ func TestRoleMoveNewWorkspaceClosesEmptyTabAndRestoresTitle(t *testing.T) {
 			}
 			return []byte(`{"result":{"ok":true}}`), nil
 		case "tab get":
-			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": args[2], "workspace_id": curWS, "label": "2"}}})
-		case "tab close", "tab rename":
+			return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{"tab_id": args[2], "workspace_id": curWS, "label": tabLabels[args[2]]}}})
+		case "tab rename":
+			tabLabels[args[2]] = args[3]
+			return []byte(`{"result":{"ok":true}}`), nil
+		case "tab close":
 			return []byte(`{"result":{"ok":true}}`), nil
 		default:
 			return nil, errors.New("unexpected herdr command: " + strings.Join(args, " "))

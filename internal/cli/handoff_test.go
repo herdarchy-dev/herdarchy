@@ -24,6 +24,17 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 	if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "list" {
 		return []byte(r.agents), nil
 	}
+	if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+		return []byte(`{"result":{"panes":[
+			{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"done"},
+			{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working","agent_session":{"value":"session-incoming"}}
+		]}}`), nil
+	}
+	if name == "herdr" && len(args) == 3 && args[0] == "tab" && args[1] == "get" {
+		return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{
+			"tab_id": args[2], "label": r.tabLabels[args[2]],
+		}}})
+	}
 	if name == "herdr" && len(args) == 4 && args[0] == "tab" && args[1] == "rename" {
 		if r.tabLabels == nil {
 			r.tabLabels = map[string]string{}
@@ -175,19 +186,6 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	if got := runner.tabLabels["w1:t2"]; got != "🤖 🚧 meta" {
 		t.Fatalf("committed tab label = %q, want managed label", got)
 	}
-	cachePath, err := tabTitleCachePath(func(key string) string {
-		if key == "HOME" {
-			return rep.home()
-		}
-		return ""
-	}, "session-incoming", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state := loadTabTitleCache(cachePath); state.LastLabel != "🤖 🚧 meta" || state.LastActiveTitle != "meta" {
-		t.Fatalf("handoff title cache = %+v", state)
-	}
-
 	// 5. worker list confirms meta is now bound to w1:p2 (codex).
 	code, out, errOut = runCLI("w1:p1", "worker", "list", "--json")
 	if code != ExitOK || !strings.Contains(out, `"pane_id":"w1:p2"`) || !strings.Contains(out, `"agent_kind":"codex"`) {

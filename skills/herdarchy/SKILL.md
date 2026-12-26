@@ -39,7 +39,7 @@ herdarchy worker spawn --kind claude --task review-42 --ask "Review PR #42" --du
 # Open a background non-agent shell tab (safe under [hierarchy] mode = enforce)
 herdarchy tab create --workspace w1 --cwd /path/to/repo --label helper-shell
 
-# Adopt an already-running herdr agent (optionally renaming an idle/done role atomically; syncs generic tab labels and dedicated linked-worktree labels)
+# Adopt an already-running herdr agent (optionally renaming an idle/done role atomically; syncs tab labels and dedicated linked-worktree labels)
 herdarchy worker adopt old-name --rename worker-codex-fix-login --pane w1:p2 --as worker --parent lead-example --repo /path/to/repo --worktree /path/to/wt
 
 # Rename a live idle/done role atomically in herdr and the local store (syncs dedicated linked-worktree workspace label)
