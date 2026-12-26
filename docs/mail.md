@@ -374,6 +374,8 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 `herdarchy mail sweep` performs a single pass over `herdr agent list` and the local store, identifies open mail that no agent is acting on, and rewrites the Inbox feed file with one row per finding. A finding disappears from the feed on the first pass where its cause no longer holds.
 
+Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
+
 Nothing in this repository schedules `mail sweep` automatically. Run it periodically—for example every two minutes from a launchd agent or systemd timer—passing `--every 2m` so the feed publishes a `staleAfterMs` liveness bound equal to twice the interval.
 
 ```console

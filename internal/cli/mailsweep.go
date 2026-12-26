@@ -230,6 +230,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		if _, err := tx.ClearExpiredPauses(now); err != nil {
 			return err
 		}
+		_, _ = tx.ClearExpiredPolicyOverrides(now, "sweep")
 		var lines []sweepLineJSON
 		var err error
 		if herdrErr == nil {

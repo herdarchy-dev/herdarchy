@@ -74,7 +74,12 @@ func runPolicyOverrideSet(ctx context.Context, env Env, workerSet bool, worker s
 		}
 		values = append(values, policyOverrideValue{store.OverrideMaxConcurrentPrefix + kind, value})
 	}
+	seen := make(map[string]bool, len(values))
 	for _, v := range values {
+		if seen[v.key] && err == nil {
+			err = fmt.Errorf("--max-concurrent may specify each kind once")
+		}
+		seen[v.key] = true
 		if err == nil {
 			err = store.ValidOverrideKeyValue(v.key, v.value)
 		}
@@ -116,22 +121,39 @@ func runPolicyOverrideStatus(ctx context.Context, env Env, includeExpired, asJSO
 	if err != nil {
 		return policyFailure(env, asJSON, r, storeFailure(err))
 	}
-	return policySuccess(env, asJSON, r, data, "overrides=%+v events=%+v\n", data.Overrides, data.Events)
+	r.outcome, r.data = OutcomeOK, data
+	r.human = func(w io.Writer) error { return writePolicyOverrideStatus(w, data) }
+	return report(env, asJSON, r)
+}
+
+func writePolicyOverrideStatus(w io.Writer, data policyOverrideData) error {
+	if _, err := fmt.Fprintln(w, "Active overrides:"); err != nil {
+		return err
+	}
+	for _, o := range data.Overrides {
+		if _, err := fmt.Fprintf(w, "  %s=%s reason=%q set_by=%s expires_at=%s\n", o.Key, o.Value, o.Reason, o.SetBy, o.ExpiresAt); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(w, "Recent events:"); err != nil {
+		return err
+	}
+	for _, e := range data.Events {
+		expires := "none"
+		if e.ExpiresAt != nil {
+			expires = *e.ExpiresAt
+		}
+		if _, err := fmt.Fprintf(w, "  #%d %s %s=%s actor=%s reason=%q expires_at=%s at=%s\n", e.EventID, e.Action, e.Key, e.Value, e.Actor, e.Reason, expires, e.At); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runPolicyOverrideClear(ctx context.Context, env Env, keySet bool, key string, all bool, reason string, asJSON bool) int {
 	r := reply{command: "policy override clear", outcome: OutcomeError}
 	if keySet == all {
 		return policyFailure(env, asJSON, r, policyOverrideInputFailure(errors.New("pass exactly one of --key or --all")))
-	}
-	if keySet {
-		value := "agy"
-		if strings.HasPrefix(key, store.OverrideMaxConcurrentPrefix) {
-			value = "0"
-		}
-		if err := store.ValidOverrideKeyValue(key, value); err != nil {
-			return policyFailure(env, asJSON, r, policyOverrideInputFailure(err))
-		}
 	}
 	return runPolicyOverrideWrite(ctx, env, "clear", "cleared", reason, env.Now(), asJSON, func(tx *store.Tx, actor string) (any, int, error) {
 		if all {
@@ -170,22 +192,9 @@ func runPolicyOverrideWrite(ctx context.Context, env Env, command, verb, reason 
 }
 
 func parsePolicyOverrideExpiry(raw string, now time.Time) (time.Time, error) {
-	var expiry time.Time
-	if raw, ok := strings.CutPrefix(raw, "+"); ok {
-		d, err := time.ParseDuration(raw)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("invalid --until %q: %v", raw, err)
-		}
-		if d <= 0 || d > store.MaxPolicyOverrideTTL {
-			return time.Time{}, &store.Error{Code: store.CodePolicyRefused, Err: fmt.Errorf("--until must be positive and at most %s", store.MaxPolicyOverrideTTL)}
-		}
-		expiry = now.Add(d)
-	} else {
-		var err error
-		expiry, err = time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("invalid --until %q: use RFC3339 or +DURATION", raw)
-		}
+	expiry, err := parseDue(raw, now)
+	if err != nil {
+		return time.Time{}, err
 	}
 	if !expiry.After(now) || expiry.After(now.Add(store.MaxPolicyOverrideTTL)) {
 		return time.Time{}, &store.Error{Code: store.CodePolicyRefused, Err: fmt.Errorf("--until must be in the next %s", store.MaxPolicyOverrideTTL)}
@@ -197,7 +206,11 @@ func policyOverrideActor(ctx context.Context, env Env) (string, *failure) {
 	if env.Getenv == nil || strings.TrimSpace(env.Getenv("HERDR_PANE_ID")) == "" {
 		return "operator", nil
 	}
-	return callerRole(ctx, env)
+	actor, f := callerRole(ctx, env)
+	if f != nil && f.code == "mail_no_caller" {
+		return "operator", nil
+	}
+	return actor, f
 }
 
 func policyOverrideInputFailure(err error) *failure {

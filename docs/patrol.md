@@ -2,6 +2,8 @@
 
 `herdarchy patrol` inspects the local machine—and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH—in a single non-LLM pass. Each pass writes all active findings to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for external Inbox apps and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`). Schedule recurring passes with `herdarchy service install --every 2m --remotes` on macOS or `herdarchy mail sweep --remotes --with-patrol` on Linux.
 
+The local `mail sweep` pass also clears expired policy overrides and records their expiry events; this maintenance runs whether or not patrol is enabled.
+
 ## Findings
 
 Patrol reports actionable symptoms across SSH transport, host health, agent panes, and workspace hygiene:

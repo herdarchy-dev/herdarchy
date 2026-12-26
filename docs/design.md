@@ -76,6 +76,8 @@ Runtime state lives under `$XDG_STATE_HOME/herdarchy/`, with one authoritative s
 
 The SQLite store is `state.sqlite3` inside the local target's state root, created exclusively by `herdarchy store init` under an exclusive lock. The store uses schema version 19 (`SchemaVersion = 19`), with explicit migrations, `STRICT` tables, and `CHECK` constraints. Ordinary commands reject an older store with `schema_unsupported` until `herdarchy store migrate` backs it up and upgrades it, and they reject a newer store with `schema_too_new`. Dependency-gated asks remain `waiting` until each prerequisite is satisfied; only then are they sent and their recipients eligible for a wake.
 
+`mail sweep` also prunes expired local policy overrides and records each expiry in the store's append-only policy override event ledger.
+
 Before opening `state.sqlite3` read-write, every store command validates file permissions, SQLite header integrity, and WAL mode through a read-only check. See the [Store guide](../site/content/docs/guides/store.md) for setup and recovery steps, and [Store Internals](store.md) for the exact protection, corruption, and WAL checks.
 
 ## Patrol

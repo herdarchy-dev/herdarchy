@@ -311,7 +311,7 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 | `dep_edges`, `dep_observations`                                                               | Dependency-gated asks and the `herdarchy dep` commands                                                                                     |
 | `mail_watch`                                                                                  | `mail sweep`                                                                                                                               |
 | `roles`                                                                                       | `worker spawn`, `worker collect`, `cleanup`, and `handoff commit`                                                                          |
-| `policy_overrides`, `policy_override_events`                                                  | `policy override` commands                                                                                                                 |
+| `policy_overrides`, `policy_override_events`                                                  | `policy override` commands; local `mail sweep` clears expired overrides                                                                    |
 | `role_renames`                                                                                | Automatic Worker model/engine renames and `herdarchy role rename`                                                                          |
 | `remote_relays`                                                                               | `mail send --machine`, mail sent back on mail pulled from another machine, `mail receive-relay`, `mail ack-relay`, and `mail sync-remotes` |
 | `handoffs`                                                                                    | `handoff prepare`, `stage`, `commit`, and `abort`                                                                                          |
@@ -325,4 +325,4 @@ Consultation handoff messages use a stable sender derived from the pane ID. That
 
 The current SQLite schema is version 19 (`SchemaVersion = 19`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store.
 
-`herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours, and `status --include-expired` shows the 50 newest audit events.
+`herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours; local `mail sweep` best-effort clears expired rows and appends `expired` events with actor `sweep`. `status --include-expired` shows the 50 newest audit events.
