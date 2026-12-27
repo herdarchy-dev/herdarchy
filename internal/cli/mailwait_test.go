@@ -223,11 +223,12 @@ func followPanes(t *testing.T, h *harness) *fakePanes {
 // mailAgents, and returns after the waiter has advanced past the first
 // follow that can see the change. resolveHook can ask for two lists when the
 // pane has no active role, so the third call starts only after that follow
-// has completed.
-func (p *fakePanes) set(old, new string) {
+// has completed. A waiter with a short limit can finish first; its caller
+// checks that result after set returns.
+func (p *fakePanes) set(old, new string, done <-chan hookResult) {
 	p.list.Store(strings.Replace(mailAgents, old, new, 1))
 	n := p.calls.Load()
-	waitFor(p.t, func() bool { return p.calls.Load() >= n+3 })
+	waitFor(p.t, func() bool { return p.calls.Load() >= n+3 || len(done) > 0 })
 }
 
 // goWait starts the waiter of the worker pane and returns its result. The
@@ -279,7 +280,7 @@ func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
 	done := waitIn(t, h)
 	h.closeRoles("w1")
 	h.bindRole("w2", workerPane)
-	p.set(`"name":"w1"`, `"name":"w2"`)
+	p.set(`"name":"w1"`, `"name":"w2"`, done)
 	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "for the old name")
 	assertAsleepFor(t, done, "woke for mail to the old name")
@@ -299,7 +300,7 @@ func TestAWaiterKeepsWaitingWhenItsPaneLosesItsRole(t *testing.T) {
 	p := followPanes(t, h)
 	done := waitIn(t, h)
 	h.closeRoles("w1")
-	p.set(`"name":"w1"`, `"name":null`)
+	p.set(`"name":"w1"`, `"name":null`, done)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	assertAsleepFor(t, done, "a pane with no active role woke for mail to its old role")
 	h.bindRole("w1", workerPane)
@@ -316,7 +317,7 @@ func TestAWaiterKeepsItsNameWhileHerdrIsDown(t *testing.T) {
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	done := waitIn(t, h)
 	p.down.Store(true)
-	p.set("", "")
+	p.set("", "", done)
 	// The waiter reads the store meanwhile, so the write tries again.
 	waitFor(t, func() bool {
 		return storetest.TryExec(h.storeRoot(), `UPDATE role_turns SET turn = 'idle' WHERE role = 'w1'`) == nil
@@ -332,7 +333,7 @@ func TestAWaiterKeepsLastRoleWhenItsPaneIDChanges(t *testing.T) {
 	h.start(workerPane)
 	p := followPanes(t, h)
 	done := waitIn(t, h)
-	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`)
+	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`, done)
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "the task")
 	assertWokeFor(t, done, "w1")
 
@@ -340,7 +341,7 @@ func TestAWaiterKeepsLastRoleWhenItsPaneIDChanges(t *testing.T) {
 	h.start(workerPane)
 	p = followPanes(t, h)
 	done = waitIn(t, h, "--for", "300ms")
-	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`)
+	p.set(`"pane_id":"w1:p2"`, `"pane_id":"w9:p7"`, done)
 	if r := <-done; r.code != ExitRefused || !strings.Contains(r.stderr, "has reached its time limit") {
 		t.Fatalf("the waiter at its limit: %+v, want a rearm wake", r)
 	}
@@ -383,7 +384,7 @@ func TestAWaiterKeepsTheInterruptMarkAcrossARename(t *testing.T) {
 	done := waitIn(t, h)
 	h.closeRoles("w1")
 	h.bindRole("w2", workerPane)
-	p.set(`"name":"w1"`, `"name":"w2"`)
+	p.set(`"name":"w1"`, `"name":"w2"`, done)
 	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
 	assertAsleepFor(t, done, "woke for mail that the Esc held")
 	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "after the Esc")
