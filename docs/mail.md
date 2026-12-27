@@ -341,6 +341,8 @@ A waiter runs until its `--for` limit (default `23h`). If the store still record
 
 Every fifth store poll (every 10 seconds), `wait` resolves its pane's active role again with a 3-second timeout—adding 6 `herdr agent list` calls per minute per waiting session—so it automatically tracks role renames and handoffs.
 
+After `handoff commit` rebinds the role, it closes the outgoing pane by default so only the replacement session continues to receive unread mail. Pass `--keep-old` to retain the outgoing pane.
+
 When the pane's active role changes, `wait` switches to the new role's turn record while carrying over the previous role's `Interrupt` and API-error mute marks (preserving any active `Esc` suppression). Unread mail for the new role can wake the session immediately on that poll, while mail for the old name no longer wakes it.
 
 If the new role's turn record belongs to a different session ID, `wait` takes over the record because a role is bound to one pane, meaning the prior session ended or was renamed. Just as with a new session, asks shown to that prior session return to unread and their askers are notified.

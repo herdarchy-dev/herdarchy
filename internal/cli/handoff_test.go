@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,39 @@ type handoffTestRunner struct {
 	renames    []string
 	tabLabels  map[string]string
 	tabRenames []string
+	panes      []handoffTestPane
+}
+
+type handoffTestPane struct {
+	PaneID       string                   `json:"pane_id"`
+	TabID        string                   `json:"tab_id"`
+	WorkspaceID  string                   `json:"workspace_id"`
+	Status       string                   `json:"agent_status"`
+	AgentSession *handoffTestAgentSession `json:"agent_session,omitempty"`
+}
+
+type handoffTestAgentSession struct {
+	Value string `json:"value"`
+}
+
+func (r *handoffTestRunner) paneState() []handoffTestPane {
+	if r.panes == nil {
+		return []handoffTestPane{
+			{PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", Status: "done"},
+			{PaneID: "w1:p2", TabID: "w1:t2", WorkspaceID: "w1", Status: "working", AgentSession: &handoffTestAgentSession{Value: "session-incoming"}},
+		}
+	}
+	return r.panes
+}
+
+func (r *handoffTestRunner) removePanes(remove func(handoffTestPane) bool) {
+	panes := r.paneState()
+	r.panes = make([]handoffTestPane, 0, len(panes))
+	for _, pane := range panes {
+		if !remove(pane) {
+			r.panes = append(r.panes, pane)
+		}
+	}
 }
 
 func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -25,10 +59,7 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 		return []byte(r.agents), nil
 	}
 	if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
-		return []byte(`{"result":{"panes":[
-			{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"done"},
-			{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working","agent_session":{"value":"session-incoming"}}
-		]}}`), nil
+		return json.Marshal(map[string]any{"result": map[string]any{"panes": r.paneState()}})
 	}
 	if name == "herdr" && len(args) == 3 && args[0] == "tab" && args[1] == "get" {
 		return json.Marshal(map[string]any{"result": map[string]any{"tab": map[string]any{
@@ -41,6 +72,10 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 		}
 		r.tabLabels[args[2]] = args[3]
 		r.tabRenames = append(r.tabRenames, strings.Join(args[2:], " "))
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	if name == "herdr" && len(args) == 3 && args[0] == "pane" && args[1] == "close" {
+		r.removePanes(func(p handoffTestPane) bool { return p.PaneID == args[2] })
 		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	if name == "herdr" && len(args) == 4 && args[0] == "agent" && args[1] == "rename" {
@@ -273,6 +308,121 @@ func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	}
 }
 
+func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		leadFirstTab    bool
+		keepOld         bool
+		preserveOnClose bool
+		addPaneOnClose  bool
+		wantExit        int
+	}{
+		{name: "default closes evicted t6 and keeps incoming t2", leadFirstTab: true, wantExit: ExitOK},
+		{name: "keep old leaves evicted t6 open", leadFirstTab: true, keepOld: true, wantExit: ExitOK},
+		{name: "pane remaining after close fails commit command", leadFirstTab: true, preserveOnClose: true, wantExit: ExitTempFail},
+		{name: "pane arriving in evicted tab during close survives", leadFirstTab: true, addPaneOnClose: true, wantExit: ExitOK},
+		{name: "shared old tab closes only old pane", wantExit: ExitOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, runner := leadFirstTabHarness(t, tc.leadFirstTab)
+			if tc.leadFirstTab {
+				runner.tabs = []leadFirstTabTestTab{
+					{TabID: "w2:t2", WorkspaceID: "w2", Label: "2", Number: 2},
+					{TabID: "w2:t5", WorkspaceID: "w2", Label: "5", Number: 5},
+				}
+				runner.panes = []leadFirstTabTestPane{
+					{PaneID: "w2:p1", TabID: "w2:t2", WorkspaceID: "w2"},
+					{PaneID: "w2:p2", TabID: "w2:t5", WorkspaceID: "w2"},
+				}
+				runner.nextTabNumber = 6
+			} else {
+				runner.tabs = []leadFirstTabTestTab{
+					{TabID: "w2:t2", WorkspaceID: "w2", Label: "2", Number: 2},
+					{TabID: "w2:t5", WorkspaceID: "w2", Label: "5", Number: 5},
+				}
+				runner.panes = []leadFirstTabTestPane{
+					{PaneID: "w2:p1", TabID: "w2:t2", WorkspaceID: "w2"},
+					{PaneID: "w2:p2", TabID: "w2:t5", WorkspaceID: "w2"},
+					{PaneID: "w2:p3", TabID: "w2:t2", WorkspaceID: "w2"},
+				}
+			}
+			runner.preserveOnClose = tc.preserveOnClose
+			runner.addPaneOnClose = tc.addPaneOnClose
+			seedLeadFirstTabLead(t, h, "w2:p1", "w2:t2")
+			runner.agents = `{"result":{"agents":[
+				{"name":"lead-layout","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t2","workspace_id":"w2","agent_status":"done"},
+				{"name":"","agent":"agy","pane_id":"w2:p2","tab_id":"w2:t5","workspace_id":"w2","agent_status":"idle"}
+			]}}`
+
+			if code := h.run("handoff", "prepare", "--role", "lead-layout", "--target-kind", "agy", "--json"); code != ExitOK {
+				t.Fatalf("prepare exit=%d stderr=%s", code, h.stderr.String())
+			}
+			var prep struct {
+				Data struct {
+					HandoffID string `json:"handoff_id"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(h.stdout.Bytes(), &prep); err != nil || prep.Data.HandoffID == "" {
+				t.Fatalf("prepare output=%s err=%v", h.stdout.String(), err)
+			}
+			if code := h.run("handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w2:p2"); code != ExitOK {
+				t.Fatalf("stage exit=%d stderr=%s", code, h.stderr.String())
+			}
+			commitArgs := []string{"handoff", "commit", "--id", prep.Data.HandoffID}
+			if tc.keepOld {
+				commitArgs = append(commitArgs, "--keep-old")
+			}
+			if code := h.run(commitArgs...); code != tc.wantExit {
+				t.Fatalf("commit exit=%d want=%d stdout=%s stderr=%s", code, tc.wantExit, h.stdout.String(), h.stderr.String())
+			}
+
+			if tc.leadFirstTab {
+				if tc.keepOld || tc.preserveOnClose || tc.addPaneOnClose {
+					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" {
+						t.Fatalf("retained tab t6 label=%q, want \"2\"; tabs=%+v", got, runner.tabs)
+					}
+				} else if got := tabLabel(runner.closedTabs, "w2:t6"); got != "2" {
+					t.Fatalf("evicted tab t6 label=%q, want \"2\"; tabs=%+v", got, runner.closedTabs)
+				}
+				if tc.keepOld || tc.preserveOnClose {
+					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" && p.TabID == "w2:t6" }) {
+						t.Fatalf("outgoing pane/tab not retained as expected: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					}
+				} else if tc.addPaneOnClose {
+					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-race" && p.TabID == "w2:t6" }) {
+						t.Fatalf("pane arriving during close was not preserved with its tab: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					}
+				} else {
+					if slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t6" }) || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
+						t.Fatalf("outgoing pane/tab survived default close: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					}
+				}
+				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t2" }) {
+					t.Fatalf("incoming pane not preserved in t2: %+v", runner.panes)
+				}
+				if !tc.keepOld && (!slices.Contains(runner.calls, "herdr pane close w2:p1") || slices.Contains(runner.calls, "herdr tab close w2:t6")) {
+					t.Fatalf("automatic cleanup must close only the outgoing pane: %v", runner.calls)
+				}
+			} else {
+				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t5" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p3" && p.TabID == "w2:t2" }) || !slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t2" }) {
+					t.Fatalf("shared tab cleanup removed a surviving pane/tab: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+				}
+				if slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
+					t.Fatalf("outgoing pane survived in shared tab: %+v", runner.panes)
+				}
+				if !slices.Contains(runner.calls, "herdr pane close w2:p1") || slices.Contains(runner.calls, "herdr tab close w2:t2") {
+					t.Fatalf("shared tab used an unsafe close operation: %v", runner.calls)
+				}
+			}
+			if tc.preserveOnClose {
+				if !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:p1") || !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:t6") {
+					t.Fatalf("close verification error lacks remaining pane/tab: stdout=%s stderr=%s", h.stdout.String(), h.stderr.String())
+				}
+			}
+		})
+	}
+}
+
 type metaLayoutTestRunner struct {
 	agents        string
 	tabs          string
@@ -380,7 +530,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	if code, _, errOut := runCLI("w1:p1", "", "handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w1:p2"); code != ExitOK {
 		t.Fatalf("stage exit=%d err=%s", code, errOut)
 	}
-	if code, _, errOut := runCLI("w1:p2", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK {
+	if code, _, errOut := runCLI("w1:p2", "", "handoff", "commit", "--id", prep.Data.HandoffID, "--keep-old"); code != ExitOK {
 		t.Fatalf("commit exit=%d err=%s", code, errOut)
 	}
 	joined := strings.Join(runner.calls, "\n")

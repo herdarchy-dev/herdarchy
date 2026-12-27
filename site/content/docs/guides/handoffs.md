@@ -40,10 +40,10 @@ Follow these four steps to move Meta or a Lead cleanly to a replacement session:
 4. Commit the handoff from the replacement's pane, from the parent role, or from a shell outside herdr:
 
    ```sh
-   herdarchy handoff commit --id ID
+   herdarchy handoff commit --id ID [--keep-old]
    ```
 
-When `herdarchy handoff commit` runs, Herdarchy moves the role's herdr name to the replacement pane and then updates the local store. From that point on, unread mail routes to the replacement agent.
+When `herdarchy handoff commit` runs, Herdarchy moves the role's herdr name to the replacement pane and updates the local store. It then finds the outgoing pane's current tab and closes it if that tab contains no other panes; when other panes share the tab, it closes only the outgoing pane. From that point on, unread mail routes to the replacement agent. Use `--keep-old` to leave the outgoing pane open.
 
 ## When a commit is refused
 
@@ -54,6 +54,8 @@ Herdarchy refuses `herdarchy handoff commit` and exits with status `2` in three 
 - **The replacement's pane is gone or runs a different agent kind.** Abort the handoff and prepare a new one.
 
 If herdr fails while renaming the panes during a commit, Herdarchy restores the original names, leaves the store unchanged, and exits with status `75`. Once herdr recovers, you can retry the commit command.
+
+If the outgoing pane is still present after the close attempt, commit exits with status `75` and identifies the pane and its current tab. The role binding is already committed, so inspect `herdr pane list` and remove only the outgoing pane that remains.
 
 ## Cancel or inspect a handoff
 
@@ -76,4 +78,4 @@ meta_first_tab = true
 meta_tab_label = "Meta"
 ```
 
-With these options enabled, every Meta handoff commit restores that layout, relocating any other panes in the first tab to new tabs without closing them. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
+With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
