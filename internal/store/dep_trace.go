@@ -96,8 +96,9 @@ func (s *Snapshot) TransitiveDepsFingerprint(refs ...string) (string, error) {
 	edges, err := s.depEdges(`WITH RECURSIVE upstream(ref) AS (
 		SELECT value FROM json_each(?)
 		UNION SELECT e.provider_ref FROM dep_edges e JOIN upstream u ON e.consumer_ref=u.ref
-		UNION SELECT 'ask:'||m.message_id FROM messages m JOIN upstream u ON u.ref='task:'||m.task_id
-			WHERE m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
+		UNION SELECT 'ask:'||m.message_id FROM upstream u JOIN messages m ON m.message_id=(
+			SELECT message_id FROM messages WHERE task_id=substr(u.ref,6) AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1)
+			WHERE u.ref LIKE 'task:%'
 	)`, `WHERE consumer_ref IN (SELECT ref FROM upstream)`, string(start))
 	if err != nil || len(edges) == 0 {
 		return "", err
