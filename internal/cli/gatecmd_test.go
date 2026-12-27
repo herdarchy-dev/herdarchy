@@ -174,11 +174,9 @@ func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 	h := newParseGateHarness(t)
 	h.env = map[string]string{"HOME": "/home/example"}
 	code, doc := h.result("gate", "bash", "--command", "git worktree remove /home/example/.herdr/worktrees/project/wt")
-	if code != ExitRefused {
-		t.Fatalf("managed worktree removal exit=%d doc=%v, want policy refusal", code, doc)
-	}
 	errInfo, ok := doc["error"].(map[string]any)
-	if !ok || errInfo["code"] != "policy_refused" || !strings.Contains(errInfo["next_action"].(string), "herdarchy worker collect") || !strings.Contains(errInfo["next_action"].(string), "herdarchy cleanup") {
+	next, _ := errInfo["next_action"].(string)
+	if code != ExitRefused || !ok || errInfo["code"] != "policy_refused" || !strings.Contains(next, "herdarchy worker collect") || !strings.Contains(next, "herdarchy cleanup") {
 		t.Fatalf("managed worktree refusal = %v, want policy_refused and sanctioned cleanup", doc)
 	}
 	if code, doc := h.result("gate", "bash", "--command", "cd /tmp && git worktree remove victim"); code != ExitOK {

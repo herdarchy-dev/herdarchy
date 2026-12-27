@@ -326,9 +326,8 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME"), cwd) {
 		msg := "raw 'git worktree remove' targeting a Herdr-managed worktree path is refused"
 		record(false, msg)
-		r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
-			message: msg,
-			next:    "Use 'herdarchy worker collect' or 'herdarchy cleanup --apply' to clean up the worktree and its workspace state."}
+		r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+			next: "Use 'herdarchy worker collect' or 'herdarchy cleanup --apply' to clean up the worktree and its workspace state."}
 		return finish()
 	}
 
