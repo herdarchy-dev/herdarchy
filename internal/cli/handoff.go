@@ -132,21 +132,9 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 		return fail(launchFailure)
 	}
 	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier, current.Role)
-	combinedArgs, argFailure := composeSpawnArgs(selection, tierArgs, extraArgs, tierArgsKey)
+	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "handoff_spawn_policy", selection, tierArgs, extraArgs, tierArgsKey, current.TargetKind, d.cfg.Worker, allowPolicyOverride)
 	if argFailure != nil {
 		return fail(argFailure)
-	}
-	policyArgs := combinedArgs
-	if selection.profile {
-		policyArgs = append(slices.Clone(tierArgs), extraArgs...)
-	}
-	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, policyArgs, d.cfg.Worker, allowPolicyOverride)
-	if policyErr != nil {
-		recordGateEventBestEffort(ctx, env, "handoff_spawn_policy", false, policyErr.Error())
-		return fail(storeFailure(policyErr))
-	}
-	if selection.profile {
-		effectiveArgs = append(slices.Clone(selection.launch.ExtraArgs), effectiveArgs...)
 	}
 
 	client := herdr.Client{Runner: env.Runner}

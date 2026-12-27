@@ -1006,30 +1006,12 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 	callerArgs := slices.Clone(o.extraArgs)
-	plannedTierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier, "role")
-	if _, f := composeSpawnArgs(selection, plannedTierArgs, callerArgs, tierArgsKey); f != nil {
-		r.failure = f
+	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "worker_spawn_policy", selection, nil, callerArgs, "", o.kind, d.cfg.Worker, o.allowPolicyOverride)
+	if argFailure != nil {
+		r.failure = argFailure
 		return report(env, o.asJSON, r)
 	}
-	combinedArgs := append(slices.Clone(launch.ExtraArgs), callerArgs...)
-	if o.profileSet {
-		// Check caller-supplied flags against [worker], but do not inject its
-		// defaults or apply it to values owned by the selected profile.
-		if _, policyErr := applyWorkerPolicy(o.kind, o.extraArgs, d.cfg.Worker, o.allowPolicyOverride); policyErr != nil {
-			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
-			r.failure = storeFailure(policyErr)
-			return report(env, o.asJSON, r)
-		}
-		o.extraArgs = combinedArgs
-	} else {
-		effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
-		if policyErr != nil {
-			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
-			r.failure = storeFailure(policyErr)
-			return report(env, o.asJSON, r)
-		}
-		o.extraArgs = effectiveArgs
-	}
+	o.extraArgs = effectiveArgs
 	if !o.implementation && gitWorktreeCWD(ctx, env.Runner, cwdAbs) {
 		r.failure = &failure{code: "placement_refused", scope: "placement", exit: ExitRefused,
 			message: fmt.Sprintf("--cwd %q is inside a Git working tree", o.cwd),
@@ -1044,23 +1026,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	o.name = name
 	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier, o.name)
 	if len(tierArgs) > 0 {
-		combinedArgs, f := composeSpawnArgs(selection, tierArgs, callerArgs, tierArgsKey)
-		if f != nil {
-			r.failure = f
+		effectiveArgs, argFailure = resolveSpawnArgs(ctx, env, "worker_spawn_policy", selection, tierArgs, callerArgs, tierArgsKey, o.kind, d.cfg.Worker, o.allowPolicyOverride)
+		if argFailure != nil {
+			r.failure = argFailure
 			return report(env, o.asJSON, r)
-		}
-		policyArgs := combinedArgs
-		if selection.profile {
-			policyArgs = append(slices.Clone(tierArgs), callerArgs...)
-		}
-		effectiveArgs, policyErr := applyWorkerPolicy(o.kind, policyArgs, d.cfg.Worker, o.allowPolicyOverride)
-		if policyErr != nil {
-			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
-			r.failure = storeFailure(policyErr)
-			return report(env, o.asJSON, r)
-		}
-		if selection.profile {
-			effectiveArgs = append(slices.Clone(launch.ExtraArgs), effectiveArgs...)
 		}
 		o.extraArgs = effectiveArgs
 	}

@@ -66,6 +66,26 @@ func composeSpawnArgs(s resolvedSpawnLaunch, tierArgs, callerArgs []string, tier
 	return append(prefix, callerArgs...), nil
 }
 
+func resolveSpawnArgs(ctx context.Context, env Env, event string, s resolvedSpawnLaunch, tierArgs, callerArgs []string, tierKey, kind string, worker config.Worker, allowOverride bool) ([]string, *failure) {
+	args, f := composeSpawnArgs(s, tierArgs, callerArgs, tierKey)
+	if f != nil {
+		return nil, f
+	}
+	policyArgs := args
+	if s.profile {
+		policyArgs = callerArgs
+	}
+	effective, err := workerPolicyArgs(kind, policyArgs, worker, allowOverride, !s.profile)
+	if err != nil {
+		recordGateEventBestEffort(ctx, env, event, false, err.Error())
+		return nil, storeFailure(err)
+	}
+	if s.profile {
+		return args, nil
+	}
+	return effective, nil
+}
+
 func spawnArgBoundary(left, right []string, key string) *failure {
 	if len(left) == 0 || len(right) == 0 {
 		return nil
