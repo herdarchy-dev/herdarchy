@@ -1497,7 +1497,9 @@ func closeWorktreeWorkspaceFallback(ctx context.Context, env Env, client herdr.C
 		closeErr = nil
 	}
 	if pruneStaleMetadata && rl.RepoRoot != "" {
-		_, _ = env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "prune")
+		if _, err := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "prune"); err != nil {
+			return false, fmt.Errorf("git worktree prune failed for %s: %w", rl.RepoRoot, err)
+		}
 	}
 	if closeErr != nil {
 		return false, closeErr
