@@ -37,7 +37,18 @@ herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.
 
 Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
-Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Failed prerequisites surface as `dep_failed` and keep asks waiting. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. The `dep eval` command and `mail sweep` evaluate PR refs and flush pending relays. With `--machine LABEL`, a held ask stays on the coordinator until ready; Stop hooks queue its relay without waiting for SSH. Inspect waits and transitive blockers with `herdarchy tree show`; inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`.
+Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Failed prerequisites surface as `dep_failed` and keep asks waiting; a prerequisite that changes after it was satisfied becomes stale. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. The `dep eval` command and `mail sweep` evaluate PR refs and flush pending relays. With `--machine LABEL`, a held ask stays on the coordinator until ready; Stop hooks queue its relay without waiting for SSH. Inspect waits and transitive blockers with `herdarchy tree show`; inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`. Use `herdarchy tree show --format mermaid` or `--format dot` to render the same dependencies and workflow state.
+
+For example, a Mermaid view can show an ask waiting on a task prerequisite:
+
+```mermaid
+flowchart TD
+  r0["worker-alpha<br/>tier=worker<br/>state=active<br/>blocks=1"]
+  a0["ask-17<br/>state=waiting<br/>blocks=1"]
+  d0["task#58;api"]
+  a0 --> r0
+  d0 -. "waiting, blocks=1" .-> a0
+```
 
 ## Forward, reply and close
 

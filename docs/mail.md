@@ -46,7 +46,7 @@ Messages can be in these states and are never deleted:
 - `answered`: An ask that has received its reply.
 - `closed`: A message closed by `mail close`, or a reply closed by `mail send --re`.
 
-An ask may transition from `delivered` back to `sent` so a later turn shows it again. The store records every state transition—along with its timestamp and trigger—in `message_events`, including each time a set-aside ask is shown again. Use `herdarchy tree show` to inspect open asks together with their dependency edges and transitive blockers.
+An ask may transition from `delivered` back to `sent` so a later turn shows it again. The store records every state transition—along with its timestamp and trigger—in `message_events`, including each time a set-aside ask is shown again. Use `herdarchy tree show` to inspect open asks together with their dependency edges and transitive blockers; `--format mermaid` and `--format dot` render the same graph, with prerequisite-to-waiting direction and each edge's `waiting`, `stale`, `failed`, or `satisfied` state.
 
 Every ask carries a due time (except asks addressed to `user`). A reply carries a due time 15 minutes after it is sent unless the ask it answers was itself filed from `BLOCKED` or `QUESTION`. Notes never carry a due time, and no command alters an existing due time.
 
