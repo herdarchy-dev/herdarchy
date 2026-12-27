@@ -1438,6 +1438,7 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 // removeWorktreeWithFallback closes missing worktree workspaces and prunes stale Git metadata.
 func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
 	worktreeMissing := rl.WorktreePath == ""
+	pruneStaleMetadata := true
 	if rl.WorktreePath != "" {
 		if _, statErr := os.Stat(rl.WorktreePath); statErr != nil {
 			if !os.IsNotExist(statErr) {
@@ -1466,8 +1467,9 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 		} else if !os.IsNotExist(err) {
 			return false, fmt.Errorf("could not verify worktree %s is absent after Git removal: %w", rl.WorktreePath, err)
 		}
+		pruneStaleMetadata = false
 	}
-	closed, closeErr := closeWorktreeWorkspaceFallback(ctx, env, client, rl)
+	closed, closeErr := closeWorktreeWorkspaceFallback(ctx, env, client, rl, pruneStaleMetadata)
 	if closeErr != nil {
 		return false, closeErr
 	}
@@ -1488,13 +1490,13 @@ func isWorktreeNotWorkingTreeError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "worktree_remove_failed") && strings.Contains(err.Error(), "is not a working tree")
 }
 
-func closeWorktreeWorkspaceFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
+func closeWorktreeWorkspaceFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord, pruneStaleMetadata bool) (bool, error) {
 	closeErr := client.WorkspaceClose(ctx, rl.WorkspaceID)
 	closed := closeErr == nil
 	if errors.Is(closeErr, herdr.ErrNotFound) {
 		closeErr = nil
 	}
-	if rl.RepoRoot != "" {
+	if pruneStaleMetadata && rl.RepoRoot != "" {
 		_, _ = env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "prune")
 	}
 	if closeErr != nil {

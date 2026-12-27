@@ -1140,10 +1140,13 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "applied worker-sol-wt2") {
 		t.Fatalf("cleanup workspace_not_found existing dir: code=%d out=%s err=%s", code, out, errOut)
 	}
-	for _, call := range [][]string{{"git", "-C", "/tmp/repo", "worktree", "remove", "--", wtDir}, {"herdr", "workspace", "close", "w99"}, {"git", "-C", "/tmp/repo", "worktree", "prune"}} {
+	for _, call := range [][]string{{"git", "-C", "/tmp/repo", "worktree", "remove", "--", wtDir}, {"herdr", "workspace", "close", "w99"}} {
 		if !hasCall(call) {
 			t.Fatalf("missing fallback call %v: %v", call, runner.calls)
 		}
+	}
+	if hasCall([]string{"git", "-C", "/tmp/repo", "worktree", "prune"}) {
+		t.Fatalf("successful Git removal should not prune unrelated worktrees: %v", runner.calls)
 	}
 
 	if err := os.RemoveAll(wtDir); err != nil {

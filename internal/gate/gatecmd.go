@@ -21,9 +21,9 @@ const maxShellCommandDepth = 24
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
 // RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
-const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc](?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+))`
+const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc](?:=|\s+)?(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+))`
 
-var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*((?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?((?:"[^"]*"|'[^']*'|[^;&|\s'"])+)`)
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*((?:(?:sudo|command|exec)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?((?:"[^"]*"|'[^']*'|[^;&|\s'"])+)`)
 var reGitHomeAssignment = regexp.MustCompile(`(?:^|\s)HOME=("[^"]*"|'[^']*'|[^;&|\s]*)`)
 
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
@@ -95,13 +95,15 @@ func gitWorktreeRemoveCwd(options, cwd, home string) (string, bool) {
 			return "", false
 		}
 		name, value, joined := strings.Cut(option, "=")
-		if name == "-C" {
-			if !joined {
+		if name == "-C" || strings.HasPrefix(option, "-C") && len(option) > 2 {
+			if name == "-C" && !joined {
 				i++
 				value, ok = resolveShellWord(args[i])
 				if !ok {
 					return "", false
 				}
+			} else if name != "-C" {
+				value = option[2:]
 			}
 			if value == "~" || strings.HasPrefix(value, "~/") {
 				if home == "" {
