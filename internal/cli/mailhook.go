@@ -443,7 +443,7 @@ func isDepRefusal(err error) bool {
 
 // isDoneRefusal reports whether err is a refusal of CheckDoneEvidenceInTx.
 func isDoneRefusal(err error) bool {
-	return isStoreCode(err, store.CodeEvidenceMissing) || isDepRefusal(err)
+	return isStoreCode(err, store.CodeEvidenceMissing) || isStoreCode(err, store.CodeWorkflowIncomplete) || isDepRefusal(err)
 }
 
 // isHerdrDown reports whether err is the failure of herdr not answering.
@@ -964,11 +964,18 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	var taskStatus string
 	var taskMsg *store.Message
 	isImpl, headSHA := false, ""
+	var wf workflowContext
+	workflowEnabled := false
 	if verdictOf(last) == store.VerdictDone {
 		var headErr error
 		isImpl, headSHA, headErr = resolveRoleWorktreeHead(ctx, env, h.d.root, h.role)
 		if headErr != nil {
 			return headErr
+		}
+		var wfErr error
+		wf, workflowEnabled, wfErr = workflowFor(ctx, env, h.d, h.role, "", "", headSHA)
+		if wfErr != nil {
+			return wfErr
 		}
 	}
 	committed := func() []string {
@@ -1034,7 +1041,12 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return werr
 				}
 				if !waiting {
-					evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask, isImpl, headSHA)
+					if workflowEnabled {
+						evErr = gatecore.CheckWorkflowDoneInTx(tx, h.role, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver)
+					}
+					if evErr == nil {
+						evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask, isImpl, headSHA)
+					}
 				}
 			}
 			if evErr != nil {
@@ -1049,9 +1061,13 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				})
 				if canBlock {
 					held = ask
-					reason = fmt.Sprintf(
-						"%s. Run 'herdarchy evidence run|pr|render ...' (or 'herdarchy evidence waiver --reason ...') for the current HEAD before reporting DONE.",
-						evErr.Error())
+					if isStoreCode(evErr, store.CodeWorkflowIncomplete) {
+						reason = fmt.Sprintf("%s. Next action: %s", evErr.Error(), storeFailure(evErr).next)
+					} else {
+						reason = fmt.Sprintf(
+							"%s. Run 'herdarchy evidence run|pr|render ...' (or 'herdarchy evidence waiver --reason ...') for the current HEAD before reporting DONE.",
+							evErr.Error())
+					}
 					if isDepRefusal(evErr) {
 						reason = fmt.Sprintf("DONE refused for %s: %s. Record evidence again once every prerequisite holds, or report BLOCKED.", h.role, evErr.Error())
 					}

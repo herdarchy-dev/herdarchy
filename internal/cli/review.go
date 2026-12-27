@@ -157,6 +157,21 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	// Gather current HEAD evidence and optional prior findings from SQLite.
 	localHead := resolveGitHead(ctx, env.Runner, fl.cwd)
 	gitCommonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, fl.cwd)
+	wf, workflowEnabled, wfErr := workflowFor(ctx, env, d, "", env.Getenv("HERDR_PANE_ID"), fl.cwd, localHead)
+	if wfErr != nil {
+		r.failure = storeFailure(wfErr)
+		return report(env, fl.asJSON, r)
+	}
+	if err := gatecore.CheckWorkflowBeforeReview(wf.view); err != nil {
+		if isStoreCode(err, store.CodeWorkflowBoundExceeded) {
+			if sendErr := writeWorkflowEscalation(ctx, env, d, wf); sendErr != nil {
+				r.failure = storeFailure(sendErr)
+				return report(env, fl.asJSON, r)
+			}
+		}
+		r.failure = storeFailure(err)
+		return report(env, fl.asJSON, r)
+	}
 	var headEvidence []store.EvidenceRecord
 	var priorFindings []store.ReviewFinding
 	_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -228,7 +243,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 
 	// Persist verdict in SQLite reviews table.
 	var stored store.ReviewRecord
-	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	recordReview := func(tx *store.Tx) error {
 		var werr error
 		stored, werr = tx.RecordReview(store.ReviewRecord{
 			GitCommonDir:        pkt.GitCommonDir,
@@ -245,8 +260,16 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			CriteriaHash:        pkt.CriteriaHash,
 			CallerPane:          env.Getenv("HERDR_PANE_ID"),
 		})
-		return werr
-	})
+		if werr != nil || !workflowEnabled || stored.Verdict != store.VerdictReject {
+			return werr
+		}
+		return sendWorkflowEscalationInTx(tx, wf)
+	}
+	if workflowEnabled {
+		err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, recordReview)
+	} else {
+		err = store.Write(ctx, d.root, d.seed(), env.Now(), recordReview)
+	}
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, fl.asJSON, r)

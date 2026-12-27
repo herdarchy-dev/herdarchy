@@ -140,7 +140,8 @@ func storeFailure(err error) *failure {
 		e.Code == store.CodeEvidenceMissing || e.Code == store.CodeDecisionDuplicate ||
 		e.Code == store.CodeApprovalRequired || e.Code == store.CodeApprovalStaleHead ||
 		e.Code == store.CodePolicyRefused ||
-		e.Code == store.CodeReviewRequired || e.Code == store.CodeReviewRejected:
+		e.Code == store.CodeReviewRequired || e.Code == store.CodeReviewRejected ||
+		strings.HasPrefix(e.Code, "workflow_"):
 		f.scope, f.exit = "orchestration", ExitRefused
 	}
 	return f

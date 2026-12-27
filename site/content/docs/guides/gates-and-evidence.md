@@ -47,6 +47,12 @@ Keep these rules in mind when running or configuring independent reviews:
 - Passing `--pr-body` binds the pull request body text to the review, so a different body is refused when creating a pull request on a public repository.
 - Antigravity is the default reviewer backend. Override it per run with `--backend`, or permanently by setting `default_backend` in the `[review]` table of `private.toml`.
 
+### Derived workflow stages
+
+Roles with `workflow = "impl-review"` must record passing `evidence run` or a waiver before review, then reach an `ACCEPT` review before filing `DONE`. Roles with `workflow = "impl-review-pr"` also need passing PR checks and an answered, non-denied merge approval before `DONE`. These stages are derived from records for the current HEAD, so a new commit returns the role to implementation automatically. Roles with no workflow keep the existing gates.
+
+The role's `max_rework` bounds REJECT reviews on its branch; zero uses the default of three. Reaching the limit blocks further review and sends a deduplicated waking note to the parent role.
+
 ## Decisions and approvals
 
 Use `herdarchy decision` to request, record, and verify human approvals bound to the current commit:

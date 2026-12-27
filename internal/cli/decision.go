@@ -80,14 +80,35 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, after
 	if strings.TrimSpace(in.HeadSHA) == "" && (cwd != "" || strings.EqualFold(strings.TrimSpace(in.Operation), "merge")) {
 		in.HeadSHA = resolveGitHead(ctx, env.Runner, cwd)
 	}
-	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") && in.HeadSHA != "" {
-		if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
-			in.GitCommonDir = commonDir
-			if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA, env.Getenv("HERDR_PANE_ID")); err != nil {
-				r.failure = reviewGateFailure(err)
+	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") {
+		wf, workflowEnabled, err := workflowFor(ctx, env, d, "", env.Getenv("HERDR_PANE_ID"), cwd, in.HeadSHA)
+		if err != nil {
+			r.failure = storeFailure(err)
+			return report(env, asJSON, r)
+		}
+		if workflowEnabled {
+			if in.HeadSHA == "" {
+				in.HeadSHA = wf.headSHA
+			}
+			in.GitCommonDir = wf.gitCommonDir
+			in.ReviewVerifiedByRangeDiff = wf.reviewedByCarryOver
+			if err := gatecore.CheckWorkflowBeforeMergeAsk(wf.view); err != nil {
+				r.failure = storeFailure(err)
 				return report(env, asJSON, r)
-			} else if carriedOver {
-				in.ReviewVerifiedByRangeDiff = true
+			}
+			if wf.reviewCheckErr != nil {
+				r.failure = reviewGateFailure(wf.reviewCheckErr)
+				return report(env, asJSON, r)
+			}
+		} else if in.HeadSHA != "" {
+			if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
+				in.GitCommonDir = commonDir
+				if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA, env.Getenv("HERDR_PANE_ID")); err != nil {
+					r.failure = reviewGateFailure(err)
+					return report(env, asJSON, r)
+				} else if carriedOver {
+					in.ReviewVerifiedByRangeDiff = true
+				}
 			}
 		}
 	}
