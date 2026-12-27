@@ -45,7 +45,7 @@ Running `herdarchy store init` creates the state root automatically if it does n
 
 ## Upgrade the schema
 
-The current store schema is version 19 (`SchemaVersion = 19`). Upgrade an older enrolled store with:
+The current store schema is version 20 (`SchemaVersion = 20`). Upgrade an older enrolled store with:
 
 ```sh
 herdarchy store migrate

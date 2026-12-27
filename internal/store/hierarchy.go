@@ -39,6 +39,8 @@ type RoleRecord struct {
 	PauseReason  string `json:"pause_reason,omitempty"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+	Workflow     string `json:"workflow,omitempty"`
+	MaxRework    int    `json:"max_rework,omitempty"`
 }
 
 // IsPausedAt reports whether r has a valid future pause deadline at now.
@@ -201,8 +203,8 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 	_, err := tx.tx.ExecContext(tx.ctx,
 		`INSERT INTO roles (
 			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at, workflow, max_rework
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(role) DO UPDATE SET
 			parent_role = excluded.parent_role,
 			tier = excluded.tier,
@@ -217,11 +219,12 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 			state = excluded.state,
 			paused_until = NULL, pause_reason = '',
 			created_at = excluded.created_at,
+			workflow = excluded.workflow, max_rework = excluded.max_rework,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
 		rec.WorktreePath, rec.RepoRoot, rec.Project, rec.AgentKind,
-		RoleActive, ts, ts,
+		RoleActive, ts, ts, rec.Workflow, rec.MaxRework,
 	)
 	if err != nil {
 		return RoleRecord{}, classify(err)
@@ -236,12 +239,12 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 	var parent, pausedUntil sql.NullString
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework
 		 FROM roles WHERE role = ?`,
 		name,
 	).Scan(
 		&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt,
+		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleRecord{}, false, nil
@@ -257,7 +260,7 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 func (s *Snapshot) Roles() ([]RoleRecord, error) {
 	rows, err := s.tx.QueryContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework
 		 FROM roles ORDER BY created_at, role`,
 	)
 	if err != nil {
@@ -270,7 +273,7 @@ func (s *Snapshot) Roles() ([]RoleRecord, error) {
 		var parent, pausedUntil sql.NullString
 		if err := rows.Scan(
 			&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt,
+			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework,
 		); err != nil {
 			return nil, classify(err)
 		}
@@ -595,8 +598,8 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 	if _, err := tx.tx.ExecContext(tx.ctx,
 		`INSERT INTO roles (
 			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at, workflow, max_rework
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(role) DO UPDATE SET
 			parent_role = excluded.parent_role,
 			tier = excluded.tier,
@@ -611,11 +614,12 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			state = excluded.state,
 			paused_until = NULL,
 			pause_reason = '',
+			workflow = excluded.workflow, max_rework = excluded.max_rework,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
 		rec.WorktreePath, rec.RepoRoot, rec.Project, rec.AgentKind,
-		RoleActive, ts, ts,
+		RoleActive, ts, ts, rec.Workflow, rec.MaxRework,
 	); err != nil {
 		return RoleRecord{}, classify(err)
 	}

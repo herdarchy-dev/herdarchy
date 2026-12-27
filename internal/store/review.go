@@ -40,6 +40,8 @@ type ReviewRecord struct {
 	Findings            []ReviewFinding `json:"findings"`
 	CriteriaHash        string          `json:"criteria_hash,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
+	// DepsFingerprint is the TransitiveDepsFingerprint when this was recorded.
+	DepsFingerprint string `json:"deps_fingerprint,omitempty"`
 }
 
 func validReviewVerdict(v string) bool {
@@ -89,11 +91,11 @@ func (t *Tx) RecordReview(in ReviewRecord) (ReviewRecord, error) {
 		INSERT INTO reviews (
 			review_id, git_common_dir, branch, base_sha, head_sha,
 			pr_ref, pr_body_hash, backend, model, verdict,
-			deletion_opportunity, findings_json, criteria_hash, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			deletion_opportunity, findings_json, criteria_hash, created_at, deps_fingerprint
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.ReviewID, in.GitCommonDir, in.Branch, in.BaseSHA, in.HeadSHA,
 		in.PRRef, in.PRBodyHash, in.Backend, in.Model, in.Verdict,
-		in.DeletionOpportunity, string(findingsRaw), in.CriteriaHash, Stamp(in.CreatedAt),
+		in.DeletionOpportunity, string(findingsRaw), in.CriteriaHash, Stamp(in.CreatedAt), in.DepsFingerprint,
 	); err != nil {
 		return ReviewRecord{}, fmt.Errorf("insert review: %w", err)
 	}
@@ -114,7 +116,7 @@ func (s *Snapshot) LatestReviewForHead(gitCommonDir, headSHA string) (ReviewReco
 		row = s.tx.QueryRowContext(s.ctx, `
 			SELECT review_id, git_common_dir, branch, base_sha, head_sha,
 			       pr_ref, pr_body_hash, backend, model, verdict,
-			       deletion_opportunity, findings_json, criteria_hash, created_at
+			       deletion_opportunity, findings_json, criteria_hash, created_at, deps_fingerprint
 			FROM reviews
 			WHERE git_common_dir = ? AND head_sha = ?
 			ORDER BY created_at DESC, rowid DESC
@@ -123,7 +125,7 @@ func (s *Snapshot) LatestReviewForHead(gitCommonDir, headSHA string) (ReviewReco
 		row = s.tx.QueryRowContext(s.ctx, `
 			SELECT review_id, git_common_dir, branch, base_sha, head_sha,
 			       pr_ref, pr_body_hash, backend, model, verdict,
-			       deletion_opportunity, findings_json, criteria_hash, created_at
+			       deletion_opportunity, findings_json, criteria_hash, created_at, deps_fingerprint
 			FROM reviews
 			WHERE head_sha = ?
 			ORDER BY created_at DESC, rowid DESC
@@ -151,7 +153,7 @@ func (s *Snapshot) LatestReviewForBranch(gitCommonDir, branch string) (ReviewRec
 	row := s.tx.QueryRowContext(s.ctx, `
 		SELECT review_id, git_common_dir, branch, base_sha, head_sha,
 		       pr_ref, pr_body_hash, backend, model, verdict,
-		       deletion_opportunity, findings_json, criteria_hash, created_at
+		       deletion_opportunity, findings_json, criteria_hash, created_at, deps_fingerprint
 		FROM reviews
 		WHERE git_common_dir = ? AND branch = ?
 		ORDER BY created_at DESC, rowid DESC
@@ -193,7 +195,7 @@ func (s *Snapshot) ListReviews(gitCommonDir, headSHA string, limit int) ([]Revie
 	}
 	q := `SELECT review_id, git_common_dir, branch, base_sha, head_sha,
 	             pr_ref, pr_body_hash, backend, model, verdict,
-	             deletion_opportunity, findings_json, criteria_hash, created_at
+	             deletion_opportunity, findings_json, criteria_hash, created_at, deps_fingerprint
 	      FROM reviews`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
@@ -244,7 +246,7 @@ func scanReviewRow(row *sql.Row) (ReviewRecord, error) {
 	if err := row.Scan(
 		&rec.ReviewID, &rec.GitCommonDir, &rec.Branch, &rec.BaseSHA, &rec.HeadSHA,
 		&rec.PRRef, &rec.PRBodyHash, &rec.Backend, &rec.Model, &rec.Verdict,
-		&rec.DeletionOpportunity, &findingsJSON, &rec.CriteriaHash, &createdAt,
+		&rec.DeletionOpportunity, &findingsJSON, &rec.CriteriaHash, &createdAt, &rec.DepsFingerprint,
 	); err != nil {
 		return ReviewRecord{}, err
 	}
@@ -257,7 +259,7 @@ func scanReview(rows *sql.Rows) (ReviewRecord, error) {
 	if err := rows.Scan(
 		&rec.ReviewID, &rec.GitCommonDir, &rec.Branch, &rec.BaseSHA, &rec.HeadSHA,
 		&rec.PRRef, &rec.PRBodyHash, &rec.Backend, &rec.Model, &rec.Verdict,
-		&rec.DeletionOpportunity, &findingsJSON, &rec.CriteriaHash, &createdAt,
+		&rec.DeletionOpportunity, &findingsJSON, &rec.CriteriaHash, &createdAt, &rec.DepsFingerprint,
 	); err != nil {
 		return ReviewRecord{}, fmt.Errorf("scan review: %w", err)
 	}

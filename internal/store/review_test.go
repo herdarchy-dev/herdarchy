@@ -122,7 +122,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, root,
+	storetest.Exec(t, root, storetest.UndoV20,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
 		`DROP TABLE policy_override_events`,
 		`DROP TABLE policy_overrides`,
@@ -149,7 +149,7 @@ func TestStoreMigratePreservesDataAndCreatesBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if res.FromVersion != 12 || res.ToVersion != 19 || res.AlreadyUp {
+	if res.FromVersion != 12 || res.ToVersion != store.SchemaVersion || res.AlreadyUp {
 		t.Fatalf("unexpected MigrateResult: %+v", res)
 	}
 	fi, err := os.Stat(res.BackupPath)

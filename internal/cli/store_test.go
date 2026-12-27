@@ -22,7 +22,7 @@ func TestStoreMigrateDropsLegacyTablesAndPreservesStore(t *testing.T) {
 		routeKinds   = "peer_route_" + "kinds"
 		routes       = "peer_" + "routes"
 	)
-	storetest.Exec(t, h.storeRoot(),
+	storetest.Exec(t, h.storeRoot(), storetest.UndoV20,
 		`DELETE FROM goose_db_version WHERE version_id >= 17`,
 		`DROP TABLE policy_override_events`,
 		`DROP TABLE policy_overrides`,

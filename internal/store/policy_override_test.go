@@ -131,9 +131,9 @@ func TestStoreMigrateV18PolicyOverridesBackupAndPreservesRows(t *testing.T) {
 		_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: "keep:row", Kind: store.DecisionRuling, Answer: "preserved"})
 		return err
 	})
-	storetest.Exec(t, root, `DROP TABLE policy_override_events`, `DROP TABLE policy_overrides`, `DELETE FROM goose_db_version WHERE version_id=19`)
+	storetest.Exec(t, root, storetest.UndoV20, `DROP TABLE policy_override_events`, `DROP TABLE policy_overrides`, `DELETE FROM goose_db_version WHERE version_id>=19`)
 	result, err := store.Migrate(ctx, root, seed, now.Add(time.Minute))
-	requirePolicy(t, err == nil && result.FromVersion == 18 && result.ToVersion == 19 && !result.AlreadyUp, "migration = %+v, %v", result, err)
+	requirePolicy(t, err == nil && result.FromVersion == 18 && result.ToVersion == store.SchemaVersion && !result.AlreadyUp, "migration = %+v, %v", result, err)
 	info, err := os.Stat(result.BackupPath)
 	requirePolicy(t, err == nil && info.Mode().Perm() == 0o600, "backup = %v, %v", info, err)
 	got := storetest.Rows(t, root, `SELECT answer FROM decisions WHERE decision_key='keep:row'`)

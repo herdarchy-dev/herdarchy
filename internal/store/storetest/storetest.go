@@ -80,6 +80,10 @@ func Exec(t *testing.T, root string, statements ...string) {
 	}
 }
 
+// UndoV20 returns a current store to the columns of schema 19.
+const UndoV20 = `ALTER TABLE evidence DROP COLUMN deps_fingerprint; ALTER TABLE reviews DROP COLUMN deps_fingerprint;
+	ALTER TABLE decisions DROP COLUMN deps_fingerprint; ALTER TABLE roles DROP COLUMN workflow; ALTER TABLE roles DROP COLUMN max_rework`
+
 // TryExec is Exec that returns the error.
 func TryExec(root string, statements ...string) error {
 	path := filepath.Join(root, store.FileName)
