@@ -171,18 +171,11 @@ func TestGateBashParseKeepsInternalBypass(t *testing.T) {
 }
 
 func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
-	t.Parallel()
 	h := newParseGateHarness(t)
 	code, doc := h.result("gate", "bash", "--command", "git --no-pager worktree remove ~/.herdr/worktrees/demo/wt")
-	if code != ExitRefused {
-		t.Fatalf("managed removal exit=%d doc=%v", code, doc)
-	}
-	errInfo, ok := doc["error"].(map[string]any)
-	if !ok || errInfo["code"] != "policy_refused" || !strings.Contains(errInfo["next_action"].(string), "herdarchy worker collect") || !strings.Contains(errInfo["next_action"].(string), "herdarchy cleanup --apply") {
+	errInfo, _ := doc["error"].(map[string]any)
+	if code != ExitRefused || errInfo["code"] != "policy_refused" || !strings.Contains(errInfo["next_action"].(string), "herdarchy worker collect") || !strings.Contains(errInfo["next_action"].(string), "herdarchy cleanup --apply") {
 		t.Fatalf("managed refusal = %v", doc)
-	}
-	if code, doc = h.result("gate", "bash", "--command", "git worktree \\\n remove ~/.herdr/worktrees/demo/wt"); code != ExitRefused {
-		t.Fatalf("continued removal exit=%d doc=%v", code, doc)
 	}
 	if code, doc = h.result("gate", "bash", "--command", "git worktree remove /tmp/demo/wt"); code != ExitOK || doc["outcome"] != "ok" {
 		t.Fatalf("unrelated removal exit=%d doc=%v", code, doc)

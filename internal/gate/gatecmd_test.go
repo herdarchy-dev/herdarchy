@@ -9,6 +9,7 @@ func TestRefusesGitWorktreeRemoveManagedPaths(t *testing.T) {
 		"git -C /tmp --no-pager -c core.fsmonitor=false worktree remove ~/.herdr/worktrees/demo/wt": true,
 		"git -C=/tmp -c=core.fsmonitor=false --super-prefix=/repo --super-prefix /repo --exec-path=/tmp/git-core --exec-path /tmp/git-core --config-env=core.pager=GIT_PAGER --config-env core.pager=GIT_PAGER --attr-source=HEAD --attr-source HEAD --bare -p -P --paginate --no-replace-objects --no-optional-locks --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs worktree remove ~/.herdr/worktrees/demo/wt": true,
 		"git --git-dir=/tmp/r/.git worktree remove ~/.herdr/worktrees/demo/wt": true,
+		"git worktree remove \"$HOME\"/.herdr/worktrees/demo/wt":               true,
 		"git --git-dir /repo/.git --work-tree=/repo --work-tree /repo --namespace=fc2 --namespace fc2 --exec-path=/usr/libexec/git-core worktree remove \"$HOME/.herdr/worktrees/demo/wt\"": true,
 		"git -C /Users/test/.herdr/worktrees/demo/one worktree remove ../two":           true,
 		"true; cd /Users/test/.herdr/worktrees/demo/one; git worktree remove ../victim": true,

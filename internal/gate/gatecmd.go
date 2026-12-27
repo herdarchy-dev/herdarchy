@@ -23,7 +23,7 @@ func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text,
 // RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
 const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc](?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+))`
 
-var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?((?:"[^"]*"|'[^']*'|[^;&|\s'"])+)`)
 
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
@@ -37,22 +37,30 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 		if cwdKnown {
 			gitCwd, cwdKnown = gitWorktreeRemoveCwd(match[2], gitCwd, home)
 		}
-		for _, path := range match[3:] {
-			if path == "" {
-				continue
-			}
-			base := cwd
-			if cwdKnown {
-				base = gitCwd
-			} else if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "$HOME") && !strings.HasPrefix(path, "${HOME}") {
-				return true
-			}
-			if managedHerdrWorktreePath(path, home, base) {
-				return true
-			}
+		path, ok := resolveWorktreePath(match[3], home)
+		if !ok {
+			return true
+		}
+		base := cwd
+		if cwdKnown {
+			base = gitCwd
+		} else if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") {
+			return true
+		}
+		if managedHerdrWorktreePath(path, home, base) {
+			return true
 		}
 	}
 	return false
+}
+
+func resolveWorktreePath(raw, home string) (string, bool) {
+	stmt, call, ok := parseSimple("path " + raw)
+	if !ok || len(stmt.Redirs) != 0 || len(call.Args) != 2 || !literalParts(call.Args[1].Parts, true) {
+		return "", false
+	}
+	path, err := expand.Literal(&expand.Config{Env: expand.ListEnviron("HOME=" + home)}, call.Args[1])
+	return path, err == nil
 }
 
 func shellCwdBefore(text string, offset int, cwd string) (string, bool) {
@@ -116,13 +124,6 @@ func gitWorktreeRemoveCwd(options, cwd, home string) (string, bool) {
 }
 
 func managedHerdrWorktreePath(path, home, cwd string) bool {
-	if path == "$HOME" || path == "${HOME}" || strings.HasPrefix(path, "$HOME/") || strings.HasPrefix(path, "${HOME}/") {
-		base := home
-		if base == "" {
-			base = "/"
-		}
-		path = filepath.Join(base, strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(path, "$HOME"), "${HOME}"), "/"))
-	}
 	tildePath := path == "~" || strings.HasPrefix(path, "~/")
 	if tildePath {
 		base := home
@@ -459,7 +460,7 @@ func LiftsRefusal(text string, re *regexp.Regexp) bool {
 	var spans []textSpan
 	for _, r := range s.Redirs {
 		switch {
-		case r.Op == syntax.Hdoc && r.N == nil && r.Hdoc != nil && literalParts(r.Hdoc.Parts):
+		case r.Op == syntax.Hdoc && r.N == nil && r.Hdoc != nil && literalParts(r.Hdoc.Parts, false):
 			// Only 'WORD': other delimiter spellings can close early in a shell.
 			if d, ok := r.Word.Parts[0].(*syntax.SglQuoted); !ok || len(r.Word.Parts) != 1 || d.Dollar || !reHeredocWord.MatchString(d.Value) {
 				return false
@@ -773,19 +774,23 @@ func plainWord(w *syntax.Word) (string, bool) {
 // resolveShellWord returns the value of a word made only of literals and
 // quotes; any expansion makes it unresolved.
 func resolveShellWord(w *syntax.Word) (string, bool) {
-	if !literalParts(w.Parts) {
+	if !literalParts(w.Parts, false) {
 		return "", false
 	}
 	s, err := expand.Literal(&expand.Config{Env: expand.ListEnviron()}, w)
 	return s, err == nil
 }
 
-func literalParts(parts []syntax.WordPart) bool {
+func literalParts(parts []syntax.WordPart, allowHome bool) bool {
 	for _, p := range parts {
 		switch p := p.(type) {
 		case *syntax.Lit, *syntax.SglQuoted:
 		case *syntax.DblQuoted:
-			if !literalParts(p.Parts) {
+			if !literalParts(p.Parts, allowHome) {
+				return false
+			}
+		case *syntax.ParamExp:
+			if !allowHome || p.Param == nil || p.Param.Value != "HOME" || p.Flags != nil || p.Excl || p.Length || p.Width || p.IsSet || p.Split != syntax.OptUnset || p.GlobSubst != syntax.OptUnset || p.RcExpand != syntax.OptUnset || p.NestedParam != nil || p.Index != nil || len(p.Subscripts) != 0 || len(p.Modifiers) != 0 || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
 				return false
 			}
 		default:
