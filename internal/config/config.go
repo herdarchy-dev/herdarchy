@@ -347,6 +347,9 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 	if err != nil {
 		return Config{}, false, err
 	}
+	if md.IsDefined("review", "profiles") {
+		return Config{}, false, fmt.Errorf("%s: review.profiles is accepted only in %s", public, PrivateFile)
+	}
 	for _, key := range deploymentKeys {
 		if md.IsDefined(key) {
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
