@@ -204,6 +204,9 @@ The `mail` commands return the same store and configuration errors with identica
 | `store_busy`                | The store stayed locked longer than the wait limit, or the operation was interrupted |
 | `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode     |
 | `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                         |
+| `workflow_order_refused`    | A workflow role requested review before recording current-HEAD verification          |
+| `workflow_bound_exceeded`   | A workflow role reached its configured REJECT review limit                           |
+| `workflow_incomplete`       | A workflow role requested merge approval or `DONE` before its required stage         |
 
 ### `invalid_invocation`
 

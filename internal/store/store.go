@@ -82,7 +82,10 @@ const (
 	// CodeReviewRequired: no valid ACCEPT review exists for the target HEAD.
 	CodeReviewRequired = "review_required"
 	// CodeReviewRejected: the independent reviewer returned REJECT.
-	CodeReviewRejected = "review_rejected"
+	CodeReviewRejected        = "review_rejected"
+	CodeWorkflowOrderRefused  = "workflow_order_refused"
+	CodeWorkflowBoundExceeded = "workflow_bound_exceeded"
+	CodeWorkflowIncomplete    = "workflow_incomplete"
 )
 
 // Error is a refusal with a stable code.
