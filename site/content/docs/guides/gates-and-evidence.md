@@ -77,8 +77,6 @@ The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before ev
 | `gh pr merge` without `--match-head-commit`, an approval, and an `ACCEPT` review for HEAD                                                  | `herdarchy decision` and `herdarchy review`                            |
 | Pull request, issue, release, or commit text that fails the lint rules                                                                     | Correct the text; check it with `herdarchy gate text`                  |
 
-Raw `git worktree remove` under a Herdr-managed worktree is refused. Use `herdarchy worker collect` or `herdarchy cleanup --apply` instead.
-
 By default, `[hierarchy] mode` is set to `"warn"`. Setting `mode = "enforce"` in the `[hierarchy]` table also causes the command gate to refuse direct `herdr` commands that create, rename, or move tabs, workspaces, and agents, requiring `herdarchy tab create`, `role rename`, and `role move` instead.
 
 ## The push gate
