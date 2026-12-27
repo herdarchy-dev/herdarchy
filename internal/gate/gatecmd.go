@@ -142,7 +142,7 @@ func gitWorktreeRemove(args []*syntax.Word, home, cwd string, safe bool) (bool, 
 		case strings.HasPrefix(arg, "-C") && len(arg) > 2:
 			gitCwd = worktreePath(strings.TrimPrefix(strings.TrimPrefix(arg, "-C"), "="), gitCwd)
 			i++
-		case slices.Contains(gitWorktreeBoolFlags[:], arg):
+		case arg == "--no-pager":
 			i++
 		case strings.HasPrefix(arg, "-"):
 			return hasWorktreeRemove(args[i+1:], home), false
@@ -235,8 +235,6 @@ func managedWorktreePath(path, home string) bool {
 	root = filepath.Join(home, ".herdr", "worktrees")
 	return filepath.IsAbs(home) && (path == root || strings.HasPrefix(path, root+string(filepath.Separator)))
 }
-
-var gitWorktreeBoolFlags = [...]string{"--no-pager", "-p", "-P", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice", "--no-lazy-fetch"}
 
 func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 	if depth > maxShellCommandDepth {

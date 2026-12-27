@@ -14,6 +14,7 @@ func TestRefusesGitWorktreeRemove(t *testing.T) {
 		"remove_wt() { git worktree remove /tmp/x; }; remove_wt":            true,
 		"sudo -D /tmp git worktree remove victim":                           true,
 		"env -S 'git worktree remove /home/example/.herdr/worktrees/p/wt'":  true,
+		"git --paginate worktree remove /tmp/other":                         true,
 		"git --git-dir=\"$UNKNOWN\" worktree remove /tmp/x":                 true,
 		"git worktree remove \"$UNKNOWN\"":                                  true,
 		"git worktree remove /tmp/literal\\*name":                           true,
@@ -28,6 +29,7 @@ func TestRefusesGitWorktreeRemove(t *testing.T) {
 		"env FOO=1 git worktree remove /tmp/other":                          false,
 		"git --no-pager status":                                             false,
 		"git --no-pager worktree list":                                      false,
+		"git --paginate status":                                             false,
 		"echo 'git worktree remove /tmp/x'":                                 false,
 	}
 	for command, want := range tests {
