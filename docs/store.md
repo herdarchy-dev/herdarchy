@@ -323,6 +323,8 @@ The local store tracks deployment identity, messaging, dependency edges, hierarc
 
 Consultation handoff messages use a stable sender derived from the pane ID. That sender is not inserted into `roles`, so handoffs need no schema migration.
 
+`handoff commit` records the replacement pane and tab in `roles`, then closes the outgoing Herdr pane unless `--keep-old` is set. A close-verification error is reported after the store transaction has committed.
+
 The current SQLite schema is version 20 (`SchemaVersion = 20`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store. Schema 20 adds `deps_fingerprint` to `evidence`, `reviews`, and `decisions` for a snapshot of the upstream prerequisites, and `workflow` and `max_rework` to `roles`. Existing rows keep the defaults `''` and `0`. An edge in `dep_edges` records its provider's fingerprint when it becomes satisfied, so a later upstream change is found by comparison and never by rewriting recorded rows. An edge satisfied before schema 20 has no fingerprint and counts as unchanged; `dep list --stale` excludes these legacy edges.
 
 `herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours; local `mail sweep` best-effort clears expired rows and appends `expired` events with actor `sweep`. `status --include-expired` shows the 50 newest audit events.

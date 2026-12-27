@@ -243,17 +243,18 @@ func newHandoffStageCmd(env Env) *cobra.Command {
 
 func newHandoffCommitCmd(env Env) *cobra.Command {
 	var id string
-	var asJSON bool
+	var asJSON, keepOld bool
 	cmd := &cobra.Command{
 		Use:   "commit --id HANDOFF_ID",
 		Short: "Atomically rebind the role to the staged pane and complete the handoff",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runHandoffCommit(cmd.Context(), env, id, asJSON))
+			return done(runHandoffCommit(cmd.Context(), env, id, asJSON, keepOld))
 		},
 	}
 	cmd.Flags().StringVar(&id, "id", "", "staged handoff ID to commit")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	cmd.Flags().BoolVar(&keepOld, "keep-old", false, "leave the outgoing pane open after committing")
 	_ = cmd.MarkFlagRequired("id")
 	return writesResult(cmd)
 }
@@ -569,7 +570,7 @@ func runHandoffStage(ctx context.Context, env Env, id, paneID string, asJSON boo
 	return report(env, asJSON, r)
 }
 
-func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int {
+func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld bool) int {
 	r := reply{command: "handoff commit", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -750,6 +751,14 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 	if !leadArrangementFailed {
 		syncPaneTabTitle(ctx, env, roleRecord.PaneID)
 	}
+	if !keepOld && current.FromPaneID != "" && current.FromPaneID != target.PaneID {
+		if err := closeHandoffOutgoingPane(ctx, client, current.FromPaneID, target.PaneID); err != nil {
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: fmt.Sprintf("handoff %s committed, but outgoing pane cleanup failed: %v", id, err),
+				next:    "Inspect 'herdr pane list' and close the remaining outgoing pane without closing the replacement."}
+			return report(env, asJSON, r)
+		}
+	}
 
 	r.outcome, r.data = OutcomeOK, committed
 	r.human = func(w io.Writer) error {
@@ -758,6 +767,66 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON bool) int 
 		return err
 	}
 	return report(env, asJSON, r)
+}
+
+func closeHandoffOutgoingPane(ctx context.Context, client herdr.Client, oldPaneID, newPaneID string) error {
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return fmt.Errorf("resolve outgoing pane %s before closing: %w", oldPaneID, err)
+	}
+	var oldPane *herdr.Pane
+	for i := range panes {
+		if panes[i].PaneID == oldPaneID {
+			oldPane = &panes[i]
+			break
+		}
+	}
+	if oldPane == nil {
+		return nil
+	}
+	if oldPane.TabID == "" {
+		return fmt.Errorf("outgoing pane %s is still live with no tab ID; cannot close it safely", oldPaneID)
+	}
+
+	paneCount, newPaneSharesTab := 0, false
+	for _, pane := range panes {
+		if pane.TabID != oldPane.TabID {
+			continue
+		}
+		paneCount++
+		if pane.PaneID == newPaneID {
+			newPaneSharesTab = true
+		}
+	}
+
+	var closeErr error
+	if paneCount == 1 && !newPaneSharesTab {
+		closeErr = client.TabClose(ctx, oldPane.TabID)
+	} else {
+		closeErr = client.PaneClose(ctx, oldPaneID)
+	}
+
+	remaining, verifyErr := client.PaneList(ctx, "")
+	if verifyErr != nil {
+		if closeErr != nil {
+			return fmt.Errorf("close outgoing pane %s in tab %s failed: %v; post-close verification failed: %w", oldPaneID, oldPane.TabID, closeErr, verifyErr)
+		}
+		return fmt.Errorf("could not verify outgoing pane %s in tab %s after close: %w", oldPaneID, oldPane.TabID, verifyErr)
+	}
+	for _, pane := range remaining {
+		if pane.PaneID != oldPaneID {
+			continue
+		}
+		remainingTabID := pane.TabID
+		if remainingTabID == "" {
+			remainingTabID = "unknown"
+		}
+		if closeErr != nil {
+			return fmt.Errorf("outgoing pane %s remains in tab %s after close attempt: %v", oldPaneID, remainingTabID, closeErr)
+		}
+		return fmt.Errorf("outgoing pane %s remains in tab %s after close", oldPaneID, remainingTabID)
+	}
+	return nil
 }
 
 func runHandoffAbort(ctx context.Context, env Env, id string, asJSON bool) int {

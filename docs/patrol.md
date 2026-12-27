@@ -135,6 +135,8 @@ In a normal patrol pass, an unnamed live agent is renamed to its tracked role on
 
 Active Meta and Lead engine drift is checked against `[spawn].meta_allowed_kinds` and `[spawn].lead_allowed_kinds` using the live engine reported by `herdr`. `herdarchy status --enforcers` reports the same policy issue using the active role's recorded engine and does not call `herdr` or the network.
 
+`handoff commit` closes the outgoing pane after updating the role binding, unless `--keep-old` is set. If the close cannot be verified, the command reports the remaining outgoing pane and tab for follow-up.
+
 ## Exit status
 
 The `herdarchy patrol` command uses exit codes to distinguish clean passes, configuration or check failures, and unavailable local `herdr` instances:

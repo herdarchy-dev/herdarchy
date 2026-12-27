@@ -568,6 +568,20 @@ func (c Client) TabClose(ctx context.Context, tabID string) error {
 	return nil
 }
 
+// PaneClose closes one herdr pane without closing its tab's other panes.
+func (c Client) PaneClose(ctx context.Context, paneID string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", "pane", "close", paneID); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: pane close %s: %v", ErrUnavailable, ErrNotFound, paneID, err)
+		}
+		return fmt.Errorf("%w: pane close %s: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
+}
+
 // WorkspaceClose closes a herdr workspace.
 func (c Client) WorkspaceClose(ctx context.Context, workspaceID string) error {
 	if err := safeArg("workspace", workspaceID); err != nil {

@@ -140,6 +140,8 @@ A single `prepare → stage → commit | abort` state machine in the `handoffs` 
 
 Because `herdr` addresses a role by its agent name while Herdarchy resolves callers by the store's pane binding, `handoff commit` transfers that name from the outgoing pane to the staged pane before rebinding the store record. Commit refuses to run while `herdr` reports the outgoing agent as `working`, preventing an in-progress turn from splitting across two agents, while permitting `unknown` so failover is not blocked when `herdr` cannot classify the outgoing agent. The outgoing agent cannot commit its own handoff; the incoming agent, the parent role, or an operator shell must run `commit`.
 
+After the store rebind and any configured first-tab arrangement, commit re-queries Herdr for the outgoing pane's current tab. It closes the tab only when that tab contains only the outgoing pane; otherwise it closes just that pane. `--keep-old` preserves the outgoing pane. A failed close verification returns an error after the role binding has committed.
+
 ### D-5: Collect and cleanup
 
 Normal teardown and orphan recovery are split into two explicit commands with strict safety guards:

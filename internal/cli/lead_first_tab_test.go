@@ -31,10 +31,13 @@ const leadFirstTabAgents = `{"result":{"agents":[{"name":"meta","agent":"codex",
 const leadFirstTabSharedAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
 
 type leadFirstTabTestRunner struct {
-	agents string
-	tabs   []leadFirstTabTestTab
-	panes  []leadFirstTabTestPane
-	calls  []string
+	agents          string
+	tabs            []leadFirstTabTestTab
+	panes           []leadFirstTabTestPane
+	closedTabs      []leadFirstTabTestTab
+	nextTabNumber   int
+	preserveOnClose bool
+	calls           []string
 }
 
 func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -58,20 +61,24 @@ func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...str
 			if r.panes[i].PaneID != args[2] {
 				continue
 			}
-			if slices.Contains(args, "--new-tab") {
-				workspace := r.panes[i].WorkspaceID
-				number := 0
+			sourceTabID := r.panes[i].TabID
+			workspace := r.panes[i].WorkspaceID
+			if r.nextTabNumber == 0 {
+				r.nextTabNumber = 1
 				for _, tab := range r.tabs {
-					if tab.WorkspaceID == workspace {
-						number++
+					if tab.WorkspaceID == workspace && tab.Number >= r.nextTabNumber {
+						r.nextTabNumber = tab.Number + 1
 					}
 				}
-				number++
-				label := strconv.Itoa(number)
+			}
+			if slices.Contains(args, "--new-tab") {
+				number := r.nextTabNumber
+				r.nextTabNumber++
+				label := strconv.Itoa(1 + countLeadFirstTabTabs(r.tabs, workspace))
 				if j := slices.Index(args, "--label"); j >= 0 && j+1 < len(args) {
 					label = args[j+1]
 				}
-				tabID := fmt.Sprintf("w2:t%d", number)
+				tabID := fmt.Sprintf("%s:t%d", workspace, number)
 				r.tabs = append(r.tabs, leadFirstTabTestTab{TabID: tabID, WorkspaceID: workspace, Label: label, Number: number})
 				r.panes[i].TabID = tabID
 			} else {
@@ -81,6 +88,9 @@ func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...str
 						break
 					}
 				}
+			}
+			if r.panes[i].TabID != sourceTabID && !slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.TabID == sourceTabID }) {
+				r.removeTab(sourceTabID)
 			}
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
@@ -99,11 +109,63 @@ func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...str
 			}
 		}
 		return []byte(`{"result":{"ok":true}}`), nil
+	case "tab close":
+		tabID := args[2]
+		if r.preserveOnClose {
+			for _, tab := range r.tabs {
+				if tab.TabID == tabID {
+					r.closedTabs = append(r.closedTabs, tab)
+				}
+			}
+		} else {
+			r.removeTab(tabID)
+			r.panes = slices.DeleteFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.TabID == tabID })
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	case "pane close":
+		if r.preserveOnClose {
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+		paneIndex := -1
+		for i := range r.panes {
+			if r.panes[i].PaneID == args[2] {
+				paneIndex = i
+				break
+			}
+		}
+		if paneIndex < 0 {
+			return nil, errors.New("unknown pane: " + line)
+		}
+		tabID := r.panes[paneIndex].TabID
+		r.panes = slices.DeleteFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == args[2] })
+		if !slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.TabID == tabID }) {
+			r.removeTab(tabID)
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
 	case "agent rename":
 		return []byte(`{"result":{"ok":true}}`), nil
 	default:
 		return nil, errors.New("unexpected command: " + line)
 	}
+}
+
+func (r *leadFirstTabTestRunner) removeTab(tabID string) {
+	for _, tab := range r.tabs {
+		if tab.TabID == tabID {
+			r.closedTabs = append(r.closedTabs, tab)
+		}
+	}
+	r.tabs = slices.DeleteFunc(r.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == tabID })
+}
+
+func countLeadFirstTabTabs(tabs []leadFirstTabTestTab, workspaceID string) int {
+	count := 0
+	for _, tab := range tabs {
+		if tab.WorkspaceID == workspaceID {
+			count++
+		}
+	}
+	return count
 }
 
 func leadFirstTabHarness(t *testing.T, enabled bool) (*harness, *leadFirstTabTestRunner) {
