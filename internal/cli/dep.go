@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 	"github.com/spf13/cobra"
@@ -50,16 +49,13 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON b
 		createdBy = role
 	}
 	var edge store.DepEdge
-	var unblockedAsks []store.Message
-	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		edge, err = tx.AddDepEdge(store.DepEdge{Consumer: c, Provider: p, Condition: "complete", CreatedBy: createdBy})
-		unblockedAsks = tx.UnblockedAsks()
 		return err
 	})
 	if err != nil {
 		return depFailure(env, "dep add", asJSON, storeFailure(err))
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	out := depEdgeJSON(edge)
 	r := reply{command: "dep add", outcome: OutcomeOK, data: map[string]any{"edge": out}, human: func(w io.Writer) error { _, err := fmt.Fprintln(w, "added dependency", out["id"]); return err }}
 	return report(env, asJSON, r)
@@ -77,11 +73,9 @@ func runDepRm(ctx context.Context, env Env, id string, asJSON bool) int {
 		return depFailure(env, "dep rm", asJSON, f)
 	}
 	var removed bool
-	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var err error
 		removed, err = tx.RemoveDepEdge(id)
-		unblockedAsks = tx.UnblockedAsks()
 		return err
 	})
 	if err != nil {
@@ -90,7 +84,6 @@ func runDepRm(ctx context.Context, env Env, id string, asJSON bool) int {
 	if !removed {
 		return depFailure(env, "dep rm", asJSON, &failure{code: store.CodeDepInvalid, scope: "dependency", exit: ExitRefused, message: fmt.Sprintf("dependency edge %q does not exist", id), next: "Run 'herdarchy dep list' to inspect edge IDs."})
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	r := reply{command: "dep rm", outcome: OutcomeOK, data: map[string]any{"edge_id": id, "removed": true}, human: func(w io.Writer) error { _, err := fmt.Fprintf(w, "removed dependency %s\n", id); return err }}
 	return report(env, asJSON, r)
 }
@@ -139,7 +132,10 @@ func depEvalPartial(warnings []string) *failure {
 	return &failure{code: "dep_eval_partial", scope: "dependency", exit: ExitTempFail, message: strings.Join(warnings, "; "), next: "Retry when GitHub CLI can read the pending pull requests."}
 }
 
-func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string) (depEvalSummary, []store.Message, error) {
+// evaluatePendingPRs records the state of every PR that a pending edge waits
+// on. It returns the roles to wake for the writes that committed, also when a
+// later one fails.
+func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string) (depEvalSummary, map[string]bool, error) {
 	var edges []store.DepEdge
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		var err error
@@ -160,7 +156,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 	}
 	sort.Strings(ordered)
 	result := depEvalSummary{Checked: len(ordered)}
-	var unblocked []store.Message
+	wake := map[string]bool{}
 	for _, ref := range ordered {
 		p, _ := store.ParseDepRef(ref)
 		repo, number, _ := strings.Cut(p.Value, "#")
@@ -193,16 +189,15 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 				result.Warnings = append(result.Warnings, ref+": unexpected PR state "+view.State)
 			}
 		}
-		if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
 			n, err := tx.ObserveDepProvider(ref, state, observed, fingerprint, detail, actor)
 			result.Updated += n
-			unblocked = append(unblocked, tx.UnblockedAsks()...)
 			return err
 		}); err != nil {
-			return result, unblocked, err
+			return result, wake, err
 		}
 	}
-	return result, unblocked, nil
+	return result, wake, nil
 }
 
 func newDepEvalCmd(env Env) *cobra.Command {
@@ -217,15 +212,12 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 	if f != nil {
 		return depFailure(env, "dep eval", asJSON, f)
 	}
-	result, unblocked, err := evaluatePendingPRs(ctx, env, d, "dep eval")
+	result, wake, err := evaluatePendingPRs(ctx, env, d, "dep eval")
+	nudgeRoles(ctx, env, d, nil, wake)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))
 	}
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
 	flushOutboundRelays(ctx, env, d, nil)
-	if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
-		nudgeWaiting(ctx, env, d.root, d.seed(), agents, nil)
-	}
 	r := reply{command: "dep eval", outcome: OutcomeOK, data: result, human: func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "checked %d PR reference(s); updated %d edge(s)\n", result.Checked, result.Updated)
 		return err

@@ -72,7 +72,7 @@ Any response without a verdict keyword is filed as a note. The first time a turn
 Each agent CLI wakes idle sessions for incoming mail through a different hook mechanism:
 
 - **Claude Code:** `herdarchy mail hook wait` runs through `asyncRewake` and wakes an idle session whenever unread mail qualifies to wake it.
-- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook. After `mail hook stop` commits a waking turn ending, it also nudges the asker using the same empty-input check.
+- **Codex and Antigravity (`agy`):** Because neither CLI provides a `wait` hook, Herdarchy nudges an idle or done pane only when its input box is empty. That nudge lets the Stop hook fire and display the mail, and the agent acts on the mail shown by the hook. Any command or hook that commits waking mail, including `mail hook stop` and `mail hook stopfailure`, sends this nudge to the recipients, and `mail sweep` retries it. One exception: the note that reports a recovered stuck turn wakes its recipient at the next sweep.
 
 ## Schedule the mail sweep
 

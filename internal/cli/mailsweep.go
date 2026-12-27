@@ -215,9 +215,9 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		r.failure = feedFailure(dirErr)
 		return report(env, asJSON, r)
 	}
-	depEval, unblocked, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
+	// The pass ends by nudging every role with waking mail, these included.
+	depEval, _, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
 	if evalErr == nil {
-		notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
 		flushOutboundRelays(ctx, env, d, nil)
 	}
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)

@@ -180,7 +180,7 @@ func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []stri
 		}
 	}
 	var sent store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		var err error
 		sent, err = tx.Forward(from, id, to, body, "mail forward")
 		return err
@@ -188,9 +188,6 @@ func runMailForward(ctx context.Context, env Env, id, to string, bodyArgs []stri
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
-	}
-	if sent.Wakes && sent.To != store.User {
-		nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -260,7 +257,13 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 	var replies []store.Message
 	var taskStatus string
 	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	committed := func() []string {
+		if len(replies) > 0 {
+			notifyTask(ctx, env, d.taskCommand, taskStatus, &replies[0])
+		}
+		return nil
+	}
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents, committed: committed}, func(tx *store.Tx) error {
 		taskStatus = ""
 		var err error
 		orig, err := tx.Message(id)
@@ -288,20 +291,6 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		}
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
-	}
-	if len(replies) > 0 {
-		notifyTask(ctx, env, d.taskCommand, taskStatus, &replies[0])
-	}
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
-	targets := map[string]bool{}
-	for _, m := range replies {
-		if m.Wakes && m.To != store.User {
-			targets[m.To] = true
-		}
-	}
-	addUnblockedAskTargets(targets, unblockedAsks)
-	if len(targets) > 0 {
-		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	flushOutboundRelays(ctx, env, d, append(replies, unblockedAsks...))
 	out := replyJSON{Reply: toMessageJSON(replies[0]), Relayed: []messageJSON{}}
@@ -369,7 +358,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return report(env, asJSON, r)
 	}
 	var sent store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		var err error
 		sent, err = tx.Close(role, id, reason, "mail close")
 		return err
@@ -377,9 +366,6 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
-	}
-	if sent.Wakes && sent.To != store.User {
-		nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{sent.To: true})
 	}
 	data := toMessageJSON(sent)
 	r.outcome, r.data = OutcomeOK, data
@@ -488,7 +474,11 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 	var taskStatus string
 	var cleared []string
 	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+	committed := func() []string {
+		notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
+		return cleared
+	}
+	err := writeAndWake(ctx, env, d, now, wakeOpts{agents: agents, committed: committed}, func(tx *store.Tx) error {
 		var err error
 		if cleared, err = tx.ClearExpiredPauses(now); err != nil {
 			return err
@@ -515,7 +505,8 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return err
 		}
 		sent, err = tx.Send(m, "mail send")
-		if err == nil && sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
+		if err == nil && sent.Kind == store.KindAsk && len(a.after) == 0 && sent.TaskID != "" {
+			// writeAndWake reports a gated ask, once it is released.
 			taskStatus = taskStatusWorking
 		}
 		return err
@@ -526,22 +517,6 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		}
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
-	}
-	notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
-	notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
-	if (sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting) || len(cleared) > 0 || len(unblockedAsks) > 0 {
-		var targets map[string]bool
-		if a.re == "" || !sent.Wakes {
-			targets = map[string]bool{}
-			if sent.Wakes && sent.To != store.User && sent.State != store.StateWaiting {
-				targets[sent.To] = true
-			}
-			for _, role := range cleared {
-				targets[role] = true
-			}
-			addUnblockedAskTargets(targets, unblockedAsks)
-		}
-		nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 	}
 	flushOutboundRelays(ctx, env, d, append([]store.Message{sent}, unblockedAsks...))
 	data := toMessageJSON(sent)

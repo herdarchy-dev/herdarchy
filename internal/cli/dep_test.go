@@ -68,6 +68,23 @@ func TestWorkerSpawnAfterAndRequireAsk(t *testing.T) {
 	code, doc = spawnResult(h, "worker-example-noask", "--kind", "agy", "--task", "noask", "--after", "task:x")
 	assertError(t, code, doc, ExitError, "invalid_invocation")
 }
+func TestAskWithSatisfiedPrerequisiteIsReportedOnce(t *testing.T) {
+	const mail = "\n[mail]\ntask_command = \"task-sync\"\n"
+	answer := []string{"decision", "record", "--key", "ready", "--head", "abcdef", "yes"}
+	check := func(h *harness, code int) {
+		t.Helper()
+		got := strings.Count(strings.Join(h.commands(), "\n"), "task-sync working --task gated-task")
+		depCheckCLI(t, code == ExitOK && got == 1, "exit %d, reported %d times, want once: %v", code, got, h.commands())
+	}
+	h := newDepWakeHarness(t)
+	h.config(soloConfig + mail)
+	h.run(answer...)
+	check(h, h.run("mail", "send", "--to", "consumer", "--ask", "--due", "+30m", "--after", "decision:ready", "--task", "gated-task", "work"))
+	h = spawnLaunchHarness(t, spawnLaunchConfig+mail, new(bool))
+	h.run(answer...)
+	code, _ := spawnResult(h, "worker-example-gated", "--kind", "agy", "--task", "gated", "--ask", "work", "--task-id", "gated-task", "--after", "decision:ready")
+	check(h, code)
+}
 func TestUnblockingReplyDecisionAndEvidenceNudgesConsumer(t *testing.T) {
 	h := newDepWakeHarness(t)
 	h.config(soloConfig + "\n[mail]\ntask_command = \"task-sync\"\n")

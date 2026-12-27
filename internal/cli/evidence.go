@@ -149,8 +149,7 @@ func runEvidenceExec(
 	outputHash := "sha256:" + hex.EncodeToString(sum[:])
 
 	var rec store.EvidenceRecord
-	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
 			TaskID:     taskID,
@@ -165,7 +164,6 @@ func runEvidenceExec(
 		if werr != nil {
 			return werr
 		}
-		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -182,7 +180,6 @@ func runEvidenceExec(
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -373,8 +370,7 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 	outputHash := "sha256:" + hex.EncodeToString(sum[:])
 
 	var rec store.EvidenceRecord
-	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
 			TaskID:     taskID,
@@ -389,7 +385,6 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		if werr != nil {
 			return werr
 		}
-		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -406,7 +401,6 @@ func runEvidencePR(ctx context.Context, env Env, prRef, repo, taskID, explicitRo
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -564,8 +558,7 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 	outputHash := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
 
 	var rec store.EvidenceRecord
-	var unblockedAsks []store.Message
-	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
 			TaskID:       taskID,
@@ -581,7 +574,6 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 		if werr != nil {
 			return werr
 		}
-		unblockedAsks = tx.UnblockedAsks()
 		decision := "ok"
 		if status != store.EvidencePass {
 			decision = "refuse"
@@ -598,7 +590,6 @@ func runEvidenceRender(ctx context.Context, env Env, filePath, taskID, cwd, head
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks)
 	if status != store.EvidencePass {
 		r.failure = &failure{
 			code:    store.CodeEvidenceMissing,
@@ -656,7 +647,7 @@ func runEvidenceWaiver(ctx context.Context, env Env, reason, taskID, cwd, headSH
 		headSHA = resolveGitHead(ctx, env.Runner, cwd)
 	}
 	var rec store.EvidenceRecord
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var werr error
 		rec, werr = tx.RecordEvidence(store.EvidenceRecord{
 			TaskID:  taskID,

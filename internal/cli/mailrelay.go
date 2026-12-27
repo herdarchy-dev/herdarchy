@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -420,8 +419,7 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 
 	var msg store.Message
 	var dup bool
-	var unblockedAsks []store.Message
-	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var werr error
 		msg, dup, werr = tx.ReceiveInboundRelay(store.InboundRelayInput{
 			RemoteMachine:   p.RemoteMachine,
@@ -434,19 +432,12 @@ func runMailReceiveRelay(ctx context.Context, env Env, payloadB64 string, payloa
 			Body:            p.Body,
 			Due:             due,
 		}, "mail receive-relay")
-		unblockedAsks = tx.UnblockedAsks()
 		return werr
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
-
-	var wakeRole string
-	if !dup && msg.Wakes && msg.To != store.User {
-		wakeRole = msg.To
-	}
-	nudgeUnblocked(ctx, env, d.root, d.seed(), d.taskCommand, unblockedAsks, wakeRole)
 
 	data := receiveRelayJSON{Message: toMessageJSON(msg), Duplicate: dup}
 	r.outcome, r.data = OutcomeOK, data
@@ -541,7 +532,7 @@ func runMailAckRelay(ctx context.Context, env Env, machine string, ids []string,
 		return report(env, asJSON, r)
 	}
 	var acked int
-	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var err error
 		acked, err = tx.AckExportedToMeta(machine, ids, "mail ack-relay")
 		return err
@@ -660,11 +651,7 @@ func syncMachines(ctx context.Context, env Env, d deployment, machines []remote.
 		}
 	})
 
-	if len(wakeTargets) > 0 {
-		if agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx); err == nil {
-			nudgeWaiting(ctx, env, d.root, d.seed(), agents, wakeTargets)
-		}
-	}
+	nudgeRoles(ctx, env, d, nil, wakeTargets)
 	return results
 }
 
@@ -820,13 +807,12 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 				due = &parsed
 			}
 		}
-		var stored store.Message
 		var dup bool
 		var unblockedAsks []store.Message
 		storeMu.Lock()
-		ierr := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		ierr := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
 			var err error
-			stored, dup, err = tx.ReceiveInboundRelay(store.InboundRelayInput{
+			_, dup, err = tx.ReceiveInboundRelay(store.InboundRelayInput{
 				RemoteMachine:   rm.Label,
 				RemoteMessageID: em.RemoteMessageID,
 				From:            em.From,
@@ -850,11 +836,6 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		} else {
 			res.Imported++
 			unblocked = append(unblocked, unblockedAsks...)
-			notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
-			if stored.Wakes && stored.To != store.User {
-				wake[stored.To] = true
-			}
-			addUnblockedAskTargets(wake, unblockedAsks)
 		}
 		ackIDs = append(ackIDs, em.RemoteMessageID)
 	}

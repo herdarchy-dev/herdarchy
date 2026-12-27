@@ -335,5 +335,6 @@ func (t *Tx) evaluateConsumer(id, actor, failedProvider string) error {
 	}
 	m.State, m.Due = StateSent, &due
 	t.unblockedAsks = append(t.unblockedAsks, *m)
+	t.recordWake(m.To)
 	return nil
 }

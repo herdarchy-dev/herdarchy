@@ -123,33 +123,77 @@ func nudgeWaiting(
 	}
 }
 
-func addUnblockedAskTargets(targets map[string]bool, asks []store.Message) {
-	for _, m := range asks {
-		targets[m.To] = true
-	}
-}
 func notifyUnblockedTasks(ctx context.Context, env Env, taskCommand string, asks []store.Message) {
 	for i := range asks {
 		notifyTask(ctx, env, taskCommand, taskStatusWorking, &asks[i])
 	}
 }
-func nudgeUnblocked(ctx context.Context, env Env, root string, seed store.Seed, taskCommand string, asks []store.Message, roles ...string) {
-	notifyUnblockedTasks(ctx, env, taskCommand, asks)
-	targets := map[string]bool{}
-	addUnblockedAskTargets(targets, asks)
-	for _, role := range roles {
-		if role != "" {
-			targets[role] = true
-		}
+
+// wakeOpts adjusts what writeAndWake does after the commit.
+type wakeOpts struct {
+	// agents is the herdr agent list; nil lists them when a role is to be woken.
+	agents []herdr.Agent
+	// timeout, if set, bounds the nudges.
+	timeout time.Duration
+	// committed, if set, runs first after the commit and returns further
+	// roles to wake.
+	committed func() []string
+	// batch, if set, collects the roles instead of nudging them, so that a
+	// caller with several writes nudges each role once, with nudgeRoles.
+	batch map[string]bool
+}
+
+// writeAndWake runs fn in a write transaction and, only once it has
+// committed, reports the asks it unblocked to the task command and nudges
+// every role it made waking mail unread for. The error is that of the write:
+// nudges are best effort, and sweep retries them. It never relays mail over
+// SSH, so Stop hooks may use it.
+func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o wakeOpts, fn func(*store.Tx) error) error {
+	var unblocked []store.Message
+	var waking []string
+	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		err := fn(tx)
+		unblocked, waking = tx.UnblockedAsks(), tx.WakingRecipients()
+		return err
+	}); err != nil {
+		return err
 	}
+	if o.committed != nil {
+		waking = append(waking, o.committed()...)
+	}
+	notifyUnblockedTasks(ctx, env, d.taskCommand, unblocked)
+	targets := o.batch
+	if targets == nil {
+		targets = map[string]bool{}
+	}
+	for _, role := range waking {
+		targets[role] = true
+	}
+	if o.batch != nil {
+		return nil
+	}
+	if o.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.timeout)
+		defer cancel()
+	}
+	nudgeRoles(ctx, env, d, o.agents, targets)
+	return nil
+}
+
+// nudgeRoles is nudgeWaiting for targets, if any, listing the agents when
+// agents is nil.
+func nudgeRoles(ctx context.Context, env Env, d deployment, agents []herdr.Agent, targets map[string]bool) {
 	if len(targets) == 0 {
 		return
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
-	if err != nil {
-		return
+	if agents == nil {
+		var err error
+		if agents, err = (herdr.Client{Runner: env.Runner}).AgentList(ctx); err != nil {
+			return
+		}
 	}
-	nudgeWaiting(ctx, env, root, seed, agents, targets)
+	nudgeWaiting(ctx, env, d.root, d.seed(), agents, targets)
 }
 
 // recoverStuckBusyTurn transitions a stuck busy turn back to idle using the

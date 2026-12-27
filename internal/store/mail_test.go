@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1107,4 +1108,51 @@ func TestClose(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWakingRecipients(t *testing.T) {
+	root := mailStore(t)
+	// step runs fn in its own transaction and checks whom it is to wake.
+	step := func(name string, want []string, fn func(*store.Tx)) {
+		t.Helper()
+		depDo(t, root, mailClock, func(tx *store.Tx) {
+			fn(tx)
+			if got := tx.WakingRecipients(); !slices.Equal(got, want) {
+				t.Fatalf("%s wakes %q, want %q", name, got, want)
+			}
+		})
+	}
+	var a, provider, asked, gated store.Message
+	step("quiet note", nil, func(tx *store.Tx) {
+		_ = depValue(tx.Send(note("meta", "w1", "fyi", false), "test"))
+	})
+	step("sends", []string{"w1", "w2"}, func(tx *store.Tx) {
+		_ = depValue(tx.Send(note("meta", "w2", "look", true), "test"))
+		a = depValue(tx.Send(ask("meta", "w1", "one"), "test"))
+		_ = depValue(tx.Send(ask("meta", "w1", "two"), "test"))
+	})
+	step("mail to user", nil, func(tx *store.Tx) {
+		_ = depValue(tx.Send(store.Message{From: "meta", To: store.User, Kind: store.KindAsk, Body: "ok?"}, "test"))
+	})
+	step("ShowAsk", nil, func(tx *store.Tx) { depCheck(t, tx.ShowAsk(&a, "test") == nil, a) })
+	step("ReturnAsk", []string{"w1"}, func(tx *store.Tx) { depCheck(t, tx.ReturnAsk(&a, "test") == nil, a) })
+	step("FileTurnEnd", []string{"meta"}, func(tx *store.Tx) {
+		asked = depValue(tx.Send(ask("w2", "meta", "three"), "test"))
+		depCheck(t, tx.ShowAsk(&a, "test") == nil, a)
+		_ = depValue(tx.FileTurnEnd("w1", &a, store.VerdictDone, "DONE", "test"))
+	})
+	step("Reply", []string{"w2"}, func(tx *store.Tx) { _ = depValue(tx.Reply("meta", asked.ID, "yes", "test")) })
+	step("waiting ask", []string{"w2"}, func(tx *store.Tx) {
+		provider = depValue(tx.Send(ask("meta", "w2", "first"), "test"))
+		gated = depWait("ask:"+provider.ID, "decision:gate")
+		gated = depValue(tx.Send(gated, "test"))
+	})
+	step("failed prerequisite", []string{"meta"}, func(tx *store.Tx) {
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "rejected"}))
+	})
+	step("last prerequisite", []string{"meta", "worker"}, func(tx *store.Tx) {
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "approved"}))
+		_ = depValue(tx.Reply("w2", provider.ID, "done", "test"))
+		depCheck(t, depValue(tx.Message(gated.ID)).State == store.StateSent, gated.ID)
+	})
 }
