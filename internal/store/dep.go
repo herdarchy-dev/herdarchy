@@ -14,6 +14,9 @@ const (
 	StateWaiting   = "waiting"
 	CodeDepCycle   = "dep_cycle"
 	CodeDepInvalid = "dep_invalid"
+
+	CodeDepUnsatisfied = "dep_unsatisfied" // An upstream prerequisite is not satisfied.
+	CodeDepStale       = "dep_stale"       // An upstream prerequisite changed since it was recorded.
 )
 
 var depPR = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
@@ -109,7 +112,7 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 		if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
 			return DepEdge{}, err
 		}
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT state FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State); err != nil {
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT state, coalesce(bound_fingerprint, '') FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State, &e.BoundFingerprint); err != nil {
 			return DepEdge{}, err
 		}
 	}
@@ -136,9 +139,11 @@ func (t *Tx) RemoveDepEdge(id string) (bool, error) {
 }
 
 // ListDepEdges returns all dependency edges in creation order.
-func (s *Snapshot) ListDepEdges() ([]DepEdge, error) {
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT edge_id, consumer_ref, provider_ref, condition, state,
-		coalesce(bound_fingerprint, ''), created_by, created_at, updated_at FROM dep_edges ORDER BY created_at, edge_id`)
+func (s *Snapshot) ListDepEdges() ([]DepEdge, error) { return s.depEdges("", "") }
+
+func (s *Snapshot) depEdges(with, where string, args ...any) ([]DepEdge, error) {
+	rows, err := s.tx.QueryContext(s.ctx, with+` SELECT edge_id, consumer_ref, provider_ref, condition, state,
+		coalesce(bound_fingerprint, ''), created_by, created_at, updated_at FROM dep_edges `+where+` ORDER BY created_at, edge_id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -190,11 +195,14 @@ func (t *Tx) ObserveDepProvider(ref, state string, observed bool, fingerprint, d
 	if state != "satisfied" && state != "failed" {
 		return 0, nil
 	}
-	return t.advanceDepProvider(ref, state, actor, true)
+	return t.advanceDepProvider(ref, state, fingerprint, actor, true)
 }
 
-func (t *Tx) advanceDepProvider(ref, state, actor string, pendingOnly bool) (int, error) {
-	r, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?,updated_at=? WHERE provider_ref=? AND state<>? AND (?=0 OR state='pending')`, state, Stamp(t.now), ref, state, pendingOnly)
+// advanceDepProvider moves the edges of ref to state. Only an edge that becomes
+// satisfied is bound to fingerprint, so that a later change shows as stale.
+func (t *Tx) advanceDepProvider(ref, state, fingerprint, actor string, pendingOnly bool) (int, error) {
+	r, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state=?1,updated_at=?2,bound_fingerprint=CASE ?1 WHEN 'satisfied' THEN ?3 ELSE bound_fingerprint END
+		WHERE provider_ref=?4 AND state<>?1 AND (?5=0 OR state='pending')`, state, Stamp(t.now), nullIfEmpty(fingerprint), ref, pendingOnly)
 	if err != nil {
 		return 0, err
 	}
@@ -240,8 +248,16 @@ func (t *Tx) UnblockedAsks() []Message {
 
 func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	p, err := ParseDepRef(ref)
-	if err != nil {
+	if err != nil || p.Kind == "pr" { // Only ObserveDepProvider knows whether a pull request merged.
 		return nil
+	}
+	satisfied, fingerprint, err := t.ProviderFingerprint(p)
+	if err != nil {
+		return err
+	}
+	if satisfied {
+		_, err = t.advanceDepProvider(p.String(), "satisfied", fingerprint, actor, false)
+		return err
 	}
 	state := ""
 	switch p.Kind {
@@ -250,48 +266,20 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	case "task":
 		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1`, p.Value).Scan(&state)
 	case "decision":
-		var status, answer string
-		err = t.tx.QueryRowContext(t.ctx, `SELECT status,answer FROM decisions WHERE decision_key=?`, p.Value).Scan(&status, &answer)
-		if err == nil && status == DecisionAnswered {
-			state = "satisfied"
-			if isDeniedAnswer(answer) {
-				state = "failed"
-			}
-		} else if err == nil && status == DecisionOpen {
-			state = "pending"
-		}
-	case "evidence":
-		if kind, target, ok := strings.Cut(p.Value, ":"); ok {
-			var found bool
-			err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE kind=? AND target=? AND status='pass')`, kind, target).Scan(&found)
-			if err == nil && found {
-				state = "satisfied"
-			}
-		} else {
-			var status string
-			err = t.tx.QueryRowContext(t.ctx, `SELECT status FROM evidence WHERE evidence_id=?`, p.Value).Scan(&status)
-			if err == nil && status == EvidencePass {
-				state = "satisfied"
-			}
-		}
+		err = t.tx.QueryRowContext(t.ctx, `SELECT status FROM decisions WHERE decision_key=?`, p.Value).Scan(&state)
 	}
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if p.Kind == "ask" || p.Kind == "task" {
-		switch state {
-		case StateAnswered:
-			state = "satisfied"
-		case StateClosed:
-			state = "failed"
-		default:
-			return nil
-		}
-	}
-	if state == "" {
+	switch state {
+	case StateClosed, DecisionAnswered: // An answered decision that does not satisfy was denied.
+		state = "failed"
+	case DecisionOpen:
+		state = "pending"
+	default:
 		return nil
 	}
-	_, err = t.advanceDepProvider(p.String(), state, actor, false)
+	_, err = t.advanceDepProvider(p.String(), state, "", actor, false)
 	return err
 }
 

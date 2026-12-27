@@ -37,6 +37,8 @@ type DecisionRecord struct {
 	ReviewVerifiedByRangeDiff bool      `json:"-"` // transient: CLI verified range-diff carry-over from prior ACCEPT
 	CreatedAt                 time.Time `json:"created_at"`
 	UpdatedAt                 time.Time `json:"updated_at"`
+	// DepsFingerprint is the TransitiveDepsFingerprint when this was recorded.
+	DepsFingerprint string `json:"deps_fingerprint,omitempty"`
 }
 
 func validDecisionKind(k string) bool {
@@ -51,7 +53,7 @@ func validDecisionKind(k string) bool {
 // GetDecision returns the decision row for key, if present.
 func (s *Snapshot) GetDecision(key string) (DecisionRecord, bool, error) {
 	row := s.tx.QueryRowContext(s.ctx, `
-		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at
+		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint
 		FROM decisions WHERE decision_key = ?`, key)
 	rec, err := scanDecisionRow(row)
 	if err == sql.ErrNoRows {
@@ -69,7 +71,7 @@ func (s *Snapshot) ListDecisions(status string, limit int) ([]DecisionRecord, er
 		limit = 50
 	}
 	var args []any
-	q := `SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at FROM decisions`
+	q := `SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint FROM decisions`
 	if status != "" {
 		q += ` WHERE status = ?`
 		args = append(args, status)
@@ -178,10 +180,10 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 		if _, err := t.tx.ExecContext(t.ctx, `
 			UPDATE decisions
 			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?, answer = '',
-			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?
+			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?, deps_fingerprint = ?
 			WHERE decision_key = ?`,
 			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
-			DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, in.DepsFingerprint, in.DecisionKey); err != nil {
 			return DecisionRecord{}, fmt.Errorf("reopen decision %s: %w", in.DecisionKey, err)
 		}
 		in.Status = DecisionOpen
@@ -201,10 +203,10 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 		if _, err := t.tx.ExecContext(t.ctx, `
 			UPDATE decisions
 			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?,
-			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?
+			    status = ?, supersede_reason = ?, message_id = ?, updated_at = ?, deps_fingerprint = ?
 			WHERE decision_key = ?`,
 			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
-			DecisionOpen, in.SupersedeReason, in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			DecisionOpen, in.SupersedeReason, in.MessageID, nowStamp, in.DepsFingerprint, in.DecisionKey); err != nil {
 			return DecisionRecord{}, fmt.Errorf("update open decision %s: %w", in.DecisionKey, err)
 		}
 		in.Status = DecisionOpen
@@ -214,10 +216,10 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 	}
 
 	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+		INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
 		in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt,
-		DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, nowStamp); err != nil {
+		DecisionOpen, strings.TrimSpace(in.SupersedeReason), in.MessageID, nowStamp, nowStamp, in.DepsFingerprint); err != nil {
 		return DecisionRecord{}, fmt.Errorf("insert decision %s: %w", in.DecisionKey, err)
 	}
 	in.Status = DecisionOpen
@@ -272,6 +274,9 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		if in.SupersedeReason == "" {
 			in.SupersedeReason = existing.SupersedeReason
 		}
+		if in.DepsFingerprint == "" {
+			in.DepsFingerprint = existing.DepsFingerprint
+		}
 	}
 	// A denying answer is always recorded so it can revoke an earlier approval.
 	if askHasPreconditions(in.Operation) && !isDeniedAnswer(in.Answer) {
@@ -291,20 +296,20 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		if _, err := t.tx.ExecContext(t.ctx, `
 			UPDATE decisions
 			SET kind = ?, repo_ref = ?, operation = ?, head_sha = ?, prompt = ?, answer = ?,
-			    status = ?, message_id = ?, updated_at = ?
+			    status = ?, message_id = ?, updated_at = ?, deps_fingerprint = ?
 			WHERE decision_key = ?`,
 			in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
-			DecisionAnswered, in.MessageID, nowStamp, in.DecisionKey); err != nil {
+			DecisionAnswered, in.MessageID, nowStamp, in.DepsFingerprint, in.DecisionKey); err != nil {
 			return DecisionRecord{}, fmt.Errorf("record decision %s: %w", in.DecisionKey, err)
 		}
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = t.now.UTC()
 	} else {
 		if _, err := t.tx.ExecContext(t.ctx, `
-			INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+			INSERT INTO decisions (decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
 			in.DecisionKey, in.Kind, in.RepoRef, in.Operation, in.HeadSHA, in.Prompt, in.Answer,
-			DecisionAnswered, in.MessageID, nowStamp, nowStamp); err != nil {
+			DecisionAnswered, in.MessageID, nowStamp, nowStamp, in.DepsFingerprint); err != nil {
 			return DecisionRecord{}, fmt.Errorf("insert answered decision %s: %w", in.DecisionKey, err)
 		}
 		in.CreatedAt = t.now.UTC()
@@ -365,7 +370,7 @@ func (s *Snapshot) CheckApprovalByOperation(operation, currentHeadSHA string) (D
 		return DecisionRecord{}, newError(CodeApprovalRequired, "merge approvals must be checked by decision key")
 	}
 	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at
+		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint
 		FROM decisions
 		WHERE lower(operation) = lower(?) AND kind = ? AND status = ?
 		ORDER BY updated_at DESC, rowid DESC`, op, DecisionApproval, DecisionAnswered)
@@ -443,7 +448,7 @@ func scanDecision(rows *sql.Rows) (DecisionRecord, error) {
 	var rec DecisionRecord
 	var cAt, uAt string
 	if err := rows.Scan(&rec.DecisionKey, &rec.Kind, &rec.RepoRef, &rec.Operation, &rec.HeadSHA,
-		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt); err != nil {
+		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt, &rec.DepsFingerprint); err != nil {
 		return DecisionRecord{}, fmt.Errorf("scan decision: %w", err)
 	}
 	if parsed, err := time.Parse(time.RFC3339Nano, cAt); err == nil {
@@ -459,7 +464,7 @@ func scanDecisionRow(row *sql.Row) (DecisionRecord, error) {
 	var rec DecisionRecord
 	var cAt, uAt string
 	if err := row.Scan(&rec.DecisionKey, &rec.Kind, &rec.RepoRef, &rec.Operation, &rec.HeadSHA,
-		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt); err != nil {
+		&rec.Prompt, &rec.Answer, &rec.Status, &rec.SupersedeReason, &rec.MessageID, &cAt, &uAt, &rec.DepsFingerprint); err != nil {
 		if err == sql.ErrNoRows {
 			return DecisionRecord{}, err
 		}

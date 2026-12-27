@@ -24,17 +24,9 @@ func TestDepRefs(t *testing.T) {
 	}
 }
 func TestMigrationAndDepStore(t *testing.T) {
-	ctx, path := context.Background(), filepath.Join(t.TempDir(), FileName)
-	check(t, os.WriteFile(path, nil, 0o600))
-	db, err := sql.Open("sqlite", dsn(path, false))
-	check(t, err)
+	ctx := context.Background()
+	db, p := openAt(t, filepath.Join(t.TempDir(), FileName), 17)
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	fsys, _ := fs.Sub(migrations, "migrations")
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, fsys, goose.WithDisableGlobalRegistry(true))
-	check(t, err)
-	_, err = p.UpTo(ctx, 17)
-	check(t, err)
 	exec := func(q string, a ...any) {
 		t.Helper()
 		if _, e := db.Exec(q, a...); e != nil {
@@ -45,7 +37,7 @@ func TestMigrationAndDepStore(t *testing.T) {
 		VALUES('old','worker','lead','ask','task-1','body',1,'2026-01-02T00:00:00Z','closed','2026-01-01T00:00:00Z')`)
 	exec(`INSERT INTO message_events(message_id,state,at,actor) VALUES('old','sent','2026-01-01T00:00:00Z','test')`)
 	exec(`INSERT INTO mail_watch(message_id,cause,passes) VALUES('old','blocked',2)`)
-	_, err = p.UpTo(ctx, 18)
+	_, err := p.UpTo(ctx, 18)
 	check(t, err)
 	var task, cause string
 	if err = db.QueryRow(`SELECT task_id,(SELECT cause FROM mail_watch) FROM messages WHERE message_id='old'`).Scan(&task, &cause); err != nil || task != "task-1" || cause != "blocked" {
@@ -135,4 +127,57 @@ func check(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// openAt creates a database at path with the schema of version.
+func openAt(t *testing.T, path string, version int64) (*sql.DB, *goose.Provider) {
+	t.Helper()
+	check(t, os.WriteFile(path, nil, 0o600))
+	db, err := sql.Open("sqlite", dsn(path, false))
+	check(t, err)
+	db.SetMaxOpenConns(1)
+	fsys, _ := fs.Sub(migrations, "migrations")
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, fsys, goose.WithDisableGlobalRegistry(true))
+	check(t, err)
+	_, err = p.UpTo(context.Background(), version)
+	check(t, err)
+	return db, p
+}
+
+func TestMigrateV19ToV20(t *testing.T) {
+	ctx, now, seed := context.Background(), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Seed{Target: "local", MachineID: "mac"}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	check(t, err)
+	check(t, os.Chmod(root, 0o700))
+	db, _ := openAt(t, filepath.Join(root, FileName), 19)
+	check(t, insertSeed(ctx, db, seed, now))
+	_, err = db.Exec(`INSERT INTO roles(role,tier,machine,state,created_at,updated_at) VALUES('meta','meta','local','active','t','t');
+		INSERT INTO evidence(evidence_id,role,kind,status,output_hash,created_at) VALUES('e1','meta','run','pass','out','t');
+		INSERT INTO reviews(review_id,git_common_dir,head_sha,backend,verdict,created_at) VALUES('r1','/repo/.git','sha','agy','ACCEPT','2026-01-01T00:00:00Z');
+		INSERT INTO decisions(decision_key,kind,answer,status,created_at,updated_at) VALUES('d1','ruling','yes','answered','t','t')`)
+	check(t, err)
+	check(t, db.Close())
+	res, err := Migrate(ctx, root, seed, now)
+	check(t, err)
+	if fi, err := os.Stat(res.BackupPath); err != nil || fi.Mode().Perm() != 0o600 || res.FromVersion != 19 || res.ToVersion != 20 {
+		t.Fatalf("migration = %+v; backup = %v, %v; want mode 0600", res, fi, err)
+	}
+	check(t, Write(ctx, root, seed, now, func(tx *Tx) error {
+		var kept int
+		check(t, tx.tx.QueryRow(`SELECT count(*) FROM roles r, evidence e, reviews v, decisions d WHERE r.role='meta' AND r.workflow='' AND r.max_rework=0 AND e.output_hash='out'
+			AND e.deps_fingerprint='' AND v.review_id='r1' AND v.deps_fingerprint='' AND d.answer='yes' AND d.deps_fingerprint=''`).Scan(&kept))
+		if kept != 1 {
+			t.Errorf("migration kept %d complete rows, want 1", kept)
+		}
+		for _, set := range []string{`workflow='other'`, `max_rework=-1`} {
+			if _, err := tx.tx.Exec(`UPDATE roles SET ` + set); err == nil {
+				t.Errorf("roles accepted %s", set)
+			}
+		}
+		saved, err := tx.RegisterRole(RoleRecord{Role: "worker-one", ParentRole: "meta", Tier: TierWorker, Workflow: "impl-review", MaxRework: 2})
+		if roles, lerr := tx.Roles(); err != nil || lerr != nil || saved.Workflow != "impl-review" || saved.MaxRework != 2 || len(roles) != 2 || roles[0] != saved {
+			t.Errorf("roles = %+v, %v; saved %+v, %v", roles, lerr, saved, err)
+		}
+		return nil
+	}))
 }

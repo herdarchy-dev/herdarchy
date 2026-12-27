@@ -38,6 +38,8 @@ type EvidenceRecord struct {
 	OutputHash   string    `json:"output_hash,omitempty"`
 	ArtifactPath string    `json:"artifact_path,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
+	// DepsFingerprint is the TransitiveDepsFingerprint when this was recorded.
+	DepsFingerprint string `json:"deps_fingerprint,omitempty"`
 }
 
 // EvidenceFilter restricts ListEvidence results.
@@ -96,9 +98,9 @@ func (t *Tx) RecordEvidence(ev EvidenceRecord) (EvidenceRecord, error) {
 	ev.EvidenceID = uuid.NewString()
 	ev.CreatedAt = t.now.UTC()
 	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO evidence (evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.EvidenceID, ev.TaskID, ev.Role, ev.Kind, ev.Target, ev.HeadSHA, ev.Status, ev.Summary, ev.OutputHash, ev.ArtifactPath, Stamp(ev.CreatedAt)); err != nil {
+		INSERT INTO evidence (evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at, deps_fingerprint)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.EvidenceID, ev.TaskID, ev.Role, ev.Kind, ev.Target, ev.HeadSHA, ev.Status, ev.Summary, ev.OutputHash, ev.ArtifactPath, Stamp(ev.CreatedAt), ev.DepsFingerprint); err != nil {
 		return EvidenceRecord{}, fmt.Errorf("insert evidence: %w", err)
 	}
 	ref := "evidence:" + ev.Kind + ":" + ev.Target
@@ -136,7 +138,7 @@ func (s *Snapshot) ListEvidence(f EvidenceFilter) ([]EvidenceRecord, error) {
 		conds = append(conds, "substr(head_sha, 1, ?) = ?")
 		args = append(args, len(f.HeadPrefix), f.HeadPrefix)
 	}
-	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at FROM evidence`
+	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at, deps_fingerprint FROM evidence`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -182,7 +184,7 @@ func (s *Snapshot) HasFreshEvidence(role, taskID, headSHA string) (bool, *Eviden
 		conds = append(conds, "role = ?")
 		args = append(args, role)
 	}
-	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at
+	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at, deps_fingerprint
 		FROM evidence WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY created_at DESC, rowid DESC LIMIT 1`
 	row := s.tx.QueryRowContext(s.ctx, q, args...)
 	ev, err := scanEvidenceRow(row)
@@ -210,7 +212,7 @@ func (s *Snapshot) HasFreshPREvidence(target, headSHA string) (bool, *EvidenceRe
 		conds = append(conds, "target = ?")
 		args = append(args, target)
 	}
-	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at
+	q := `SELECT evidence_id, task_id, role, kind, target, head_sha, status, summary, output_hash, artifact_path, created_at, deps_fingerprint
 		FROM evidence WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY created_at DESC, rowid DESC LIMIT 1`
 	row := s.tx.QueryRowContext(s.ctx, q, args...)
 	ev, err := scanEvidenceRow(row)
@@ -229,7 +231,7 @@ func (s *Snapshot) HasFreshPREvidence(target, headSHA string) (bool, *EvidenceRe
 func scanEvidence(rows *sql.Rows) (EvidenceRecord, error) {
 	var ev EvidenceRecord
 	var ts string
-	if err := rows.Scan(&ev.EvidenceID, &ev.TaskID, &ev.Role, &ev.Kind, &ev.Target, &ev.HeadSHA, &ev.Status, &ev.Summary, &ev.OutputHash, &ev.ArtifactPath, &ts); err != nil {
+	if err := rows.Scan(&ev.EvidenceID, &ev.TaskID, &ev.Role, &ev.Kind, &ev.Target, &ev.HeadSHA, &ev.Status, &ev.Summary, &ev.OutputHash, &ev.ArtifactPath, &ts, &ev.DepsFingerprint); err != nil {
 		return EvidenceRecord{}, fmt.Errorf("scan evidence: %w", err)
 	}
 	if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
@@ -241,7 +243,7 @@ func scanEvidence(rows *sql.Rows) (EvidenceRecord, error) {
 func scanEvidenceRow(row *sql.Row) (EvidenceRecord, error) {
 	var ev EvidenceRecord
 	var ts string
-	if err := row.Scan(&ev.EvidenceID, &ev.TaskID, &ev.Role, &ev.Kind, &ev.Target, &ev.HeadSHA, &ev.Status, &ev.Summary, &ev.OutputHash, &ev.ArtifactPath, &ts); err != nil {
+	if err := row.Scan(&ev.EvidenceID, &ev.TaskID, &ev.Role, &ev.Kind, &ev.Target, &ev.HeadSHA, &ev.Status, &ev.Summary, &ev.OutputHash, &ev.ArtifactPath, &ts, &ev.DepsFingerprint); err != nil {
 		if err == sql.ErrNoRows {
 			return EvidenceRecord{}, err
 		}
