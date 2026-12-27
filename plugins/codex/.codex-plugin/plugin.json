@@ -19,7 +19,7 @@
   "interface": {
     "displayName": "Herdarchy",
     "shortDescription": "Hierarchical multi-agent orchestration hooks for herdr",
-    "longDescription": "Carries Herdarchy mail and Bash gate enforcement via Codex lifecycle hooks (PreToolUse, SessionStart, UserPromptSubmit, Stop, Interrupt, PostModelRequest).",
+    "longDescription": "Carries Herdarchy mail, Bash gate enforcement, and the question tab badge via Codex lifecycle hooks (PreToolUse, PostToolUse, SessionStart, UserPromptSubmit, Stop, Interrupt, PostModelRequest).",
     "developerName": "herdarchy-dev",
     "category": "Developer Tools",
     "capabilities": [

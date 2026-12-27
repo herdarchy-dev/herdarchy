@@ -443,38 +443,38 @@ func TestQuestionToolHooksAreSymmetric(t *testing.T) {
 			Timeout int    `json:"timeout"`
 		} `json:"hooks"`
 	}
-	for _, tc := range []struct{ dir, key, tool string }{
-		{claudePluginDir, "hooks", "AskUserQuestion"},
-		{codexPluginDir, "hooks", "request_user_input"},
-		{agyPluginDir, "herdarchy-tab-title", "ask_question"},
+	for _, tc := range []struct{ dir, tool string }{
+		{claudePluginDir, "AskUserQuestion"},
+		{codexPluginDir, "request_user_input"},
+		{agyPluginDir, "ask_question"},
 	} {
 		raw, err := os.ReadFile(filepath.Join(tc.dir, "hooks.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var file map[string]map[string]json.RawMessage
+		var file map[string]map[string][]group
 		if err := json.Unmarshal(raw, &file); err != nil {
 			t.Fatal(err)
 		}
-		if !isQuestionTool(tc.tool) {
-			t.Errorf("%s: %q is not a question tool", tc.dir, tc.tool)
-		}
-		for _, event := range []string{"PreToolUse", "PostToolUse"} {
-			var groups []group
-			if err := json.Unmarshal(file[tc.key][event], &groups); err != nil {
-				t.Fatalf("%s %s: %v", tc.dir, event, err)
-			}
-			found := 0
-			for _, g := range groups {
-				for _, h := range g.Hooks {
-					if h.Command == tabTitleCommand && h.Type == "command" && h.Timeout > 0 && g.Matcher == tc.tool {
-						found++
+		var got []string
+		for _, events := range file {
+			for event, groups := range events {
+				for _, g := range groups {
+					for _, h := range g.Hooks {
+						if h.Command != tabTitleCommand {
+							continue
+						}
+						if h.Type != "command" || h.Timeout <= 0 {
+							t.Errorf("%s %s: unexpected hook %+v", tc.dir, event, h)
+						}
+						got = append(got, event+" "+g.Matcher)
 					}
 				}
 			}
-			if found != 1 {
-				t.Errorf("%s %s: %d question hooks for %q, want 1", tc.dir, event, found, tc.tool)
-			}
+		}
+		slices.Sort(got)
+		if want := []string{"PostToolUse " + tc.tool, "PreToolUse " + tc.tool}; !slices.Equal(got, want) || !isQuestionTool(tc.tool) {
+			t.Errorf("%s: tab-title hooks %q, want %q", tc.dir, got, want)
 		}
 	}
 }
