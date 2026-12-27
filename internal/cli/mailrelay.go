@@ -532,7 +532,7 @@ func runMailAckRelay(ctx context.Context, env Env, machine string, ids []string,
 		return report(env, asJSON, r)
 	}
 	var acked int
-	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var err error
 		acked, err = tx.AckExportedToMeta(machine, ids, "mail ack-relay")
 		return err

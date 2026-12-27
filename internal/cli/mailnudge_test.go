@@ -350,6 +350,18 @@ func TestFailedPrerequisiteNudgesTheAsker(t *testing.T) {
 	}
 }
 
+func TestAckRelayNudgesTheAskerOfAGatedAsk(t *testing.T) {
+	h := newDepWakeHarness(t)
+	exported := h.send("p-consumer", "--to", "meta", "--ask", "--due", "+30m", "provide")["id"].(string)
+	h.send("p-consumer", "--to", "w1", "--ask", "--due", "+30m", "--after", "ask:"+exported, "gated")
+	if code := h.run("mail", "ack-relay", "--machine", "coordinator", exported); code != ExitOK {
+		t.Fatalf("ack-relay: %d %s", code, h.stderr.String())
+	}
+	if got := promptedPanes(h); !slices.Equal(got, []string{"p-consumer"}) {
+		t.Fatalf("nudges %q, want the asker's pane", got)
+	}
+}
+
 func TestStopFailureNudgesTheAsker(t *testing.T) {
 	h := newDepWakeHarness(t)
 	list := `{"result":{"agents":[{"name":"w1","agent":"claude","pane_id":"` + workerPane + `","agent_status":"working"},{"name":"consumer","agent":"codex","pane_id":"p-consumer","agent_status":"idle"}]}}`
