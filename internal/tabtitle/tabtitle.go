@@ -21,6 +21,7 @@ type Input struct {
 	ConsultTitle, CWD     string
 	AgentStatus           string
 	TurnBusy, APIError    bool
+	QuestionWaiting       bool
 }
 
 // Project returns a deterministic label and whether the pane is managed.
@@ -55,6 +56,8 @@ func Project(in Input) (label string, managed bool) {
 		emoji = "🏁"
 	case status == "blocked":
 		emoji = "✋"
+	case in.QuestionWaiting:
+		emoji = "❓"
 	case isErrorStatus(status) || (in.APIError && status != "working" && !in.TurnBusy):
 		emoji = "🚨"
 	case status == "working" || in.TurnBusy:
@@ -83,7 +86,7 @@ func CleanText(value string) string {
 	s = strings.TrimSpace(s)
 	for {
 		trimmed := s
-		for _, prefix := range []string{"🚧", "✋", "⛔", "✅", "💤", "🚨", "🏁", "🤖", "💬"} {
+		for _, prefix := range []string{"🚧", "✋", "❓", "⛔", "✅", "💤", "🚨", "🏁", "🤖", "💬"} {
 			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
 		}
 		if trimmed == s {

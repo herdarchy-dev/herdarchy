@@ -114,7 +114,7 @@ enabled = false
 		"disabled hook": "trusted_hash = \"sha256:ok\"\nenabled = false\n",
 	} {
 		t.Run("untrusted pre_tool_use hook: "+name, func(t *testing.T) {
-			codexHome, _, keys := setupCodex(t, func(k string) bool { return !strings.Contains(k, ":pre_tool_use:") }, "", entry)
+			codexHome, _, keys := setupCodex(t, func(k string) bool { return !strings.HasSuffix(k, ":pre_tool_use:0:0") }, "", entry)
 			got := CheckCodexPluginHookTrust("", codexHome)
 			if len(got) != 1 || got[0].Kind != KindEnforcerDown ||
 				!strings.Contains(got[0].Title, fmt.Sprintf("1/%d", len(keys))) || !strings.Contains(got[0].Detail, "pre_tool_use") {

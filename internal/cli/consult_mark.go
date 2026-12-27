@@ -5,6 +5,9 @@ import "github.com/herdarchy-dev/herdarchy/internal/herdr"
 const consultToken = "herdarchy-consult"
 const consultTitleToken = "herdarchy-consult-title"
 
+// questionToken marks a pane whose agent waits on a user-question tool.
+const questionToken = "herdarchy-question"
+
 type consultPaneIndex struct {
 	panes      map[string]bool
 	tabs       map[string]bool
