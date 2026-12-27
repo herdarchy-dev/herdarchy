@@ -111,33 +111,35 @@ func TestDependencyWalksScaleWithMessageCount(t *testing.T) {
 	storetest.Exec(t, root, `WITH RECURSIVE n(i) AS (
 		SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000
 	) INSERT INTO messages(seq,message_id,sender,recipient,kind,task_id,body,wakes,due,due_after_sec,state,sent_at)
-	SELECT i,'walk-'||i,'meta','worker','ask','walk','work',1,NULL,60,'waiting','2030-01-01T09:00:00Z' FROM n`)
+	SELECT i,'walk-'||i,'meta','worker','ask','walk-'||i,'work',1,NULL,60,'waiting','2030-01-01T09:00:00Z' FROM n`)
 	storetest.Exec(t, root, `INSERT INTO dep_edges
 		(edge_id,consumer_kind,consumer_ref,provider_kind,provider_ref,condition,state,created_by,created_at,updated_at)
-		VALUES('walk-edge','ask','ask:walk-10000','task','task:consumer','complete','pending','test','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
+		VALUES('walk-edge','ask','ask:walk-1','task','task:consumer','complete','pending','test','2030-01-01T09:00:00Z','2030-01-01T09:00:00Z')`)
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		start := time.Now()
-		_, err := tx.TransitiveDepsFingerprint("task:walk")
+		_, err := tx.TransitiveDepsFingerprint("task:walk-1")
 		elapsed := time.Since(start)
 		if got := code(err); got != store.CodeDepUnsatisfied {
 			t.Errorf("fingerprint error = %v, want %s", err, store.CodeDepUnsatisfied)
 		}
-		if elapsed > 5*time.Second {
-			t.Errorf("fingerprint walk took %s, want at most 5s", elapsed)
+		t.Logf("fingerprint walk took %s", elapsed)
+		if elapsed > 250*time.Millisecond {
+			t.Errorf("fingerprint walk took %s, want at most 250ms", elapsed)
 		}
 
 		start = time.Now()
 		_, err = tx.AddDepEdge(store.DepEdge{
 			Consumer:  store.DepRef{Kind: "task", Value: "consumer"},
-			Provider:  store.DepRef{Kind: "task", Value: "walk"},
+			Provider:  store.DepRef{Kind: "task", Value: "walk-1"},
 			Condition: "complete", CreatedBy: "test",
 		})
 		elapsed = time.Since(start)
 		if got := code(err); got != store.CodeDepCycle {
 			t.Errorf("cycle error = %v, want %s", err, store.CodeDepCycle)
 		}
-		if elapsed > 5*time.Second {
-			t.Errorf("cycle walk took %s, want at most 5s", elapsed)
+		t.Logf("cycle walk took %s", elapsed)
+		if elapsed > 250*time.Millisecond {
+			t.Errorf("cycle walk took %s, want at most 250ms", elapsed)
 		}
 	})
 }
