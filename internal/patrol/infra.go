@@ -174,9 +174,6 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			continue
 		}
 		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "tip:") || strings.HasPrefix(lower, "hint:") {
-			continue
-		}
 		switch {
 		case strings.Contains(lower, "login reached its time limit") ||
 			strings.Contains(lower, "run /login") ||
