@@ -170,6 +170,24 @@ func TestGateBashParseKeepsInternalBypass(t *testing.T) {
 	}
 }
 
+func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
+	t.Parallel()
+	h := newParseGateHarness(t)
+	code, doc := h.result("gate", "bash", "--command", "git worktree remove ~/.herdr/worktrees/demo/wt")
+	if code != ExitRefused {
+		t.Fatalf("managed worktree removal exit=%d doc=%v, want policy refusal", code, doc)
+	}
+	errInfo, ok := doc["error"].(map[string]any)
+	if !ok || errInfo["code"] != "policy_refused" ||
+		!strings.Contains(errInfo["next_action"].(string), "herdarchy worker collect") ||
+		!strings.Contains(errInfo["next_action"].(string), "herdarchy cleanup --apply") {
+		t.Fatalf("managed worktree refusal = %v, want policy_refused and sanctioned cleanup", doc)
+	}
+	if code, doc = h.result("gate", "bash", "--command", "git worktree remove /tmp/demo/wt"); code != ExitOK || doc["outcome"] != "ok" {
+		t.Fatalf("unrelated worktree removal should pass: exit=%d doc=%v", code, doc)
+	}
+}
+
 func TestMatchHeadArgReadsTopLevelWords(t *testing.T) {
 	t.Parallel()
 	for cmd, want := range map[string]string{

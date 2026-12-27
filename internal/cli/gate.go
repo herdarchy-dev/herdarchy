@@ -311,6 +311,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		r.data = map[string]any{"decision": "allow"}
 		return finish()
 	}
+	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME"), gatecore.LeadingCdCwd(cmdText, cwd)) {
+		msg := "raw 'git worktree remove' targeting a Herdr-managed worktree path is refused"
+		record(false, msg)
+		r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
+			message: msg,
+			next:    "Use 'herdarchy worker collect' or 'herdarchy cleanup --apply' so workspace state is closed and verified."}
+		return finish()
+	}
 
 	// The regex rules decide; a refusal is lifted only for one allowlisted command whose match is inert data.
 	normCmd := gatecore.ReLineContinuation.ReplaceAllString(cmdText, "")

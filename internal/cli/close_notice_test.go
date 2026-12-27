@@ -52,6 +52,7 @@ func setCloseNoticeRunner(h *harness, agents string, notificationErr error) {
 	if agents == "" {
 		agents = `{"result":{"agents":[]}}`
 	}
+	workspaceOpen := true
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "git" {
 			return nil, nil
@@ -64,6 +65,14 @@ func setCloseNoticeRunner(h *harness, agents string, notificationErr error) {
 			return []byte(agents), nil
 		case "pane list":
 			return []byte(`{"result":{"panes":[]}}`), nil
+		case "workspace list":
+			if workspaceOpen {
+				return []byte(`{"result":{"type":"workspace_list","workspaces":[{"workspace_id":"workspace-fixture"}]}}`), nil
+			}
+			return []byte(`{"result":{"type":"workspace_list","workspaces":[]}}`), nil
+		case "worktree remove", "workspace close":
+			workspaceOpen = false
+			return []byte(`{"result":{"type":"ok"}}`), nil
 		case "notification show":
 			return nil, notificationErr
 		default:

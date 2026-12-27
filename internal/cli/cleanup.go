@@ -246,6 +246,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 		case "remove_worktree":
 			surface, target = "worktree", rl.WorktreePath
 			closedSurface, actionErr = removeWorktreeWithFallback(ctx, env, client, rl)
+			if actionErr == nil {
+				actionErr = verifyWorktreeWorkspaceClosed(ctx, client, rl.WorkspaceID)
+			}
 		case "close_tab":
 			if rl.TabID != "" {
 				surface, target = "tab", rl.TabID

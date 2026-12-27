@@ -20,6 +20,68 @@ const maxShellCommandDepth = 24
 
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
+// RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|-c(?:\s+|=)[^;&|\s]+)?\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
+
+func RefusesGitWorktreeRemove(text, home, cwd string) bool {
+	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
+		return false
+	}
+	for _, match := range reGitWorktreeRemoveTarget.FindAllStringSubmatch(text, -1) {
+		for _, path := range match[2:] {
+			if path != "" && managedHerdrWorktreePath(path, home, cwd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func managedHerdrWorktreePath(path, home, cwd string) bool {
+	for _, prefix := range []string{"$HOME", "${HOME}"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			suffix := strings.TrimLeft(strings.TrimPrefix(path, prefix), "/")
+			if home == "" {
+				path = filepath.Join("/", suffix)
+			} else {
+				path = filepath.Join(home, suffix)
+			}
+			break
+		}
+	}
+	tildePath := path == "~" || strings.HasPrefix(path, "~/")
+	if tildePath {
+		suffix := strings.TrimPrefix(path, "~/")
+		if path == "~" {
+			suffix = ""
+		}
+		if home == "" {
+			path = filepath.Join("~", suffix)
+		} else {
+			path = filepath.Join(home, suffix)
+		}
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	if !tildePath && !filepath.IsAbs(path) {
+		if absolute, err := filepath.Abs(path); err == nil {
+			path = absolute
+		}
+	}
+	path = filepath.Clean(path)
+	roots := []string{"/.herdr/worktrees", "~/.herdr/worktrees"}
+	if home != "" {
+		roots = append(roots, filepath.Join(home, ".herdr", "worktrees"))
+	}
+	for _, root := range roots {
+		root = filepath.Clean(root)
+		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 	if depth > maxShellCommandDepth {
 		return true
