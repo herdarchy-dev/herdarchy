@@ -50,7 +50,7 @@ func newTreeShowCmd(env Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runTreeShow(cmd.Context(), env, format, all, asJSON))
 		}}
-	cmd.Flags().StringVar(&format, "format", "text", "output format: text")
+	cmd.Flags().StringVar(&format, "format", "text", "output format: text, mermaid, or dot")
 	cmd.Flags().BoolVar(&all, "all", false, "include collected and closed roles")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
@@ -59,9 +59,13 @@ func newTreeShowCmd(env Env) *cobra.Command {
 func runTreeShow(ctx context.Context, env Env, format string, all, asJSON bool) int {
 	r := reply{command: "tree show", outcome: OutcomeError}
 	fail := func(f *failure) int { r.failure = f; return report(env, asJSON, r) }
-	if format != "text" {
+	if (format == "mermaid" || format == "dot") && asJSON {
 		return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-			message: fmt.Sprintf("unsupported tree format %q (only text is supported)", format), next: "Pass --format text or omit --format."})
+			message: "--json cannot be combined with --format mermaid or --format dot", next: "Choose --json or a diagram format."})
+	}
+	if format != "text" && format != "mermaid" && format != "dot" {
+		return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("unsupported tree format %q (valid formats: text, mermaid, dot)", format), next: "Pass --format text, --format mermaid, or --format dot."})
 	}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -72,7 +76,14 @@ func runTreeShow(ctx context.Context, env Env, format string, all, asJSON bool) 
 		return fail(storeFailure(err))
 	}
 	r.outcome, r.data = OutcomeOK, g
-	r.human = func(w io.Writer) error { return writeTreeGraph(w, g) }
+	switch format {
+	case "mermaid":
+		r.human = func(w io.Writer) error { return renderTreeMermaid(w, g) }
+	case "dot":
+		r.human = func(w io.Writer) error { return renderTreeDOT(w, g) }
+	default:
+		r.human = func(w io.Writer) error { return writeTreeGraph(w, g) }
+	}
 	return report(env, asJSON, r)
 }
 
