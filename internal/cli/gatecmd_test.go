@@ -173,6 +173,7 @@ func TestGateBashParseKeepsInternalBypass(t *testing.T) {
 func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 	t.Parallel()
 	h := newParseGateHarness(t)
+	h.env = map[string]string{"HOME": "/home/example"}
 	code, doc := h.result("gate", "bash", "--command", "git worktree remove /home/example/.herdr/worktrees/project/wt")
 	if code != ExitRefused {
 		t.Fatalf("managed worktree removal exit=%d doc=%v, want policy refusal", code, doc)
