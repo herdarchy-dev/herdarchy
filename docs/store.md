@@ -204,6 +204,9 @@ The `mail` commands return the same store and configuration errors with identica
 | `store_busy`                | The store stayed locked longer than the wait limit, or the operation was interrupted |
 | `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode     |
 | `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                         |
+| `workflow_order_refused`    | A workflow role requested review before recording current-HEAD verification          |
+| `workflow_bound_exceeded`   | A workflow role reached its configured REJECT review limit                           |
+| `workflow_incomplete`       | A workflow role requested merge approval or `DONE` before its required stage         |
 
 ### `invalid_invocation`
 
@@ -326,5 +329,7 @@ Consultation handoff messages use a stable sender derived from the pane ID. That
 `handoff commit` records the replacement pane and tab in `roles`, then closes the outgoing Herdr pane unless `--keep-old` is set. A close-verification error is reported after the store transaction has committed.
 
 The current SQLite schema is version 20 (`SchemaVersion = 20`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store. Schema 20 adds `deps_fingerprint` to `evidence`, `reviews`, and `decisions` for a snapshot of the upstream prerequisites, and `workflow` and `max_rework` to `roles`. Existing rows keep the defaults `''` and `0`. An edge in `dep_edges` records its provider's fingerprint when it becomes satisfied, so a later upstream change is found by comparison and never by rewriting recorded rows. An edge satisfied before schema 20 has no fingerprint and counts as unchanged; `dep list --stale` excludes these legacy edges.
+
+Workflow stages are derived without writes from role-owned, non-stale evidence and accepted reviews for the current HEAD; a new HEAD rewinds to `implement`. The `merge_approval` stage requires an answered approval decision with a non-stale upstream snapshot and an affirmative answer (`yes`, `approve`, `approved`, `accept`, or `accepted`).
 
 `herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours; local `mail sweep` best-effort clears expired rows and appends `expired` events with actor `sweep`. `status --include-expired` shows the 50 newest audit events.
