@@ -14,7 +14,7 @@ import (
 func TestHandoffSpawnUsesProfileLaunchAndTierArgs(t *testing.T) {
 	r := &workerFlowRunner{}
 	h, id := spawnFixture(t, r, "w1", "w1", "w1:p1")
-	h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\ncodex = { pre_command = [\"example-kind-setup\"], env = { KIND_ONLY = \"leaked\" }, extra_args = [\"--kind-only\"] }\ntier_args = { meta = { codex = [\"--tier-role\", \"{role}\"] } }\nprofiles = { \"example-alt\" = { kind = \"codex\", pre_command = [\"example-profile-setup\"], env = { PROFILE_MODE = \"selected\" }, extra_args = [\"--profile-only\"] } }\n")
+	h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\ndefault_effort = \"high\"\ndefault_permission_mode = \"workspace-write\"\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\ncodex = { pre_command = [\"example-kind-setup\"], env = { KIND_ONLY = \"leaked\" }, extra_args = [\"--kind-only\"] }\ntier_args = { meta = { codex = [\"--tier-role\", \"{role}\"] } }\nprofiles = { \"example-alt\" = { kind = \"codex\", pre_command = [\"example-profile-setup\"], env = { PROFILE_MODE = \"selected\" }, extra_args = [\"--profile-only\"] } }\n")
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "example-profile-setup" || name == "example-kind-setup" {
 			r.calls = append(r.calls, append([]string{name}, args...))
@@ -34,7 +34,8 @@ func TestHandoffSpawnUsesProfileLaunchAndTierArgs(t *testing.T) {
 	}
 	start := lastAgentStartCall(r.calls)
 	if !(strings.Index(start, "--profile-only") < strings.Index(start, "--tier-role meta") &&
-		strings.Index(start, "--tier-role meta") < strings.Index(start, "--caller")) || strings.Contains(start, "--model example-model") {
+		strings.Index(start, "--tier-role meta") < strings.Index(start, "--caller")) || strings.Contains(start, "--model example-model") ||
+		strings.Contains(start, "model_reasoning_effort=high") || strings.Contains(start, "-s workspace-write") {
 		t.Fatalf("launch arguments are out of order: %s", start)
 	}
 	if spawnState(t, h, id) != store.HandoffStaged {
