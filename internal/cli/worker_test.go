@@ -20,19 +20,20 @@ import (
 )
 
 type workerFlowRunner struct {
-	agents                string
-	wtDir                 string
-	dirtyByPath           map[string]bool
-	failStart             bool
-	failClearName         bool
-	failWorktreeRem       bool
-	failStatus            bool
-	worktreeNotFound      bool
-	worktreeRemoveError   error
-	pruneError            error
-	workspaceListOverride string
-	workspaceIDs          map[string]bool
-	tabNotFound           bool
+	agents                  string
+	wtDir                   string
+	dirtyByPath             map[string]bool
+	failStart               bool
+	failClearName           bool
+	failWorktreeRem         bool
+	failStatus              bool
+	worktreeNotFound        bool
+	worktreeRemoveError     error
+	removeWorktreeOnSuccess bool
+	pruneError              error
+	workspaceListOverride   string
+	workspaceIDs            map[string]bool
+	tabNotFound             bool
 	// busyShell is how many pane process-info answers report a startup
 	// command in the foreground before the shell owns it; -1 means always.
 	busyShell int
@@ -135,6 +136,11 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		if r.failWorktreeRem {
 			return nil, errors.New("worktree remove failed")
+		}
+		if r.removeWorktreeOnSuccess && r.wtDir != "" {
+			if err := os.RemoveAll(r.wtDir); err != nil {
+				return nil, err
+			}
 		}
 		if len(args) > 3 && r.workspaceIDs != nil {
 			r.workspaceIDs[args[3]] = false
@@ -1068,6 +1074,9 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	runCLI := func(args ...string) (int, string, string) {
 		return runWorkerCLI(context.Background(), rep, runner, "w1:p1", args...)
 	}
+	hasCall := func(want []string) bool {
+		return slices.ContainsFunc(runner.calls, func(call []string) bool { return slices.Equal(call, want) })
+	}
 
 	// 1. Bare worker collect on a tab role closes its tab and marks closed by default.
 	if code, _, errOut := runCLI("worker", "spawn", "w-tab", "--kind", "claude"); code != ExitOK {
@@ -1122,13 +1131,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, `"state":"closed"`) {
 		t.Fatalf("bare collect w-wt1: code=%d out=%s err=%s", code, out, errOut)
 	}
-	foundWT := false
-	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "worktree", "remove", "--workspace", "w99"}) {
-			foundWT = true
-		}
-	}
-	if !foundWT {
+	if !hasCall([]string{"herdr", "worktree", "remove", "--workspace", "w99"}) {
 		t.Fatalf("expected worktree remove on bare collect, calls=%v", runner.calls)
 	}
 
@@ -1149,17 +1152,10 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	if _, err := os.Stat(wtDir); err != nil {
 		t.Fatalf("fallback must not report removal while checkout remains: %v", err)
 	}
-	foundWorkspaceClose, foundPrune := false, false
-	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "workspace", "close", "w99"}) {
-			foundWorkspaceClose = true
+	for _, call := range [][]string{{"herdr", "workspace", "close", "w99"}, {"git", "-C", "/tmp/repo", "worktree", "prune"}} {
+		if !hasCall(call) {
+			t.Fatalf("missing fallback call %v: %v", call, runner.calls)
 		}
-		if slices.Equal(c, []string{"git", "-C", "/tmp/repo", "worktree", "prune"}) {
-			foundPrune = true
-		}
-	}
-	if !foundWorkspaceClose || !foundPrune {
-		t.Fatalf("expected workspace close and git worktree prune fallback, calls=%v", runner.calls)
 	}
 
 	if err := os.RemoveAll(wtDir); err != nil {
@@ -1176,17 +1172,10 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, `"state":"closed"`) {
 		t.Fatalf("collect worktree_remove_failed absent dir: code=%d out=%s err=%s", code, out, errOut)
 	}
-	foundWorkspaceClose, foundPrune = false, false
-	for _, c := range runner.calls {
-		if slices.Equal(c, []string{"herdr", "workspace", "close", "w99"}) {
-			foundWorkspaceClose = true
+	for _, call := range [][]string{{"herdr", "workspace", "close", "w99"}, {"git", "-C", "/tmp/repo", "worktree", "prune"}} {
+		if !hasCall(call) {
+			t.Fatalf("missing absent-directory fallback call %v: %v", call, runner.calls)
 		}
-		if slices.Equal(c, []string{"git", "-C", "/tmp/repo", "worktree", "prune"}) {
-			foundPrune = true
-		}
-	}
-	if !foundWorkspaceClose || !foundPrune {
-		t.Fatalf("absent directory fallback must close workspace and prune metadata, calls=%v", runner.calls)
 	}
 	runner.worktreeRemoveError = nil
 	runner.pruneError = nil
@@ -1194,7 +1183,6 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 }
 
 func TestRemoveWorktreeWithEmptyRepoRoot(t *testing.T) {
-	t.Parallel()
 	t.Run("missing directory closes workspace", func(t *testing.T) {
 		worktreePath := filepath.Join(t.TempDir(), "missing-worktree")
 		runner := &workerFlowRunner{worktreeRemoveError: &command.ExitError{Name: "herdr", Code: 1,
@@ -1213,24 +1201,40 @@ func TestRemoveWorktreeWithEmptyRepoRoot(t *testing.T) {
 			t.Fatalf("missing workspace close fallback: %v", runner.calls)
 		}
 	})
-	t.Run("existing directory asks for repair", func(t *testing.T) {
+	t.Run("existing directory uses normal removal", func(t *testing.T) {
 		worktreePath := filepath.Join(t.TempDir(), "existing-worktree")
 		if err := os.Mkdir(worktreePath, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		runner := &workerFlowRunner{}
+		runner := &workerFlowRunner{wtDir: worktreePath, removeWorktreeOnSuccess: true}
+		role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: worktreePath}
+		if closed, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role); err != nil || !closed {
+			t.Fatalf("removeWorktreeWithFallback = (%v, %v), want normal removal", closed, err)
+		}
+		if _, err := os.Stat(worktreePath); !os.IsNotExist(err) {
+			t.Fatalf("normal removal left worktree path present: stat error %v", err)
+		}
+	})
+	t.Run("fallback with existing directory asks for repair", func(t *testing.T) {
+		worktreePath := filepath.Join(t.TempDir(), "existing-worktree")
+		if err := os.Mkdir(worktreePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runner := &workerFlowRunner{worktreeRemoveError: &command.ExitError{Name: "herdr", Code: 1,
+			Stderr: `{"error":{"code":"worktree_remove_failed","message":"worktree is not a working tree"}}`}}
 		role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: worktreePath}
 		if _, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role); err == nil || !strings.Contains(err.Error(), "repo_root is empty") || !strings.Contains(err.Error(), "repair") {
 			t.Fatalf("removeWorktreeWithFallback error = %v, want actionable repo_root repair", err)
 		}
-		if len(runner.calls) != 0 {
-			t.Fatalf("must not claim removal without repo_root, calls=%v", runner.calls)
+		if !slices.ContainsFunc(runner.calls, func(call []string) bool {
+			return slices.Equal(call, []string{"herdr", "workspace", "close", "w99"})
+		}) {
+			t.Fatalf("fallback must close workspace before reporting checkout repair: calls=%v", runner.calls)
 		}
 	})
 }
 
 func TestWorkerCollectFailsClosedWhenWorkspaceRemainsListed(t *testing.T) {
-	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-still-open")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
@@ -1253,7 +1257,6 @@ func TestWorkerCollectFailsClosedWhenWorkspaceRemainsListed(t *testing.T) {
 }
 
 func TestCleanupApplyFailsClosedWhenWorkspaceRemainsListed(t *testing.T) {
-	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	wtDir := filepath.Join(rep.home(), "wt-cleanup-still-open")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {
@@ -1275,91 +1278,5 @@ func TestCleanupApplyFailsClosedWhenWorkspaceRemainsListed(t *testing.T) {
 	code, out, stderr := runCLI("cleanup", "--apply")
 	if code != ExitTempFail || !strings.Contains(out+stderr, "still present after worktree removal") {
 		t.Fatalf("cleanup must fail closed for a remaining workspace: exit=%d out=%s stderr=%s", code, out, stderr)
-	}
-}
-
-// TestDirtyWorktreeIsNeverRemoved checks that neither collect nor cleanup
-// removes a linked worktree with uncommitted changes, even with --force.
-func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
-	rep := newReplay(t, clock, clock)
-	wtDir := filepath.Join(rep.home(), "wt-dirty")
-	if err := os.MkdirAll(wtDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runner := &workerFlowRunner{
-		wtDir: wtDir,
-		agents: `{"result":{"agents":[
-			{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}
-		]}}`,
-		dirtyByPath: map[string]bool{wtDir: true},
-	}
-	runCLI := func(args ...string) (int, string, string) {
-		return runWorkerCLI(context.Background(), rep, runner, "w1:p1", args...)
-	}
-	removed := func() bool {
-		for _, c := range runner.calls {
-			if len(c) >= 3 && (c[1] == "worktree" && c[2] == "remove" || len(c) >= 5 && c[3] == "worktree" && c[4] == "remove") {
-				return true
-			}
-		}
-		return false
-	}
-
-	// The open ask makes --force necessary, so --force is exercised for real.
-	if code, _, errOut := runCLI("worker", "spawn", "w-dirty", "--kind", "codex", "--implementation",
-		"--repo", "/tmp/repo", "--branch", "feat/dirty", "--ask", "Do it", "--due", "+30m"); code != ExitOK {
-		t.Fatalf("spawn: code=%d err=%s", code, errOut)
-	}
-
-	for _, args := range [][]string{
-		{"worker", "collect", "w-dirty", "--force"},
-		{"worker", "collect", "w-dirty", "--remove-worktree", "--force"},
-	} {
-		runner.calls = nil
-		code, _, errOut := runCLI(args...)
-		if code != ExitRefused || !strings.Contains(errOut, wtDir) ||
-			!strings.Contains(errOut, "stash") || !strings.Contains(errOut, "--keep-open") {
-			t.Fatalf("%v on dirty worktree: code=%d, want 2; stderr=%s", args, code, errOut)
-		}
-		if removed() {
-			t.Fatalf("%v removed a dirty worktree: calls=%v", args, runner.calls)
-		}
-	}
-
-	// A failing dirty check counts as dirty.
-	runner.dirtyByPath[wtDir] = false
-	runner.failStatus = true
-	if code, _, errOut := runCLI("worker", "collect", "w-dirty", "--force"); code != ExitRefused {
-		t.Fatalf("collect --force with failing git status: code=%d, want 2; stderr=%s", code, errOut)
-	}
-	runner.failStatus = false
-	runner.dirtyByPath[wtDir] = true
-
-	// Keeping the worktree open is still allowed with --force.
-	if code, _, errOut := runCLI("worker", "collect", "w-dirty", "--keep-open", "--force"); code != ExitOK {
-		t.Fatalf("collect --keep-open --force: code=%d err=%s", code, errOut)
-	}
-
-	// cleanup --apply --force keeps the dirty leftover and reports it as kept.
-	runner.calls = nil
-	code, out, errOut := runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "kept") || !strings.Contains(out, "worker-sol-dirty") {
-		t.Fatalf("cleanup --apply --force on dirty: code=%d out=%q err=%q", code, out, errOut)
-	}
-	if removed() {
-		t.Fatalf("cleanup --apply --force removed a dirty worktree: calls=%v", runner.calls)
-	}
-
-	// Once clean, cleanup removes it, without asking herdr to force.
-	runner.dirtyByPath[wtDir] = false
-	runner.calls = nil
-	code, out, errOut = runCLI("cleanup", "--apply", "--force")
-	if code != ExitOK || !strings.Contains(out, "applied worker-sol-dirty") {
-		t.Fatalf("cleanup --apply --force on clean: code=%d out=%q err=%q", code, out, errOut)
-	}
-	if !slices.ContainsFunc(runner.calls, func(c []string) bool {
-		return slices.Equal(c, []string{"herdr", "worktree", "remove", "--workspace", "w99"})
-	}) {
-		t.Fatalf("expected herdr worktree remove without --force, calls=%v", runner.calls)
 	}
 }

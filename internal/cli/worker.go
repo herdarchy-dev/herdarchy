@@ -1447,8 +1447,6 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 				return false, fmt.Errorf("could not inspect worktree %s: %w", rl.WorktreePath, statErr)
 			}
 			worktreeMissing = true
-		} else if rl.RepoRoot == "" {
-			return false, fmt.Errorf("role %s has an existing worktree at %s but repo_root is empty; repair the role's repository root, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.Role, rl.WorktreePath)
 		}
 	}
 
@@ -1457,6 +1455,9 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 		return true, nil
 	}
 	if !worktreeMissing && !errors.Is(removeErr, herdr.ErrNotFound) && !isWorktreeNotWorkingTreeError(removeErr) {
+		if rl.RepoRoot == "" {
+			return false, fmt.Errorf("role %s has an existing worktree at %s but repo_root is empty; repair the role's repository root, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply' (worktree removal failed: %w)", rl.Role, rl.WorktreePath, removeErr)
+		}
 		return false, removeErr
 	}
 
@@ -1466,6 +1467,9 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 	}
 	if rl.WorktreePath != "" {
 		if _, statErr := os.Stat(rl.WorktreePath); statErr == nil {
+			if rl.RepoRoot == "" {
+				return false, fmt.Errorf("herdr workspace %s was closed, but worktree checkout still exists at %s and role %s: repo_root is empty; repair the role's repository root or checkout, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorkspaceID, rl.WorktreePath, rl.Role)
+			}
 			return false, fmt.Errorf("herdr workspace %s was closed, but worktree checkout still exists at %s; repair the worktree registration, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorkspaceID, rl.WorktreePath)
 		} else if !os.IsNotExist(statErr) {
 			return false, fmt.Errorf("could not verify worktree %s is absent after closing herdr workspace %s: %w", rl.WorktreePath, rl.WorkspaceID, statErr)
