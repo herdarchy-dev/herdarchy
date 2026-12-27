@@ -352,7 +352,7 @@ func selectReviewProfile(cfg config.Review, profileName string, profileSet bool,
 	switch selectedBackend {
 	case "agy":
 		selected.Agy = config.ReviewAgyConfig{
-			Command: profile.Command, Model: profile.Model, SettingsFile: profile.SettingsFile,
+			Command: profile.Command, UseHostAuth: profile.UseHostAuth, Model: profile.Model, SettingsFile: profile.SettingsFile,
 			PreCommand: profile.PreCommand, Env: profile.Env, ExtraArgs: profile.ExtraArgs,
 		}
 	case "codex":

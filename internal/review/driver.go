@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -126,6 +127,11 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	if err := os.MkdirAll(filepath.Join(fakeHome, ".local", "state"), 0o700); err != nil {
 		return res, err
 	}
+	if cfg.UseHostAuth {
+		if err := linkAgyHostAuth(fakeHome, lookupEnvSlice(callerEnvironment(opts.BaseEnv), "HOME"), runtime.GOOS); err != nil {
+			return res, err
+		}
+	}
 
 	// Write isolated read-only reviewer agent definition and PreToolUse repo-boundary guard.
 	agentDoc := "---\n" +
@@ -202,14 +208,7 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	}
 
 	// Isolate HOME / XDG_* so zero user global rules, skills, or private instructions leak in.
-	overrides := make(map[string]string, len(cfg.Env)+3)
-	for k, v := range cfg.Env {
-		overrides[k] = v
-	}
-	overrides["HOME"] = fakeHome
-	overrides["XDG_CONFIG_HOME"] = filepath.Join(fakeHome, ".config")
-	overrides["XDG_STATE_HOME"] = filepath.Join(fakeHome, ".local", "state")
-	runEnv := cleanReviewEnv(opts.BaseEnv, overrides, opts.UnsetEnv)
+	runEnv := agyReviewEnv(opts.BaseEnv, cfg, fakeHome, opts.UnsetEnv)
 
 	stdout, stderr, runErr := execWithGroupTimeout(ctx, agentRoot, runEnv, strings.NewReader(string(streamInput)+"\n"), bin, args...)
 	if runErr != nil {
@@ -239,6 +238,74 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	}
 	res.Response = resp
 	return res, nil
+}
+
+func linkAgyHostAuth(fakeHome, hostHome, goos string) error {
+	if goos != "darwin" {
+		return errors.New("agy host auth is supported only on macOS")
+	}
+	if hostHome == "" {
+		return errors.New("agy host auth requires HOME in the caller environment")
+	}
+	paths := []struct{ rel, destination string }{
+		{rel: filepath.Join(".gemini", "antigravity-unified-session"), destination: filepath.Join(fakeHome, ".gemini", "antigravity-unified-session")},
+		{rel: filepath.Join("Library", "Keychains"), destination: filepath.Join(fakeHome, "Library", "Keychains")},
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(filepath.Join(hostHome, path.rel)); err != nil {
+			return fmt.Errorf("agy host auth requires caller HOME path %q to exist and be accessible", path.rel)
+		}
+	}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path.destination), 0o700); err != nil {
+			return fmt.Errorf("create agy host auth link parent: %w", err)
+		}
+		if err := os.Symlink(filepath.Join(hostHome, path.rel), path.destination); err != nil {
+			return fmt.Errorf("create agy host auth link for %q: %w", path.rel, err)
+		}
+	}
+	return nil
+}
+
+func agyReviewEnv(base []string, cfg config.ReviewAgyConfig, fakeHome string, unset []string) []string {
+	overrides := make(map[string]string, len(cfg.Env)+3)
+	for k, v := range cfg.Env {
+		overrides[k] = v
+	}
+	locked := map[string]string{
+		"HOME":            fakeHome,
+		"XDG_CONFIG_HOME": filepath.Join(fakeHome, ".config"),
+		"XDG_STATE_HOME":  filepath.Join(fakeHome, ".local", "state"),
+	}
+	for k, v := range locked {
+		overrides[k] = v
+	}
+	env := cleanReviewEnv(base, overrides, unset)
+	// The isolation paths stay locked even for callers that construct RunOptions directly.
+	for k, v := range locked {
+		env = setEnvValue(env, k, v)
+	}
+	return env
+}
+
+func setEnvValue(env []string, key, value string) []string {
+	updated := false
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && k == key {
+			if !updated {
+				out = append(out, key+"="+value)
+				updated = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !updated {
+		out = append(out, key+"="+value)
+	}
+	return out
 }
 
 func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
@@ -413,9 +480,7 @@ func execWithGroupTimeout(ctx context.Context, dir string, env []string, stdin *
 }
 
 func cleanReviewEnv(base []string, overrides map[string]string, unset []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
+	base = callerEnvironment(base)
 	m := make(map[string]string, len(base)+len(overrides))
 	for _, kv := range base {
 		k, v, ok := strings.Cut(kv, "=")
@@ -439,6 +504,13 @@ func cleanReviewEnv(base []string, overrides map[string]string, unset []string) 
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+func callerEnvironment(base []string) []string {
+	if base == nil {
+		return os.Environ()
+	}
+	return base
 }
 
 func lookupEnvSlice(env []string, key string) string {
