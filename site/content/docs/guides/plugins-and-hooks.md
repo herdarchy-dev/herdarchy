@@ -19,7 +19,7 @@ The table below lists each plugin, its repository directory, and the integration
 
 ## Agent hooks
 
-Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks and shell command gate. The mail hooks exit without doing anything in panes that have no active role or on machines without a `[deployment]` configuration table:
+Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks, shell command gate, and question badge. The mail hooks exit without doing anything in panes that have no active role or on machines without a `[deployment]` configuration table:
 
 | Moment                        | Claude Code        | Codex              | Antigravity     | Command                                                                        |
 | ----------------------------- | ------------------ | ------------------ | --------------- | ------------------------------------------------------------------------------ |
@@ -30,6 +30,8 @@ Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks an
 | API error ends the turn       | `StopFailure`      | none               | through `Stop`  | [`mail hook stopfailure`](/docs/reference/internal/mail-hook/stopfailure/)     |
 | Model request fails           | none               | `PostModelRequest` | none            | [`mail hook model-request`](/docs/reference/internal/mail-hook/model-request/) |
 | Shell command is about to run | `PreToolUse`       | `PreToolUse`       | `PreToolUse`    | [`gate bash`](/docs/reference/cli/gate/bash/)                                  |
+| Question tool starts          | `PreToolUse`       | `PreToolUse`       | `PreToolUse`    | [`role tab-title`](/docs/reference/internal/role-tab-title/)                   |
+| Question tool ends            | `PostToolUse`      | `PostToolUse`      | `PostToolUse`   | [`role tab-title`](/docs/reference/internal/role-tab-title/)                   |
 
 How an idle session wakes for incoming mail depends on the agent CLI. Claude Code runs [`mail hook wait`](/docs/reference/internal/mail-hook/wait/) in the background so idle sessions wake automatically when new mail arrives. Codex and Antigravity have no equivalent wait hook, so `mail send` and `mail sweep` type a short nudge into their pane only when its input box is empty. See the [Mail guide](/docs/guides/mail/#the-hooks) for host wake behavior and [Mail Internals](/docs/architecture/mail-internals/) for turns, verdicts, and faults.
 
@@ -54,7 +56,7 @@ Agent hooks and the Herdr plugin project current pane state into each managed ta
 | 💬     | A consultation pane, marked `herdarchy-consult=1` by [`tab consult`](/docs/reference/cli/tab/consult/). It replaces 🤖 |
 | none   | A tracked Worker                                                                                                       |
 
-Status priority is `🏁` for a collected role that is not working, then `✋` blocked, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise. `worker collect --keep-open` projects `🏁` once; later syncs leave that pane's label unchanged. Meta, Lead, and Worker labels use the role name only; incoming asks do not change that name. A marked consultation uses its explicit title, then the working-directory name, then `consult`. Unmanaged panes—including shell tabs and manually named tabs—are left alone. A managed role label is projected from current Herdr and store state, so a stale or corrupted label is repaired on the next sync. `tab consult --clear` explicitly removes the `💬 ` prefix when clearing a consultation mark.
+Status priority is `🏁` for a collected role that is not working, then `✋` blocked, `❓` waiting on a user question, `🚨` error, `🚧` working or busy, `✅` done, and `💤` otherwise. `worker collect --keep-open` projects `🏁` once; later syncs leave that pane's label unchanged. Meta, Lead, and Worker labels use the role name only; incoming asks do not change that name. A marked consultation uses its explicit title, then the working-directory name, then `consult`. The question tools are `AskUserQuestion` in Claude Code, `request_user_input` in Codex, and `ask_question` in Antigravity. Their hooks keep `❓` in the pane token `herdarchy-question`, and the next turn start or end clears it if the question was cancelled. Unmanaged panes—including shell tabs and manually named tabs—are left alone. A managed role label is projected from current Herdr and store state, so a stale or corrupted label is repaired on the next sync. `tab consult --clear` explicitly removes the `💬 ` prefix when clearing a consultation mark.
 
 ## Worker names follow the model
 

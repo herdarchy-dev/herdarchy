@@ -13,6 +13,32 @@
       }
     ]
   },
+  "herdarchy-tab-title": {
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy role tab-title",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy role tab-title",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "herdarchy-mail": {
     "SessionStart": [
       {

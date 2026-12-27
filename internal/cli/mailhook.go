@@ -443,6 +443,9 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		h.host = host
 		switch {
 		case err != nil:
+			// Panes without a role, such as consultations, and panes whose
+			// store is unavailable can hold a question mark too.
+			clearStaleQuestion(ctx, env, step.name)
 			if host == hostAgy && errors.Is(err, errNoHook) {
 				writeAgyNoop(env.Stdout, step.name)
 			}
@@ -454,6 +457,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
+			clearStaleQuestion(ctx, env, step.name)
 			if err == nil {
 				switch step.name {
 				case "prompt":
@@ -473,6 +477,17 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		}
 	}
 	return hookExit(env, step.name, err)
+}
+
+// clearStaleQuestion drops a question mark whose PostToolUse never ran, such
+// as after a cancelled question, once a turn starts or ends.
+func clearStaleQuestion(ctx context.Context, env Env, step string) {
+	switch step {
+	case "prompt", "stop", "stopfailure", "interrupt":
+		if env.Getenv("HERDARCHY_REVIEW") != "1" {
+			setQuestionWaiting(ctx, env, env.Getenv("HERDR_PANE_ID"), false)
+		}
+	}
 }
 
 func recordHookLiveness(ctx context.Context, env Env, h hook, stepName, sessionID string, runErr error) {

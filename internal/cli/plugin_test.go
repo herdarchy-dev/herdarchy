@@ -100,6 +100,9 @@ func TestPluginHooksRunTheMailHookSteps(t *testing.T) {
 	used := map[string]bool{}
 	for event, groups := range file.Hooks {
 		for _, g := range groups {
+			if len(g.Hooks) == 1 && g.Hooks[0].Command == tabTitleCommand {
+				continue // TestQuestionToolHooksAreSymmetric checks these.
+			}
 			if event == "PreToolUse" {
 				if g.Matcher != "Bash" {
 					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
@@ -260,6 +263,9 @@ func TestCodexPluginManifestAndHooks(t *testing.T) {
 	var got []string
 	for event, groups := range hooksFile.Hooks {
 		for _, g := range groups {
+			if len(g.Hooks) == 1 && g.Hooks[0].Command == tabTitleCommand {
+				continue // TestQuestionToolHooksAreSymmetric checks these.
+			}
 			if event == "PreToolUse" {
 				if g.Matcher != "Bash" {
 					t.Errorf("%s: matcher %q, want %q", event, g.Matcher, "Bash")
@@ -341,6 +347,7 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 				Timeout int    `json:"timeout"`
 			} `json:"hooks"`
 		} `json:"PreToolUse"`
+		PostToolUse  json.RawMessage `json:"PostToolUse"`
 		SessionStart []struct {
 			Type    string `json:"type"`
 			Command string `json:"command"`
@@ -364,8 +371,8 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 	}
 	spec, ok := hooksFile["herdarchy-mail"]
 	gateSpec, gateOK := hooksFile["herdarchy-gate"]
-	if !ok || !gateOK || len(hooksFile) != 2 {
-		t.Fatalf("hooks.json keys = %v, want herdarchy-mail and herdarchy-gate", hooksFile)
+	if !ok || !gateOK || len(hooksFile) != 3 {
+		t.Fatalf("hooks.json keys = %v, want herdarchy-mail, herdarchy-gate, and herdarchy-tab-title", hooksFile)
 	}
 	if len(gateSpec.PreToolUse) != 1 || gateSpec.PreToolUse[0].Matcher != "run_command" ||
 		len(gateSpec.PreToolUse[0].Hooks) != 1 ||
@@ -421,6 +428,54 @@ func TestAntigravityPluginManifestAndHooks(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("agy hook entries %q, want %q", got, want)
+	}
+}
+
+const tabTitleCommand = "herdarchy role tab-title"
+
+// Every host runs role tab-title before and after its own question tool.
+func TestQuestionToolHooksAreSymmetric(t *testing.T) {
+	type group struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"hooks"`
+	}
+	for _, tc := range []struct{ dir, key, tool string }{
+		{claudePluginDir, "hooks", "AskUserQuestion"},
+		{codexPluginDir, "hooks", "request_user_input"},
+		{agyPluginDir, "herdarchy-tab-title", "ask_question"},
+	} {
+		raw, err := os.ReadFile(filepath.Join(tc.dir, "hooks.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &file); err != nil {
+			t.Fatal(err)
+		}
+		if !isQuestionTool(tc.tool) {
+			t.Errorf("%s: %q is not a question tool", tc.dir, tc.tool)
+		}
+		for _, event := range []string{"PreToolUse", "PostToolUse"} {
+			var groups []group
+			if err := json.Unmarshal(file[tc.key][event], &groups); err != nil {
+				t.Fatalf("%s %s: %v", tc.dir, event, err)
+			}
+			found := 0
+			for _, g := range groups {
+				for _, h := range g.Hooks {
+					if h.Command == tabTitleCommand && h.Type == "command" && h.Timeout > 0 && g.Matcher == tc.tool {
+						found++
+					}
+				}
+			}
+			if found != 1 {
+				t.Errorf("%s %s: %d question hooks for %q, want 1", tc.dir, event, found, tc.tool)
+			}
+		}
 	}
 }
 

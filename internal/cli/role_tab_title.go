@@ -21,6 +21,17 @@ type tabTitleHookPayload struct {
 	InvocationNum    int    `json:"invocationNum"`
 	ConversationID   string `json:"conversationId"`
 	AgyHookEventName string `json:"hookEventName"`
+	ToolName         string `json:"tool_name"`
+	// Antigravity nests the tool name in both PreToolUse and PostToolUse.
+	ToolCall struct {
+		Name string `json:"name"`
+	} `json:"toolCall"`
+}
+
+// isQuestionTool reports whether name is a host tool that waits for the user
+// to answer: Antigravity, Claude Code, and Codex in that order.
+func isQuestionTool(name string) bool {
+	return name == "ask_question" || name == "AskUserQuestion" || name == "request_user_input"
 }
 
 func newRoleTabTitleCmd(env Env) *cobra.Command {
@@ -43,7 +54,7 @@ func newRoleTabTitleCmd(env Env) *cobra.Command {
 }
 
 func runTabTitleHook(ctx context.Context, env Env) {
-	if env.Getenv == nil || env.Getenv("HERDR_ENV") != "1" || env.Stdin == nil {
+	if env.Getenv == nil || env.Getenv("HERDR_ENV") != "1" || env.Getenv("HERDARCHY_REVIEW") == "1" || env.Stdin == nil {
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(env.Stdin, 1<<20+1))
@@ -60,10 +71,20 @@ func runTabTitleHook(ctx context.Context, env Env) {
 	if payload.HookEventName == "" {
 		payload.HookEventName = payload.AgyHookEventName
 	}
+	if payload.ToolName == "" {
+		payload.ToolName = payload.ToolCall.Name
+	}
 	if payload.AgentID != "" || payload.SessionID == "" {
 		return
 	}
 	if payload.HookEventName == "PreInvocation" && payload.InvocationNum > 0 {
+		return
+	}
+	event := payload.HookEventName
+	if (event == "PreToolUse" || event == "PostToolUse") && isQuestionTool(payload.ToolName) {
+		// The hook's own pane is authoritative; session IDs can be attributed
+		// to another pane.
+		setQuestionWaiting(ctx, env, env.Getenv("HERDR_PANE_ID"), event == "PreToolUse")
 		return
 	}
 	switch payload.HookEventName {
@@ -76,6 +97,35 @@ func runTabTitleHook(ctx context.Context, env Env) {
 		return
 	}
 	syncPaneTabTitle(ctx, env, pane.PaneID)
+}
+
+// setQuestionWaiting sets or clears the question mark of paneID and repaints
+// its tab. It does nothing when the mark already has the wanted state.
+func setQuestionWaiting(ctx context.Context, env Env, paneID string, waiting bool) {
+	if paneID == "" {
+		return
+	}
+	client := herdr.Client{Runner: env.Runner}
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		return
+	}
+	for _, pane := range panes {
+		if pane.PaneID != paneID {
+			continue
+		}
+		if (pane.Tokens[questionToken] == "1") == waiting {
+			return
+		}
+		value := ""
+		if waiting {
+			value = "1"
+		}
+		if client.PaneReportMetadata(ctx, paneID, questionToken, value) == nil {
+			syncPaneTabTitle(ctx, env, paneID)
+		}
+		return
+	}
 }
 
 func runTabTitleHerdrEvent(ctx context.Context, env Env) {
@@ -156,7 +206,8 @@ func renameTabTitleIfNeeded(ctx context.Context, client herdr.Client, tabID, lab
 
 func tabTitleInput(ctx context.Context, env Env, pane herdr.Pane) (tabtitle.Input, bool) {
 	in := tabtitle.Input{
-		AgentStatus: pane.Status,
+		AgentStatus:     pane.Status,
+		QuestionWaiting: pane.Tokens[questionToken] == "1",
 	}
 	if pane.Tokens[consultToken] == "1" {
 		in.Consult = true

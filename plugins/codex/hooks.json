@@ -10,6 +10,28 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "request_user_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy role tab-title",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "request_user_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdarchy role tab-title",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
