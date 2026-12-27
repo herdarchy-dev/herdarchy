@@ -173,6 +173,7 @@ func (s *Snapshot) depEdges(with, where string, args ...any) ([]DepEdge, error) 
 }
 
 // UpsertDepObservation replaces the current observation for a validated provider.
+// A failed look (observed false) keeps the outcome of an earlier successful one.
 func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail string) error {
 	p, err := ParseDepRef(ref)
 	if err != nil {
@@ -180,7 +181,8 @@ func (t *Tx) UpsertDepObservation(ref string, observed bool, fingerprint, detail
 	}
 	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO dep_observations
 		(provider_ref, observed, fingerprint, detail, checked_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(provider_ref) DO UPDATE SET observed=excluded.observed, fingerprint=excluded.fingerprint,
+		ON CONFLICT(provider_ref) DO UPDATE SET observed=max(observed AND coalesce(fingerprint,'')<>'', excluded.observed),
+		fingerprint=iif(observed AND fingerprint<>'' AND NOT excluded.observed, fingerprint, excluded.fingerprint),
 		detail=excluded.detail, checked_at=excluded.checked_at`, p.String(), observed, nullIfEmpty(fingerprint), detail, Stamp(t.now))
 	if err != nil {
 		return fmt.Errorf("upsert dependency observation: %w", err)

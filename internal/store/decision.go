@@ -50,6 +50,15 @@ func validDecisionKind(k string) bool {
 	}
 }
 
+// decisionRefs returns the ref of the decision key, or none for a key that no
+// ref can name, such as one with a space: no edge can start at it.
+func decisionRefs(key string) []string {
+	if ValidTaskID(key) != nil {
+		return nil
+	}
+	return []string{"decision:" + key}
+}
+
 // GetDecision returns the decision row for key, if present.
 func (s *Snapshot) GetDecision(key string) (DecisionRecord, bool, error) {
 	row := s.tx.QueryRowContext(s.ctx, `
@@ -170,6 +179,9 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 	if err != nil {
 		return DecisionRecord{}, err
 	}
+	if in.DepsFingerprint, err = t.TransitiveDepsFingerprint(decisionRefs(in.DecisionKey)...); err != nil {
+		return DecisionRecord{}, err
+	}
 	nowStamp := Stamp(t.now)
 	if found && existing.Status == DecisionAnswered {
 		if strings.TrimSpace(in.SupersedeReason) == "" {
@@ -274,11 +286,17 @@ func (t *Tx) RecordDecision(in DecisionRecord) (DecisionRecord, error) {
 		if in.SupersedeReason == "" {
 			in.SupersedeReason = existing.SupersedeReason
 		}
-		if in.DepsFingerprint == "" {
-			in.DepsFingerprint = existing.DepsFingerprint
-		}
 	}
 	// A denying answer is always recorded so it can revoke an earlier approval.
+	refs := decisionRefs(in.DecisionKey)
+	if isDeniedAnswer(in.Answer) {
+		in.DepsFingerprint, err = t.recordableDeps(refs, nil)
+	} else if in.DepsFingerprint, err = t.TransitiveDepsFingerprint(refs...); err == nil && found && existing.Status == DecisionOpen {
+		err = t.VerifyDepsSnapshot(existing.DepsFingerprint, refs...) // The answer is to what was asked.
+	}
+	if err != nil {
+		return DecisionRecord{}, err
+	}
 	if askHasPreconditions(in.Operation) && !isDeniedAnswer(in.Answer) {
 		if !found || existing.Status != DecisionOpen || !askHasPreconditions(existing.Operation) {
 			return DecisionRecord{}, newError(CodeApprovalRequired,
@@ -353,7 +371,7 @@ func (s *Snapshot) CheckApproval(key, currentHeadSHA string) (DecisionRecord, er
 			"approval %q is bound to HEAD %s, but no current HEAD SHA was provided or resolved",
 			key, shortSHA(rec.HeadSHA))
 	}
-	return rec, nil
+	return rec, s.VerifyDepsSnapshot(rec.DepsFingerprint, decisionRefs(rec.DecisionKey)...)
 }
 
 // CheckApprovalByOperation verifies that an answered, non-denied approval
@@ -391,7 +409,8 @@ func (s *Snapshot) CheckApprovalByOperation(operation, currentHeadSHA string) (D
 					"latest approval decision %q for operation %q at HEAD %s was denied",
 					rec.DecisionKey, op, shortSHA(head))
 			}
-			return rec, nil
+			rows.Close()
+			return rec, s.VerifyDepsSnapshot(rec.DepsFingerprint, decisionRefs(rec.DecisionKey)...)
 		}
 		if !denied && staleCandidate == nil {
 			cp := rec

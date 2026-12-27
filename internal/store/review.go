@@ -42,6 +42,7 @@ type ReviewRecord struct {
 	CreatedAt           time.Time       `json:"created_at"`
 	// DepsFingerprint is the TransitiveDepsFingerprint when this was recorded.
 	DepsFingerprint string `json:"deps_fingerprint,omitempty"`
+	CallerPane      string `json:"-"` // transient: its worker's open ask sets DepsFingerprint
 }
 
 func validReviewVerdict(v string) bool {
@@ -82,6 +83,11 @@ func (t *Tx) RecordReview(in ReviewRecord) (ReviewRecord, error) {
 	findingsRaw, err := json.Marshal(in.Findings)
 	if err != nil {
 		return ReviewRecord{}, fmt.Errorf("marshal review findings: %w", err)
+	}
+	if in.CallerPane != "" {
+		if in.DepsFingerprint, err = t.recordableDeps(t.reviewRefs(in.CallerPane)); err != nil {
+			return ReviewRecord{}, err
+		}
 	}
 	if in.ReviewID == "" {
 		in.ReviewID = uuid.NewString()

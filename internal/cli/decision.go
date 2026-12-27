@@ -73,7 +73,7 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, cwd s
 	if strings.EqualFold(strings.TrimSpace(in.Operation), "merge") && in.HeadSHA != "" {
 		if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
 			in.GitCommonDir = commonDir
-			if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA); err != nil {
+			if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA, env.Getenv("HERDR_PANE_ID")); err != nil {
 				r.failure = reviewGateFailure(err)
 				return report(env, asJSON, r)
 			} else if carriedOver {

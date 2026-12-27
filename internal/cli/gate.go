@@ -531,7 +531,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				commonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, gop.dir)
 				if commonDir != "" {
 					for _, branchOverride := range reviewBranches {
-						if _, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, gop.dir, branchOverride, "", headSHA); err != nil {
+						if _, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, gop.dir, branchOverride, "", headSHA, env.Getenv("HERDR_PANE_ID")); err != nil {
 							record(false, err.Error())
 							r.failure = reviewGateFailure(err)
 							return finish()
@@ -864,7 +864,7 @@ func verifyPublicPRBodyDraft(ctx context.Context, env Env, cfg config.Config, cm
 			next:    "Run 'herdarchy review --pr-body <draft-file>' inside the repository before creating the PR.",
 		}
 	}
-	rev, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", headSHA)
+	rev, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", headSHA, env.Getenv("HERDR_PANE_ID"))
 	if err != nil {
 		return reviewGateFailure(err)
 	}
