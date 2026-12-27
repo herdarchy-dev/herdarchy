@@ -161,7 +161,8 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
   - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, also arranges `meta` alone in its workspace's first tab and renames that tab before recording `roles.tab_id`.
   - **Outgoing pane verification**: A failed close or post-close check exits `75` and names any outgoing pane and tab that remain. The role binding is already committed when this cleanup error is reported.
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — Snapshots role state and open asks to a handoff bundle file.
-- `herdarchy handoff spawn --id ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies `[worker]` defaults, clears its temporary name, and stages the handoff.
+- `herdarchy handoff spawn --id ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies launch settings and policy, clears its temporary name, and stages the handoff.
+  - `--profile NAME` replaces `[spawn.<target-kind>]` with a private `[spawn.profiles.NAME]` block, using the same kind and `[worker]` policy rules as `worker spawn --profile`. Profile launches do not inject `[worker]` defaults; caller `AGENT_ARGS` are checked against them and need `--allow-policy-override` to differ. Without a profile, `handoff spawn` applies the target kind's `pre_command`, `env`, and `extra_args`. A failed `pre_command` creates no tab, exits `75`, and leaves the handoff `preparing`.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — Verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
 - `herdarchy handoff status [--role ROLE] [--all]` — Lists open (or all) handoff records.
 
@@ -275,9 +276,9 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
     extra_args = ["--remote-control"]
     ```
 
-    `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear right after `--` in `herdr agent start` ahead of `AGENT_ARGS`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If `extra_args` ends with a bare flag (no `=value`) and `AGENT_ARGS` begins with a positional value, `spawn` refuses so the flag cannot consume that value; start `AGENT_ARGS` with a flag or use `--flag=value`.
+    `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear before `AGENT_ARGS` in `herdr agent start`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If a launch argument list ends with a bare flag (no `=value`) and the next list begins with a positional value, `spawn` refuses so the flag cannot consume that value; start the next list with a flag or use `--flag=value`.
 
-  - **Named launch profiles**: `--profile NAME` selects a `[spawn.profiles.NAME]` block from `private.toml`. The block requires `kind = "claude"`, `"codex"`, or `"agy"` and may set `pre_command`, `env`, and `extra_args`. It replaces the matching `[spawn.<kind>]` block completely. When `--kind` is omitted, the profile supplies the kind ahead of `lead_default_kind`; a conflicting `--kind` or unknown profile exits `2` before launch side effects. A profile's launch arguments and environment are not checked against or combined with `[worker]` defaults. Defaults are not injected; caller `AGENT_ARGS` are still checked against those defaults and need `--allow-policy-override` to differ. The trailing-flag check also applies to profile `extra_args`.
+  - **Named launch profiles**: `--profile NAME` selects a `[spawn.profiles.NAME]` block from `private.toml`. The block requires `kind = "claude"`, `"codex"`, or `"agy"` and may set `pre_command`, `env`, and `extra_args`. It replaces the matching `[spawn.<kind>]` block completely. When `--kind` is omitted, the profile supplies the kind ahead of `lead_default_kind`; a conflicting `--kind` or unknown profile exits `2` before launch side effects. A profile's launch arguments and environment are not checked against `[worker]` defaults. With a profile, defaults are not injected into the launched arguments; caller `AGENT_ARGS` are checked against them and need `--allow-policy-override` to differ. A profile may set `skip_tier_args = true` to omit Lead/meta arguments.
 
     ```toml
     [spawn.profiles.example-alt]
@@ -285,7 +286,10 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
     pre_command = ["example-prepare"]
     env = { EXAMPLE_MODE = "alternate" }
     extra_args = ["--model", "model-example"]
+    skip_tier_args = true # omit Lead/meta arguments for this launch
     ```
+
+  - **Lead and meta launch arguments**: `[spawn.tier_args.lead]` and `[spawn.tier_args.meta]` map agent kinds to argument lists. They are inserted between launch `extra_args` and caller `AGENT_ARGS` for Lead and meta launches, including handoffs. `{role}` becomes the role name; Workers never receive these arguments. Keep model and effort in launch `extra_args`, because Patrol `launch_drift` does not read `tier_args`.
 
   - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
 

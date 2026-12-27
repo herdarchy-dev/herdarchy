@@ -30,10 +30,10 @@ Follow these four steps to move Meta or a Lead cleanly to a replacement session:
 2. Launch the replacement agent in a new tab with your `[worker]` defaults applied and stage the handoff:
 
    ```sh
-   herdarchy handoff spawn --id ID
+   herdarchy handoff spawn --id ID [--profile NAME]
    ```
 
-   If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
+   Use `--profile NAME` to select private launch settings, or omit it to apply `[spawn.<target-kind>]`; a failing `pre_command` leaves the handoff `preparing` and opens no tab. If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
 
 3. Wait for the outgoing agent to finish its active turn and let the replacement read the handoff bundle.
 

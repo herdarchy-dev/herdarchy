@@ -8,11 +8,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-// applyWorkerPolicy enforces configured [worker] default_model, default_effort,
-// and default_permission_mode on `worker spawn`, auto-injecting missing flags
-// and refusing any conflicting override (including repeated flags and bypass
-// switches) unless allowOverride is true.
-func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, allowOverride bool) ([]string, error) {
+func workerPolicyArgs(kind string, extraArgs []string, policy config.Worker, allowOverride, injectDefaults bool) ([]string, error) {
 	out := append([]string(nil), extraArgs...)
 	model := strings.TrimSpace(policy.DefaultModel)
 	effort := strings.TrimSpace(policy.DefaultEffort)
@@ -80,7 +76,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 			if err := checkValues("--model", "worker.default_model", model, vals); err != nil {
 				return nil, err
 			}
-			if len(vals) == 0 {
+			if injectDefaults && len(vals) == 0 {
 				out = append(out, "--model", model)
 			}
 		}
@@ -89,7 +85,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 			if err := checkValues("--effort", "worker.default_effort", effort, vals); err != nil {
 				return nil, err
 			}
-			if len(vals) == 0 {
+			if injectDefaults && len(vals) == 0 {
 				out = append(out, "--effort", effort)
 			}
 		}
@@ -110,7 +106,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 					}
 				}
 			}
-			if len(vals) == 0 && !hasBypass {
+			if injectDefaults && len(vals) == 0 && !hasBypass {
 				out = append(out, "--permission-mode", perm)
 			}
 		}
@@ -120,7 +116,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 			if err := checkValues("--model", "worker.default_model", model, vals); err != nil {
 				return nil, err
 			}
-			if len(vals) == 0 {
+			if injectDefaults && len(vals) == 0 {
 				out = append(out, "--model", model)
 			}
 		}
@@ -129,7 +125,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 			if err := checkValues("model_reasoning_effort", "worker.default_effort", effort, vals); err != nil {
 				return nil, err
 			}
-			if len(vals) == 0 {
+			if injectDefaults && len(vals) == 0 {
 				out = append(out, "-c", "model_reasoning_effort="+effort)
 			}
 		}
@@ -150,7 +146,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 					specs = append(specs, permSpec{flag: a, val: "approve-for-me"})
 				}
 			}
-			if len(specs) == 0 {
+			if injectDefaults && len(specs) == 0 {
 				if perm == "approve-for-me" {
 					out = append(out, "--approve-for-me")
 				} else {
@@ -173,7 +169,7 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 			if err := checkValues("--model", "worker.default_model", model, vals); err != nil {
 				return nil, err
 			}
-			if len(vals) == 0 {
+			if injectDefaults && len(vals) == 0 {
 				out = append(out, "--model", model)
 			}
 		}
