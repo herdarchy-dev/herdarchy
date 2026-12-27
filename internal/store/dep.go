@@ -266,7 +266,19 @@ func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	case "ask":
 		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE message_id=? AND kind IN ('ask','forward')`, p.Value).Scan(&state)
 	case "task":
-		err = t.tx.QueryRowContext(t.ctx, `SELECT state FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1`, p.Value).Scan(&state)
+		var roots, unsettled, answered, closed int
+		err = t.tx.QueryRowContext(t.ctx, `SELECT count(*),
+			coalesce(sum(state IN ('sent','delivered','waiting')),0),
+			coalesce(sum(state='answered'),0),
+			coalesce(sum(state='closed'),0)
+			FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL`, p.Value).
+			Scan(&roots, &unsettled, &answered, &closed)
+		if err == nil {
+			if unsettled > 0 || answered > 0 || roots == 0 || closed == 0 {
+				return nil
+			}
+			state = StateClosed
+		}
 	case "decision":
 		err = t.tx.QueryRowContext(t.ctx, `SELECT status FROM decisions WHERE decision_key=?`, p.Value).Scan(&state)
 	}

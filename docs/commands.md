@@ -14,8 +14,9 @@ herdarchy
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
 │   ├── list                  List stored decisions and approvals
 │   └── record                Record the user's answer or approval bound to the exact HEAD SHA
-├── dep                       Add, remove, inspect, and evaluate dependency edges
+├── dep                       Add, remove, check, inspect, and evaluate dependency edges
 │   ├── add                   Add a dependency edge
+│   ├── check                 Check a reference's prerequisite status and recorded snapshot
 │   ├── eval                  Evaluate pending external pull request dependencies
 │   ├── list                  List dependency edges with optional filters
 │   └── rm                    Remove a dependency edge by ID
@@ -115,7 +116,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 ### Decision, evidence, and gate (`decision`, `evidence`, `gate`)
 
 - `herdarchy decision ask|record|check|list` — Registers user questions and HEAD-bound approval asks, records answers, and verifies approvals before merge or publish actions.
-  - **`ask`**: Refuses to re-ask an already-answered decision unless `--supersede` is set, updates an existing open decision in place, and refuses merge asks that lack passing `evidence pr` and an `ACCEPT` review for the current HEAD.
+  - **`ask`**: Accepts repeatable `--after REF` prerequisites, refuses to re-ask an already-answered decision unless `--supersede` is set, updates an existing open decision in place, and refuses merge asks that lack passing `evidence pr` and an `ACCEPT` review for the current HEAD.
   - **`record`**: Binds the user's answer or approval to the exact HEAD SHA. For `--operation merge`, `record` exits `2` unless a prior successful `ask` left the key open for the same HEAD (denying answers are always recorded regardless). Operations whose `ask` performs no pre-checks, such as `large_diff`, may be recorded directly.
   - **`check` and `list`**: `check` verifies an exact HEAD-bound approval exists; `list` displays stored decisions and approvals.
 - `herdarchy evidence run|pr|deploy|render|waiver|list` — Records verifiable execution, PR, deployment, render, or waiver proof bound to the exact repository HEAD SHA.
@@ -129,7 +130,7 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
   - **PR, merge, and commit checks**: Enforces `--match-head-commit` (parsed from top-level words of the merge command), approval, and `ACCEPT` review on `gh pr merge`; verifies reviewed PR-body draft hashes on public `gh pr create`; and lints `gh pr`/`issue`/`release` writes and `git commit`.
   - **Inert-text lifting**: Pattern checks govern refusals and lift a match only when the entire input parses as a single simple command from a short list that never executes its input (such as `cat`, `grep`, `echo`, or `git commit`) and the matched text sits inside a quoted-delimiter heredoc body or a single-quoted argument.
   - **Orchestration guards**: Refuses direct agent CLI launches via `herdr pane run` unless `HERDARCHY_INTERNAL=1`, directing callers to `herdarchy worker spawn` (for Workers and Leads) or `herdarchy review` (for isolated read-only reviews). Under `[hierarchy] mode = enforce`, also refuses direct `herdr pane move --workspace` / `--new-workspace` commands (unless `HERDARCHY_INTERNAL=1` or lifted as inert text) and directs callers to `herdarchy role move`.
-- `herdarchy dep add --consumer REF --provider REF [--json]`, `herdarchy dep eval [--json]`, `herdarchy dep list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--json]`, and `herdarchy dep rm EDGE_ID [--json]` add, evaluate, inspect, and remove edges. Edges default to `complete`; cycles are refused with exit `2`. Refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. Merged PRs satisfy edges and release ready asks; closed unmerged PRs fail edges and leave asks open; transient GitHub CLI errors leave edges pending and keep the last observed outcome. After `dep_stale` names a changed prerequisite, remove and add its edge to accept the new outcome.
+- `herdarchy dep add --consumer REF --provider REF [--json]`, `herdarchy dep check REF [--json]`, `herdarchy dep eval [--json]`, `herdarchy dep list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--stale] [--json]`, and `herdarchy dep rm EDGE_ID [--json]` add, check, evaluate, inspect, and remove edges. `check` verifies current prerequisites and recorded decision/evidence snapshots; `list --stale` finds changed providers. Edges default to `complete`; cycles are refused with exit `2`. Refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. Merged PRs satisfy edges and release ready asks; closed unmerged PRs fail edges and leave asks open; transient GitHub CLI errors leave edges pending and keep the last observed outcome. After `dep_stale` names a changed prerequisite, remove and add its edge to accept the new outcome.
 - `herdarchy gate text` — Lints outbound PR, commit, or report text for quality and denylist violations.
 
 For `chezmoi apply` commands that pass a bare source name to a wrapper taking source names, map those names under `[gate].chezmoi_sources` in `private.toml`:

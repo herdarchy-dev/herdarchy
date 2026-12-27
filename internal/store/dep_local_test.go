@@ -158,3 +158,23 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 	})
 	depCheck(t, storetest.Rows(t, root, `SELECT state||'|'||due FROM messages WHERE message_id=?`, closed.ID)[0] == "closed|"+store.Stamp(mailClock.Add(time.Second)), closed.ID)
 }
+
+func TestLocalTaskDependencyStaysPendingUntilEveryRootAskSettles(t *testing.T) {
+	root := mailStore(t)
+	var waiting store.Message
+	var openID string
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		closed := depValue(tx.Send(depTask(ask("meta", "worker", "closed"), "multi"), "test"))
+		_ = depValue(tx.Close("meta", closed.ID, "withdrawn", "test"))
+		open := depValue(tx.Send(depTask(ask("meta", "worker", "open"), "multi"), "test"))
+		openID = open.ID
+		waiting = depValue(tx.Send(depWait("task:multi"), "test"))
+		depCheck(t, waiting.State == store.StateWaiting, waiting)
+	})
+	depCheck(t, storetest.Rows(t, root, `SELECT state FROM dep_edges WHERE consumer_ref=?`, "ask:"+waiting.ID)[0] == "pending", waiting.ID)
+	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
+		_ = depValue(tx.Close("meta", openID, "withdrawn", "test"))
+		depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting, waiting.ID)
+	})
+	depCheck(t, storetest.Rows(t, root, `SELECT state FROM dep_edges WHERE consumer_ref=?`, "ask:"+waiting.ID)[0] == "failed", waiting.ID)
+}

@@ -54,6 +54,20 @@ type EvidenceFilter struct {
 	Limit      int
 }
 
+// GetEvidence returns the evidence row for id or kind:target, if present.
+func (s *Snapshot) GetEvidence(id string) (EvidenceRecord, bool, error) {
+	query, args := `SELECT evidence_id,task_id,role,kind,target,head_sha,status,summary,output_hash,artifact_path,created_at,deps_fingerprint FROM evidence WHERE evidence_id=?`, []any{id}
+	if kind, target, ok := strings.Cut(id, ":"); ok {
+		query = `SELECT evidence_id,task_id,role,kind,target,head_sha,status,summary,output_hash,artifact_path,created_at,deps_fingerprint FROM evidence WHERE kind=? AND target=? AND status IN ('pass','waived') ORDER BY created_at DESC,rowid DESC LIMIT 1`
+		args = []any{kind, target}
+	}
+	ev, err := scanEvidenceRow(s.tx.QueryRowContext(s.ctx, query, args...))
+	if err == sql.ErrNoRows {
+		err = nil
+	}
+	return ev, err == nil, err
+}
+
 func validEvidenceKind(k string) bool {
 	switch k {
 	case EvidencePR, EvidenceRun, EvidenceDeploy, EvidenceRender, EvidenceWaiver:

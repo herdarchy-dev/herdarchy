@@ -14,7 +14,7 @@ import (
 )
 
 func newDepCmd(env Env) *cobra.Command {
-	return newParent("dep", "Add, remove, inspect, and evaluate dependency edges", newDepAddCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
+	return newParent("dep", "Add, remove, check, inspect, and evaluate dependency edges", newDepAddCmd(env), newDepCheckCmd(env), newDepRmCmd(env), newDepListCmd(env), newDepEvalCmd(env))
 }
 func newDepAddCmd(env Env) *cobra.Command {
 	var consumer, provider string
@@ -60,6 +60,70 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON b
 	r := reply{command: "dep add", outcome: OutcomeOK, data: map[string]any{"edge": out}, human: func(w io.Writer) error { _, err := fmt.Fprintln(w, "added dependency", out["id"]); return err }}
 	return report(env, asJSON, r)
 }
+
+type depCheckResult struct {
+	Ref         string `json:"ref"`
+	Status      string `json:"status"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func newDepCheckCmd(env Env) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "check REF",
+		Short: "Check a reference's prerequisites and recorded snapshot",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return done(runDepCheck(cmd.Context(), env, args[0], asJSON))
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
+	return writesResult(cmd)
+}
+
+func runDepCheck(ctx context.Context, env Env, ref string, asJSON bool) int {
+	parsed, err := store.ParseDepRef(ref)
+	if err != nil {
+		return depFailure(env, "dep check", asJSON, storeFailure(err))
+	}
+	d, f := loadDeployment(env)
+	if f != nil {
+		return depFailure(env, "dep check", asJSON, f)
+	}
+	result := depCheckResult{Ref: parsed.String(), Status: "healthy"}
+	err = store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		var err error
+		result.Fingerprint, err = s.TransitiveDepsFingerprint(parsed.String())
+		if err != nil {
+			return err
+		}
+		switch parsed.Kind {
+		case "decision":
+			rec, found, err := s.GetDecision(parsed.Value)
+			if err != nil || !found {
+				return err
+			}
+			return s.VerifyDepsSnapshot(rec.DepsFingerprint, "decision:"+rec.DecisionKey)
+		case "evidence":
+			rec, found, err := s.GetEvidence(parsed.Value)
+			if err != nil || !found {
+				return err
+			}
+			return s.VerifyEvidenceDeps(rec)
+		default:
+			return nil
+		}
+	})
+	if err != nil {
+		return depFailure(env, "dep check", asJSON, storeFailure(err))
+	}
+	r := reply{command: "dep check", outcome: OutcomeOK, data: result, human: func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "%s prerequisites healthy\n", result.Ref)
+		return err
+	}}
+	return report(env, asJSON, r)
+}
+
 func newDepRmCmd(env Env) *cobra.Command {
 	var asJSON bool
 	run := func(c *cobra.Command, args []string) error { return done(runDepRm(c.Context(), env, args[0], asJSON)) }
@@ -89,24 +153,46 @@ func runDepRm(ctx context.Context, env Env, id string, asJSON bool) int {
 }
 func newDepListCmd(env Env) *cobra.Command {
 	var consumer, provider, state string
-	var asJSON bool
+	var stale, asJSON bool
 	run := func(c *cobra.Command, _ []string) error {
-		return done(runDepList(c.Context(), env, consumer, provider, state, asJSON))
+		return done(runDepList(c.Context(), env, consumer, provider, state, stale, asJSON))
 	}
-	cmd := &cobra.Command{Use: "list [--consumer REF] [--provider REF] [--state pending|satisfied|failed]", Short: "List dependency edges with optional filters", Args: cobra.NoArgs, RunE: run}
+	cmd := &cobra.Command{Use: "list [--consumer REF] [--provider REF] [--state pending|satisfied|failed] [--stale]", Short: "List dependency edges with optional filters", Args: cobra.NoArgs, RunE: run}
 	cmd.Flags().StringVar(&consumer, "consumer", "", "filter by consumer reference")
 	cmd.Flags().StringVar(&provider, "provider", "", "filter by provider reference")
 	cmd.Flags().StringVar(&state, "state", "", "filter by pending, satisfied, or failed state")
+	cmd.Flags().BoolVar(&stale, "stale", false, "list satisfied edges whose provider outcome changed")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
-func runDepList(ctx context.Context, env Env, consumer, provider, state string, asJSON bool) int {
+func runDepList(ctx context.Context, env Env, consumer, provider, state string, stale, asJSON bool) int {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return depFailure(env, "dep list", asJSON, f)
 	}
 	var edges []store.DepEdge
-	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error { var err error; edges, err = s.ListDepEdges(); return err }); err != nil {
+	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		all, err := s.ListDepEdges()
+		if err != nil {
+			return err
+		}
+		for _, edge := range all {
+			if stale {
+				if edge.State != "satisfied" || edge.BoundFingerprint == "" {
+					continue
+				}
+				satisfied, current, err := s.ProviderFingerprint(edge.Provider)
+				if err != nil {
+					return err
+				}
+				if satisfied && current == edge.BoundFingerprint {
+					continue
+				}
+			}
+			edges = append(edges, edge)
+		}
+		return nil
+	}); err != nil {
 		return depFailure(env, "dep list", asJSON, storeFailure(err))
 	}
 	rows := make([]map[string]any, 0, len(edges))

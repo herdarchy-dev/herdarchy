@@ -27,11 +27,20 @@ func newDecisionCmd(env Env) *cobra.Command {
 
 func newDecisionAskCmd(env Env) *cobra.Command {
 	var key, kind, repoRef, operation, headSHA, cwd, supersedeReason, messageID string
+	var after []string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "ask --key KEY [--kind question|approval|ruling] [--operation OP] [--head SHA] [--supersede REASON] PROMPT...",
+		Use:   "ask --key KEY [--kind question|approval|ruling] [--operation OP] [--head SHA] [--supersede REASON] [--after REF...] PROMPT...",
 		Short: "Register a question or approval ask (refuses duplicates and unverified merge asks)",
 		Args:  cobra.MinimumNArgs(1),
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			for _, ref := range after {
+				if strings.TrimSpace(ref) == "" {
+					return errors.New("--after refs must not be empty")
+				}
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(key) == "" {
 				return errors.New("--key must not be empty")
@@ -45,7 +54,7 @@ func newDecisionAskCmd(env Env) *cobra.Command {
 				Prompt:          strings.Join(args, " "),
 				SupersedeReason: supersedeReason,
 				MessageID:       messageID,
-			}, cwd, asJSON))
+			}, after, cwd, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&key, "key", "", "stable unique decision key (e.g. repo:pr-42:merge or topic:ca-policy)")
@@ -56,11 +65,12 @@ func newDecisionAskCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&cwd, "cwd", "", "git repository directory to read HEAD SHA from if --head is omitted")
 	cmd.Flags().StringVar(&supersedeReason, "supersede", "", "explicit reason to reopen an already-answered decision")
 	cmd.Flags().StringVar(&messageID, "message-id", "", "optional herdarchy mail message ID linked to this ask")
+	cmd.Flags().StringArrayVar(&after, "after", nil, "dependency reference that must be satisfied before this decision is asked (repeatable)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	return writesResult(cmd)
 }
 
-func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, cwd string, asJSON bool) int {
+func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, after []string, cwd string, asJSON bool) int {
 	r := reply{command: "decision ask", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -82,10 +92,30 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, cwd s
 		}
 	}
 	var rec store.DecisionRecord
+	actor := "operator"
+	if len(after) > 0 {
+		if role, f := callerRole(ctx, env); f == nil && role != "" {
+			actor = role
+		}
+	}
 	err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-		var werr error
-		rec, werr = tx.AskDecision(in)
-		return werr
+		for _, ref := range after {
+			provider, err := store.ParseDepRef(ref)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.AddDepEdge(store.DepEdge{
+				Consumer:  store.DepRef{Kind: "decision", Value: in.DecisionKey},
+				Provider:  provider,
+				Condition: "complete",
+				CreatedBy: actor,
+			}); err != nil {
+				return err
+			}
+		}
+		var err error
+		rec, err = tx.AskDecision(in)
+		return err
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
