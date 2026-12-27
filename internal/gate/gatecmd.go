@@ -21,7 +21,9 @@ const maxShellCommandDepth = 24
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
 // RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
-var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git(?:\s+-C(?:\s+|=)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|-c(?:\s+|=)[^;&|\s]+)?\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
+const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc]\s+(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=(?:"[^"]+"|'[^']+'|[^;&|\s]+))?)`
+
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git(?:\s+` + gitGlobalOptions + `)*\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
 
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
