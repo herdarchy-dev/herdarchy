@@ -19,7 +19,7 @@ The table below lists each plugin, its repository directory, and the integration
 
 ## Agent hooks
 
-Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks and shell command gate. The mail hooks exit without doing anything in panes that have no registered agent name or on machines without a `[deployment]` configuration table:
+Each agent plugin binds native CLI lifecycle events to Herdarchy's mail hooks and shell command gate. The mail hooks exit without doing anything in panes that have no active role or on machines without a `[deployment]` configuration table:
 
 | Moment                        | Claude Code        | Codex              | Antigravity     | Command                                                                        |
 | ----------------------------- | ------------------ | ------------------ | --------------- | ------------------------------------------------------------------------------ |

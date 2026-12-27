@@ -21,6 +21,7 @@ const (
 type nameRestoreFixture struct {
 	h         *harness
 	env       Env
+	envValues map[string]string
 	d         deployment
 	client    herdr.Client
 	agents    []herdr.Agent
@@ -46,14 +47,14 @@ func newNameRestoreFixture(t *testing.T, roleKind string) *nameRestoreFixture {
 	f := &nameRestoreFixture{h: h, agents: []herdr.Agent{{
 		Name: " \t", Agent: " CoDeX ", PaneID: restoreTestPane, CWD: "/synthetic/restore",
 	}}}
-	values := map[string]string{
+	f.envValues = map[string]string{
 		"XDG_CONFIG_HOME": h.configHome,
 		"XDG_STATE_HOME":  h.stateHome,
 		"HOME":            "/nonexistent",
 		"HERDR_PANE_ID":   restoreTestPane,
 	}
 	f.env = Env{
-		Getenv: func(key string) string { return values[key] },
+		Getenv: func(key string) string { return f.envValues[key] },
 		Runner: harnessRunner{delegate: h.runner},
 		Now:    h.now,
 		Stdout: &h.stdout,
@@ -102,33 +103,6 @@ func (f *nameRestoreFixture) assertNoRename(t *testing.T) {
 	if f.agents[0].Name != " \t" {
 		t.Fatalf("failed restore changed name to %q", f.agents[0].Name)
 	}
-}
-
-func TestDroppedNameRestoresInCallerHookAndGate(t *testing.T) {
-	t.Run("callerName", func(t *testing.T) {
-		f := newNameRestoreFixture(t, "codex")
-		name, missing, agents, err := callerName(context.Background(), f.env)
-		if err != nil || missing != "" || name != restoreTestRole || agents[0].Name != restoreTestRole {
-			t.Fatalf("callerName = (%q, %q, %+v, %v)", name, missing, agents, err)
-		}
-		if len(f.renamed) != 1 || f.renamed[0] != "agent rename "+restoreTestPane+" "+restoreTestRole {
-			t.Fatalf("renames = %v", f.renamed)
-		}
-	})
-	t.Run("mailhook", func(t *testing.T) {
-		f := newNameRestoreFixture(t, "codex")
-		h, err := resolveHook(context.Background(), f.env, "session-demo", "/synthetic/restore", "codex")
-		if err != nil || h.role != restoreTestRole || len(f.renamed) != 1 {
-			t.Fatalf("resolveHook = (%q, %v), renames=%v", h.role, err, f.renamed)
-		}
-	})
-	t.Run("gate", func(t *testing.T) {
-		f := newNameRestoreFixture(t, "codex")
-		role := resolveGateEventRole(context.Background(), f.env, "codex", "/synthetic/restore")
-		if role != restoreTestRole || len(f.renamed) != 1 {
-			t.Fatalf("resolveGateEventRole = %q, renames=%v", role, f.renamed)
-		}
-	})
 }
 
 func TestPatrolRestoresDroppedNameAndDryModesStayReadOnly(t *testing.T) {
@@ -220,25 +194,12 @@ func TestDroppedNameRestoreRejectsUnsafeState(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.name == "open preparing handoff on role" {
-				_, err := resolveHook(context.Background(), f.env, "session-demo", "/synthetic/restore", "codex")
-				if !errors.Is(err, errNoHook) {
-					t.Fatalf("resolveHook error = %v, want errNoHook", err)
-				}
-				f.assertNoRename(t)
-				return
-			}
-			if tc.name == "agent kind mismatch" {
-				if role := resolveGateEventRole(context.Background(), f.env, "codex", "/synthetic/restore"); role != "local" {
-					t.Fatalf("resolveGateEventRole = %q, want local", role)
-				}
-				f.assertNoRename(t)
-				return
-			}
 			if tc.name == "rename error" {
-				name, missing, agents, err := callerName(context.Background(), f.env)
-				if err != nil || name != "" || missing == "" || agents[0].Name != " \t" || len(f.renamed) != 1 {
-					t.Fatalf("callerName after rename error = (%q, %q, %+v, %v), renames=%v", name, missing, agents, err, f.renamed)
+				if restoreDroppedAgentName(context.Background(), f.client, f.d, &f.agents[0], f.agents) {
+					t.Fatal("name restoration succeeded after a herdr rename error")
+				}
+				if f.agents[0].Name != " \t" || len(f.renamed) != 1 {
+					t.Fatalf("agent name = %q, rename calls = %v", f.agents[0].Name, f.renamed)
 				}
 				return
 			}

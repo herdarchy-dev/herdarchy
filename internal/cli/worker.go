@@ -965,7 +965,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 
 	var parentAgent herdr.Agent
 	for _, a := range agents {
-		if a.Name == caller {
+		if a.PaneID == env.Getenv("HERDR_PANE_ID") {
 			parentAgent = a
 		}
 	}

@@ -15,9 +15,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-const mailLong = `Mail between roles, kept in the local store. A role is the herdr agent
-name of a pane. The caller's role is the name of the agent in the pane
-that HERDR_PANE_ID names; no flag sets it.
+const mailLong = `Mail between roles, kept in the local store. The caller's role is the
+active role assigned to the pane that HERDR_PANE_ID names; no flag sets it.
 
 An agent sends asks and notes with 'mail send'. It does not read mail
 itself: the hooks under 'mail hook' deliver it and file the last message
@@ -588,54 +587,27 @@ func readBody(env Env, args []string) (string, *failure) {
 	return strings.TrimSpace(body), nil
 }
 
-// callerName returns the name of the herdr agent in the pane that
-// HERDR_PANE_ID names, along with the full agent list. When there is none,
-// name is empty and missing says why. err wraps herdr.ErrUnavailable when
-// herdr cannot be asked.
-func callerName(ctx context.Context, env Env) (name, missing string, agents []herdr.Agent, err error) {
-	pane := env.Getenv("HERDR_PANE_ID")
-	if pane == "" {
-		return "", "HERDR_PANE_ID is not set", nil, nil
-	}
-	client := herdr.Client{Runner: env.Runner}
-	agents, err = client.AgentList(ctx)
-	if err != nil {
-		return "", "", nil, err
-	}
-	for i, a := range agents {
-		if a.PaneID != pane {
-			continue
-		}
-		if strings.TrimSpace(a.Name) == "" {
-			d, deployFailure := loadDeployment(env)
-			if deployFailure == nil && restoreDroppedAgentName(ctx, client, d, &agents[i], agents) {
-				return agents[i].Name, "", agents, nil
-			}
-			return "", fmt.Sprintf("the agent in pane %s has no name", pane), agents, nil
-		}
-		return a.Name, "", agents, nil
-	}
-	return "", fmt.Sprintf("herdr lists no agent in pane %s", pane), agents, nil
-}
-
 // callerRole returns the caller's role, or the failure that refuses it.
 func callerRole(ctx context.Context, env Env) (string, *failure) {
-	name, _, f := callerRoleAndAgents(ctx, env)
-	return name, f
+	d, f := loadDeployment(env)
+	if f != nil {
+		return "", f
+	}
+	caller, err := resolveCallerByPane(ctx, env, d)
+	if err != nil {
+		return "", callerIdentityFailure(err)
+	}
+	return caller.Role, nil
 }
 
 func callerRoleAndAgents(ctx context.Context, env Env) (string, []herdr.Agent, *failure) {
-	name, missing, agents, err := callerName(ctx, env)
-	switch {
-	case err != nil:
-		return "", nil, &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(),
-			next: "Retry when 'herdr agent list' answers."}
-	case missing != "":
-		return "", nil, &failure{code: "mail_no_caller", scope: "caller", exit: ExitRefused, message: missing,
-			next: "Run it from the pane of a named herdr agent; its name is the sender's role."}
+	name, f := callerRole(ctx, env)
+	if f != nil {
+		return "", nil, f
 	}
-	if err := store.ValidRole(name); err != nil {
-		return "", nil, storeFailure(err)
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		return "", nil, callerIdentityFailure(err)
 	}
 	return name, agents, nil
 }

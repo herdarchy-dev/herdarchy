@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -24,7 +23,7 @@ import (
 // at once when another waiter holds its session, and without waking on a
 // signal, at limit when a turn runs, or when its session has gone: its
 // parent process changed, or another session of the role started. Every
-// followEvery polls it asks herdr for the pane name and follows a rename,
+// followEvery polls it resolves its pane's role and follows a rename,
 // as waiter.follow describes. While herdr does not answer at its start,
 // it asks again every poll, and reports that fault
 // with exit 1 only at limit. A store fault on the first read is reported
@@ -53,10 +52,10 @@ func runWaitWithExecutable(
 	}
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
-	// herdr names the role. A waiter that ended while herdr did not answer
+	// A waiter that ended while herdr did not answer, or the store was busy,
 	// would leave an idle session that no hook wakes, so it asks again.
-	h, err := resolveHook(ctx, env, in.SessionID, in.Cwd, hostClaude)
-	for isHerdrDown(err) {
+	h, err := resolveHook(ctx, env, in.SessionID)
+	for isHerdrDown(err) || isStoreCode(err, store.CodeBusy) {
 		select {
 		case <-ctx.Done():
 			return ExitOK
@@ -67,7 +66,10 @@ func runWaitWithExecutable(
 		if parentPID() != parent {
 			return ExitOK
 		}
-		h, err = resolveHook(ctx, env, in.SessionID, in.Cwd, hostClaude)
+		h, err = resolveHook(ctx, env, in.SessionID)
+	}
+	if isStoreCode(err, store.CodeSchemaTooNew) {
+		return restartWaiter(env, func() {})
 	}
 	if err == nil && in.SessionID == "" {
 		err = errNoSession
@@ -176,24 +178,21 @@ type waiter struct {
 	seen bool
 	// gone: another session of the role has started since.
 	gone bool
-	// unnamed: herdr last listed the pane with no role name.
+	// unnamed: the pane last resolved to no active role.
 	unnamed bool
 }
 
-// followEvery is how many polls apart wait asks herdr for its pane's name,
+// followEvery is how many polls apart wait resolves its pane's role,
 // and followTimeout bounds each ask.
 var (
 	followEvery   = 5
 	followTimeout = 3 * time.Second
 )
 
-// follow asks herdr for the agent name of the waiter's pane, so that the
-// waiter waits on the role that the pane has now. A pane that herdr no
-// longer lists under its ID, as after a move to another workspace, is
-// found again by its session, as resolveHook does; if that fails too, the
-// waiter keeps the last name. A pane listed with no role name sets
-// unnamed, which wakes nobody. While herdr does not answer, or the store
-// fails, the waiter keeps the last name.
+// follow resolves the role of the waiter's pane again, as resolveHook does,
+// so that the waiter waits on the role that the pane has now. A pane with no
+// active role sets unnamed, which wakes nobody. While herdr does not answer,
+// or the store fails, the waiter keeps the last role.
 //
 // When the name changes, the new role's turn record names this session
 // from then on, with the marks of the old record, so that an Interrupt or
@@ -205,25 +204,12 @@ var (
 func (w *waiter) follow(ctx context.Context, env Env) {
 	ctx, cancel := context.WithTimeout(ctx, followTimeout)
 	defer cancel()
-	agents, err := herdr.Client{Runner: env.Runner}.AgentList(ctx)
-	if err != nil {
+	current, err := resolveHook(ctx, env, w.session)
+	if err != nil && !errors.Is(err, errNoHook) {
 		return
 	}
-	pane, listed := herdr.Agent{}, false
-	for _, a := range agents {
-		if a.PaneID == w.h.paneID {
-			pane, listed = a, true
-			break
-		}
-	}
-	if !listed {
-		if pane, listed = matchAgentBySession(ctx, w.h.d, agents, w.session); !listed {
-			return
-		}
-		w.h.paneID = pane.PaneID
-	}
-	name := pane.Name
-	w.unnamed = name == "" || store.ValidRole(name) != nil
+	name := current.role
+	w.unnamed = name == ""
 	if w.unnamed || name == w.h.role {
 		return
 	}

@@ -168,6 +168,7 @@ func TestTabConsultHandoffRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newConsultHandoffHarness(t, tc.marked)
+			h.closeRoles("w1")
 			if !tc.pane {
 				delete(h.env, "HERDR_PANE_ID")
 			}

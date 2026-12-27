@@ -21,7 +21,7 @@ type brokenSetup struct {
 // Next actions of the faults.
 const (
 	storeMissingNext = "Stop and report this to the user. Run 'herdarchy store init --target TARGET' for the local target only when the user confirms that this machine has no store yet."
-	invalidRoleNext  = "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' other than user and patrol; the caller's role is the herdr agent name of its pane."
+	invalidRoleNext  = "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' other than user and patrol; the caller's role is the active role bound to its pane."
 )
 
 // badNamePane holds an agent whose name is not a role name.

@@ -42,6 +42,15 @@ func TestParseAndValidateResponse(t *testing.T) {
 	}
 }
 
+func TestCleanReviewEnvAlwaysMarksReviewSubprocess(t *testing.T) {
+	for _, overrides := range []map[string]string{nil, {"HERDARCHY_REVIEW": ""}, {"HERDARCHY_REVIEW": "0"}} {
+		env := cleanReviewEnv([]string{"HERDARCHY_REVIEW=0"}, overrides)
+		if got := lookupEnvSlice(env, "HERDARCHY_REVIEW"); got != "1" {
+			t.Fatalf("review marker = %q, want 1", got)
+		}
+	}
+}
+
 func TestParseAgyEnvelope(t *testing.T) {
 	env := `{"status":"SUCCESS","structured_output":{"verdict":"ACCEPT","deletion_opportunity":"None","findings":[]}}`
 	resp, err := ParseAgyEnvelope(env)

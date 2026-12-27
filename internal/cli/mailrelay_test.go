@@ -165,6 +165,7 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 			{"name":"lead-remote","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}
 		]}}`,
 	}
+	pair.remote.bindRole("lead-remote", "w2:p1")
 
 	// 1. Validation: --machine unknown, --machine with --to user, --machine with --re.
 	if code, _, _ := pair.runLocal(pair.mac, "w1:p1", pair.macAgents, "mail", "send", "--machine", "missing", "--to", "lead-remote", "--note", "hi"); code != ExitError {
@@ -344,6 +345,8 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	if code != ExitOK || len(pair.sshCalls) != before || pair.mac.rows(`SELECT state FROM messages WHERE body=?`, localBody)[0] != "waiting" {
 		t.Fatalf("local held ask exit=%d out=%s ssh=%v err=%s", code, out, pair.sshCalls[before:], errOut)
 	}
+	pair.mac.closeRoles("w1")
+	pair.mac.bindRole("local-lead", workerPane)
 	prompt := fixture(t, "user-prompt-submit", map[string]any{"session_id": session, "prompt_id": fixturePrompt})
 	pair.stdin = prompt
 	pair.runLocal(pair.mac, "w1:p2", pair.macAgents, "mail", "hook", "prompt")
@@ -460,6 +463,7 @@ func TestAnswersToPulledMailGoBackToTheRemoteSender(t *testing.T) {
 		macAgents:    `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"}]}}`,
 		remoteAgents: `{"result":{"agents":[{"name":"lead-remote","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}]}}`,
 	}
+	pair.remote.bindRole("lead-remote", "w2:p1")
 	run := func(rep *replay, pane, agents string, args ...string) string {
 		t.Helper()
 		code, out, errOut := pair.runLocal(rep, pane, agents, args...)

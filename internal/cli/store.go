@@ -94,7 +94,7 @@ var storeNext = map[string]string{
 		"and its files mode 0600, with no symbolic link on the path.",
 	store.CodeAccessDenied: "Run as the user that owns the state root.",
 	store.CodeMailRole: "Use a role name of 1 to 64 letters, digits, '.', '_' or '-' " +
-		"other than user and patrol; the caller's role is the herdr agent name of its pane.",
+		"other than user and patrol; the caller's role is the active role bound to its pane.",
 	store.CodeMailToSelf: "Send the mail to another role.",
 	store.CodeMailBody:   "Pass the body as arguments, or '-' and the body on standard input.",
 	store.CodeMailDue: "Give an ask a --due time in the future (at most 4h ahead), " +

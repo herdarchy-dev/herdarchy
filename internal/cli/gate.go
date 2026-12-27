@@ -15,7 +15,6 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
-	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/lint"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
@@ -275,7 +274,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return reportGateBash(env, host, asJSON, r)
 	}
 	record := func(allowed bool, detail string) {
-		recordGateEventForHostBestEffort(ctx, env, host, "gate_bash", allowed, detail, cwd)
+		recordGateEventForHostBestEffort(ctx, env, host, "gate_bash", allowed, detail)
 	}
 	if strings.TrimSpace(commandStr) == "" {
 		if env.Stdin == nil {
@@ -754,15 +753,15 @@ func extractChezmoiSourceDir(cmdText, cwd string, sources map[string]string, hom
 }
 
 func recordGateEventBestEffort(ctx context.Context, env Env, enforcer string, allowed bool, detail string) {
-	recordGateEventForHostBestEffort(ctx, env, "", enforcer, allowed, detail, "")
+	recordGateEventForHostBestEffort(ctx, env, "", enforcer, allowed, detail)
 }
 
-func recordGateEventForHostBestEffort(ctx context.Context, env Env, host, enforcer string, allowed bool, detail, cwd string) {
+func recordGateEventForHostBestEffort(ctx context.Context, env Env, host, enforcer string, allowed bool, detail string) {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return
 	}
-	role := resolveGateEventRole(ctx, env, host, cwd)
+	role := resolveEvidenceRole(ctx, env, "")
 	dec := "allow"
 	if !allowed {
 		dec = "refuse"
@@ -780,36 +779,6 @@ func recordGateEventForHostBestEffort(ctx context.Context, env Env, host, enforc
 		})
 		return err
 	})
-}
-
-func resolveGateEventRole(ctx context.Context, env Env, host, cwd string) string {
-	pane := env.Getenv("HERDR_PANE_ID")
-	if pane == "" || strings.TrimSpace(cwd) == "" {
-		return resolveEvidenceRole(ctx, env, "")
-	}
-	client := herdr.Client{Runner: env.Runner}
-	agents, err := client.AgentList(ctx)
-	if err != nil {
-		return "local"
-	}
-	for i, a := range agents {
-		if a.PaneID == pane && !paneCwdMismatch(a, cwd) {
-			if strings.TrimSpace(a.Name) == "" {
-				if d, f := loadDeployment(env); f == nil {
-					restoreDroppedAgentName(ctx, client, d, &agents[i], agents)
-				}
-				a = agents[i]
-			}
-			if strings.TrimSpace(a.Name) != "" && store.ValidRole(a.Name) == nil {
-				return a.Name
-			}
-			return "local"
-		}
-	}
-	if a, ok := matchAgentByCwd(agents, cwd, host); ok && store.ValidRole(a.Name) == nil {
-		return a.Name
-	}
-	return "local"
 }
 
 func formatLintSummary(findings []lint.Finding) string {

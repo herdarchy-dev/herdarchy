@@ -109,15 +109,12 @@ func TestEvidenceExecTimeout(t *testing.T) {
 
 func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newMailHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{
 		"HOME":          home,
 		"HERDR_PANE_ID": "w1:p2",
 	}
-	h.config(soloConfig)
-	h.init("solo")
-
 	prGreen := false
 	currentHead := "1111222233334444"
 	commitUnix := "1893488400" // 2030-01-01T09:00:00Z
@@ -266,7 +263,7 @@ func TestEvidenceCLIRunPRRenderWaiverAndDecisionGates(t *testing.T) {
 			return err
 		}
 		for _, m := range msgs {
-			if m.From == "w-impl" && m.To == store.Meta && strings.Contains(m.Body, "[evidence waiver]") {
+			if m.From == "w1" && m.To == store.Meta && strings.Contains(m.Body, "[evidence waiver]") {
 				foundWaiverNote = true
 			}
 		}

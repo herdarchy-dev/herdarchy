@@ -52,9 +52,6 @@ func newMailHarness(t *testing.T) *harness {
 			if _, err := tx.RegisterRole(role); err != nil {
 				return err
 			}
-			if _, err := tx.CollectRole(role.Role, true, true); err != nil {
-				return err
-			}
 		}
 		return nil
 	}); err != nil {
@@ -75,6 +72,28 @@ func (h *harness) send(pane string, args ...string) map[string]any {
 		h.t.Fatalf("mail send %v: exit %d, %v, stderr %q", args, code, doc, h.stderr.String())
 	}
 	return doc["data"].(map[string]any)
+}
+
+// closeRoles ends fixture roles that a test treats as untracked.
+func (h *harness) closeRoles(roles ...string) {
+	h.t.Helper()
+	h.storeWrite(func(tx *store.Tx) error {
+		for _, role := range roles {
+			if _, err := tx.CollectRole(role, true, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// bindRole makes role the active role of pane.
+func (h *harness) bindRole(role, pane string) {
+	h.t.Helper()
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: pane, AgentKind: "claude"})
+		return err
+	})
 }
 
 func (h *harness) rows(query string, args ...any) []string {
@@ -171,7 +190,7 @@ func TestMailSendRefusals(t *testing.T) {
 		"no pane":       {"", []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
 		"unknown pane":  {"w9:p9", []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
 		"unnamed agent": {unnamedPane, []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
-		"reserved name": {userPane, []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},
+		"reserved name": {userPane, []string{"--to", "w1", "--note", "x"}, "", nil, ExitRefused, "mail_no_caller"},
 		"herdr fails":   {metaPane, []string{"--to", "w1", "--note", "x"}, "", errors.New("herdr: exit status 1"), ExitTempFail, "herdr_unavailable"},
 		"to the user":   {metaPane, []string{"--to", "user", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},
 		"bad recipient": {metaPane, []string{"--to", "w/1", "--note", "x"}, "", nil, ExitRefused, "mail_invalid_role"},

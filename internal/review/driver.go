@@ -429,6 +429,7 @@ func cleanReviewEnv(base []string, overrides map[string]string) []string {
 	for k, v := range overrides {
 		m[k] = v
 	}
+	m["HERDARCHY_REVIEW"] = "1"
 	out := make([]string, 0, len(m))
 	for k, v := range m {
 		out = append(out, k+"="+v)
