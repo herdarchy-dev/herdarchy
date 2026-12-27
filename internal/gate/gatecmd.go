@@ -38,7 +38,7 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 		if !ok {
 			return !refused
 		}
-		candidate, allowed := worktreeCall(call, home, safeCwd)
+		candidate, allowed := worktreeCall(call, home, safeCwd, 0)
 		if candidate && (call != safeCall || !allowed) {
 			refused = true
 		}
@@ -71,7 +71,10 @@ func plainWorktreeStmt(stmt *syntax.Stmt) bool {
 	return stmt != nil && !stmt.Negated && !stmt.Background && !stmt.Coprocess && len(stmt.Redirs) == 0
 }
 
-func worktreeCall(call *syntax.CallExpr, home, cwd string) (bool, bool) {
+func worktreeCall(call *syntax.CallExpr, home, cwd string, depth int) (bool, bool) {
+	if depth > 8 {
+		return possibleGitRemove(call.Args, home, depth), false
+	}
 	if len(call.Args) == 0 {
 		return false, false
 	}
@@ -79,7 +82,7 @@ func worktreeCall(call *syntax.CallExpr, home, cwd string) (bool, bool) {
 	for len(args) > 0 {
 		name, ok := worktreeWord(args[0], home)
 		if !ok {
-			return possibleGitRemove(args, home), false
+			return possibleGitRemove(args, home, depth), false
 		}
 		switch filepath.Base(name) {
 		case "git":
@@ -99,7 +102,7 @@ func worktreeCall(call *syntax.CallExpr, home, cwd string) (bool, bool) {
 					continue
 				}
 				if !literal || strings.HasPrefix(value, "-") {
-					return possibleGitRemove(args[i:], home), false
+					return possibleGitRemove(args[i:], home, depth), false
 				}
 				break
 			}
@@ -111,7 +114,7 @@ func worktreeCall(call *syntax.CallExpr, home, cwd string) (bool, bool) {
 			}
 			value, literal := worktreeWord(args[1], home)
 			if !literal || strings.HasPrefix(value, "-") {
-				return possibleGitRemove(args[1:], home), false
+				return possibleGitRemove(args[1:], home, depth), false
 			}
 			args = args[1:]
 		default:
@@ -202,14 +205,44 @@ func hasWorktreeRemove(args []*syntax.Word, home string) bool {
 	return false
 }
 
-func possibleGitRemove(args []*syntax.Word, home string) bool {
+func possibleGitRemove(args []*syntax.Word, home string, depth int) bool {
 	for i, word := range args {
 		name, ok := worktreeWord(word, home)
 		if ok && filepath.Base(name) == "git" && hasWorktreeRemove(args[i+1:], home) || !ok && hasWorktreeRemove(args[i+1:], home) {
 			return true
 		}
+		if ok && (name == "-S" || name == "--split-string") && i+1 < len(args) && splitStringMayGitRemove(args[i+1], home, depth+1) {
+			return true
+		}
+		if ok && strings.HasPrefix(name, "--split-string=") && splitStringMayGitRemoveString(strings.TrimPrefix(name, "--split-string="), home, depth+1) {
+			return true
+		}
 	}
 	return false
+}
+
+func splitStringMayGitRemove(word *syntax.Word, home string, depth int) bool {
+	value, ok := worktreeWord(word, home)
+	return !ok || splitStringMayGitRemoveString(value, home, depth)
+}
+
+func splitStringMayGitRemoveString(value, home string, depth int) bool {
+	if depth > 8 {
+		return true
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(value), "")
+	if err != nil {
+		return strings.Contains(value, "git") && strings.Contains(value, "worktree") && strings.Contains(value, "remove")
+	}
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if ok {
+			found, _ = worktreeCall(call, home, "", depth)
+		}
+		return !found
+	})
+	return found
 }
 
 func worktreeWord(word *syntax.Word, home string) (string, bool) {
