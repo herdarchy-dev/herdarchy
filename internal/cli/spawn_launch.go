@@ -16,6 +16,7 @@ type resolvedSpawnLaunch struct {
 	kind         string
 	path         string
 	launch       config.SpawnLaunch
+	launcher     string
 	profile      bool
 	skipTierArgs bool
 }
@@ -31,7 +32,11 @@ func resolveSpawnLaunch(spawn config.SpawnConfig, kind string, kindSet bool, pro
 			return resolvedSpawnLaunch{}, &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
 				message: fmt.Sprintf("requested kind %q conflicts with profile %q kind %q", kind, profile, p.Kind), next: "Choose a profile with the requested kind."}
 		}
-		return resolvedSpawnLaunch{kind: p.Kind, path: "spawn.profiles." + profile, launch: p.Launch(), profile: true, skipTierArgs: p.SkipTierArgs}, nil
+		launcher := ""
+		if p.Launcher != nil {
+			launcher = *p.Launcher
+		}
+		return resolvedSpawnLaunch{kind: p.Kind, path: "spawn.profiles." + profile, launch: p.Launch(), launcher: launcher, profile: true, skipTierArgs: p.SkipTierArgs}, nil
 	}
 	if kind == "" && tier == store.TierLead {
 		kind = spawn.LeadDefaultKind

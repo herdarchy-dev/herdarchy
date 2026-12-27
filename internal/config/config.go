@@ -149,6 +149,7 @@ type SpawnLaunch struct {
 // SpawnProfile configures a named launch and the agent kind it starts.
 type SpawnProfile struct {
 	Kind         string            `toml:"kind"`
+	Launcher     *string           `toml:"launcher"`
 	PreCommand   []string          `toml:"pre_command"`
 	Env          map[string]string `toml:"env"`
 	ExtraArgs    []string          `toml:"extra_args"`
@@ -537,6 +538,17 @@ func (c Config) validate() error {
 		}
 		if err := profile.Launch().validate(path); err != nil {
 			return err
+		}
+		if profile.Launcher != nil {
+			launcher := *profile.Launcher
+			switch {
+			case launcher == "":
+				return fmt.Errorf("%s.launcher: path must not be empty", path)
+			case !filepath.IsAbs(launcher):
+				return fmt.Errorf("%s.launcher: path must be absolute", path)
+			case hasControl(launcher):
+				return fmt.Errorf("%s.launcher: path must not contain a control character", path)
+			}
 		}
 	}
 	tiers := make([]string, 0, len(c.Spawn.TierArgs))
