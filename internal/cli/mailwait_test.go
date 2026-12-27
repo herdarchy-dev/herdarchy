@@ -281,9 +281,6 @@ func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
 	h.bindRole("w2", workerPane)
 	p.set(`"name":"w1"`, `"name":"w2"`)
 	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
-	if got := h.turn("w2"); got != session+"|idle" {
-		t.Fatalf("turn of w2 %q", got)
-	}
 	h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "for the old name")
 	assertAsleepFor(t, done, "woke for mail to the old name")
 	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "for the new name")
