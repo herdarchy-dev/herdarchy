@@ -39,7 +39,7 @@ func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head stri
 	} else if v.MaxRework > 0 && v.ReworkCount >= v.MaxRework {
 		v.Stage = "escalated"
 	} else {
-		verified, err := s.workflowHasEvidence(v.HeadSHA, "kind IN ('run','waiver') AND status IN ('pass','waived')")
+		verified, err := s.workflowHasEvidence(role.Role, v.HeadSHA, "kind IN ('run','waiver') AND status IN ('pass','waived')")
 		if err != nil {
 			return v, err
 		}
@@ -63,7 +63,7 @@ func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head stri
 		} else if role.Workflow == WorkflowImplReview {
 			v.Stage = "reviewed"
 		} else {
-			green, err := s.workflowHasEvidence(v.HeadSHA, "kind='pr' AND status='pass'")
+			green, err := s.workflowHasEvidence(role.Role, v.HeadSHA, "kind='pr' AND status='pass'")
 			if err != nil {
 				return v, err
 			}
@@ -82,18 +82,16 @@ func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head stri
 			}
 		}
 	}
-	v.NextAction = map[string]string{"implement": "herdarchy evidence run", "verified": "herdarchy review", "reviewed": "herdarchy evidence pr", "pr_green": "herdarchy decision ask --operation merge", "merge_approval": "Report DONE", "escalated": "Wait for parent role direction"}[v.Stage]
-	if v.Stage == "reviewed" && role.Workflow == WorkflowImplReview {
-		v.NextAction = "Report DONE"
-	}
+	reviewedAction := map[string]string{WorkflowImplReview: "Report DONE", WorkflowImplReviewPR: "herdarchy evidence pr"}[role.Workflow]
+	v.NextAction = map[string]string{"implement": "herdarchy evidence run", "verified": "herdarchy review", "reviewed": reviewedAction, "pr_green": "herdarchy decision ask --operation merge", "merge_approval": "Report DONE", "escalated": "Wait for parent role direction"}[v.Stage]
 	return v, nil
 }
 
-func (s *Snapshot) workflowHasEvidence(head, condition string) (bool, error) {
+func (s *Snapshot) workflowHasEvidence(role, head, condition string) (bool, error) {
 	if head == "" {
 		return false, nil
 	}
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT evidence_id,task_id,role,kind,target,head_sha,status,summary,output_hash,artifact_path,created_at,deps_fingerprint FROM evidence WHERE head_sha=? AND `+condition, head)
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT evidence_id,task_id,role,kind,target,head_sha,status,summary,output_hash,artifact_path,created_at,deps_fingerprint FROM evidence WHERE role=? AND head_sha=? AND `+condition, role, head)
 	if err != nil {
 		return false, err
 	}
@@ -114,7 +112,7 @@ func (s *Snapshot) workflowHasMergeApproval(head string) (bool, error) {
 	if head == "" {
 		return false, nil
 	}
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT decision_key,answer,deps_fingerprint FROM decisions WHERE lower(operation)='merge' AND head_sha=? AND status='answered' ORDER BY updated_at DESC,rowid DESC`, head)
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT decision_key,answer,deps_fingerprint FROM decisions WHERE lower(operation)='merge' AND kind=? AND head_sha=? AND status='answered' ORDER BY updated_at DESC,rowid DESC`, DecisionApproval, head)
 	if err != nil {
 		return false, err
 	}
@@ -124,14 +122,17 @@ func (s *Snapshot) workflowHasMergeApproval(head string) (bool, error) {
 		if err := rows.Scan(&key, &answer, &fingerprint); err != nil {
 			return false, err
 		}
-		if answer != "" && !isDeniedAnswer(answer) {
-			ok, err := workflowDepsValid(s.VerifyDepsSnapshot(fingerprint, decisionRefs(key)...))
-			if err != nil || ok {
-				return ok, err
-			}
+		if !workflowApprovalAnswer(answer) {
+			return false, nil
 		}
+		return workflowDepsValid(s.VerifyDepsSnapshot(fingerprint, decisionRefs(key)...))
 	}
 	return false, rows.Err()
+}
+
+func workflowApprovalAnswer(answer string) bool {
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "yes" || answer == "approve" || answer == "approved" || answer == "accept" || answer == "accepted"
 }
 
 func workflowDepsValid(err error) (bool, error) {

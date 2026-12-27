@@ -34,6 +34,7 @@ func TestDerivedWorkflows(t *testing.T) {
 		review := func(head, verdict string) {
 			_ = depValue(tx.RecordReview(store.ReviewRecord{GitCommonDir: "/repo/.git", Branch: "topic", HeadSHA: head, Backend: "test", Verdict: verdict}))
 		}
+		evidence(defaultRole.Role, "run", "unrelated", "h1")
 		check(reviewRole, "h1", false, "implement")
 		evidence(reviewRole.Role, "run", "check", "h1")
 		check(reviewRole, "h1", false, "verified")
@@ -70,6 +71,9 @@ func TestDerivedWorkflows(t *testing.T) {
 		evidence(prRole.Role, "pr", "pr-1", "p1")
 		check(prRole, "p1", false, "pr_green")
 		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Kind: store.DecisionApproval, Operation: "merge", HeadSHA: "p1", Prompt: "Merge?"}))
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Answer: "maybe"}))
+		check(prRole, "p1", false, "pr_green")
+		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Kind: store.DecisionApproval, Operation: "merge", HeadSHA: "p1", Prompt: "Merge?", SupersedeReason: "approval received"}))
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Answer: "approved"}))
 		check(prRole, "p1", false, "merge_approval")
 	})
@@ -90,13 +94,9 @@ func TestDerivedWorkflowInvalidatesStaleUpstreamEvidence(t *testing.T) {
 			CreatedBy: role.Role,
 		}))
 		_ = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: role.Role, Kind: "run", Target: "check", HeadSHA: "h1", Status: "pass"}))
-		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)); v.Stage != "verified" {
-			t.Fatalf("fresh upstream evidence stage = %s, want verified", v.Stage)
-		}
+		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)).Stage == "verified", "fresh upstream evidence")
 		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "upstream-check", Kind: store.DecisionApproval, Prompt: "Recheck prerequisite?", SupersedeReason: "new upstream result"}))
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "upstream-check", Answer: "approved again"}))
-		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)); v.Stage != "implement" {
-			t.Fatalf("stale upstream evidence stage = %s, want implement", v.Stage)
-		}
+		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)).Stage == "implement", "stale upstream evidence")
 	})
 }
