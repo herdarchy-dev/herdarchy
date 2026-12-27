@@ -41,6 +41,17 @@ func TestSelectReviewProfileReplacesBackendConfig(t *testing.T) {
 	}
 }
 
+func TestSelectReviewProfilePassesAgyHostAuth(t *testing.T) {
+	selected, backend, _, failure := selectReviewProfile(config.Review{
+		Profiles: map[string]config.ReviewProfile{
+			"oauth": {Backend: "agy", UseHostAuth: true},
+		},
+	}, "oauth", true, "")
+	if failure != nil || backend != "agy" || !selected.Agy.UseHostAuth {
+		t.Fatalf("selected=%+v backend=%q failure=%v", selected.Agy, backend, failure)
+	}
+}
+
 func TestReviewProfileRefusalsHaveNoSideEffects(t *testing.T) {
 	cases := []struct {
 		name string

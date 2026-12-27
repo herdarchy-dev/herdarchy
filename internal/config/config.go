@@ -80,6 +80,7 @@ type Review struct {
 // ReviewProfile selects a complete backend configuration for one review.
 type ReviewProfile struct {
 	Backend      string            `toml:"backend"`
+	UseHostAuth  bool              `toml:"use_host_auth"`
 	Command      string            `toml:"command"`
 	Model        string            `toml:"model"`
 	Effort       string            `toml:"effort"`
@@ -93,6 +94,7 @@ type ReviewProfile struct {
 // ReviewAgyConfig configures the `agy` read-only review driver.
 type ReviewAgyConfig struct {
 	Command      string            `toml:"command"`
+	UseHostAuth  bool              `toml:"-"`
 	Model        string            `toml:"model"`
 	SettingsFile string            `toml:"settings_file"`
 	Env          map[string]string `toml:"env"`
@@ -532,7 +534,7 @@ func validateReviewProfileFields(md toml.MetaData, profiles map[string]ReviewPro
 		case "agy":
 			unsupported = []string{"effort"}
 		case "codex", "claude":
-			unsupported = []string{"settings_file", "pre_command"}
+			unsupported = []string{"settings_file", "pre_command", "use_host_auth"}
 		default:
 			continue
 		}
@@ -558,6 +560,9 @@ func validateReviewProfiles(profiles map[string]ReviewProfile) error {
 		case "agy", "codex", "claude":
 		default:
 			return fmt.Errorf("review.profiles.%s.backend must be agy, codex, or claude", name)
+		}
+		if profile.UseHostAuth && backend != "agy" {
+			return fmt.Errorf("review.profiles.%s.use_host_auth requires backend \"agy\"", name)
 		}
 		for key := range profile.Env {
 			if !validEnvironmentName(key) {

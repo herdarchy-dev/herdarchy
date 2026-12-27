@@ -54,6 +54,113 @@ func TestCleanReviewEnvAlwaysMarksReviewSubprocess(t *testing.T) {
 	}
 }
 
+func TestAgyReviewEnvKeepsTemporaryHomeAndXDG(t *testing.T) {
+	fakeHome := filepath.Join(t.TempDir(), "invented-home")
+	env := agyReviewEnv(
+		[]string{"HOME=/caller/home", "XDG_CONFIG_HOME=/caller/config", "XDG_STATE_HOME=/caller/state"},
+		config.ReviewAgyConfig{Env: map[string]string{"HOME": "/profile/home", "XDG_CONFIG_HOME": "/profile/config"}},
+		fakeHome,
+		[]string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"},
+	)
+	want := map[string]string{
+		"HOME":            fakeHome,
+		"XDG_CONFIG_HOME": filepath.Join(fakeHome, ".config"),
+		"XDG_STATE_HOME":  filepath.Join(fakeHome, ".local", "state"),
+	}
+	for key, value := range want {
+		if got := lookupEnvSlice(env, key); got != value {
+			t.Errorf("%s=%q, want %q", key, got, value)
+		}
+	}
+}
+
+func TestLinkAgyHostAuthLinksOnlyRequiredPathsAndKeepsTargets(t *testing.T) {
+	root := t.TempDir()
+	hostHome := filepath.Join(root, "caller-home")
+	fakeHome := filepath.Join(root, "temporary-home")
+	session := filepath.Join(hostHome, ".gemini", "antigravity-unified-session")
+	keychains := filepath.Join(hostHome, "Library", "Keychains")
+	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session, []byte("placeholder session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(keychains, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkAgyHostAuth(fakeHome, hostHome, "darwin"); err != nil {
+		t.Fatalf("linkAgyHostAuth: %v", err)
+	}
+	want := map[string]string{
+		filepath.Join(fakeHome, ".gemini", "antigravity-unified-session"): session,
+		filepath.Join(fakeHome, "Library", "Keychains"):                   keychains,
+	}
+	var links []string
+	err := filepath.WalkDir(fakeHome, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			links = append(links, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != len(want) {
+		t.Fatalf("symlink paths = %v, want exactly %d links", links, len(want))
+	}
+	for link, target := range want {
+		got, err := os.Readlink(link)
+		if err != nil || got != target {
+			t.Errorf("Readlink(%q) = %q, %v; want %q", link, got, err, target)
+		}
+	}
+	if err := os.RemoveAll(fakeHome); err != nil {
+		t.Fatalf("remove temporary home: %v", err)
+	}
+	for _, target := range []string{session, keychains} {
+		if _, err := os.Stat(target); err != nil {
+			t.Errorf("temporary cleanup changed link target %q: %v", target, err)
+		}
+	}
+}
+
+func TestLinkAgyHostAuthFailures(t *testing.T) {
+	t.Run("unsupported platform", func(t *testing.T) {
+		err := linkAgyHostAuth(filepath.Join(t.TempDir(), "home"), "/invented/home", "linux")
+		if err == nil || !strings.Contains(err.Error(), "only on macOS") {
+			t.Fatalf("error = %v, want macOS-only reason", err)
+		}
+	})
+	t.Run("missing session", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, "Library", "Keychains"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err := linkAgyHostAuth(filepath.Join(t.TempDir(), "temporary-home"), home, "darwin")
+		if err == nil || !strings.Contains(err.Error(), ".gemini/antigravity-unified-session") {
+			t.Fatalf("error = %v, want missing session path reason", err)
+		}
+	})
+	t.Run("missing keychains", func(t *testing.T) {
+		home := t.TempDir()
+		session := filepath.Join(home, ".gemini", "antigravity-unified-session")
+		if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(session, []byte("placeholder"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := linkAgyHostAuth(filepath.Join(t.TempDir(), "temporary-home"), home, "darwin")
+		if err == nil || !strings.Contains(err.Error(), "Library/Keychains") {
+			t.Fatalf("error = %v, want missing keychains path reason", err)
+		}
+	})
+}
+
 func TestParseAgyEnvelope(t *testing.T) {
 	env := `{"status":"SUCCESS","structured_output":{"verdict":"ACCEPT","deletion_opportunity":"None","findings":[]}}`
 	resp, err := ParseAgyEnvelope(env)

@@ -64,6 +64,7 @@ Configuration files live under `$XDG_CONFIG_HOME/herdarchy/` and split shared de
 - `private.toml` overrides `herdarchy.toml` with environment-specific values, including agent names and deployment tables. The public codebase contains no defaults for environment-specific values.
 - Deployment tables, which select the machine's local store, are read only from `private.toml`.
 - Named review profiles are also private: `[review.profiles.<name>]` selects a complete `agy`, `codex`, or `claude` configuration for `herdarchy review --profile <name>`. It replaces the matching `[review.<backend>]` block; review-wide limits still apply. Codex's `[review.codex].profile` selects a native Codex config profile when no Herdarchy profile is selected.
+- An `agy` review profile can set `use_host_auth = true` (default `false`) to link only `.gemini/antigravity-unified-session` and `Library/Keychains` from the caller's `HOME` into the temporary reviewer `HOME`. `HOME` and both XDG directories stay temporary, keeping global rules and skills hidden. This opt-in works only on macOS and fails before launching `agy` if either path is unavailable; `[review.agy]` does not accept this field.
 
 Runtime state lives under `$XDG_STATE_HOME/herdarchy/`, with one authoritative source of truth for each class of data:
 

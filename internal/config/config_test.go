@@ -368,11 +368,23 @@ REVIEW_MODE = "fixture"
 	if !ok || profile.Backend != "codex" || profile.Command != "profile-codex" || profile.Model != "profile-model" || profile.Effort != "high" {
 		t.Fatalf("unexpected profile: %+v", profile)
 	}
+	if profile.UseHostAuth {
+		t.Fatal("use_host_auth defaults to true")
+	}
 	if profile.Env["REVIEW_MODE"] != "fixture" || len(profile.UnsetEnv) != 1 || profile.UnsetEnv[0] != "REVIEW_SECRET" {
 		t.Fatalf("profile env config = %+v", profile)
 	}
 	if cfg.Review.TimeoutSeconds != 23 || cfg.Review.Agy.Command != "legacy-agy" {
 		t.Fatalf("profile decode changed unrelated review config: %+v", cfg.Review)
+	}
+
+	writeFile(t, dir, PrivateFile, `[review.profiles.oauth]
+backend = "agy"
+use_host_auth = true
+`)
+	cfg, err = Load(dir)
+	if err != nil || !cfg.Review.Profiles["oauth"].UseHostAuth {
+		t.Fatalf("Load agy host auth profile: cfg=%+v err=%v", cfg.Review.Profiles["oauth"], err)
 	}
 }
 
@@ -389,6 +401,9 @@ func TestReviewProfileConfigErrors(t *testing.T) {
 		"agy effort":             {"[review.profiles.example-alt]\nbackend = \"agy\"\neffort = \"high\"\n", "review.profiles.example-alt.effort"},
 		"codex settings file":    {"[review.profiles.example-alt]\nbackend = \"codex\"\nsettings_file = \"settings.json\"\n", "review.profiles.example-alt.settings_file"},
 		"claude pre command":     {"[review.profiles.example-alt]\nbackend = \"claude\"\npre_command = [\"prepare\"]\n", "review.profiles.example-alt.pre_command"},
+		"codex host auth true":   {"[review.profiles.example-alt]\nbackend = \"codex\"\nuse_host_auth = true\n", "review.profiles.example-alt.use_host_auth"},
+		"codex host auth false":  {"[review.profiles.example-alt]\nbackend = \"codex\"\nuse_host_auth = false\n", "review.profiles.example-alt.use_host_auth"},
+		"agy legacy host auth":   {"[review.agy]\nuse_host_auth = true\n", "unknown keys: review.agy.use_host_auth"},
 		"agy isolation env":      {"[review.profiles.example-alt]\nbackend = \"agy\"\nunset_env = [\"HOME\"]\n", "review.profiles.example-alt.unset_env"},
 		"review marker":          {"[review.profiles.example-alt]\nbackend = \"codex\"\nunset_env = [\"HERDARCHY_REVIEW\"]\n", "review.profiles.example-alt.unset_env"},
 	}
