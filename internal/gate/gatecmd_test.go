@@ -62,12 +62,12 @@ func TestRefusesGitWorktreeRemove(t *testing.T) {
 		"echo 'git worktree remove /tmp/outside'":                                    false,
 	}
 	for command, want := range tests {
-		if got := RefusesGitWorktreeRemove(command, home, "/repo"); got != want {
+		if got := RefusesGitWorktreeRemove(command, home); got != want {
 			t.Errorf("RefusesGitWorktreeRemove(%q) = %v, want %v", command, got, want)
 		}
 	}
 	caseVariant := filepath.Join(home, ".HERDR", "WORKTREES", "project", "wt")
-	if _, err := os.Stat(caseVariant); err == nil && !RefusesGitWorktreeRemove(fmt.Sprintf("git worktree remove %q", caseVariant), home, "/repo") {
+	if _, err := os.Stat(caseVariant); err == nil && !RefusesGitWorktreeRemove(fmt.Sprintf("git worktree remove %q", caseVariant), home) {
 		t.Error("a case-variant path to a managed worktree should be refused")
 	}
 	if !managedWorktreePath("/.herdr/worktrees/project/wt", "") {

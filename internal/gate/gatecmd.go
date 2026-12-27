@@ -22,7 +22,7 @@ const maxShellCommandDepth = 24
 
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
-func RefusesGitWorktreeRemove(text, home, _ string) bool {
+func RefusesGitWorktreeRemove(text, home string) bool {
 	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
 	if err != nil {
 		return strings.Contains(text, "git") && strings.Contains(text, "worktree") && strings.Contains(text, "remove")

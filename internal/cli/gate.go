@@ -323,7 +323,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		r.failure = cf
 		return finish()
 	}
-	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME"), cwd) {
+	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME")) {
 		msg := "raw 'git worktree remove' requires an existing absolute target outside Herdr-managed worktree roots"
 		record(false, msg)
 		r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
