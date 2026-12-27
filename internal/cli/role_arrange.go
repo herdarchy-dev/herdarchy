@@ -18,7 +18,7 @@ func newRoleArrangeCmd(env Env) *cobra.Command {
 	var label string
 	cmd := &cobra.Command{
 		Use:   "arrange [ROLE | --all] [--label LABEL] [--json]",
-		Short: "Place an active Meta or Lead alone in the first tab",
+		Short: "Arrange an active Meta or Lead without evicting another active role",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return done(runRoleArrange(cmd.Context(), env, strings.Join(args, " "), all, cmd.Flags().Changed("label"), label, asJSON))
@@ -129,7 +129,7 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 				effectiveLabel = strings.TrimSpace(label)
 			}
 		}
-		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, saved.Role, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
 		changed := arranged.TabID != "" && (saved.PaneID != target.PaneID || saved.TabID != arranged.TabID || arranged.WorkspaceID != "" && saved.WorkspaceID != arranged.WorkspaceID)
 		tabID, workspaceID := saved.TabID, saved.WorkspaceID
 		if arranged.TabID != "" {
@@ -153,6 +153,11 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 			}
 		}
 		saved.PaneID, saved.TabID, saved.WorkspaceID = target.PaneID, tabID, workspaceID
+		if arranged.BlockingRole != "" {
+			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused,
+				fmt.Sprintf("first tab is held by active role %q; refusing to move role %q", arranged.BlockingRole, saved.Role),
+				"Move the active role out of the first tab, then retry.")
+		}
 		if arrangeErr == nil && arranged.TabID != "" && effectiveLabel == "" {
 			syncPaneTabTitle(ctx, env, saved.PaneID)
 		}

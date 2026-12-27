@@ -258,18 +258,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	launchCtx, cancel := context.WithTimeout(ctx, consultStartupTimeout*2)
 	defer cancel()
 	if o.launcherSet {
-		if err := client.WaitShellAvailable(launchCtx, paneID, shellPollInterval); err != nil {
-			r.failure = tabConsultHerdrFailure("wait for shell", err)
-			rollbackLaunch()
-			return report(env, o.asJSON, r)
-		}
-		parts := make([]string, 0, len(args)+1)
-		parts = append(parts, shellQuote(o.launcher))
-		for _, arg := range args {
-			parts = append(parts, shellQuote(arg))
-		}
-		if err := client.PaneRun(launchCtx, paneID, strings.Join(parts, " ")); err != nil {
-			r.failure = tabConsultHerdrFailure("explicit launcher", err)
+		shellReady, err := runPaneLauncher(launchCtx, launchCtx, client, paneID, o.launcher, args)
+		if err != nil {
+			step := "wait for shell"
+			if shellReady {
+				step = "explicit launcher"
+			}
+			r.failure = tabConsultHerdrFailure(step, err)
 			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}

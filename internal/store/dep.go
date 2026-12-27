@@ -90,8 +90,9 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	err = t.tx.QueryRowContext(t.ctx, `WITH RECURSIVE reachable(ref) AS (
 		SELECT ? UNION SELECT e.provider_ref FROM dep_edges e JOIN reachable r ON e.consumer_ref = r.ref
 			AND NOT EXISTS (SELECT 1 FROM messages WHERE 'ask:'||message_id=e.consumer_ref AND state<>'waiting')
-		UNION SELECT 'ask:' || m.message_id FROM messages m JOIN reachable r ON r.ref = 'task:' || m.task_id
-			WHERE m.kind='ask' AND m.re IS NULL AND m.task_id IS NOT NULL AND m.state='waiting' AND m.seq=(SELECT max(seq) FROM messages WHERE task_id=m.task_id AND kind='ask' AND re IS NULL)
+		UNION SELECT 'ask:' || m.message_id FROM reachable r JOIN messages m ON m.message_id=(
+			SELECT message_id FROM messages WHERE task_id=substr(r.ref,6) AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1)
+			WHERE substr(r.ref,1,5)='task:' AND m.state='waiting'
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
 	if err != nil {
 		return DepEdge{}, err

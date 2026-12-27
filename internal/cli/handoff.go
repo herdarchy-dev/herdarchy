@@ -57,18 +57,19 @@ func newHandoffPrepareCmd(env Env) *cobra.Command {
 }
 
 func newHandoffSpawnCmd(env Env) *cobra.Command {
-	var id, workspace, cwd string
+	var id, workspace, cwd, profile string
 	var timeout time.Duration
 	var allowPolicyOverride, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "spawn --id HANDOFF_ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
+		Use:   "spawn --id HANDOFF_ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
 		Short: "Start a replacement agent and stage a preparing handoff",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runHandoffSpawn(cmd.Context(), env, id, workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
+			return done(runHandoffSpawn(cmd.Context(), env, id, profile, cmd.Flags().Changed("profile"), workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&id, "id", "", "preparing handoff ID returned by handoff prepare")
+	cmd.Flags().StringVar(&profile, "profile", "", "named launch profile from private [spawn.profiles]")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "target live herdr workspace (defaults to the outgoing role's workspace)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the replacement tab (defaults to the outgoing agent's CWD)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "startup timeout for the pane shell and agent")
@@ -78,7 +79,7 @@ func newHandoffSpawnCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 
-func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
+func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSet bool, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
 	r := reply{command: "handoff spawn", outcome: OutcomeError}
 	fail := func(f *failure) int { r.failure = f; return report(env, asJSON, r) }
 	if strings.TrimSpace(id) == "" {
@@ -122,15 +123,25 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 	}); err != nil {
 		return fail(storeFailure(err))
 	}
-	if tier := handoffTier(current.Role, roleRecord); tier != "" && !d.cfg.Spawn.AllowsKind(tier, current.TargetKind) {
+	tier := handoffTier(current.Role, roleRecord)
+	if tier != "" && !d.cfg.Spawn.AllowsKind(tier, current.TargetKind) {
 		return fail(tierEnginePolicyRefusal(tier, current.TargetKind, fmt.Sprintf("spawn.%s_allowed_kinds", tier)))
 	}
-
-	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, extraArgs, d.cfg.Worker, allowPolicyOverride)
-	if policyErr != nil {
-		recordGateEventBestEffort(ctx, env, "handoff_spawn_policy", false, policyErr.Error())
-		return fail(storeFailure(policyErr))
+	selection, launchFailure := resolveSpawnLaunch(d.cfg.Spawn, current.TargetKind, true, profile, profileSet, tier)
+	if launchFailure != nil {
+		return fail(launchFailure)
 	}
+	if selection.launcher != "" {
+		if launcherFailure := validateLauncherExecutable(selection.path, selection.launcher); launcherFailure != nil {
+			return fail(launcherFailure)
+		}
+	}
+	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier)
+	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "handoff_spawn_policy", selection, tierArgs, extraArgs, tierArgsKey, current.TargetKind, d.cfg.Worker, allowPolicyOverride)
+	if argFailure != nil {
+		return fail(argFailure)
+	}
+	selection.expandTierArgs(effectiveArgs, len(tierArgs), current.Role)
 
 	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)
@@ -163,8 +174,13 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 	if !cwdSet && outgoing != nil {
 		cwd = outgoing.CWD
 	}
+	if err := runSpawnPreCommand(ctx, env.Runner, selection.launch, timeout); err != nil {
+		return fail(&failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
+			message: fmt.Sprintf("%s.pre_command failed: %v", selection.path, err),
+			next:    "Check the pre_command program and what it prepares, then retry."})
+	}
 
-	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, nil)
+	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, spawnPaneEnv(selection.launch))
 	if err != nil {
 		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Check that herdr is running and the workspace is available."})
 	}
@@ -175,7 +191,12 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 	}
 
 	tempName := uniqueHandoffAgentName(id, agents)
-	shellReady, err := startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
+	var shellReady bool
+	if selection.launcher == "" {
+		shellReady, err = startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
+	} else {
+		shellReady, err = startAgentWithLauncher(ctx, client, tempName, current.TargetKind, ref.PaneID, selection.launcher, timeout, effectiveArgs)
+	}
 	if err != nil {
 		cleanupOnFail()
 		message := err.Error()
@@ -701,7 +722,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 	finalWorkspaceID := target.WorkspaceID
 	leadArrangementFailed := false
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
-		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
+		arr, arrErr := arrangeMetaTab(ctx, env.Runner, d.root, d.local.MachineID, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
 			finalTabID = arr.TabID
 		}
@@ -719,7 +740,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 			return report(env, asJSON, r)
 		}
 		if activeLead {
-			arr, arrErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, "")
+			arr, arrErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, current.Role, target.PaneID, target.TabID, target.WorkspaceID, true, "")
 			if arr.TabID != "" {
 				finalTabID = arr.TabID
 			}
@@ -885,6 +906,7 @@ type arrangeMetaResult struct {
 	PaneID       string   `json:"pane_id"`
 	TabID        string   `json:"tab_id"`
 	WorkspaceID  string   `json:"workspace_id"`
+	BlockingRole string   `json:"-"`
 	Moved        bool     `json:"moved"`
 	EvictedPanes []string `json:"evicted_panes,omitempty"`
 	Label        string   `json:"label,omitempty"`
@@ -896,7 +918,7 @@ func newHandoffArrangeMetaCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "arrange-meta [--pane PANE_ID] [--label LABEL]",
-		Short: "Place Meta alone in the first tab of its herdr workspace and apply its tab label",
+		Short: "Place Meta first when no other active role holds the tab and apply its tab label",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runHandoffArrangeMeta(cmd.Context(), env, paneID, label, asJSON))
@@ -1007,7 +1029,7 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 		agentKind = stored.AgentKind
 	}
 
-	res, err := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+	res, err := arrangeMetaTab(ctx, env.Runner, d.root, d.local.MachineID, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
 	if err != nil {
 		if res.Moved && res.TabID != "" {
 			_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
@@ -1036,11 +1058,11 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 	return report(env, asJSON, r)
 }
 
-func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
-	return arrangeRoleTab(ctx, runner, paneID, currentTabID, workspaceID, enforceFirstTab, label)
+func arrangeMetaTab(ctx context.Context, runner command.Runner, storeRoot, machineID, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+	return arrangeRoleTab(ctx, runner, storeRoot, machineID, store.Meta, paneID, currentTabID, workspaceID, enforceFirstTab, label)
 }
 
-func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+func arrangeRoleTab(ctx context.Context, runner command.Runner, storeRoot, machineID, roleName, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
 	res := arrangeMetaResult{
 		PaneID:      paneID,
 		TabID:       currentTabID,
@@ -1052,6 +1074,16 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 	}
 	if runner == nil {
 		return res, fmt.Errorf("herdr runner unavailable")
+	}
+	var activeRoles []store.RoleRecord
+	if enforceFirstTab {
+		if err := store.Read(ctx, storeRoot, func(s *store.Snapshot) error {
+			var err error
+			activeRoles, err = s.Roles()
+			return err
+		}); err != nil {
+			return res, fmt.Errorf("read active roles before arranging first tab: %w", err)
+		}
 	}
 	client := herdr.Client{Runner: runner}
 	if enforceFirstTab {
@@ -1081,6 +1113,39 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 			}
 		}
 		if firstTabID != "" {
+			panes, err := client.PaneList(ctx, targetWS)
+			if err != nil {
+				return res, err
+			}
+			roleByPane := make(map[string]string, len(activeRoles))
+			for _, role := range activeRoles {
+				if role.State != store.RoleActive || (role.Tier != store.TierMeta && role.Tier != store.TierLead) ||
+					(role.Machine != "" && role.Machine != "local" && role.Machine != machineID) || role.Role == roleName || role.PaneID == "" {
+					continue
+				}
+				roleByPane[role.PaneID] = role.Role
+			}
+			var targetFound bool
+			for _, p := range panes {
+				if p.PaneID == paneID {
+					targetFound = true
+					res.TabID = p.TabID
+					if p.WorkspaceID != "" {
+						res.WorkspaceID = p.WorkspaceID
+					}
+				}
+				if p.TabID == firstTabID {
+					if holdingRole := roleByPane[p.PaneID]; holdingRole != "" && res.BlockingRole == "" {
+						res.BlockingRole = holdingRole
+					}
+				}
+			}
+			if !targetFound {
+				return res, fmt.Errorf("pane %s is missing from the live pane list", paneID)
+			}
+			if res.BlockingRole != "" {
+				return res, nil
+			}
 			cleanLabel := strings.TrimSpace(firstTabLabel)
 			evictedTabLabel := cleanLabel
 			if strings.HasPrefix(cleanLabel, "🤖") ||
@@ -1094,10 +1159,6 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 				}
 				res.Moved = true
 				res.TabID = firstTabID
-			}
-			panes, err := client.PaneList(ctx, targetWS)
-			if err != nil {
-				return res, err
 			}
 			for _, p := range panes {
 				if p.TabID == res.TabID && p.PaneID != paneID {
@@ -1180,7 +1241,7 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 	if target == nil {
 		return
 	}
-	res, err := arrangeRoleTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, enforceFirstTab, label)
+	res, err := arrangeRoleTab(mctx, env.Runner, h.d.root, h.d.local.MachineID, roleName, target.PaneID, target.TabID, target.WorkspaceID, enforceFirstTab, label)
 	if (err != nil && !res.Moved) || res.TabID == "" {
 		return
 	}

@@ -30,10 +30,10 @@ Follow these four steps to move Meta or a Lead cleanly to a replacement session:
 2. Launch the replacement agent in a new tab with your `[worker]` defaults applied and stage the handoff:
 
    ```sh
-   herdarchy handoff spawn --id ID
+   herdarchy handoff spawn --id ID [--profile NAME]
    ```
 
-   If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
+   Use `--profile NAME` to select private launch settings, or omit it to apply `[spawn.<target-kind>]`. A profile may set `launcher` to one absolute executable path; Herdarchy quotes it and its arguments, waits for the requested kind to become ready in the new pane, then sets and clears the temporary name before staging. A missing or non-executable launcher exits `2` before creating a tab. A failing `pre_command` leaves the handoff `preparing` and opens no tab. If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
 
 3. Wait for the outgoing agent to finish its active turn and let the replacement read the handoff bundle.
 
@@ -78,4 +78,4 @@ meta_first_tab = true
 meta_tab_label = "Meta"
 ```
 
-With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
+With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed, unless another active Meta or Lead already holds it. In that case, Herdarchy leaves every pane in place and records Meta's live tab. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).

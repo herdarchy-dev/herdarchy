@@ -33,7 +33,7 @@ herdarchy
 │   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
 ├── handoff                   Transactional role handoffs (Meta rotation & Lead engine switching)
 │   ├── abort                 Cancel a preparing or staged handoff
-│   ├── arrange-meta          Place Meta alone in the first tab of its workspace and apply its tab label
+│   ├── arrange-meta          Place Meta first when no other active role holds the tab and apply its tab label
 │   ├── commit                Atomically rebind role to replacement pane (state=committed)
 │   ├── prepare               Snapshot role state and open asks (state=preparing)
 │   ├── spawn                 Start a replacement agent and stage a preparing handoff
@@ -69,7 +69,7 @@ herdarchy
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   └── list                  List recorded independent reviews
 ├── role                      Query and manage tracked roles
-│   ├── arrange               Place an active Meta or Lead alone in the first tab (--all, --label, --json)
+│   ├── arrange               Arrange an active Meta or Lead without evicting another active role (--all, --label, --json)
 │   ├── move                  Move a tracked role to another workspace and/or update its parent
 │   ├── pause                 Pause nudges and unread/silent sweep alerts until an RFC3339 timestamp
 │   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
@@ -154,14 +154,15 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 ```
 
 - `herdarchy handoff abort --id ID` — Cancels a `preparing` or `staged` handoff without modifying the role.
-- `herdarchy handoff arrange-meta [--pane PANE_ID] [--label LABEL]` — Places `meta` alone in the first tab of its `herdr` workspace (moving any other panes in that tab to new tabs without closing them), preserves custom labels on evicted tabs, applies the configured or `--label` tab name, and syncs `roles.tab_id`.
-- `herdarchy handoff commit --id ID [--keep-old]` — Transfers the role name and store binding to the staged pane. After the store commit and optional layout, it resolves the outgoing pane's current tab and closes that tab only when it contains no other pane; otherwise it closes only the outgoing pane. `--keep-old` leaves the outgoing pane open. With `lead_first_tab` enabled, it places the active Lead in the first tab and reapplies its managed label; custom labels stay on other evicted tabs.
+- `herdarchy handoff arrange-meta [--pane PANE_ID] [--label LABEL]` — Places `meta` alone in the first tab of its `herdr` workspace when no other active Meta or Lead is there (moving other panes to new tabs without closing them), preserves custom labels on evicted tabs, applies the configured or `--label` tab name, and syncs `roles.tab_id`. If another active Meta or Lead holds the first tab, it leaves the layout in place and records Meta's live tab.
+- `herdarchy handoff commit --id ID [--keep-old]` — Transfers the role name and store binding to the staged pane. After the store commit and optional layout, it resolves the outgoing pane's current tab and closes that tab only when it contains no other pane; otherwise it closes only the outgoing pane. `--keep-old` leaves the outgoing pane open. With `lead_first_tab` enabled, it places the active Lead in the first tab and reapplies its managed label unless another active Meta or Lead holds that tab; then it leaves panes in place and records the replacement's live tab. The outgoing pane of the same role does not block the replacement. Custom labels stay on other evicted tabs.
   - **Caller and state guards**: Must be run by the incoming agent (after reading the bundle), the parent role, or an operator shell (no `HERDR_PANE_ID`); running from the outgoing pane exits `2` (`handoff_invalid`). Refuses while the outgoing agent is `working`, while allowing `idle`, `done`, `blocked`, `unknown`, or a gone outgoing pane.
   - **Name move and rollback**: Clears the role name from the outgoing pane (`herdr agent rename <outgoing> --clear`) when present, then assigns it to the staged pane (`herdr agent rename <staged> <role>`). If either rename fails, `commit` restores the previous names, leaves the store unchanged, and exits `75`.
-  - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, also arranges `meta` alone in its workspace's first tab and renames that tab before recording `roles.tab_id`.
+  - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, also arranges `meta` in its workspace's first tab when no other active Meta or Lead holds it; otherwise it leaves the layout in place and records the live tab.
   - **Outgoing pane verification**: A failed close or post-close check exits `75` and names any outgoing pane and tab that remain. The role binding is already committed when this cleanup error is reported.
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — Snapshots role state and open asks to a handoff bundle file.
-- `herdarchy handoff spawn --id ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies `[worker]` defaults, clears its temporary name, and stages the handoff.
+- `herdarchy handoff spawn --id ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies launch settings and policy, clears its temporary name, and stages the handoff.
+  - `--profile NAME` replaces `[spawn.<target-kind>]` with a private `[spawn.profiles.NAME]` block, using the same kind and `[worker]` policy rules as `worker spawn --profile`. Profile launches do not inject `[worker]` defaults; caller `AGENT_ARGS` are checked against them and need `--allow-policy-override` to differ. A profile may set `launcher` to one absolute executable path; Herdarchy quotes the path and arguments for the shell, waits for the requested agent kind to become ready in the pane, then assigns the temporary name before clearing it and staging the handoff. Without a profile, `handoff spawn` applies the target kind's `pre_command`, `env`, and `extra_args`. A failed `pre_command` creates no tab, exits `75`, and leaves the handoff `preparing`.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — Verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
 - `herdarchy handoff status [--role ROLE] [--all]` — Lists open (or all) handoff records.
 
@@ -240,7 +241,7 @@ Inspect live-versus-tracked role alignment and manage the local SQLite store (se
 
 ### Roles (`role`)
 
-- `herdarchy role arrange [ROLE | --all] [--label LABEL] [--json]` — Repairs tab placement for an active Meta or Lead by moving it into the first tab without taking focus. With no role, it uses the tracked role in `HERDR_PANE_ID`; `--all` arranges all active local Meta and Lead roles and refuses when selected roles share a workspace. Meta uses `handoff.meta_tab_label` unless `--label` overrides it. Lead labels stay managed (`🤖 ...`), so `--label` is refused for a Lead. The command updates `roles.tab_id`; `handoff arrange-meta` uses the same placement helper.
+- `herdarchy role arrange [ROLE | --all] [--label LABEL] [--json]` — Repairs tab placement for an active Meta or Lead by moving it into the first tab without taking focus. If another active Meta or Lead holds the first tab, it refuses with exit `2`, names that role, leaves panes in place, and records the target pane's live tab. With no role, it uses the tracked role in `HERDR_PANE_ID`; `--all` arranges all active local Meta and Lead roles and refuses when selected roles share a workspace. Meta uses `handoff.meta_tab_label` unless `--label` overrides it. Lead labels stay managed (`🤖 ...`), so `--label` is refused for a Lead. The command updates `roles.tab_id`; `handoff arrange-meta` uses the same placement helper.
 - `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — Moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or into a new background workspace (`--new-workspace --no-focus`, without creating a spare shell tab), projects the role name and current status onto its tab label, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role pause [--role R] --until RFC3339 [--reason TEXT] [--json]` — Pauses nudges and `unread`/`silent` sweep alerts for an active role (defaulting to `HERDR_PANE_ID`) until a future UTC timestamp; expired pauses clear automatically on the next `mail sweep` or `mail send`.
 - `herdarchy role rename OLD NEW` — Atomically renames a live idle or done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
@@ -275,17 +276,21 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
     extra_args = ["--remote-control"]
     ```
 
-    `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear right after `--` in `herdr agent start` ahead of `AGENT_ARGS`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If `extra_args` ends with a bare flag (no `=value`) and `AGENT_ARGS` begins with a positional value, `spawn` refuses so the flag cannot consume that value; start `AGENT_ARGS` with a flag or use `--flag=value`.
+    `pre_command` runs after policy checks and must succeed; failure creates no pane and exits `75` (`spawn_pre_command_failed`). `env` passes through `herdr tab create --env` (for `--implementation`, where `herdr worktree create` takes no environment, Herdarchy starts the agent in a new tab of the worktree workspace with `env` applied and closes the initial tab). `extra_args` appear before `AGENT_ARGS` in `herdr agent start`, and `[worker]` policy checks validate both—refusing conflicts with exit `2`. If a launch argument list ends with a bare flag (no `=value`) and the next list begins with a positional value, `spawn` refuses so the flag cannot consume that value; start the next list with a flag or use `--flag=value`.
 
-  - **Named launch profiles**: `--profile NAME` selects a `[spawn.profiles.NAME]` block from `private.toml`. The block requires `kind = "claude"`, `"codex"`, or `"agy"` and may set `pre_command`, `env`, and `extra_args`. It replaces the matching `[spawn.<kind>]` block completely. When `--kind` is omitted, the profile supplies the kind ahead of `lead_default_kind`; a conflicting `--kind` or unknown profile exits `2` before launch side effects. A profile's launch arguments and environment are not checked against or combined with `[worker]` defaults. Defaults are not injected; caller `AGENT_ARGS` are still checked against those defaults and need `--allow-policy-override` to differ. The trailing-flag check also applies to profile `extra_args`.
+  - **Named launch profiles**: `--profile NAME` selects a `[spawn.profiles.NAME]` block from `private.toml`. The block requires `kind = "claude"`, `"codex"`, or `"agy"` and may set `launcher`, `pre_command`, `env`, and `extra_args`. `launcher`, when present, must be one absolute executable path; it is shell-quoted and invoked with the same ordered agent arguments as a normal start. Herdarchy waits for that kind to be ready in the new pane before assigning the role name. The profile replaces the matching `[spawn.<kind>]` block completely. When `--kind` is omitted, the profile supplies the kind ahead of `lead_default_kind`; a conflicting `--kind` or unknown profile exits `2` before launch side effects. A missing or non-executable launcher exits `2` before launch side effects. A profile's launch arguments and environment are not checked against `[worker]` defaults. With a profile, defaults are not injected into the launched arguments; caller `AGENT_ARGS` are checked against them and need `--allow-policy-override` to differ. A profile may set `skip_tier_args = true` to omit Lead/meta arguments.
 
     ```toml
     [spawn.profiles.example-alt]
     kind = "codex"
+    launcher = "/opt/example/bin/agent-wrapper" # optional executable path
     pre_command = ["example-prepare"]
     env = { EXAMPLE_MODE = "alternate" }
     extra_args = ["--model", "model-example"]
+    skip_tier_args = true # omit Lead/meta arguments for this launch
     ```
+
+  - **Lead and meta launch arguments**: `[spawn.tier_args.lead]` and `[spawn.tier_args.meta]` map agent kinds to argument lists. They are inserted between launch `extra_args` and caller `AGENT_ARGS` for Lead and meta launches, including handoffs. `{role}` becomes the role name; Workers never receive these arguments. Keep model and effort in launch `extra_args`, because Patrol `launch_drift` does not read `tier_args`.
 
   - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
 

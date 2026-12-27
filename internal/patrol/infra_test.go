@@ -50,6 +50,25 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 		{"codex usage tip after finished turn", "Finished turn.\n\n" + usageTip, "", false},
 		{"usage hint", "Hint: check your account usage limit with /usage.", "", false},
 		{"usage limit mentioned in prose", "The /usage command shows account usage limit resets.", "", false},
+		{"auth banner without glyph", "Login reached its time limit; sign in to continue.", InfraAPIAuthExpired, true},
+		{"auth banner with glyph", "⚠ Login reached its time limit; sign in to continue.", InfraAPIAuthExpired, true},
+		{"rate limit banner without glyph", "Error 429: Too Many Requests", InfraAPIRateLimit, true},
+		{"rate limit banner with glyph and quote", "└ \"Error 429: Too Many Requests\"", InfraAPIRateLimit, true},
+		{"quota banner without glyph", "You've hit your usage limit.", InfraAPIQuotaLimit, true},
+		{"quota banner with glyph", "● You've hit your usage limit.", InfraAPIQuotaLimit, true},
+		{"reconnect banner without glyph", "Stream disconnected before completion", InfraAPIReconnecting, true},
+		{"reconnect banner with glyph", "⎿ Stream disconnected before completion", InfraAPIReconnecting, true},
+		{"api error banner without glyph", "API Error: upstream unavailable", InfraAPIError, true},
+		{"api error banner with glyph", "└ API Error: upstream unavailable", InfraAPIError, true},
+		{"prose says review stopped with 429", "BLOCKED: the review stopped with HTTP 429", "", false},
+		{"bullet prose mentions budget refusal", "• BLOCKED: the budget guard refused the request", "", false},
+		{"dash bullet begins with 429", "- 429 Too Many Requests was returned twice", "", false},
+		{"example rate limit check", "└ example_rate_limit: ok", "", false},
+		{"example review reports transient failure", "└ example review: transient failure (rate limit exceeded): exit status 1", "", false},
+		{"greater-than bullet before banner text", "> Error: HTTP 429 Too Many Requests", "", false},
+		{"asterisk bullet before banner text", "* Error: HTTP 429 Too Many Requests", "", false},
+		{"numbered bullet before banner text", "1. Error: HTTP 429 Too Many Requests", "", false},
+		{"tip describes usage reset", "└ Tip: usage limit resets tomorrow.", "", false},
 		{"quota hit banner with ansi", "done\n\x1b[31mYou've hit your usage limit. Try again at 3pm.\x1b[0m\n", InfraAPIQuotaLimit, true},
 		{"budget guard refusal", "Budget guard refused request.\n", InfraAPIQuotaLimit, true},
 		{"spend limit", "API Error: spend_limit_exceeded\n", InfraAPIQuotaLimit, true},
@@ -80,6 +99,14 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
+	}
+}
+
+func TestDetectQuotaOrAPIStopPreservesBannerExcerpt(t *testing.T) {
+	line := `└ "Error 429: Too Many Requests"`
+	_, excerpt, ok := DetectQuotaOrAPIStop(line)
+	if !ok || excerpt != line {
+		t.Fatalf("DetectQuotaOrAPIStop excerpt = (%q, %v), want (%q, true)", excerpt, ok, line)
 	}
 }
 
