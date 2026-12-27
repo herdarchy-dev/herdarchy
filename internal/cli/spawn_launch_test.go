@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 const spawnLaunchConfig = soloConfig + `
@@ -126,6 +127,29 @@ func TestWorkerSpawnAppliesKindLaunchSettings(t *testing.T) {
 	if got := lastAgentStart(h); !strings.HasSuffix(got, "--timeout 60000 -- --model example-model --no-daemon") {
 		t.Fatalf("codex agent start = %q", got)
 	}
+	for _, args := range [][]string{
+		{"worker-example-bad", "--kind", "agy", "--workflow", "unknown"},
+		{"worker-example-bad", "--kind", "agy", "--max-rework", "1"},
+		{"worker-example-bad", "--kind", "agy", "--workflow", "impl-review", "--max-rework", "-1"},
+	} {
+		code, doc := spawnResult(h, args...)
+		assertError(t, code, doc, ExitError, "invalid_invocation")
+	}
+	persist := func(name, workflow, limit, want string) {
+		args := []string{name, "--kind", "agy", "--task", strings.TrimPrefix(name, "worker-example-"), "--workflow", workflow}
+		if limit != "" {
+			args = append(args, "--max-rework", limit)
+		}
+		if code, doc := spawnResult(h, args...); code != ExitOK || doc["outcome"] != "ok" {
+			t.Fatalf("spawn %s: exit=%d doc=%v", name, code, doc)
+		}
+		got := storetest.Rows(t, h.storeRoot(), "SELECT workflow||'|'||max_rework FROM roles WHERE role='"+name+"'")
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s stored workflow = %v, want %s", name, got, want)
+		}
+	}
+	persist("worker-example-workflow", "impl-review", "", "impl-review|3")
+	persist("worker-example-prflow", "impl-review-pr", "7", "impl-review-pr|7")
 }
 
 func TestCodexWorkerSpawnDaemonArgumentOverrides(t *testing.T) {

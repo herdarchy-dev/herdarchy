@@ -88,8 +88,9 @@ herdarchy
 │   ├── consult               Open, relaunch, mark, clear, or hand off from a consultation pane
 │   │   └── handoff           Send a waking ask or note from a marked consultation pane
 │   └── create                Open a background non-agent shell tab in herdr
-├── tree                      Inspect live agents and planned fixes
-│   └── plan                  Compare live agents with tracked roles and print proposed fixes
+├── tree                      Inspect live agents and role state
+│   ├── plan                  Compare live agents with tracked roles and print proposed fixes
+│   └── show                  Show role, ask, dependency, workflow, and bottleneck state
 ├── worker                    Manage the Meta -> Lead -> Worker hierarchy
 │   ├── adopt                 Register an already-running herdr agent into the local store
 │   ├── collect               Collect a finished role and close its tab or clean worktree (--keep-open, --close, --remove-worktree)
@@ -229,6 +230,7 @@ Patrol and cleanup skip panes marked with `herdarchy-consult=1`, including untra
 Inspect live-versus-tracked role alignment and manage the local SQLite store (see the [Store guide](../site/content/docs/guides/store.md) for `private.toml` setup):
 
 - `herdarchy tree plan [--json]` — Compares live `herdr` agents against tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands while leaving empty shell workspaces untouched.
+- `herdarchy tree show [--format text] [--all] [--json]` — Shows the role hierarchy, open asks, dependency edge states, derived workflow stage and rework count, and transitive `blocks=N` counts. Live status falls back to store data when `herdr` is unavailable; `--all` includes collected and closed roles.
 - `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and active Meta/Lead engine policy drift.
 - `herdarchy store init --target TARGET` — Initializes the local SQLite store at the current schema version for the target named in `deployment.local_target`.
 - `herdarchy store migrate` — Creates a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
@@ -254,7 +256,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
   - **Safety guards**: Refuses when open asks or active children remain unless `--force` is given, and exits `2` when the linked worktree has uncommitted changes (tracked, staged, or untracked non-ignored files) or its `git status` check fails.
   - **Dirty worktrees and fallback**: `--force` never removes a dirty worktree—commit or stash first, or pass `--keep-open --force` to collect the role while keeping the worktree. Herdarchy never passes `--force` to `herdr` or `git` during worktree removal, and falls back to `git -C <repo_root> worktree remove` if `herdr` returns `workspace_not_found` while the directory still exists on disk.
 - `herdarchy worker list [--tree] [--all]` — Lists active (or all) tracked roles alongside their live `herdr` status and open-ask counts.
-- `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead] [--ask TEXT|--prompt-file FILE --after REF...]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask gated by repeatable prerequisites.
+- `herdarchy worker spawn [NAME] --kind claude|codex|agy [--as worker|lead] [--workflow impl-review|impl-review-pr [--max-rework N]] [--ask TEXT|--prompt-file FILE --after REF...]` — Creates a pane or linked worktree, starts the agent under policy defaults, records the hierarchy, and optionally files an initial ask gated by repeatable prerequisites. A workflow defaults to three rework reviews; `--max-rework` requires `--workflow` and must be non-negative.
 
   - **Placement**: Non-implementation roles open a background `herdr` tab (`--cwd`); implementation roles pass `--implementation --repo PATH --branch NAME [--base REF]` to run in a dedicated Git worktree workspace.
   - **Policy defaults**: Enforces `[worker]` defaults (`default_model`, `default_effort`, `default_permission_mode`) and refuses disallowed bypass flags.

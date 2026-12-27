@@ -35,7 +35,7 @@ type treePlanRow struct {
 }
 
 func newTreeCmd(env Env) *cobra.Command {
-	return newParent("tree", "Inspect live agents and planned fixes", newTreePlanCmd(env))
+	return newParent("tree", "Inspect live agents and role state", newTreeShowCmd(env), newTreePlanCmd(env))
 }
 
 func newTreePlanCmd(env Env) *cobra.Command {

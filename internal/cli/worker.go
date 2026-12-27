@@ -39,6 +39,9 @@ type workerSpawnOpts struct {
 	nameSet             bool
 	kind                string
 	tier                string
+	workflow            string
+	maxRework           int
+	maxReworkSet        bool
 	task                string
 	project             string
 	engine              string
@@ -79,11 +82,14 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 				}
 			}
 			o.askSet = cmd.Flags().Changed("ask")
+			o.maxReworkSet = cmd.Flags().Changed("max-rework")
 			return done(runWorkerSpawn(cmd.Context(), env, o))
 		},
 	}
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required for workers; lead kinds must be in spawn.lead_allowed_kinds)")
 	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
+	cmd.Flags().StringVar(&o.workflow, "workflow", "", "bounded implementation workflow: impl-review or impl-review-pr")
+	cmd.Flags().IntVar(&o.maxRework, "max-rework", 0, "maximum REJECT reviews before escalation (requires --workflow; defaults to 3)")
 	cmd.Flags().StringVar(&o.task, "task", "", "short task slug used to generate a worker name")
 	cmd.Flags().StringVar(&o.project, "project", "", "project slug used to generate a lead name (defaults from the caller's working directory, not --repo)")
 	cmd.Flags().StringVar(&o.engine, "engine", "", "worker engine name when it cannot be inferred from the selected model")
@@ -760,6 +766,22 @@ func placementRefusal(message, next string) *failure {
 
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
+	reject := func(message, next string) int {
+		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: message, next: next}
+		return report(env, o.asJSON, r)
+	}
+	if o.workflow != "" && o.workflow != store.WorkflowImplReview && o.workflow != store.WorkflowImplReviewPR {
+		return reject(fmt.Sprintf("--workflow must be impl-review or impl-review-pr (got %q)", o.workflow), "Pass --workflow impl-review or --workflow impl-review-pr.")
+	}
+	if o.maxRework < 0 {
+		return reject("--max-rework must not be negative", "Pass a non-negative --max-rework value.")
+	}
+	if o.workflow == "" && o.maxReworkSet {
+		return reject("--max-rework requires --workflow", "Pass --workflow impl-review or --workflow impl-review-pr with --max-rework.")
+	}
+	if o.workflow != "" && !o.maxReworkSet {
+		o.maxRework = store.DefaultMaxRework
+	}
 	for _, ref := range o.after {
 		if _, err := store.ParseDepRef(ref); err != nil {
 			r.failure = storeFailure(err)
@@ -1219,6 +1241,8 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			WorktreePath: ref.WorktreePath,
 			RepoRoot:     ref.RepoRoot,
 			AgentKind:    o.kind,
+			Workflow:     o.workflow,
+			MaxRework:    o.maxRework,
 		})
 		if werr != nil {
 			return werr

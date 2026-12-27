@@ -51,7 +51,7 @@ Keep these rules in mind when running or configuring independent reviews:
 
 Roles with `workflow = "impl-review"` must record passing `evidence run` or a waiver before review, then reach an `ACCEPT` review before filing `DONE`. Roles with `workflow = "impl-review-pr"` also need passing PR checks and an answered, non-denied merge approval before `DONE`. These stages are derived from records for the current HEAD, so a new commit returns the role to implementation automatically. Roles with no workflow keep the existing gates.
 
-The role's `max_rework` bounds REJECT reviews on its branch; zero uses the default of three. Reaching the limit blocks further review and sends a deduplicated waking note to the parent role.
+Spawn a Worker with `herdarchy worker spawn --workflow impl-review` or `--workflow impl-review-pr`; `--max-rework` overrides the default of three REJECT reviews. Use `herdarchy tree show` to view each role's derived stage and rework count. Reaching the limit blocks further review and sends a deduplicated waking note to the parent role.
 
 ## Decisions and approvals
 
