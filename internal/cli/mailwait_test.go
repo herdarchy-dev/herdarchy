@@ -277,6 +277,7 @@ func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
 	h.closeRoles("w1")
 	h.bindRole("w2", workerPane)
 	p.set(`"name":"w1"`, `"name":"w2"`)
+	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
 	if got := h.turn("w2"); got != session+"|idle" {
 		t.Fatalf("turn of w2 %q", got)
 	}
