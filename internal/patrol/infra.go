@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Generic OpenSSH error and agent API/quota stop classification codes.
@@ -25,8 +26,9 @@ const (
 )
 
 var (
-	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?<>]*[ -/]*[@-~]`)
-	ansiOSCRe = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiCSIRe             = regexp.MustCompile(`\x1b\[[0-9;?<>]*[ -/]*[@-~]`)
+	ansiOSCRe             = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	stoppedSignInBannerRe = regexp.MustCompile(`^stopped \S+ ago: sign-in expired(?:[.: ]|$)`)
 )
 
 // StripANSI removes terminal escape sequences for text inspection.
@@ -119,6 +121,37 @@ func ClassifySSHError(errText string) (code, summary, nextAction string) {
 
 const quotaInspectTailLines = 25
 
+var quotaStopBannerPrefixes = []string{
+	"api error:",
+	"error:",
+	"error 429",
+	"agent executor error:",
+	"error running remote compact task:",
+	"login reached its time limit",
+	"not logged in",
+	"authentication expired",
+	"remote control disconnected",
+	"you've hit your",
+	"connection failed",
+	"stream disconnected",
+	// These are existing positive cases and are rendered as standalone banners.
+	"budget guard refused",
+	"reconnecting...",
+}
+
+func hasQuotaStopBannerPrefix(line string) bool {
+	line = strings.TrimLeftFunc(line, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("⚠∷●■⎿└\"'`“”‘’«»„‟", r)
+	})
+	lower := strings.ToLower(line)
+	for _, prefix := range quotaStopBannerPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return stoppedSignInBannerRe.MatchString(lower)
+}
+
 // DetectQuotaOrAPIStop checks the bottom visible lines of a pane for standard
 // API rate-limit, quota/spend exhaustion, or stalled reconnect banners.
 func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
@@ -135,6 +168,9 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
 		if line == "" {
+			continue
+		}
+		if !hasQuotaStopBannerPrefix(line) {
 			continue
 		}
 		lower := strings.ToLower(line)
