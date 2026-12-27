@@ -14,14 +14,12 @@ import (
 )
 
 type handoffTestRunner struct {
-	agents          string
-	failRename      string // the exact `herdr agent rename` args that fail
-	renames         []string
-	tabLabels       map[string]string
-	tabRenames      []string
-	panes           []handoffTestPane
-	paneCloses      []string
-	preserveOnClose bool
+	agents     string
+	failRename string // the exact `herdr agent rename` args that fail
+	renames    []string
+	tabLabels  map[string]string
+	tabRenames []string
+	panes      []handoffTestPane
 }
 
 type handoffTestPane struct {
@@ -77,10 +75,7 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	if name == "herdr" && len(args) == 3 && args[0] == "pane" && args[1] == "close" {
-		r.paneCloses = append(r.paneCloses, args[2])
-		if !r.preserveOnClose {
-			r.removePanes(func(p handoffTestPane) bool { return p.PaneID == args[2] })
-		}
+		r.removePanes(func(p handoffTestPane) bool { return p.PaneID == args[2] })
 		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	if name == "herdr" && len(args) == 4 && args[0] == "agent" && args[1] == "rename" {
