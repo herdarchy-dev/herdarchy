@@ -57,6 +57,17 @@ func refusesWorktreeStmt(stmt *syntax.Stmt, s *worktreeState) bool {
 			*s = left
 			return refusesWorktreeStmt(chain.Y, s)
 		}
+		if chain.Op == syntax.OrStmt {
+			if refusesWorktreeStmt(chain.Y, &right) {
+				return true
+			}
+			if left.cwd != right.cwd {
+				s.cwd = ""
+			} else {
+				s.cwd = left.cwd
+			}
+			return false
+		}
 		return refusesWorktreeStmt(chain.Y, &right)
 	}
 	if stmt.Background || stmt.Coprocess || stmt.Negated {
@@ -76,6 +87,8 @@ func refusesWorktreeCommand(cmd syntax.Command, s *worktreeState) bool {
 			}
 			if len(args) == 0 {
 				s.cwd = s.home
+			} else if len(args) == 1 && wordIs(args[0], "-") {
+				s.cwd = ""
 			} else if len(args) == 1 {
 				if dir, ok := worktreeWord(args[0], s.home); ok {
 					s.cwd = worktreePath(dir, s.cwd)
@@ -125,56 +138,7 @@ func refusesWorktreeCall(call *syntax.CallExpr, s *worktreeState) bool {
 	if !ok || filepath.Base(name) != "git" {
 		return false
 	}
-	home := s.home
-	for _, a := range call.Assigns {
-		if a.Name != nil && a.Name.Value == "HOME" {
-			if value, ok := worktreeWord(a.Value, home); ok {
-				home = worktreePath(value, s.cwd)
-			} else {
-				home = ""
-			}
-		}
-	}
-	home = envWorktreeHome(call.Args, home, s.cwd)
-	return refusesGitWorktreeArgs(args[1:], home, s.cwd)
-}
-
-func envWorktreeHome(args []*syntax.Word, home, cwd string) string {
-	if len(args) == 0 || !wordIs(args[0], "env") {
-		return home
-	}
-	for i := 1; i < len(args); {
-		arg, ok := worktreeWord(args[i], home)
-		if !ok {
-			if strings.HasPrefix(leadingShellLiteral(args[i]), "HOME=") {
-				return ""
-			}
-			return home
-		}
-		if arg == "--" {
-			return home
-		}
-		if isShellAssignment(arg) {
-			if key, value, found := strings.Cut(arg, "="); found && key == "HOME" {
-				home = worktreePath(value, cwd)
-			}
-			i++
-			continue
-		}
-		if arg == "-u" || arg == "--unset" {
-			if i+1 < len(args) && wordIs(args[i+1], "HOME") {
-				home = ""
-			}
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			i++
-			continue
-		}
-		return home
-	}
-	return home
+	return refusesGitWorktreeArgs(args[1:], s.home, s.cwd)
 }
 
 func worktreeWord(word *syntax.Word, home string) (string, bool) {

@@ -73,16 +73,16 @@ When an ask, task, or decision has [prerequisites](/docs/guides/mail/), evidence
 
 The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before every shell command. When a command is blocked, it never executes and the agent receives the sanctioned replacement:
 
-| Refused                                                                                                                                                            | Use instead                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| Starting an agent with `herdr agent start`                                                                                                                         | `herdarchy worker spawn`                                               |
+| Refused | Use instead |
+|---|---|
+| Starting an agent with `herdr agent start` | `herdarchy worker spawn` |
 | Starting `claude`, `codex`, or `agy` with `herdr pane run` (including through `sh -c`, `env`, or similar wrappers); other `herdr pane run` commands remain allowed | `herdarchy worker spawn`, or `herdarchy review` for a read-only review |
-| `git worktree add`                                                                                                                                                 | `herdarchy worker spawn --implementation`                              |
-| `git worktree remove` under managed roots                                                                                                                          | `herdarchy worker collect / cleanup --apply`                           |
-| `herdr tab rename` and `herdr tab set-title`                                                                                                                       | Nothing; the hooks manage tab labels                                   |
-| Skipping Git hooks, for example with `--no-verify` or `core.hooksPath`                                                                                             | Fix what the hook reports                                              |
-| `gh pr merge` without `--match-head-commit`, an approval, and an `ACCEPT` review for HEAD                                                                          | `herdarchy decision` and `herdarchy review`                            |
-| Pull request, issue, release, or commit text that fails the lint rules                                                                                             | Correct the text; check it with `herdarchy gate text`                  |
+| `git worktree add` | `herdarchy worker spawn --implementation` |
+| `git worktree remove` under managed roots | `herdarchy worker collect` or `herdarchy cleanup --apply` |
+| `herdr tab rename` and `herdr tab set-title` | Nothing; the hooks manage tab labels |
+| Skipping Git hooks, for example with `--no-verify` or `core.hooksPath` | Fix what the hook reports |
+| `gh pr merge` without `--match-head-commit`, an approval, and an `ACCEPT` review for HEAD | `herdarchy decision` and `herdarchy review` |
+| Pull request, issue, release, or commit text that fails the lint rules | Correct the text; check it with `herdarchy gate text` |
 
 By default, `[hierarchy] mode` is set to `"warn"`. Setting `mode = "enforce"` in the `[hierarchy]` table also causes the command gate to refuse direct `herdr` commands that create, rename, or move tabs, workspaces, and agents, requiring `herdarchy tab create`, `role rename`, and `role move` instead.
 
