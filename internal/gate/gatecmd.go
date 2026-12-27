@@ -23,7 +23,8 @@ func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text,
 // RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
 const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc](?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+))`
 
-var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?((?:"[^"]*"|'[^']*'|[^;&|\s'"])+)`)
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*((?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^;&|\s]*)\s+)*)(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?((?:"[^"]*"|'[^']*'|[^;&|\s'"])+)`)
+var reGitHomeAssignment = regexp.MustCompile(`(?:^|\s)HOME=("[^"]*"|'[^']*'|[^;&|\s]*)`)
 
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
@@ -33,25 +34,45 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	for _, match := range reGitWorktreeRemoveTarget.FindAllStringSubmatch(text, -1) {
 		at := start + strings.Index(text[start:], match[0])
 		start = at + len(match[0])
-		gitCwd, cwdKnown := shellCwdBefore(text, at, cwd)
-		if cwdKnown {
-			gitCwd, cwdKnown = gitWorktreeRemoveCwd(match[2], gitCwd, home)
-		}
-		path, ok := resolveWorktreePath(match[3], home)
+		shellCwd, cwdKnown := cwd, at == 0
+		homes, ok := worktreeRemoveHomes(match[2], home)
 		if !ok {
 			return true
 		}
-		base := cwd
-		if cwdKnown {
-			base = gitCwd
-		} else if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") {
-			return true
-		}
-		if managedHerdrWorktreePath(path, home, base) {
-			return true
+		for _, expansionHome := range homes {
+			gitCwd := shellCwd
+			gitCwdKnown := cwdKnown
+			if gitCwdKnown {
+				gitCwd, gitCwdKnown = gitWorktreeRemoveCwd(match[3], gitCwd, expansionHome)
+			}
+			path, ok := resolveWorktreePath(match[4], expansionHome)
+			if !ok {
+				return true
+			}
+			base := cwd
+			if gitCwdKnown {
+				base = gitCwd
+			} else if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") {
+				return true
+			}
+			if managedHerdrWorktreePath(path, home, base) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func worktreeRemoveHomes(prefix, home string) ([]string, bool) {
+	homes := []string{home}
+	for _, match := range reGitHomeAssignment.FindAllStringSubmatch(prefix, -1) {
+		value := strings.Trim(match[1], `"'`)
+		if strings.ContainsAny(value, "$'\"`~\\*?[]") {
+			return nil, false
+		}
+		homes = append(homes, value)
+	}
+	return homes, true
 }
 
 func resolveWorktreePath(raw, home string) (string, bool) {
@@ -61,30 +82,6 @@ func resolveWorktreePath(raw, home string) (string, bool) {
 	}
 	path, err := expand.Literal(&expand.Config{Env: expand.ListEnviron("HOME=" + home)}, call.Args[1])
 	return path, err == nil
-}
-
-func shellCwdBefore(text string, offset int, cwd string) (string, bool) {
-	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
-	if len(text) > MaxLiftBytes || err != nil {
-		return "", false
-	}
-	for _, stmt := range f.Stmts {
-		if int(stmt.Pos().Offset()) >= offset {
-			break
-		}
-		if containsCD(stmt) {
-			if !plainCDStmt(stmt) {
-				return "", false
-			}
-			call := stmt.Cmd.(*syntax.CallExpr)
-			dir, _ := plainWord(call.Args[1])
-			if !filepath.IsAbs(dir) {
-				dir = filepath.Join(cwd, dir)
-			}
-			cwd = filepath.Clean(dir)
-		}
-	}
-	return cwd, true
 }
 
 func gitWorktreeRemoveCwd(options, cwd, home string) (string, bool) {

@@ -1435,10 +1435,7 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-// removeWorktreeWithFallback removes rl's herdr worktree workspace. If the
-// checkout is already absent or herdr cannot remove a missing worktree, it
-// closes the workspace directly and prunes stale Git worktree metadata when
-// the repository root is known. It never forces worktree removal.
+// removeWorktreeWithFallback closes missing worktree workspaces and prunes stale Git metadata.
 func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
 	worktreeMissing := rl.WorktreePath == ""
 	if rl.WorktreePath != "" {
@@ -1469,7 +1466,6 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 		} else if !os.IsNotExist(err) {
 			return false, fmt.Errorf("could not verify worktree %s is absent after Git removal: %w", rl.WorktreePath, err)
 		}
-		worktreeMissing = true
 	}
 	closed, closeErr := closeWorktreeWorkspaceFallback(ctx, env, client, rl)
 	if closeErr != nil {
