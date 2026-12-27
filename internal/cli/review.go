@@ -38,6 +38,7 @@ func newReviewCmd(env Env) *cobra.Command {
 				prBodyFile:   prBodyFile,
 				backend:      backend,
 				profile:      profile,
+				profileSet:   cmd.Flags().Changed("profile"),
 				cwd:          cwd,
 				includePrior: includePrior,
 				asJSON:       asJSON,
@@ -72,6 +73,7 @@ type reviewFlags struct {
 	prBodyFile   string
 	backend      string
 	profile      string
+	profileSet   bool
 	cwd          string
 	includePrior bool
 	asJSON       bool
@@ -96,7 +98,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		r.failure = f
 		return report(env, fl.asJSON, r)
 	}
-	reviewConfig, backend, unsetEnv, pf := selectReviewProfile(d.cfg.Review, fl.profile, fl.backend)
+	reviewConfig, backend, unsetEnv, pf := selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend)
 	if pf != nil {
 		r.failure = pf
 		return report(env, fl.asJSON, r)
@@ -318,8 +320,8 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	return report(env, fl.asJSON, r)
 }
 
-func selectReviewProfile(cfg config.Review, profileName, backend string) (config.Review, string, []string, *failure) {
-	if profileName == "" {
+func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string) (config.Review, string, []string, *failure) {
+	if !profileSet {
 		return cfg, backend, nil, nil
 	}
 	profile, ok := cfg.Profiles[profileName]

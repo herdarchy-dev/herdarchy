@@ -16,7 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/BurntSushi/toml"
 
@@ -548,10 +547,8 @@ func validateReviewProfiles(profiles map[string]ReviewProfile) error {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("review.profiles name must not be empty")
 		}
-		for _, r := range name {
-			if unicode.IsControl(r) {
-				return fmt.Errorf("review.profiles.%q name contains a control character", name)
-			}
+		if hasControl(name) {
+			return fmt.Errorf("review.profiles.%q name contains a control character", name)
 		}
 		backend := strings.ToLower(strings.TrimSpace(profile.Backend))
 		switch backend {

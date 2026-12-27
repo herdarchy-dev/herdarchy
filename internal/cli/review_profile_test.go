@@ -23,7 +23,7 @@ func TestSelectReviewProfileReplacesBackendConfig(t *testing.T) {
 			},
 		},
 	}
-	selected, backend, unset, failure := selectReviewProfile(cfg, "example-alt", "")
+	selected, backend, unset, failure := selectReviewProfile(cfg, "example-alt", true, "")
 	if failure != nil {
 		t.Fatalf("selectReviewProfile: %v", failure)
 	}
@@ -48,6 +48,7 @@ func TestReviewProfileRefusalsHaveNoSideEffects(t *testing.T) {
 		want string
 	}{
 		{name: "unknown", args: []string{"--profile", "missing"}, want: "review_profile_not_found"},
+		{name: "empty", args: []string{"--profile", ""}, want: "review_profile_not_found"},
 		{name: "mismatch", args: []string{"--profile", "example-alt", "--backend", "agy"}, want: "review_profile_backend_mismatch"},
 	}
 	for _, tc := range cases {
