@@ -38,6 +38,9 @@ type workerSpawnOpts struct {
 	name                string
 	nameSet             bool
 	kind                string
+	kindSet             bool
+	profile             string
+	profileSet          bool
 	tier                string
 	workflow            string
 	maxRework           int
@@ -81,12 +84,15 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 					o.extraArgs = args[1:]
 				}
 			}
+			o.kindSet = cmd.Flags().Changed("kind")
+			o.profileSet = cmd.Flags().Changed("profile")
 			o.askSet = cmd.Flags().Changed("ask")
 			o.maxReworkSet = cmd.Flags().Changed("max-rework")
 			return done(runWorkerSpawn(cmd.Context(), env, o))
 		},
 	}
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required for workers; lead kinds must be in spawn.lead_allowed_kinds)")
+	cmd.Flags().StringVar(&o.profile, "profile", "", "named launch profile from private [spawn.profiles]")
 	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
 	cmd.Flags().StringVar(&o.workflow, "workflow", "", "bounded implementation workflow: impl-review or impl-review-pr")
 	cmd.Flags().IntVar(&o.maxRework, "max-rework", 0, "maximum REJECT reviews before escalation (requires --workflow; defaults to 3)")
@@ -970,8 +976,28 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = f
 		return report(env, o.asJSON, r)
 	}
-	if isLead && o.kind == "" {
-		o.kind = d.cfg.Spawn.LeadDefaultKind
+	var launch config.SpawnLaunch
+	if o.profileSet {
+		profile, ok := d.cfg.Spawn.Profile(o.profile)
+		if !ok {
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
+				message: fmt.Sprintf("unknown spawn profile %q", o.profile),
+				next:    "Choose a profile configured in private [spawn.profiles]."}
+			return report(env, o.asJSON, r)
+		}
+		if o.kindSet && o.kind != profile.Kind {
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
+				message: fmt.Sprintf("--kind %q conflicts with profile %q kind %q", o.kind, o.profile, profile.Kind),
+				next:    "Remove --kind or choose a profile with the same kind."}
+			return report(env, o.asJSON, r)
+		}
+		o.kind = profile.Kind
+		launch = profile.Launch()
+	} else {
+		if isLead && o.kind == "" {
+			o.kind = d.cfg.Spawn.LeadDefaultKind
+		}
+		launch = d.cfg.Spawn.For(o.kind)
 	}
 	if o.kind == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
@@ -995,9 +1021,8 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			parentAgent = a
 		}
 	}
-	// [spawn.<kind>] extra_args come first, so the policy checks and name
-	// generation see them together with the caller's AGENT_ARGS.
-	launch := d.cfg.Spawn.For(o.kind)
+	// Launch arguments precede the caller's AGENT_ARGS for both per-kind
+	// settings and profiles.
 	if n := len(launch.ExtraArgs); n > 0 && len(o.extraArgs) > 0 {
 		last := launch.ExtraArgs[n-1]
 		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
@@ -1008,13 +1033,24 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 	combinedArgs := append(append([]string(nil), launch.ExtraArgs...), o.extraArgs...)
-	effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
-	if policyErr != nil {
-		recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
-		r.failure = storeFailure(policyErr)
-		return report(env, o.asJSON, r)
+	if o.profileSet {
+		// Check caller-supplied flags against [worker], but do not inject its
+		// defaults or apply it to values owned by the selected profile.
+		if _, policyErr := applyWorkerPolicy(o.kind, o.extraArgs, d.cfg.Worker, o.allowPolicyOverride); policyErr != nil {
+			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
+			r.failure = storeFailure(policyErr)
+			return report(env, o.asJSON, r)
+		}
+		o.extraArgs = combinedArgs
+	} else {
+		effectiveArgs, policyErr := applyWorkerPolicy(o.kind, combinedArgs, d.cfg.Worker, o.allowPolicyOverride)
+		if policyErr != nil {
+			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
+			r.failure = storeFailure(policyErr)
+			return report(env, o.asJSON, r)
+		}
+		o.extraArgs = effectiveArgs
 	}
-	o.extraArgs = effectiveArgs
 	if !o.implementation && gitWorktreeCWD(ctx, env.Runner, cwdAbs) {
 		r.failure = &failure{code: "placement_refused", scope: "placement", exit: ExitRefused,
 			message: fmt.Sprintf("--cwd %q is inside a Git working tree", o.cwd),
@@ -1087,8 +1123,12 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		_, err := env.Runner.Run(pctx, launch.PreCommand[0], launch.PreCommand[1:]...)
 		cancel()
 		if err != nil {
+			setting := fmt.Sprintf("spawn.%s.pre_command", o.kind)
+			if o.profileSet {
+				setting = fmt.Sprintf("spawn.profiles.%s.pre_command", o.profile)
+			}
 			r.failure = &failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
-				message: fmt.Sprintf("spawn.%s.pre_command failed: %v", o.kind, err),
+				message: fmt.Sprintf("%s failed: %v", setting, err),
 				next:    "Check the pre_command program and what it prepares, then retry."}
 			return report(env, o.asJSON, r)
 		}

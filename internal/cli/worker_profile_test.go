@@ -1,0 +1,173 @@
+package cli
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type profileWorkerRunner struct{ *workerFlowRunner }
+
+func (r *profileWorkerRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "profile-setup" {
+		r.calls = append(r.calls, append([]string{name}, args...))
+		return nil, nil
+	}
+	return r.workerFlowRunner.Run(ctx, name, args...)
+}
+
+func TestWorkerSpawnProfileReplacesLaunchAndChecksCallerPolicy(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	configText := soloConfig + "\n[worker]\n" +
+		"default_model = \"model-policy\"\n" +
+		"default_effort = \"high\"\n" +
+		"default_permission_mode = \"workspace-write\"\n\n" +
+		"[spawn.codex]\npre_command = [\"kind-setup\"]\n" +
+		"env = { KIND_ONLY = \"leaked\" }\nextra_args = [\"--model\", \"model-kind\"]\n\n" +
+		"[spawn.profiles.example-alt]\nkind = \"codex\"\n" +
+		"pre_command = [\"profile-setup\", \"prepare\"]\n" +
+		"env = { PROFILE_ONLY = \"selected\" }\nextra_args = [\"--model\", \"model-profile\"]\n\n" +
+		"[naming.engines]\n\"*\" = \"codex\"\n"
+	rep := newReplay(t, clock, clock)
+	base := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: "{\"result\":{\"agents\":[{\"name\":\"meta\",\"agent\":\"claude\",\"pane_id\":\"w1:p1\",\"tab_id\":\"w1:t1\",\"workspace_id\":\"w1\",\"cwd\":\"/work\",\"agent_status\":\"working\"}]}}",
+	}
+	runner := &profileWorkerRunner{base}
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "worker-codex-profile-check", "--profile", "example-alt",
+		"--task", "profile-check", "--engine", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/profile", "--", "--model", "model-policy")
+	if code != ExitOK {
+		t.Fatalf("profile spawn exit=%d, stderr=%s", code, errOut)
+	}
+	start, tab, setup := false, false, false
+	for _, call := range base.calls {
+		switch {
+		case len(call) > 1 && call[0] == "herdr" && call[1] == "agent" && slices.Contains(call, "start"):
+			joined := strings.Join(call, " ")
+			start = strings.Contains(joined, "--model model-profile") &&
+				strings.Contains(joined, "--model model-policy") &&
+				!strings.Contains(joined, "model-kind") &&
+				!strings.Contains(joined, "model_reasoning_effort=high") &&
+				!strings.Contains(joined, "workspace-write")
+		case len(call) > 1 && call[0] == "herdr" && call[1] == "tab" && slices.Contains(call, "create"):
+			tab = slices.Contains(call, "PROFILE_ONLY=selected") && !slices.Contains(call, "KIND_ONLY=leaked")
+		case call[0] == "profile-setup":
+			setup = slices.Equal(call, []string{"profile-setup", "prepare"})
+		}
+	}
+	if !start || !tab || !setup {
+		t.Fatalf("profile launch missing or per-kind launch leaked: start=%v tab=%v setup=%v calls=%v", start, tab, setup, base.calls)
+	}
+	if !slices.ContainsFunc(base.calls, func(call []string) bool { return len(call) > 1 && call[0] == "herdr" && call[1] == "worktree" }) {
+		t.Fatalf("profile spawn did not use implementation worktree: %v", base.calls)
+	}
+
+	rep = newReplay(t, clock, clock)
+	base = &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: "{\"result\":{\"agents\":[{\"name\":\"meta\",\"agent\":\"claude\",\"pane_id\":\"w1:p1\",\"tab_id\":\"w1:t1\",\"workspace_id\":\"w1\",\"cwd\":\"/work\",\"agent_status\":\"working\"}]}}",
+	}
+	runner = &profileWorkerRunner{base}
+	args := []string{"worker", "spawn", "worker-codex-policy-check", "--profile", "example-alt", "--task", "policy-check", "--", "--model", "model-caller"}
+	code, _, errOut = runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText, args...)
+	if code != ExitRefused || !strings.Contains(errOut, "worker.default_model") {
+		t.Fatalf("caller policy mismatch exit=%d, stderr=%s", code, errOut)
+	}
+	for _, call := range base.calls {
+		if call[0] == "profile-setup" || slices.Contains(call, "create") || slices.Contains(call, "worktree") {
+			t.Fatalf("policy refusal reached launch side effects: %v", base.calls)
+		}
+	}
+	args = []string{"worker", "spawn", "worker-codex-policy-check", "--profile", "example-alt", "--task", "policy-check", "--engine", "codex", "--allow-policy-override", "--", "--model", "model-caller"}
+	code, _, errOut = runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText, args...)
+	if code != ExitOK {
+		t.Fatalf("caller override spawn exit=%d, stderr=%s", code, errOut)
+	}
+}
+
+func TestWorkerSpawnProfileInfersKindAndRefusesBeforeSideEffects(t *testing.T) {
+	configText := soloConfig + "\n[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\"profile-setup\"]\n"
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown profile", args: []string{"--profile", "missing"}},
+		{name: "empty profile", args: []string{"--profile", ""}},
+		{name: "kind mismatch", args: []string{"--profile", "example-alt", "--kind", "claude"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReplay(t, clock, clock)
+			base := &workerFlowRunner{agents: "{\"result\":{\"agents\":[]}}"}
+			runner := &profileWorkerRunner{base}
+			args := []string{"worker", "spawn", "worker-codex-refused"}
+			args = append(args, tc.args...)
+			code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText, args...)
+			if code != ExitRefused {
+				t.Fatalf("spawn exit=%d, stderr=%s", code, errOut)
+			}
+			if len(base.calls) != 0 {
+				t.Fatalf("refusal had side effects: %v", base.calls)
+			}
+		})
+	}
+}
+
+func TestWorkerSpawnProfileKeepsTrailingFlagGuard(t *testing.T) {
+	configText := soloConfig + "\n[spawn.profiles.example-alt]\n" +
+		"kind = \"codex\"\npre_command = [\"profile-setup\"]\nextra_args = [\"--guard\"]\n"
+	rep := newReplay(t, clock, clock)
+	base := &workerFlowRunner{
+		agents: "{\"result\":{\"agents\":[{\"name\":\"meta\",\"agent\":\"claude\",\"pane_id\":\"w1:p1\",\"workspace_id\":\"w1\",\"cwd\":\"/work\",\"agent_status\":\"working\"}]}}",
+	}
+	runner := &profileWorkerRunner{base}
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "worker-codex-guard", "--profile", "example-alt", "--task", "guard", "--engine", "codex", "--", "hello")
+	if code != ExitError {
+		t.Fatalf("trailing profile flag exit=%d, stderr=%s", code, errOut)
+	}
+	for _, call := range base.calls {
+		if call[0] == "profile-setup" || slices.Contains(call, "create") || slices.Contains(call, "worktree") {
+			t.Fatalf("trailing flag refusal reached launch side effects: %v", base.calls)
+		}
+	}
+}
+
+func TestWorkerSpawnProfileInfersLeadKindAndChecksAllowlist(t *testing.T) {
+	configText := soloConfig + "\n[spawn]\n" +
+		"lead_allowed_kinds = [\"claude\", \"codex\"]\nlead_default_kind = \"claude\"\n\n" +
+		"[spawn.profiles.example-alt]\nkind = \"codex\"\n"
+	rep := newReplay(t, clock, clock)
+	runner := &leadPlacementRunner{workspaces: "{\"result\":{\"workspaces\":[]}}"}
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "lead-sample", "--as", "lead", "--repo", "/synthetic/repository", "--profile", "example-alt")
+	if code != ExitOK {
+		t.Fatalf("profile lead spawn exit=%d, stderr=%s", code, errOut)
+	}
+	foundCodex := false
+	for _, call := range runner.calls {
+		if len(call) > 2 && call[0] == "herdr" && call[1] == "agent" && slices.Contains(call, "start") && slices.Contains(call, "codex") {
+			foundCodex = true
+		}
+	}
+	if !foundCodex {
+		t.Fatalf("lead profile did not override lead_default_kind: %v", runner.calls)
+	}
+
+	rep = newReplay(t, clock, clock)
+	runner = &leadPlacementRunner{workspaces: "{\"result\":{\"workspaces\":[]}}"}
+	disallowed := strings.Replace(configText, "lead_allowed_kinds = [\"claude\", \"codex\"]", "lead_allowed_kinds = [\"claude\"]", 1)
+	code, _, errOut = runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", disallowed,
+		"worker", "spawn", "lead-sample", "--as", "lead", "--repo", "/synthetic/repository", "--profile", "example-alt")
+	if code != ExitRefused {
+		t.Fatalf("disallowed profile lead exit=%d, stderr=%s", code, errOut)
+	}
+	for _, call := range runner.calls {
+		if call[0] == "herdr" {
+			t.Fatalf("disallowed profile reached herdr: %v", runner.calls)
+		}
+	}
+}
