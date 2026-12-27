@@ -2,6 +2,8 @@ package cli
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -172,12 +174,32 @@ func TestGateBashParseKeepsInternalBypass(t *testing.T) {
 
 func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 	h := newParseGateHarness(t)
-	h.env = map[string]string{"HOME": "/home/example"}
-	code, doc := h.result("gate", "bash", "--command", "git worktree remove /home/example/.herdr/worktrees/project/wt")
-	errInfo, ok := doc["error"].(map[string]any)
-	next, _ := errInfo["next_action"].(string)
-	if code != ExitRefused || !ok || errInfo["code"] != "policy_refused" || !strings.Contains(next, "herdarchy worker collect") || !strings.Contains(next, "herdarchy cleanup") {
-		t.Fatalf("managed worktree refusal = %v, want policy_refused and sanctioned cleanup", doc)
+	home := t.TempDir()
+	managed := filepath.Join(home, ".herdr", "worktrees", "project", "wt")
+	external := filepath.Join(t.TempDir(), "outside")
+	for _, path := range []string{managed, external} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.env = map[string]string{"HOME": home}
+	for command, want := range map[string]int{
+		"git worktree remove " + managed:  ExitRefused,
+		"git worktree remove victim":      ExitRefused,
+		"git worktree remove " + external: 0,
+	} {
+		code, doc := h.result("gate", "bash", "--command", command)
+		if code != want {
+			t.Errorf("gate bash %q = %d, want %d: %v", command, code, want, doc)
+		}
+		if want != ExitRefused {
+			continue
+		}
+		errInfo, ok := doc["error"].(map[string]any)
+		next, _ := errInfo["next_action"].(string)
+		if !ok || errInfo["code"] != "policy_refused" || !strings.Contains(next, "absolute path") || !strings.Contains(next, "herdarchy worker collect") || !strings.Contains(next, "herdarchy cleanup") {
+			t.Errorf("refusal = %v, want policy_refused and recovery guidance", doc)
+		}
 	}
 }
 

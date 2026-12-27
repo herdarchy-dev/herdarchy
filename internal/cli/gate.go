@@ -324,10 +324,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME"), cwd) {
-		msg := "raw 'git worktree remove' targeting a Herdr-managed worktree path is refused"
+		msg := "raw 'git worktree remove' requires an existing absolute target outside Herdr-managed worktree roots"
 		record(false, msg)
 		r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-			next: "Use 'herdarchy worker collect' or 'herdarchy cleanup --apply' to clean up the worktree and its workspace state."}
+			next: "Pass an existing absolute path for an unmanaged worktree. Use 'herdarchy worker collect' or 'herdarchy cleanup --apply' to clean up managed worktrees and their workspace state."}
 		return finish()
 	}
 
