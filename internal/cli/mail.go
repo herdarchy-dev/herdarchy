@@ -254,6 +254,11 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = storeFailure(headErr)
 		return report(env, asJSON, r)
 	}
+	wf, workflowEnabled, wfErr := workflowFor(ctx, env, d, caller, "", "", headSHA)
+	if wfErr != nil {
+		r.failure = storeFailure(wfErr)
+		return report(env, asJSON, r)
+	}
 	var replies []store.Message
 	var taskStatus string
 	var unblockedAsks []store.Message
@@ -271,6 +276,11 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			return err
 		}
 		if isOpenAskToRole(orig, caller) {
+			if workflowEnabled {
+				if err := gatecore.CheckWorkflowDoneInTx(tx, caller, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver); err != nil {
+					return err
+				}
+			}
 			if evErr := gatecore.CheckDoneEvidenceInTx(tx, caller, orig, isImpl, headSHA); evErr != nil {
 				return evErr
 			}
@@ -470,6 +480,16 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return report(env, asJSON, r)
 		}
 	}
+	var wf workflowContext
+	workflowEnabled := false
+	if a.re != "" {
+		var wfErr error
+		wf, workflowEnabled, wfErr = workflowFor(ctx, env, d, from, "", "", headSHA)
+		if wfErr != nil {
+			r.failure = storeFailure(wfErr)
+			return report(env, asJSON, r)
+		}
+	}
 	var sent store.Message
 	var taskStatus string
 	var cleared []string
@@ -490,6 +510,11 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				return err
 			}
 			if isOpenAskToRole(orig, from) {
+				if workflowEnabled {
+					if err := gatecore.CheckWorkflowDoneInTx(tx, from, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver); err != nil {
+						return err
+					}
+				}
 				if evErr := gatecore.CheckDoneEvidenceInTx(tx, from, orig, isImpl, headSHA); evErr != nil {
 					return evErr
 				}
