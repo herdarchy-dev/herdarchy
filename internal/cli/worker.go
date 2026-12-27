@@ -1435,33 +1435,89 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-// removeWorktreeWithFallback removes rl's herdr worktree workspace. If herdr
-// reports workspace_not_found, it checks whether rl.WorktreePath still exists
-// on disk and falls back to `git -C <repo_root> worktree remove` so an
-// orphaned Git worktree is not leaked while still letting already-removed
-// workspaces transition cleanly to closed. It never forces either removal, so
-// herdr and git refuse a worktree with modified or untracked files.
+// removeWorktreeWithFallback closes missing worktree workspaces and prunes stale Git metadata.
 func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
-	err := client.WorktreeRemove(ctx, rl.WorkspaceID)
-	if err == nil {
+	worktreeMissing := rl.WorktreePath == ""
+	pruneStaleMetadata := true
+	if rl.WorktreePath != "" {
+		if _, statErr := os.Stat(rl.WorktreePath); statErr != nil {
+			if !os.IsNotExist(statErr) {
+				return false, fmt.Errorf("could not inspect worktree %s: %w", rl.WorktreePath, statErr)
+			}
+			worktreeMissing = true
+		}
+	}
+	if rl.RepoRoot == "" && !worktreeMissing {
+		return false, fmt.Errorf("worktree checkout still exists at %s but role %s: repo_root is empty; repair the role's repository root, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorktreePath, rl.Role)
+	}
+
+	removeErr := client.WorktreeRemove(ctx, rl.WorkspaceID)
+	if removeErr == nil && !worktreeMissing {
 		return true, nil
 	}
-	if !errors.Is(err, herdr.ErrNotFound) {
-		return false, err
+	if !worktreeMissing && !errors.Is(removeErr, herdr.ErrNotFound) && !isWorktreeNotWorkingTreeError(removeErr) {
+		return false, removeErr
 	}
-	if rl.WorktreePath == "" {
-		return false, nil
+	if !worktreeMissing && errors.Is(removeErr, herdr.ErrNotFound) {
+		if _, err := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "remove", "--", rl.WorktreePath); err != nil {
+			return false, fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, err)
+		}
+		if _, err := os.Stat(rl.WorktreePath); err == nil {
+			return false, fmt.Errorf("git worktree remove succeeded but checkout still exists at %s; repair the worktree registration, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorktreePath)
+		} else if !os.IsNotExist(err) {
+			return false, fmt.Errorf("could not verify worktree %s is absent after Git removal: %w", rl.WorktreePath, err)
+		}
+		pruneStaleMetadata = false
 	}
-	if _, statErr := os.Stat(rl.WorktreePath); os.IsNotExist(statErr) {
-		return false, nil
+	closed, closeErr := closeWorktreeWorkspaceFallback(ctx, env, client, rl, pruneStaleMetadata)
+	if closeErr != nil {
+		return false, closeErr
 	}
-	if rl.RepoRoot == "" {
-		return false, fmt.Errorf("herdr workspace %s not found and repo_root is unknown for remaining worktree %s", rl.WorkspaceID, rl.WorktreePath)
+	if rl.WorktreePath != "" {
+		if _, statErr := os.Stat(rl.WorktreePath); statErr == nil {
+			if rl.RepoRoot == "" {
+				return false, fmt.Errorf("herdr workspace %s was closed, but worktree checkout still exists at %s and role %s: repo_root is empty; repair the role's repository root or checkout, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorkspaceID, rl.WorktreePath, rl.Role)
+			}
+			return false, fmt.Errorf("herdr workspace %s was closed, but worktree checkout still exists at %s; repair the worktree registration, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorkspaceID, rl.WorktreePath)
+		} else if !os.IsNotExist(statErr) {
+			return false, fmt.Errorf("could not verify worktree %s is absent after closing herdr workspace %s: %w", rl.WorktreePath, rl.WorkspaceID, statErr)
+		}
 	}
-	if _, gitErr := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "remove", "--", rl.WorktreePath); gitErr != nil {
-		return false, fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, gitErr)
+	return removeErr == nil || closed, nil
+}
+
+func isWorktreeNotWorkingTreeError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "worktree_remove_failed") && strings.Contains(err.Error(), "is not a working tree")
+}
+
+func closeWorktreeWorkspaceFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord, pruneStaleMetadata bool) (bool, error) {
+	closeErr := client.WorkspaceClose(ctx, rl.WorkspaceID)
+	closed := closeErr == nil
+	if errors.Is(closeErr, herdr.ErrNotFound) {
+		closeErr = nil
 	}
-	return true, nil
+	if pruneStaleMetadata && rl.RepoRoot != "" {
+		if _, err := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "prune"); err != nil {
+			return false, fmt.Errorf("git worktree prune failed for %s: %w", rl.RepoRoot, err)
+		}
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	return closed, nil
+}
+
+func verifyWorktreeWorkspaceClosed(ctx context.Context, client herdr.Client, workspaceID string) error {
+	workspaces, err := client.WorkspaceList(ctx)
+	if err != nil {
+		return fmt.Errorf("verify herdr workspace %s is closed: %w", workspaceID, err)
+	}
+	for _, workspace := range workspaces {
+		if workspace.WorkspaceID == workspaceID {
+			return fmt.Errorf("herdr workspace %s is still present after worktree removal", workspaceID)
+		}
+	}
+	return nil
 }
 
 func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, closePane, removeWorktree, force, asJSON bool) int {
@@ -1559,6 +1615,12 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
 				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
+			return report(env, asJSON, r)
+		}
+		if err := verifyWorktreeWorkspaceClosed(ctx, client, updated.WorkspaceID); err != nil {
+			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
+				message: err.Error(),
+				next:    "Role state was recorded as collected; close the remaining workspace and retry 'herdarchy cleanup --apply'."}
 			return report(env, asJSON, r)
 		}
 		if closedSurface {
