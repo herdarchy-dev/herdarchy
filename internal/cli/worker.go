@@ -1226,7 +1226,8 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			if werr != nil {
 				return werr
 			}
-			if initialMsg.TaskID != "" && initialMsg.State != store.StateWaiting {
+			// writeAndWake reports a gated ask, once it is released.
+			if initialMsg.TaskID != "" && len(o.after) == 0 {
 				taskStatus = taskStatusWorking
 			}
 		}

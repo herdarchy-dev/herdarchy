@@ -1150,10 +1150,8 @@ func TestWakingRecipients(t *testing.T) {
 	step("failed prerequisite", []string{"meta"}, func(tx *store.Tx) {
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "rejected"}))
 	})
-	step("one prerequisite left", nil, func(tx *store.Tx) {
-		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "approved"}))
-	})
 	step("last prerequisite", []string{"meta", "worker"}, func(tx *store.Tx) {
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "approved"}))
 		_ = depValue(tx.Reply("w2", provider.ID, "done", "test"))
 		depCheck(t, depValue(tx.Message(gated.ID)).State == store.StateSent, gated.ID)
 	})

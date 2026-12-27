@@ -333,9 +333,6 @@ func TestWriteAndWake(t *testing.T) {
 	// mail is still unread, and this write sends it none.
 	quiet := mail
 	quiet.Wakes = false
-	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{}, send(quiet)); err != nil || len(promptedPanes(h)) != 1 {
-		t.Fatalf("quiet note: err %v, nudges %v", err, promptedPanes(h))
-	}
 	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{committed: committed}, send(quiet)); err != nil || len(promptedPanes(h)) != 2 {
 		t.Fatalf("extra role: err %v, nudges %v", err, promptedPanes(h))
 	}

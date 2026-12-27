@@ -505,7 +505,8 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			return err
 		}
 		sent, err = tx.Send(m, "mail send")
-		if err == nil && sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
+		if err == nil && sent.Kind == store.KindAsk && len(a.after) == 0 && sent.TaskID != "" {
+			// writeAndWake reports a gated ask, once it is released.
 			taskStatus = taskStatusWorking
 		}
 		return err
