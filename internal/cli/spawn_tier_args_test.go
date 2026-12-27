@@ -29,7 +29,8 @@ func TestHandoffSpawnUsesProfileLaunchAndTierArgs(t *testing.T) {
 		t.Fatalf("tab env did not use only selected profile: %v", r.tabArgs)
 	}
 	calls := fmt.Sprint(r.calls)
-	if !(strings.Index(calls, "example-profile-setup") < strings.Index(calls, "tab create") && strings.Index(calls, "tab create") < strings.Index(calls, "agent start")) {
+	setupIndex, tabIndex, startIndex := strings.Index(calls, "example-profile-setup"), strings.Index(calls, "tab create"), strings.Index(calls, "agent start")
+	if setupIndex < 0 || tabIndex < 0 || startIndex < 0 || setupIndex >= tabIndex || tabIndex >= startIndex {
 		t.Fatalf("setup/tab/start order: calls=%v", r.calls)
 	}
 	start := lastAgentStartCall(r.calls)
