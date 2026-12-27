@@ -119,6 +119,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty lead":                     {"[patrol]\nleads = [\"\"]\n", "patrol.leads"},
 		"empty due token":                {"[patrol]\ndue_token = \"\"\n", "patrol.due_token"},
 		"waiting_tokens":                 {"[patrol]\nwaiting_tokens = [\"example-waiting\"]\n", "unknown keys: patrol.waiting_tokens"},
+		"review profiles are private":    {"[review.profiles.example-alt]\nbackend = \"codex\"\n", "review.profiles is accepted only in " + PrivateFile},
 		"briefs are private":             {"[briefs]\nmeta_file = \"/tmp/meta-brief\"\n", "briefs is accepted only in private.toml"},
 		"empty chezmoi source directory": {"[gate]\nchezmoi_sources = { public = \"\" }\n", "gate.chezmoi_sources.public"},
 		"bad mode":                       {"[hierarchy]\nmode = \"strict\"\n", `hierarchy.mode must be "warn" or "enforce", got "strict"`},
@@ -334,5 +335,81 @@ extra_args = ["--fallback-model", "sonnet"]
 	}
 	if cfg.Review.DefaultBackend != "claude" || cfg.Review.Claude.Model != "opus" || cfg.Review.Claude.Effort != "high" {
 		t.Fatalf("unexpected review.claude config: %+v", cfg.Review)
+	}
+}
+
+func TestReviewProfilesConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `
+[review]
+default_backend = "agy"
+timeout_seconds = 23
+
+[review.agy]
+command = "legacy-agy"
+model = "legacy-model"
+
+[review.profiles.example-alt]
+backend = "codex"
+command = "profile-codex"
+model = "profile-model"
+effort = "high"
+unset_env = ["REVIEW_SECRET"]
+extra_args = ["--some-option"]
+
+[review.profiles.example-alt.env]
+REVIEW_MODE = "fixture"
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	profile, ok := cfg.Review.Profiles["example-alt"]
+	if !ok || profile.Backend != "codex" || profile.Command != "profile-codex" || profile.Model != "profile-model" || profile.Effort != "high" {
+		t.Fatalf("unexpected profile: %+v", profile)
+	}
+	if profile.Env["REVIEW_MODE"] != "fixture" || len(profile.UnsetEnv) != 1 || profile.UnsetEnv[0] != "REVIEW_SECRET" {
+		t.Fatalf("profile env config = %+v", profile)
+	}
+	if cfg.Review.TimeoutSeconds != 23 || cfg.Review.Agy.Command != "legacy-agy" {
+		t.Fatalf("profile decode changed unrelated review config: %+v", cfg.Review)
+	}
+}
+
+func TestReviewProfileConfigErrors(t *testing.T) {
+	cases := map[string]struct {
+		text string
+		want string
+	}{
+		"missing backend":        {"[review.profiles.example-alt]\ncommand = \"reviewer\"\n", "review.profiles.example-alt.backend"},
+		"invalid backend":        {"[review.profiles.example-alt]\nbackend = \"other\"\n", "review.profiles.example-alt.backend"},
+		"invalid env name":       {"[review.profiles.example-alt]\nbackend = \"codex\"\nenv = { \"bad-name\" = \"value\" }\n", "review.profiles.example-alt.env"},
+		"invalid unset env name": {"[review.profiles.example-alt]\nbackend = \"codex\"\nunset_env = [\"bad-name\"]\n", "review.profiles.example-alt.unset_env"},
+		"env overlap":            {"[review.profiles.example-alt]\nbackend = \"codex\"\nenv = { REVIEW_SECRET = \"value\" }\nunset_env = [\"REVIEW_SECRET\"]\n", "review.profiles.example-alt"},
+		"agy effort":             {"[review.profiles.example-alt]\nbackend = \"agy\"\neffort = \"high\"\n", "review.profiles.example-alt.effort"},
+		"codex settings file":    {"[review.profiles.example-alt]\nbackend = \"codex\"\nsettings_file = \"settings.json\"\n", "review.profiles.example-alt.settings_file"},
+		"claude pre command":     {"[review.profiles.example-alt]\nbackend = \"claude\"\npre_command = [\"prepare\"]\n", "review.profiles.example-alt.pre_command"},
+		"agy isolation env":      {"[review.profiles.example-alt]\nbackend = \"agy\"\nunset_env = [\"HOME\"]\n", "review.profiles.example-alt.unset_env"},
+		"review marker":          {"[review.profiles.example-alt]\nbackend = \"codex\"\nunset_env = [\"HERDARCHY_REVIEW\"]\n", "review.profiles.example-alt.unset_env"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, tc.text)
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewProfileNameValidation(t *testing.T) {
+	for name, profile := range map[string]ReviewProfile{
+		"":            {Backend: "codex"},
+		"bad\x01name": {Backend: "codex"},
+	} {
+		if err := validateReviewProfiles(map[string]ReviewProfile{name: profile}); err == nil || !strings.Contains(err.Error(), "review.profiles") {
+			t.Errorf("profile name %q error = %v, want a named profile error", name, err)
+		}
 	}
 }

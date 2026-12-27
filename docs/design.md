@@ -63,6 +63,7 @@ Configuration files live under `$XDG_CONFIG_HOME/herdarchy/` and split shared de
 - `herdarchy.toml` holds general settings, such as patrol's `due_token` and `no_waiter_after`.
 - `private.toml` overrides `herdarchy.toml` with environment-specific values, including agent names and deployment tables. The public codebase contains no defaults for environment-specific values.
 - Deployment tables, which select the machine's local store, are read only from `private.toml`.
+- Named review profiles are also private: `[review.profiles.<name>]` selects a complete `agy`, `codex`, or `claude` configuration for `herdarchy review --profile <name>`. It replaces the matching `[review.<backend>]` block; review-wide limits still apply. Codex's `[review.codex].profile` selects a native Codex config profile when no Herdarchy profile is selected.
 
 Runtime state lives under `$XDG_STATE_HOME/herdarchy/`, with one authoritative source of truth for each class of data:
 

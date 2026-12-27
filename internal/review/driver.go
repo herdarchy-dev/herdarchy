@@ -30,6 +30,7 @@ type DriverResult struct {
 type RunOptions struct {
 	Backend  string
 	Config   config.Review
+	UnsetEnv []string
 	RepoRoot string
 	SelfExe  string
 	Prompt   string
@@ -77,7 +78,7 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 
 	// Optional pre-command (e.g. gateway relay readiness check configured in private.toml).
 	if len(cfg.PreCommand) > 0 {
-		preEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env)
+		preEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env, opts.UnsetEnv)
 		preOut, preErr, err := execWithGroupTimeout(ctx, opts.RepoRoot, preEnv, nil, cfg.PreCommand[0], cfg.PreCommand[1:]...)
 		if err != nil {
 			res.RawLogPath = saveFailureLog("agy-precmd-", preOut, preErr)
@@ -208,7 +209,7 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	overrides["HOME"] = fakeHome
 	overrides["XDG_CONFIG_HOME"] = filepath.Join(fakeHome, ".config")
 	overrides["XDG_STATE_HOME"] = filepath.Join(fakeHome, ".local", "state")
-	runEnv := cleanReviewEnv(opts.BaseEnv, overrides)
+	runEnv := cleanReviewEnv(opts.BaseEnv, overrides, opts.UnsetEnv)
 
 	stdout, stderr, runErr := execWithGroupTimeout(ctx, agentRoot, runEnv, strings.NewReader(string(streamInput)+"\n"), bin, args...)
 	if runErr != nil {
@@ -279,7 +280,7 @@ func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	args = append(args, cfg.ExtraArgs...)
 	args = append(args, "-")
 
-	runEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env)
+	runEnv := cleanReviewEnv(opts.BaseEnv, cfg.Env, opts.UnsetEnv)
 	stdout, stderr, runErr := execWithGroupTimeout(ctx, opts.RepoRoot, runEnv, strings.NewReader(opts.Prompt), bin, args...)
 	if runErr != nil {
 		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
@@ -352,7 +353,7 @@ func runClaude(ctx context.Context, opts RunOptions) (DriverResult, error) {
 		}
 		filtered = append(filtered, kv)
 	}
-	runEnv := cleanReviewEnv(filtered, cfg.Env)
+	runEnv := cleanReviewEnv(filtered, cfg.Env, opts.UnsetEnv)
 
 	stdout, stderr, runErr := execWithGroupTimeout(ctx, opts.RepoRoot, runEnv, strings.NewReader(opts.Prompt), bin, args...)
 	if runErr != nil {
@@ -411,7 +412,7 @@ func execWithGroupTimeout(ctx context.Context, dir string, env []string, stdin *
 	return stdout.String(), stderr.String(), err
 }
 
-func cleanReviewEnv(base []string, overrides map[string]string) []string {
+func cleanReviewEnv(base []string, overrides map[string]string, unset []string) []string {
 	if base == nil {
 		base = os.Environ()
 	}
@@ -430,6 +431,9 @@ func cleanReviewEnv(base []string, overrides map[string]string) []string {
 		m[k] = v
 	}
 	m["HERDARCHY_REVIEW"] = "1"
+	for _, k := range unset {
+		delete(m, k)
+	}
 	out := make([]string, 0, len(m))
 	for k, v := range m {
 		out = append(out, k+"="+v)

@@ -65,15 +65,29 @@ type Gate struct {
 // Environment-specific values (models, gateway URLs, settings paths, repo
 // visibility rules) live strictly in private.toml.
 type Review struct {
-	DefaultBackend   string             `toml:"default_backend"`
-	TimeoutSeconds   int                `toml:"timeout_seconds"`
-	MaxPacketBytes   int                `toml:"max_packet_bytes"`
-	Gitleaks         *bool              `toml:"gitleaks"`
-	PublicRepoRules  []string           `toml:"public_repo_rules"`
-	PrivateRepoRules []string           `toml:"private_repo_rules"`
-	Agy              ReviewAgyConfig    `toml:"agy"`
-	Codex            ReviewCodexConfig  `toml:"codex"`
-	Claude           ReviewClaudeConfig `toml:"claude"`
+	DefaultBackend   string                   `toml:"default_backend"`
+	TimeoutSeconds   int                      `toml:"timeout_seconds"`
+	MaxPacketBytes   int                      `toml:"max_packet_bytes"`
+	Gitleaks         *bool                    `toml:"gitleaks"`
+	PublicRepoRules  []string                 `toml:"public_repo_rules"`
+	PrivateRepoRules []string                 `toml:"private_repo_rules"`
+	Agy              ReviewAgyConfig          `toml:"agy"`
+	Codex            ReviewCodexConfig        `toml:"codex"`
+	Claude           ReviewClaudeConfig       `toml:"claude"`
+	Profiles         map[string]ReviewProfile `toml:"profiles"`
+}
+
+// ReviewProfile selects a complete backend configuration for one review.
+type ReviewProfile struct {
+	Backend      string            `toml:"backend"`
+	Command      string            `toml:"command"`
+	Model        string            `toml:"model"`
+	Effort       string            `toml:"effort"`
+	SettingsFile string            `toml:"settings_file"`
+	PreCommand   []string          `toml:"pre_command"`
+	UnsetEnv     []string          `toml:"unset_env"`
+	Env          map[string]string `toml:"env"`
+	ExtraArgs    []string          `toml:"extra_args"`
 }
 
 // ReviewAgyConfig configures the `agy` read-only review driver.
@@ -333,6 +347,9 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 	if err != nil {
 		return Config{}, false, err
 	}
+	if md.IsDefined("review", "profiles") {
+		return Config{}, false, fmt.Errorf("%s: review.profiles is accepted only in %s", public, PrivateFile)
+	}
 	for _, key := range deploymentKeys {
 		if md.IsDefined(key) {
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
@@ -343,8 +360,11 @@ func load(dir string, readPrivate func(string) ([]byte, error)) (Config, bool, e
 			return Config{}, false, fmt.Errorf("%s: %s is accepted only in %s", public, key, PrivateFile)
 		}
 	}
-	_, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
+	privateMD, found, err := decodeFile(filepath.Join(dir, PrivateFile), readPrivate, &cfg)
 	if err != nil {
+		return Config{}, false, err
+	}
+	if err := validateReviewProfileFields(privateMD, cfg.Review.Profiles); err != nil {
 		return Config{}, false, err
 	}
 	if err := cfg.validate(); err != nil {
@@ -463,6 +483,9 @@ func (c Config) validate() error {
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
 	}
+	if err := validateReviewProfiles(c.Review.Profiles); err != nil {
+		return err
+	}
 	if err := validateAllowedKinds("spawn.meta_allowed_kinds", c.Spawn.MetaAllowedKinds); err != nil {
 		return err
 	}
@@ -499,6 +522,74 @@ func (c Config) validate() error {
 		return err
 	}
 	return c.validateDeployment()
+}
+
+func validateReviewProfileFields(md toml.MetaData, profiles map[string]ReviewProfile) error {
+	for name, profile := range profiles {
+		backend := strings.ToLower(strings.TrimSpace(profile.Backend))
+		var unsupported []string
+		switch backend {
+		case "agy":
+			unsupported = []string{"effort"}
+		case "codex", "claude":
+			unsupported = []string{"settings_file", "pre_command"}
+		default:
+			continue
+		}
+		for _, field := range unsupported {
+			if md.IsDefined("review", "profiles", name, field) {
+				return fmt.Errorf("review.profiles.%s.%s cannot be used with backend %q", name, field, backend)
+			}
+		}
+	}
+	return nil
+}
+
+func validateReviewProfiles(profiles map[string]ReviewProfile) error {
+	for name, profile := range profiles {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("review.profiles name must not be empty")
+		}
+		if hasControl(name) {
+			return fmt.Errorf("review.profiles.%q name contains a control character", name)
+		}
+		backend := strings.ToLower(strings.TrimSpace(profile.Backend))
+		switch backend {
+		case "agy", "codex", "claude":
+		default:
+			return fmt.Errorf("review.profiles.%s.backend must be agy, codex, or claude", name)
+		}
+		for key := range profile.Env {
+			if !validEnvironmentName(key) {
+				return fmt.Errorf("review.profiles.%s.env has invalid variable name %q", name, key)
+			}
+		}
+		for _, key := range profile.UnsetEnv {
+			if !validEnvironmentName(key) {
+				return fmt.Errorf("review.profiles.%s.unset_env has invalid variable name %q", name, key)
+			}
+			if _, ok := profile.Env[key]; ok {
+				return fmt.Errorf("review.profiles.%s variable %q is set in both env and unset_env", name, key)
+			}
+			if key == "HERDARCHY_REVIEW" || backend == "agy" && (key == "HOME" || key == "XDG_CONFIG_HOME" || key == "XDG_STATE_HOME") {
+				return fmt.Errorf("review.profiles.%s.unset_env cannot remove %s required for review isolation", name, key)
+			}
+		}
+	}
+	return nil
+}
+
+func validEnvironmentName(name string) bool {
+	if name == "" || !(name[0] == '_' || name[0] >= 'A' && name[0] <= 'Z' || name[0] >= 'a' && name[0] <= 'z') {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func validateAllowedKinds(name string, kinds []string) error {

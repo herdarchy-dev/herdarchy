@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
@@ -21,11 +22,11 @@ import (
 )
 
 func newReviewCmd(env Env) *cobra.Command {
-	var criteriaFile, criteriaText, prRef, baseRef, prBodyFile, backend, cwd string
+	var criteriaFile, criteriaText, prRef, baseRef, prBodyFile, backend, profile, cwd string
 	var includePrior, asJSON bool
 
 	cmd := &cobra.Command{
-		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--cwd DIR]",
+		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--profile NAME] [--cwd DIR]",
 		Short: "Run an isolated read-only independent review and record the verdict in the store",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -36,6 +37,8 @@ func newReviewCmd(env Env) *cobra.Command {
 				baseRef:      baseRef,
 				prBodyFile:   prBodyFile,
 				backend:      backend,
+				profile:      profile,
+				profileSet:   cmd.Flags().Changed("profile"),
 				cwd:          cwd,
 				includePrior: includePrior,
 				asJSON:       asJSON,
@@ -48,6 +51,7 @@ func newReviewCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&baseRef, "base", "", "base git ref for diff calculation (defaults to PR base or origin/HEAD)")
 	cmd.Flags().StringVar(&prBodyFile, "pr-body", "", "draft PR description file to inspect and bind via pr_body_hash")
 	cmd.Flags().StringVar(&backend, "backend", "", "override configured reviewer backend (agy, codex, or claude)")
+	cmd.Flags().StringVar(&profile, "profile", "", "select a named review configuration from private.toml (replaces backend settings)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "git repository or worktree directory (defaults to current working directory)")
 	cmd.Flags().BoolVar(&includePrior, "include-prior", false, "attach findings from the latest review on this branch as reference context")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
@@ -68,6 +72,8 @@ type reviewFlags struct {
 	baseRef      string
 	prBodyFile   string
 	backend      string
+	profile      string
+	profileSet   bool
 	cwd          string
 	includePrior bool
 	asJSON       bool
@@ -90,6 +96,11 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	d, f := loadDeployment(env)
 	if f != nil {
 		r.failure = f
+		return report(env, fl.asJSON, r)
+	}
+	reviewConfig, backend, unsetEnv, pf := selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend)
+	if pf != nil {
+		r.failure = pf
 		return report(env, fl.asJSON, r)
 	}
 	if strings.TrimSpace(fl.criteriaFile) != "" && strings.TrimSpace(fl.criteriaText) != "" {
@@ -217,8 +228,9 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 
 	selfExe, _ := os.Executable()
 	driverRes, runErr := review.Run(ctx, review.RunOptions{
-		Backend:  fl.backend,
-		Config:   d.cfg.Review,
+		Backend:  backend,
+		Config:   reviewConfig,
+		UnsetEnv: unsetEnv,
 		RepoRoot: pkt.RepoRoot,
 		SelfExe:  selfExe,
 		Prompt:   pkt.RenderedPrompt,
@@ -306,6 +318,55 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		return writeReviewHuman(w, stored, len(pkt.ChangedFiles))
 	}
 	return report(env, fl.asJSON, r)
+}
+
+func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string) (config.Review, string, []string, *failure) {
+	if !profileSet {
+		return cfg, backend, nil, nil
+	}
+	profile, ok := cfg.Profiles[profileName]
+	if !ok {
+		return config.Review{}, "", nil, &failure{
+			code: "review_profile_not_found", scope: "review", exit: ExitRefused,
+			message: fmt.Sprintf("review profile %q is not configured", profileName),
+			next:    "Choose a name from [review.profiles] in private.toml.",
+		}
+	}
+	selectedBackend := strings.ToLower(strings.TrimSpace(profile.Backend))
+	requestedBackend := strings.ToLower(strings.TrimSpace(backend))
+	if requestedBackend != "" && requestedBackend != selectedBackend {
+		return config.Review{}, "", nil, &failure{
+			code: "review_profile_backend_mismatch", scope: "review", exit: ExitRefused,
+			message: fmt.Sprintf("review profile %q selects backend %q, which disagrees with --backend %q", profileName, selectedBackend, backend),
+			next:    "Remove --backend or set it to the backend selected by the profile.",
+		}
+	}
+
+	// Keep review-wide policy such as timeout and packet size, while clearing
+	// every legacy backend block so none of its values can reach the driver.
+	selected := cfg
+	selected.Agy = config.ReviewAgyConfig{}
+	selected.Codex = config.ReviewCodexConfig{}
+	selected.Claude = config.ReviewClaudeConfig{}
+	selected.Profiles = nil
+	switch selectedBackend {
+	case "agy":
+		selected.Agy = config.ReviewAgyConfig{
+			Command: profile.Command, Model: profile.Model, SettingsFile: profile.SettingsFile,
+			PreCommand: profile.PreCommand, Env: profile.Env, ExtraArgs: profile.ExtraArgs,
+		}
+	case "codex":
+		selected.Codex = config.ReviewCodexConfig{
+			Command: profile.Command, Model: profile.Model, Effort: profile.Effort,
+			Env: profile.Env, ExtraArgs: profile.ExtraArgs,
+		}
+	case "claude":
+		selected.Claude = config.ReviewClaudeConfig{
+			Command: profile.Command, Model: profile.Model, Effort: profile.Effort,
+			Env: profile.Env, ExtraArgs: profile.ExtraArgs,
+		}
+	}
+	return selected, selectedBackend, profile.UnsetEnv, nil
 }
 
 func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error {
