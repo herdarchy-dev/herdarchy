@@ -220,11 +220,14 @@ func followPanes(t *testing.T, h *harness) *fakePanes {
 }
 
 // set makes herdr list the worker pane as old is replaced by new in
-// mailAgents, and returns once the waiter has asked herdr twice since.
+// mailAgents, and returns after the waiter has advanced past the first
+// follow that can see the change. resolveHook can ask for two lists when the
+// pane has no active role, so the third call starts only after that follow
+// has completed.
 func (p *fakePanes) set(old, new string) {
 	p.list.Store(strings.Replace(mailAgents, old, new, 1))
 	n := p.calls.Load()
-	waitFor(p.t, func() bool { return p.calls.Load() >= n+2 })
+	waitFor(p.t, func() bool { return p.calls.Load() >= n+3 })
 }
 
 // goWait starts the waiter of the worker pane and returns its result. The
@@ -277,6 +280,7 @@ func TestAWaiterFollowsARenameOfItsPane(t *testing.T) {
 	h.closeRoles("w1")
 	h.bindRole("w2", workerPane)
 	p.set(`"name":"w1"`, `"name":"w2"`)
+	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
 	if got := h.turn("w2"); got != session+"|idle" {
 		t.Fatalf("turn of w2 %q", got)
 	}
@@ -383,6 +387,7 @@ func TestAWaiterKeepsTheInterruptMarkAcrossARename(t *testing.T) {
 	h.closeRoles("w1")
 	h.bindRole("w2", workerPane)
 	p.set(`"name":"w1"`, `"name":"w2"`)
+	waitFor(t, func() bool { return h.turn("w2") == session+"|idle" })
 	assertAsleepFor(t, done, "woke for mail that the Esc held")
 	h.send(metaPane, "--to", "w2", "--ask", "--due", "+1h", "after the Esc")
 	assertWokeFor(t, done, "w2")
