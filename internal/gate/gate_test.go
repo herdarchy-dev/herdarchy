@@ -18,16 +18,17 @@ func TestCheckDoneEvidenceInTx(t *testing.T) {
 	root := storetest.Root(t)
 	storetest.Init(t, root, gateSeed)
 	now := time.Now()
+	ask := &store.Message{TaskID: "task"}
 	if err := store.Write(context.Background(), root, gateSeed, now, func(tx *store.Tx) error {
-		if err := CheckDoneEvidenceInTx(tx, "worker", "task", false, ""); err != nil {
+		if err := CheckDoneEvidenceInTx(tx, "worker", ask, false, ""); err != nil {
 			return err
 		}
-		err := CheckDoneEvidenceInTx(tx, "worker", "task", true, "")
+		err := CheckDoneEvidenceInTx(tx, "worker", ask, true, "")
 		var se *store.Error
 		if !errors.As(err, &se) || se.Code != store.CodeEvidenceMissing {
 			return fmt.Errorf("unresolved implementation HEAD: got %v", err)
 		}
-		err = CheckDoneEvidenceInTx(tx, "worker", "task", true, "missing")
+		err = CheckDoneEvidenceInTx(tx, "worker", ask, true, "missing")
 		if !errors.As(err, &se) || se.Code != store.CodeEvidenceMissing {
 			return fmt.Errorf("missing evidence: got %v", err)
 		}
@@ -37,7 +38,7 @@ func TestCheckDoneEvidenceInTx(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Write(context.Background(), root, gateSeed, now.Add(time.Second), func(tx *store.Tx) error {
-		return CheckDoneEvidenceInTx(tx, "worker", "task", true, "head")
+		return CheckDoneEvidenceInTx(tx, "worker", ask, true, "head")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestVerifyAcceptedReviewOrRangeDiff(t *testing.T) {
 	base := store.ReviewRecord{GitCommonDir: "/repo/.git", Branch: "feature", Backend: "test", BaseSHA: "target-base", HeadSHA: "new-head", Verdict: store.VerdictAccept}
 	t.Run("exact accept and target base", func(t *testing.T) {
 		root := reviewStore(t, base)
-		if _, carried, err := VerifyAcceptedReviewOrRangeDiff(context.Background(), gateRunner{}, root, gateSeed, "/repo/.git", "/repo", "feature", "main", "new-head"); err != nil || carried {
+		if _, carried, err := VerifyAcceptedReviewOrRangeDiff(context.Background(), gateRunner{}, root, gateSeed, "/repo/.git", "/repo", "feature", "main", "new-head", ""); err != nil || carried {
 			t.Fatalf("exact review: carried=%v err=%v", carried, err)
 		}
 	})
@@ -105,7 +106,7 @@ func TestVerifyAcceptedReviewOrRangeDiff(t *testing.T) {
 			rec := base
 			rec.HeadSHA, rec.BaseSHA, rec.Verdict = tc.head, tc.base, tc.verdict
 			root := reviewStore(t, rec)
-			_, carried, err := VerifyAcceptedReviewOrRangeDiff(context.Background(), gateRunner{changed: tc.changed}, root, gateSeed, "/repo/.git", "/repo", "feature", "main", "new-head")
+			_, carried, err := VerifyAcceptedReviewOrRangeDiff(context.Background(), gateRunner{changed: tc.changed}, root, gateSeed, "/repo/.git", "/repo", "feature", "main", "new-head", "")
 			if tc.wantCarry {
 				if err != nil || !carried {
 					t.Fatalf("expected carry-over, carried=%v err=%v", carried, err)

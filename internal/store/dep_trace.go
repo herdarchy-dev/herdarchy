@@ -81,8 +81,8 @@ func (s *Snapshot) TransitiveDepsFingerprint(refs ...string) (string, error) {
 		if e.State != "satisfied" || !satisfied {
 			return "", newError(CodeDepUnsatisfied, "prerequisite %s is not satisfied", e.Provider)
 		}
-		if e.BoundFingerprint != fp {
-			stale = newError(CodeDepStale, "prerequisite %s changed after it was satisfied", e.Provider)
+		if e.BoundFingerprint != "" && e.BoundFingerprint != fp { // Edges satisfied before schema 20 have none.
+			stale = newError(CodeDepStale, "prerequisite %s changed after it was satisfied; remove and add its edge to accept the new outcome", e.Provider)
 		}
 		lines = append(lines, e.Provider.String()+"="+fp)
 	}
@@ -98,9 +98,81 @@ func (s *Snapshot) TransitiveDepsFingerprint(refs ...string) (string, error) {
 func (s *Snapshot) VerifyDepsSnapshot(recorded string, refs ...string) error {
 	current, err := s.TransitiveDepsFingerprint(refs...)
 	if err == nil && recorded != current {
-		return newError(CodeDepStale, "prerequisites of %s changed since they were recorded", strings.Join(refs, ", "))
+		return newError(CodeDepStale, "prerequisites of %s changed since this was recorded; record it again", strings.Join(refs, ", "))
 	}
 	return err
+}
+
+// DepRefs returns the refs whose prerequisites gate DONE on the ask m. An ask
+// filed on a verdict has none, so that a role that was refused can be answered.
+// A newer root ask of the task takes the task over: it may wait for m itself.
+func (s *Snapshot) DepRefs(m *Message) (refs []string, err error) {
+	if filedOnVerdict(m) {
+		return nil, nil
+	}
+	if m.ID != "" {
+		refs = append(refs, "ask:"+m.ID)
+	}
+	if m.TaskID != "" {
+		var newer bool
+		err = s.tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL
+			AND seq>(SELECT seq FROM messages WHERE message_id=?))`, m.TaskID, m.ID).Scan(&newer)
+		if !newer {
+			refs = append(refs, "task:"+m.TaskID)
+		}
+	}
+	return refs, err
+}
+
+// workRefs returns the DepRefs of the open ask that role works on, the one its
+// turn was shown or else the newest. With taskID only an ask of that task
+// counts, and the task stands in for a missing one.
+func (s *Snapshot) workRefs(role, taskID string) ([]string, error) {
+	asks, err := s.messages(`WHERE recipient=?1 AND (kind='forward' OR kind='ask' AND re IS NULL) AND (?2='' OR task_id=?2)
+		AND `+deliverableMessageStatePredicate("state")+`
+		ORDER BY coalesce(message_id=(SELECT ask FROM role_turns WHERE role=?1), 0) DESC, seq DESC LIMIT 1`, role, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if len(asks) > 0 {
+		return s.DepRefs(&asks[0])
+	}
+	return s.DepRefs(&Message{TaskID: taskID})
+}
+
+// reviewRefs returns the workRefs of the worker in pane. Other roles review and
+// merge the work of others, so their own asks say nothing about it.
+func (s *Snapshot) reviewRefs(pane string) ([]string, error) {
+	r, ok, err := s.RoleByPane(pane)
+	if err != nil || !ok || pane == "" || r.Tier != TierWorker {
+		return nil, err
+	}
+	return s.workRefs(r.Role, "")
+}
+
+// VerifyReviewDeps is VerifyDepsSnapshot for a review that the worker in pane
+// relies on. Without an open ask there is nothing to verify.
+func (s *Snapshot) VerifyReviewDeps(recorded, pane string) error {
+	refs, err := s.reviewRefs(pane)
+	if err != nil || len(refs) == 0 {
+		return err
+	}
+	return s.VerifyDepsSnapshot(recorded, refs...)
+}
+
+// recordableDeps returns the fingerprint to record for work on refs, and err if
+// set. Work may precede its prerequisites: it then records "", which no gate
+// accepts once they are satisfied.
+func (s *Snapshot) recordableDeps(refs []string, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	fp, err := s.TransitiveDepsFingerprint(refs...)
+	var e *Error
+	if errors.As(err, &e) && (e.Code == CodeDepUnsatisfied || e.Code == CodeDepStale) {
+		return "", nil
+	}
+	return fp, err
 }
 
 func sha256Hex(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }

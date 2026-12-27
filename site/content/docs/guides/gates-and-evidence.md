@@ -59,6 +59,10 @@ herdarchy decision check --key owner/repo:pr-42:merge
 
 The `decision ask` command refuses a key that already has an answer unless you pass `--supersede` with a reason. For a merge operation, `decision ask` also requires passing `evidence pr` and an `ACCEPT` review on HEAD. Any recorded approval applies strictly to that exact commit hash.
 
+## Prerequisites
+
+When an ask, task, or decision has [prerequisites](/docs/guides/mail/), evidence, reviews, and decisions also record which upstream outcomes they saw. `DONE`, a Worker's `review check` and push, and `herdarchy decision` are refused with `dep_unsatisfied` while a prerequisite is unsatisfied, and with `dep_stale` after it changed. Evidence can be recorded while a prerequisite is pending; record it again once the prerequisite is satisfied.
+
 ## The command gate
 
 The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before every shell command. When a command is blocked, it never executes and the agent receives the sanctioned replacement:

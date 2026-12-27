@@ -9,7 +9,7 @@ import (
 )
 
 func traceRun(tx *store.Tx, target, status string) store.EvidenceRecord {
-	return depValue(tx.RecordEvidence(store.EvidenceRecord{Role: "meta", Kind: store.EvidenceRun, Target: target, HeadSHA: "sha", Status: status, OutputHash: "out", DepsFingerprint: "f"}))
+	return depValue(tx.RecordEvidence(store.EvidenceRecord{Role: "meta", Kind: store.EvidenceRun, Target: target, HeadSHA: "sha", Status: status, OutputHash: "out"}))
 }
 
 func TestProviderFingerprints(t *testing.T) {
@@ -46,7 +46,7 @@ func TestTransitiveDepsFingerprint(t *testing.T) {
 		mid := depValue(tx.Send(depTask(depWait("decision:gate", "evidence:run:build"), "mid"), "test"))
 		ref = "ask:" + depValue(tx.Send(depWait("task:mid"), "test")).ID
 		depCheck(t, depValue(tx.TransitiveDepsFingerprint("task:none")) == "" && tx.VerifyDepsSnapshot("", "task:none") == nil, "no upstream edges")
-		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes", DepsFingerprint: "f"}))
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes"}))
 		depCheck(t, code(tx.VerifyDepsSnapshot("", ref)) == store.CodeDepUnsatisfied, "evidence missing")
 		ev := traceRun(tx, "build", store.EvidencePass)
 		_ = depValue(tx.Reply("worker", mid.ID, "done", "test"))
@@ -55,7 +55,7 @@ func TestTransitiveDepsFingerprint(t *testing.T) {
 		depCheck(t, len(recorded) == 64 && tx.VerifyDepsSnapshot(recorded, ref, "task:mid") == nil, recorded)
 		_ = depValue(tx.RecordReview(store.ReviewRecord{GitCommonDir: "/repo/.git", HeadSHA: "sha", Backend: "agy", Verdict: store.VerdictAccept, DepsFingerprint: recorded}))
 		d, _, err := tx.GetDecision("gate")
-		depCheck(t, err == nil && d.DepsFingerprint == "f" && depValue(tx.ListEvidence(store.EvidenceFilter{}))[1] == ev, ev)
+		depCheck(t, err == nil && d.DepsFingerprint == "" && depValue(tx.ListEvidence(store.EvidenceFilter{}))[1] == ev, ev)
 	})
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
 		// A reopened and repeated answer binds its edge again, so only the snapshot is stale.
@@ -75,5 +75,71 @@ func TestTransitiveDepsFingerprint(t *testing.T) {
 		'complete','satisfied',evidence_id||'|sha|out','test',created_at,created_at FROM evidence WHERE target IN ('a','b')`)
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		depCheck(t, len(depValue(tx.TransitiveDepsFingerprint("evidence:run:a"))) == 64, "cycle")
+	})
+}
+
+func TestDepObservationKeepsOutcomeAfterFailedLook(t *testing.T) {
+	root := mailStore(t)
+	const pr = "pr:owner/repo#1"
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		first := depValue(tx.Send(depWait(pr), "test"))
+		_ = depValue(tx.ObserveDepProvider(pr, "pending", false, "", "gh failed", "test"))
+		_ = depValue(tx.ObserveDepProvider(pr, "satisfied", true, "merge-sha", "state=MERGED", "test"))
+		_ = depValue(tx.Send(depWait(pr), "test")) // Its pending edge makes dep eval look again.
+		recorded := depValue(tx.TransitiveDepsFingerprint("ask:" + first.ID))
+		_ = depValue(tx.ObserveDepProvider(pr, "pending", false, "", "gh failed", "test"))
+		depCheck(t, recorded != "" && tx.VerifyDepsSnapshot(recorded, "ask:"+first.ID) == nil, "failed look dropped a satisfied edge")
+	})
+	got := storetest.Rows(t, root, `SELECT observed, fingerprint, detail FROM dep_observations`)
+	depCheck(t, len(got) == 1 && got[0] == "1|merge-sha|gh failed", got)
+}
+
+func TestDecisionPrerequisites(t *testing.T) {
+	root := mailStore(t)
+	edge := store.DepEdge{Consumer: store.DepRef{Kind: "decision", Value: "go"}, Provider: store.DepRef{Kind: "evidence", Value: "run:build"}, Condition: "complete", CreatedBy: "meta"}
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		askGo := func() error {
+			_, err := tx.AskDecision(store.DecisionRecord{DecisionKey: "go", Kind: store.DecisionApproval, Operation: "apply", HeadSHA: "sha", Prompt: "Go?", SupersedeReason: "again"})
+			return err
+		}
+		record := func(answer string) error {
+			_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: "go", Answer: answer})
+			return err
+		}
+		check := func() string {
+			_, byKey := tx.CheckApproval("go", "sha")
+			_, byOp := tx.CheckApprovalByOperation("apply", "sha")
+			depCheck(t, code(byKey) == code(byOp), []error{byKey, byOp})
+			return code(byKey)
+		}
+		depCheck(t, askGo() == nil && record("yes") == nil && check() == "", "no upstream edges")
+		_ = depValue(tx.AddDepEdge(edge))
+		depCheck(t, check() == store.CodeDepUnsatisfied && code(askGo()) == store.CodeDepUnsatisfied && code(record("yes")) == store.CodeDepUnsatisfied, "pending upstream")
+		depCheck(t, record("no") == nil && check() == store.CodeApprovalRequired, "a denial is always recorded")
+		traceRun(tx, "build", store.EvidencePass)
+		depCheck(t, askGo() == nil && record("yes") == nil && check() == "", "satisfied upstream")
+		depCheck(t, askGo() == nil, "asked again")
+		traceRun(tx, "build", store.EvidencePass)
+		depCheck(t, code(record("yes")) == store.CodeDepStale && code(askGo()) == store.CodeDepStale, "changed upstream")
+	})
+	storetest.Exec(t, root, `UPDATE dep_edges SET bound_fingerprint=NULL`) // As an edge satisfied before schema 20.
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: "go", Answer: "yes"})
+		depCheck(t, code(err) == store.CodeDepStale, "the answer is to an ask that saw another outcome")
+		depCheck(t, len(depValue(tx.TransitiveDepsFingerprint("decision:go"))) == 64, "legacy edge is not stale")
+	})
+}
+
+func TestDepRefsDoNotDeadlockAnAsk(t *testing.T) {
+	root := mailStore(t)
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		first := depValue(tx.Send(depTask(ask("meta", "worker", "first"), "t"), "test"))
+		depCheck(t, len(depValue(tx.DepRefs(&first))) == 2, "ask and task")
+		_ = depValue(tx.Send(depTask(depWait("ask:"+first.ID), "t"), "test"))
+		refs := depValue(tx.DepRefs(&first))
+		depCheck(t, len(refs) == 1 && depValue(tx.TransitiveDepsFingerprint(refs...)) == "", refs)
+		question := ask("worker", "meta", "BLOCKED")
+		question.Re = &first.ID
+		depCheck(t, len(depValue(tx.DepRefs(&question))) == 0, "an answer waits for nothing")
 	})
 }

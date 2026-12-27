@@ -243,6 +243,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			DeletionOpportunity: driverRes.Response.DeletionOpportunity,
 			Findings:            driverRes.Response.Findings,
 			CriteriaHash:        pkt.CriteriaHash,
+			CallerPane:          env.Getenv("HERDR_PANE_ID"),
 		})
 		return werr
 	})
@@ -484,7 +485,7 @@ func runReviewCheck(ctx context.Context, env Env, headSHA, baseRef, cwd string, 
 		return report(env, asJSON, r)
 	}
 
-	rec, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, "", baseRef, headSHA)
+	rec, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, "", baseRef, headSHA, env.Getenv("HERDR_PANE_ID"))
 	if err != nil {
 		r.failure = reviewGateFailure(err)
 		return report(env, asJSON, r)

@@ -436,6 +436,16 @@ func isStoreCode(err error, code string) bool {
 	return errors.As(err, &e) && e.Code == code
 }
 
+// isDepRefusal reports whether err refuses an action because of a prerequisite.
+func isDepRefusal(err error) bool {
+	return isStoreCode(err, store.CodeDepUnsatisfied) || isStoreCode(err, store.CodeDepStale)
+}
+
+// isDoneRefusal reports whether err is a refusal of CheckDoneEvidenceInTx.
+func isDoneRefusal(err error) bool {
+	return isStoreCode(err, store.CodeEvidenceMissing) || isDepRefusal(err)
+}
+
 // isHerdrDown reports whether err is the failure of herdr not answering.
 func isHerdrDown(err error) bool {
 	var f *failure
@@ -1024,11 +1034,11 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					return werr
 				}
 				if !waiting {
-					evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask.TaskID, isImpl, headSHA)
+					evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask, isImpl, headSHA)
 				}
 			}
 			if evErr != nil {
-				if !isStoreCode(evErr, store.CodeEvidenceMissing) {
+				if !isDoneRefusal(evErr) {
 					return evErr
 				}
 				_, _ = tx.RecordEnforcerEvent(store.EnforcerEvent{
@@ -1042,8 +1052,11 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 					reason = fmt.Sprintf(
 						"%s. Run 'herdarchy evidence run|pr|render ...' (or 'herdarchy evidence waiver --reason ...') for the current HEAD before reporting DONE.",
 						evErr.Error())
+					if isDepRefusal(evErr) {
+						reason = fmt.Sprintf("DONE refused for %s: %s. Record evidence again once every prerequisite holds, or report BLOCKED.", h.role, evErr.Error())
+					}
 				} else {
-					noteBody := fmt.Sprintf("%s attempted DONE on ask %s without fresh evidence (%s); ask returned to unread.",
+					noteBody := fmt.Sprintf("%s attempted DONE on ask %s, which was refused (%s); ask returned to unread.",
 						h.role, ask.ID, evErr.Error())
 					if _, err := tx.Send(store.Message{
 						From: h.role, To: ask.From, Kind: store.KindNote, Re: &ask.ID, Body: noteBody,

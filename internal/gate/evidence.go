@@ -9,9 +9,17 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-// CheckDoneEvidenceInTx enforces the real-target evidence gate for tracked
-// implementation roles reporting completion on an open ask.
-func CheckDoneEvidenceInTx(tx *store.Tx, role, taskID string, isImpl bool, headSHA string) error {
+// CheckDoneEvidenceInTx refuses completion of the open ask while a prerequisite
+// is unsatisfied or changed, and enforces the real-target evidence gate for
+// tracked implementation roles: the evidence must have seen the same prerequisites.
+func CheckDoneEvidenceInTx(tx *store.Tx, role string, ask *store.Message, isImpl bool, headSHA string) error {
+	refs, err := tx.DepRefs(ask)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.TransitiveDepsFingerprint(refs...); err != nil {
+		return err
+	}
 	if !isImpl {
 		return nil
 	}
@@ -22,12 +30,12 @@ func CheckDoneEvidenceInTx(tx *store.Tx, role, taskID string, isImpl bool, headS
 			Err:  fmt.Errorf("DONE refused for %s: could not resolve git HEAD for implementation worktree", role),
 		}
 	}
-	ok, _, err := tx.HasFreshEvidence(role, taskID, headSHA)
-	if err != nil {
+	ok, ev, err := tx.HasFreshEvidence(role, ask.TaskID, headSHA)
+	if err != nil || ok && len(refs) == 0 {
 		return err
 	}
 	if ok {
-		return nil
+		return tx.VerifyDepsSnapshot(ev.DepsFingerprint, refs...)
 	}
 	return &store.Error{
 		Code: store.CodeEvidenceMissing,

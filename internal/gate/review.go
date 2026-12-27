@@ -23,8 +23,10 @@ type ReviewError struct {
 func (e *ReviewError) Error() string { return e.Message }
 
 // VerifyAcceptedReviewOrRangeDiff requires the latest ACCEPT review for HEAD,
-// allowing carry-over only when the target-base range-diff is unchanged.
-func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner, root string, seed store.Seed, gitCommonDir, cwd, branchOverride, baseRef, headSHA string) (store.ReviewRecord, bool, error) {
+// allowing carry-over only when the target-base range-diff is unchanged. When a
+// worker with an open ask runs in callerPane, the review must also have seen the
+// prerequisites of that ask as they are now.
+func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner, root string, seed store.Seed, gitCommonDir, cwd, branchOverride, baseRef, headSHA, callerPane string) (store.ReviewRecord, bool, error) {
 	var exactRec store.ReviewRecord
 	var exactFound bool
 	var branchRec store.ReviewRecord
@@ -55,6 +57,14 @@ func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner,
 		return store.ReviewRecord{}, false, err
 	}
 
+	accept := func(rec store.ReviewRecord, carriedOver bool) (store.ReviewRecord, bool, error) {
+		if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+			return s.VerifyReviewDeps(rec.DepsFingerprint, callerPane)
+		}); err != nil {
+			return store.ReviewRecord{}, false, err
+		}
+		return rec, carriedOver, nil
+	}
 	if exactFound {
 		if exactRec.Verdict != store.VerdictAccept {
 			return store.ReviewRecord{}, false, &ReviewError{
@@ -72,13 +82,13 @@ func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner,
 				Next:    "Re-run 'herdarchy review' against the target base branch.",
 			}
 		}
-		return exactRec, false, nil
+		return accept(exactRec, false)
 	}
 
 	// Carry over only the newest ACCEPT review on the same branch.
 	if branchFound && branchRec.Verdict == store.VerdictAccept && branchRec.BaseSHA != "" && branchRec.HeadSHA != "" && expectedBase != "" {
 		if ok, _ := review.VerifyRangeDiffUnchanged(ctx, runner, cwd, branchRec.BaseSHA, branchRec.HeadSHA, expectedBase, headSHA); ok {
-			return branchRec, true, nil
+			return accept(branchRec, true)
 		}
 	}
 

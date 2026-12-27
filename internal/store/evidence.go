@@ -95,6 +95,10 @@ func (t *Tx) RecordEvidence(ev EvidenceRecord) (EvidenceRecord, error) {
 	if ev.Kind == EvidenceWaiver && strings.TrimSpace(ev.Summary) == "" {
 		return EvidenceRecord{}, newError(CodePolicyRefused, "evidence waiver requires a non-empty reason")
 	}
+	var err error
+	if ev.DepsFingerprint, err = t.recordableDeps(t.workRefs(ev.Role, ev.TaskID)); err != nil {
+		return EvidenceRecord{}, err
+	}
 	ev.EvidenceID = uuid.NewString()
 	ev.CreatedAt = t.now.UTC()
 	if _, err := t.tx.ExecContext(t.ctx, `

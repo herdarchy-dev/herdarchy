@@ -271,7 +271,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			return err
 		}
 		if isOpenAskToRole(orig, caller) {
-			if evErr := gatecore.CheckDoneEvidenceInTx(tx, caller, orig.TaskID, isImpl, headSHA); evErr != nil {
+			if evErr := gatecore.CheckDoneEvidenceInTx(tx, caller, orig, isImpl, headSHA); evErr != nil {
 				return evErr
 			}
 		}
@@ -286,7 +286,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		return err
 	})
 	if err != nil {
-		if isStoreCode(err, store.CodeEvidenceMissing) {
+		if isDoneRefusal(err) {
 			recordDoneGateBlock(ctx, env, d, caller, err.Error())
 		}
 		r.failure = storeFailure(err)
@@ -490,7 +490,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				return err
 			}
 			if isOpenAskToRole(orig, from) {
-				if evErr := gatecore.CheckDoneEvidenceInTx(tx, from, orig.TaskID, isImpl, headSHA); evErr != nil {
+				if evErr := gatecore.CheckDoneEvidenceInTx(tx, from, orig, isImpl, headSHA); evErr != nil {
 					return evErr
 				}
 			}
@@ -512,7 +512,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		return err
 	})
 	if err != nil {
-		if isStoreCode(err, store.CodeEvidenceMissing) {
+		if isDoneRefusal(err) {
 			recordDoneGateBlock(ctx, env, d, from, err.Error())
 		}
 		r.failure = storeFailure(err)
