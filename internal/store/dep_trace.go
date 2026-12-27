@@ -98,7 +98,7 @@ func (s *Snapshot) TransitiveDepsFingerprint(refs ...string) (string, error) {
 		UNION SELECT e.provider_ref FROM dep_edges e JOIN upstream u ON e.consumer_ref=u.ref
 		UNION SELECT 'ask:'||m.message_id FROM upstream u JOIN messages m ON m.message_id=(
 			SELECT message_id FROM messages WHERE task_id=substr(u.ref,6) AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1)
-			WHERE u.ref LIKE 'task:%'
+			WHERE substr(u.ref,1,5)='task:'
 	)`, `WHERE consumer_ref IN (SELECT ref FROM upstream)`, string(start))
 	if err != nil || len(edges) == 0 {
 		return "", err

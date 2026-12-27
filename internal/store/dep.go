@@ -92,7 +92,7 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 			AND NOT EXISTS (SELECT 1 FROM messages WHERE 'ask:'||message_id=e.consumer_ref AND state<>'waiting')
 		UNION SELECT 'ask:' || m.message_id FROM reachable r JOIN messages m ON m.message_id=(
 			SELECT message_id FROM messages WHERE task_id=substr(r.ref,6) AND kind='ask' AND re IS NULL ORDER BY seq DESC LIMIT 1)
-			WHERE r.ref LIKE 'task:%' AND m.state='waiting'
+			WHERE substr(r.ref,1,5)='task:' AND m.state='waiting'
 	) SELECT EXISTS (SELECT 1 FROM reachable WHERE ref = ?)`, p.String(), c.String()).Scan(&cycle)
 	if err != nil {
 		return DepEdge{}, err
