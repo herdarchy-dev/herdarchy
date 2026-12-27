@@ -3,15 +3,35 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
 // Tx is one write transaction on the store. Its reads see its own writes.
 type Tx struct {
 	*Snapshot
-	now           time.Time
-	unblockedAsks []Message
+	now              time.Time
+	unblockedAsks    []Message
+	wakingRecipients map[string]bool
+}
+
+// recordWake notes that role got unread mail that wakes it.
+func (t *Tx) recordWake(role string) {
+	if role == "" || role == User {
+		return
+	}
+	if t.wakingRecipients == nil {
+		t.wakingRecipients = map[string]bool{}
+	}
+	t.wakingRecipients[role] = true
+}
+
+// WakingRecipients returns, sorted, the roles for which this transaction
+// made waking mail unread. They may be woken only once it has committed.
+func (t *Tx) WakingRecipients() []string {
+	return slices.Sorted(maps.Keys(t.wakingRecipients))
 }
 
 // Write calls fn in one IMMEDIATE transaction on the store in root, and

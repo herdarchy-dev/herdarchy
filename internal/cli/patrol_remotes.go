@@ -683,7 +683,7 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 		})
 	}
 	var sent []store.Message
-	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, now, wakeOpts{}, func(tx *store.Tx) error {
 		var serr error
 		sent, serr = tx.SyncPatrolNotices("patrol:", notices)
 		return serr
@@ -691,12 +691,6 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "herdarchy patrol: notify meta warning: %v\n", err)
 		return 0
-	}
-	if len(sent) > 0 {
-		client := herdr.Client{Runner: env.Runner}
-		if agents, aerr := client.AgentList(ctx); aerr == nil {
-			nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{store.Meta: true})
-		}
 	}
 	return len(sent)
 }

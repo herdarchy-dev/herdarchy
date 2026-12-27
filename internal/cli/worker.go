@@ -1198,7 +1198,11 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	var saved store.RoleRecord
 	var initialMsg store.Message
 	var taskStatus string
-	err = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	committed := func() []string {
+		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
+		return nil
+	}
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{committed: committed}, func(tx *store.Tx) error {
 		var werr error
 		saved, werr = tx.RegisterRole(store.RoleRecord{
 			Role:         o.name,
@@ -1232,13 +1236,6 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		cleanupOnFail()
 		r.failure = storeFailure(err)
 		return report(env, o.asJSON, r)
-	}
-
-	if initialMsg.ID != "" {
-		notifyTask(ctx, env, d.taskCommand, taskStatus, &initialMsg)
-		if freshAgents, aerr := client.AgentList(ctx); aerr == nil && initialMsg.State != store.StateWaiting {
-			nudgeWaiting(ctx, env, d.root, d.seed(), freshAgents, map[string]bool{o.name: true})
-		}
 	}
 
 	syncPaneTabTitle(ctx, env, saved.PaneID)

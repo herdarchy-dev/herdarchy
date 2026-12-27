@@ -92,7 +92,7 @@ func notifyBlockedRolesForAgentsBestEffort(ctx context.Context, env Env, d deplo
 			}
 			now := env.Now()
 			sent := false
-			err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+			err := writeAndWake(ctx, env, d, now, wakeOpts{batch: wakeTargets}, func(tx *store.Tx) error {
 				current, exists, err := tx.Role(r.Role)
 				if err != nil {
 					return err
@@ -128,7 +128,6 @@ func notifyBlockedRolesForAgentsBestEffort(ctx context.Context, env Env, d deplo
 			}
 			cache[r.Role] = blockedNotifyEntry{PaneID: a.PaneID, Seq: seq, NotifiedAt: now.UTC()}
 			changed = true
-			wakeTargets[r.ParentRole] = true
 		}
 		if changed {
 			data, _ := json.Marshal(cache)
@@ -139,7 +138,7 @@ func notifyBlockedRolesForAgentsBestEffort(ctx context.Context, env Env, d deplo
 	if nudgeParent {
 		wakeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		nudgeWaiting(wakeCtx, env, d.root, d.seed(), agents, wakeTargets)
+		nudgeRoles(wakeCtx, env, d, agents, wakeTargets)
 	}
 }
 

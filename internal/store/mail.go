@@ -225,6 +225,9 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 	if err := t.event(m.ID, m.State, actor); err != nil {
 		return m, err
 	}
+	if m.State == StateSent && m.Wakes {
+		t.recordWake(m.To)
+	}
 	if m.State == StateWaiting {
 		consumer := DepRef{Kind: "ask", Value: m.ID}
 		for _, ref := range m.Prerequisites {
@@ -661,6 +664,9 @@ func (t *Tx) setState(m *Message, state, actor string) error {
 	m.State = state
 	if err := t.event(m.ID, state, actor); err != nil {
 		return err
+	}
+	if m.Wakes && state == StateSent {
+		t.recordWake(m.To)
 	}
 	if state == StateAnswered || state == StateClosed {
 		if isAskKind(m.Kind) {

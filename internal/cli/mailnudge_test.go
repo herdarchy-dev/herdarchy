@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +257,121 @@ func TestNudgeRecoveryPreservesNewMailAfterStartEvent(t *testing.T) {
 	}
 	if n := h.rows(`SELECT message_id FROM messages WHERE sender = 'meta' AND recipient = 'meta' AND kind = 'note'`); len(n) != 0 {
 		t.Fatalf("meta recovery must not send a note to itself, got %v", n)
+	}
+}
+
+func promptedPanes(h *harness) []string {
+	var panes []string
+	for _, c := range h.runner.Calls() {
+		if c.Name == "herdr" && len(c.Args) > 2 && c.Args[0] == "agent" && c.Args[1] == "prompt" {
+			panes = append(panes, c.Args[2])
+		}
+	}
+	return panes
+}
+
+func TestWriteAndWake(t *testing.T) {
+	h := newDepWakeHarness(t) // meta runs Claude; the idle consumer runs Codex.
+	h.config(soloConfig + "\n[mail]\ntask_command = \"task-sync\"\n")
+	env := Env{Runner: h.runner, Now: h.now, Getenv: func(k string) string {
+		return map[string]string{"XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome}[k]
+	}}
+	d, f := loadDeployment(env)
+	if f != nil {
+		t.Fatal(f)
+	}
+	ctx := context.Background()
+	send := func(m store.Message) func(*store.Tx) error {
+		return func(tx *store.Tx) error { _, err := tx.Send(m, "test"); return err }
+	}
+	mail := store.Message{From: "meta", To: "consumer", Kind: store.KindNote, Wakes: true, Body: "look"}
+	calls := func() string { return strings.Join(h.commands(), "\n") }
+
+	// A gated ask waits; answering its prerequisite in a transaction that
+	// rolls back neither reports nor nudges.
+	gated := store.Message{From: "meta", To: "consumer", Kind: store.KindAsk, TaskID: "gated", Body: "work", DueAfterSec: 60, Prerequisites: []string{"decision:gate"}}
+	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{}, send(gated)); err != nil {
+		t.Fatal(err)
+	}
+	approve := func(tx *store.Tx) error {
+		_, err := tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes"})
+		return err
+	}
+	refused, ran := errors.New("refused"), false
+	committed := func() []string { ran = true; return []string{"consumer"} }
+	err := writeAndWake(ctx, env, d, h.now(), wakeOpts{committed: committed}, func(tx *store.Tx) error {
+		if err := approve(tx); err != nil {
+			return err
+		}
+		if len(tx.UnblockedAsks()) != 1 || len(tx.WakingRecipients()) != 1 {
+			t.Error("the rolled back write had nothing to wake for")
+		}
+		return refused
+	})
+	if err == nil || ran || calls() != "" {
+		t.Fatalf("rollback: err %v, committed ran %v, commands %q", err, ran, calls())
+	}
+
+	// The same write committed reports the ask, then nudges its recipient once.
+	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{}, approve); err != nil {
+		t.Fatal(err)
+	}
+	if task, nudge := strings.Index(calls(), "task-sync working --task gated"), strings.Index(calls(), "agent prompt"); task < 0 || nudge < task || len(promptedPanes(h)) != 1 {
+		t.Fatalf("commit: commands %q, want a task report and then one nudge", calls())
+	}
+
+	// A batch collects the roles of its writes, and nudges none.
+	batch := map[string]bool{"meta": true}
+	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{batch: batch}, send(mail)); err != nil {
+		t.Fatal(err)
+	}
+	if !batch["meta"] || !batch["consumer"] || len(promptedPanes(h)) != 1 {
+		t.Fatalf("batch %v, nudges %v", batch, promptedPanes(h))
+	}
+
+	// Roles that committed returns join those of the write: the consumer's
+	// mail is still unread, and this write sends it none.
+	quiet := mail
+	quiet.Wakes = false
+	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{}, send(quiet)); err != nil || len(promptedPanes(h)) != 1 {
+		t.Fatalf("quiet note: err %v, nudges %v", err, promptedPanes(h))
+	}
+	if err := writeAndWake(ctx, env, d, h.now(), wakeOpts{committed: committed}, send(quiet)); err != nil || len(promptedPanes(h)) != 2 {
+		t.Fatalf("extra role: err %v, nudges %v", err, promptedPanes(h))
+	}
+}
+
+func TestFailedPrerequisiteNudgesTheAsker(t *testing.T) {
+	h := newDepWakeHarness(t)
+	h.send("p-consumer", "--to", "meta", "--ask", "--due", "+30m", "--after", "decision:gate", "gated")
+	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
+	if code := h.run("decision", "record", "--key", "gate", "--head", "abcdef", "rejected"); code != ExitOK {
+		t.Fatalf("decision record: %d %s", code, h.stderr.String())
+	}
+	if got := promptedPanes(h); !slices.Equal(got, []string{"p-consumer"}) {
+		t.Fatalf("nudges %q, want the asker's pane", got)
+	}
+}
+
+func TestStopFailureNudgesTheAsker(t *testing.T) {
+	h := newDepWakeHarness(t)
+	list := `{"result":{"agents":[{"name":"w1","agent":"claude","pane_id":"` + workerPane + `","agent_status":"working"},{"name":"consumer","agent":"codex","pane_id":"p-consumer","agent_status":"idle"}]}}`
+	inner := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			return []byte(list), nil
+		}
+		return inner(name, args)
+	}
+	h.send("p-consumer", "--to", "w1", "--ask", "--due", "+30m", "the task")
+	h.showAsks(workerPane)
+	if r := h.endTurn(workerPane, "stopfailure", nil); r != (hookResult{}) {
+		t.Fatalf("stopfailure: %+v", r)
+	}
+	if got := promptedPanes(h); !slices.Equal(got, []string{"p-consumer"}) {
+		t.Fatalf("nudges %q, want the asker's pane", got)
+	}
+	if got := strings.Join(h.commands(), "\n"); strings.Contains(got, "ssh") || strings.Contains(got, "machine list") {
+		t.Fatalf("the hook relayed mail: %s", got)
 	}
 }

@@ -403,9 +403,27 @@ func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, s
 // write runs fn in a write transaction, trying again while the store is
 // busy. fn must set every result it returns, since it can run more than once.
 func (h hook) write(ctx context.Context, env Env, fn func(*store.Tx) error) error {
+	return retryBusy(func() error {
+		return store.Write(ctx, h.d.root, h.d.seed(), env.Now(), fn)
+	})
+}
+
+// hookWakeTimeout bounds the nudges of a hook, which holds up its agent.
+const hookWakeTimeout = 500 * time.Millisecond
+
+// writeAndWake is write followed by the wakes of the package function
+// writeAndWake; committed is as in wakeOpts.
+func (h hook) writeAndWake(ctx context.Context, env Env, committed func() []string, fn func(*store.Tx) error) error {
+	return retryBusy(func() error {
+		return writeAndWake(ctx, env, h.d, env.Now(),
+			wakeOpts{agents: h.agents, timeout: hookWakeTimeout, committed: committed}, fn)
+	})
+}
+
+func retryBusy(write func() error) error {
 	var err error
 	for range hookAttempts {
-		err = store.Write(ctx, h.d.root, h.d.seed(), env.Now(), fn)
+		err = write()
 		if !isStoreCode(err, store.CodeBusy) {
 			return err
 		}
@@ -935,8 +953,6 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 	}
 	var taskStatus string
 	var taskMsg *store.Message
-	var filedMsg *store.Message
-	var unblockedAsks []store.Message
 	isImpl, headSHA := false, ""
 	if verdictOf(last) == store.VerdictDone {
 		var headErr error
@@ -945,9 +961,12 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 			return headErr
 		}
 	}
-	err := h.write(ctx, env, func(tx *store.Tx) error {
+	committed := func() []string {
+		notifyTask(ctx, env, h.d.taskCommand, taskStatus, taskMsg)
+		return nil
+	}
+	return h.writeAndWake(ctx, env, committed, func(tx *store.Tx) error {
 		taskStatus, taskMsg = "", nil
-		filedMsg = nil
 		rt, err := enterSession(tx, h, in.SessionID, false, "hook:stop")
 		if err != nil {
 			return err
@@ -1037,13 +1056,10 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				}
 				break
 			}
-			again, turnMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
+			again, filedMsg, err := fileTurnEnd(tx, h.role, ask, last, canBlock)
 			if err != nil {
 				return err
 			}
-			// Keep the committed verdict available for a best-effort wake after
-			// h.write returns. The callback may run again if the store is busy.
-			filedMsg = turnMsg
 			if filedMsg != nil && filedMsg.TaskID != "" {
 				switch filedMsg.Kind {
 				case store.KindReply:
@@ -1163,19 +1179,8 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 		if err := tx.SetTurn(h.role, next); err != nil {
 			return err
 		}
-		unblockedAsks = tx.UnblockedAsks()
 		return h.writeStopDecision(env.Stdout, reason)
 	})
-	if err == nil {
-		if filedMsg != nil && filedMsg.Wakes && filedMsg.To != store.User {
-			wakeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-			nudgeWaiting(wakeCtx, env, h.d.root, h.d.seed(), h.agents, map[string]bool{filedMsg.To: true})
-			cancel()
-		}
-		notifyTask(ctx, env, h.d.taskCommand, taskStatus, taskMsg)
-		nudgeUnblocked(ctx, env, h.d.root, h.d.seed(), h.d.taskCommand, unblockedAsks)
-	}
-	return err
 }
 
 // deliverIfWaking delivers the unread mail of role with deliver when some
@@ -1399,7 +1404,7 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 	if in.PromptID == "" && h.host == hostClaude {
 		return errNoPrompt
 	}
-	return h.write(ctx, env, func(tx *store.Tx) error {
+	return h.writeAndWake(ctx, env, nil, func(tx *store.Tx) error {
 		rt, err := enterSession(tx, h, in.SessionID, false, actor)
 		if err != nil {
 			return err

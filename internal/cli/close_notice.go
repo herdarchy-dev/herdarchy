@@ -60,7 +60,7 @@ func notifySurfaceCloseBestEffort(ctx context.Context, env Env, d deployment, cl
 	if env.Now != nil {
 		now = env.Now()
 	}
-	_ = store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+	_ = writeAndWake(ctx, env, d, now, wakeOpts{}, func(tx *store.Tx) error {
 		if _, err := tx.Send(store.Message{
 			From: store.Patrol, To: store.Meta, Kind: store.KindNote, Body: body, Wakes: false,
 		}, store.Patrol); err != nil {

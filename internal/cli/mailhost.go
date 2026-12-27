@@ -229,7 +229,7 @@ func modelRequestHook(ctx context.Context, env Env, h hook, in hookInput) error 
 		}
 		body += "\nDetails: " + details
 	}
-	err := h.write(ctx, env, func(tx *store.Tx) error {
+	err := h.writeAndWake(ctx, env, nil, func(tx *store.Tx) error {
 		if h.role == store.Meta {
 			return nil
 		}
