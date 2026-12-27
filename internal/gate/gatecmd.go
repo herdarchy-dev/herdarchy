@@ -20,6 +20,294 @@ const maxShellCommandDepth = 24
 
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
+type worktreeState struct{ home, cwd string }
+
+func RefusesGitWorktreeRemove(text, home, cwd string) bool {
+	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return false
+	}
+	s := worktreeState{home, cwd}
+	if !filepath.IsAbs(s.home) {
+		s.home = worktreePath(s.home, s.cwd)
+	}
+	if !filepath.IsAbs(s.cwd) {
+		s.cwd = ""
+	} else {
+		s.cwd = filepath.Clean(s.cwd)
+	}
+	for _, stmt := range f.Stmts {
+		if refusesWorktreeStmt(stmt, &s) {
+			return true
+		}
+	}
+	return false
+}
+
+func refusesWorktreeStmt(stmt *syntax.Stmt, s *worktreeState) bool {
+	if stmt == nil {
+		return false
+	}
+	if chain, ok := stmt.Cmd.(*syntax.BinaryCmd); ok {
+		left, right := *s, *s
+		if refusesWorktreeStmt(chain.X, &left) {
+			return true
+		}
+		if chain.Op == syntax.AndStmt {
+			*s = left
+			return refusesWorktreeStmt(chain.Y, s)
+		}
+		return refusesWorktreeStmt(chain.Y, &right)
+	}
+	if stmt.Background || stmt.Coprocess || stmt.Negated {
+		local := *s
+		return refusesWorktreeCommand(stmt.Cmd, &local)
+	}
+	return refusesWorktreeCommand(stmt.Cmd, s)
+}
+
+func refusesWorktreeCommand(cmd syntax.Command, s *worktreeState) bool {
+	switch c := cmd.(type) {
+	case *syntax.CallExpr:
+		if len(c.Args) > 0 && len(c.Assigns) == 0 && wordIs(c.Args[0], "cd") {
+			args := c.Args[1:]
+			for len(args) > 0 && (wordIs(args[0], "-L") || wordIs(args[0], "-P") || wordIs(args[0], "--")) {
+				args = args[1:]
+			}
+			if len(args) == 0 {
+				s.cwd = s.home
+			} else if len(args) == 1 {
+				if dir, ok := worktreeWord(args[0], s.home); ok {
+					s.cwd = worktreePath(dir, s.cwd)
+				} else {
+					s.cwd = ""
+				}
+			} else {
+				s.cwd = ""
+			}
+			return false
+		}
+	case *syntax.Block:
+		for _, stmt := range c.Stmts {
+			if refusesWorktreeStmt(stmt, s) {
+				return true
+			}
+		}
+		return false
+	case *syntax.Subshell:
+		local := *s
+		for _, stmt := range c.Stmts {
+			if refusesWorktreeStmt(stmt, &local) {
+				return true
+			}
+		}
+		return false
+	case *syntax.FuncDecl:
+		return false
+	}
+	found := false
+	syntax.Walk(cmd, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok {
+			local := *s
+			found = refusesWorktreeCall(call, &local)
+		}
+		return !found
+	})
+	return found
+}
+
+func refusesWorktreeCall(call *syntax.CallExpr, s *worktreeState) bool {
+	args := unwrapShellWrappers(call.Args)
+	if len(args) == 0 {
+		return false
+	}
+	name, ok := resolveShellWord(args[0])
+	if !ok || filepath.Base(name) != "git" {
+		return false
+	}
+	home := s.home
+	for _, a := range call.Assigns {
+		if a.Name != nil && a.Name.Value == "HOME" {
+			if value, ok := worktreeWord(a.Value, home); ok {
+				home = worktreePath(value, s.cwd)
+			} else {
+				home = ""
+			}
+		}
+	}
+	home = envWorktreeHome(call.Args, home, s.cwd)
+	return refusesGitWorktreeArgs(args[1:], home, s.cwd)
+}
+
+func envWorktreeHome(args []*syntax.Word, home, cwd string) string {
+	if len(args) == 0 || !wordIs(args[0], "env") {
+		return home
+	}
+	for i := 1; i < len(args); {
+		arg, ok := worktreeWord(args[i], home)
+		if !ok {
+			if strings.HasPrefix(leadingShellLiteral(args[i]), "HOME=") {
+				return ""
+			}
+			return home
+		}
+		if arg == "--" {
+			return home
+		}
+		if isShellAssignment(arg) {
+			if key, value, found := strings.Cut(arg, "="); found && key == "HOME" {
+				home = worktreePath(value, cwd)
+			}
+			i++
+			continue
+		}
+		if arg == "-u" || arg == "--unset" {
+			if i+1 < len(args) && wordIs(args[i+1], "HOME") {
+				home = ""
+			}
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			i++
+			continue
+		}
+		return home
+	}
+	return home
+}
+
+func worktreeWord(word *syntax.Word, home string) (string, bool) {
+	if !staticWorktreeParts(word.Parts, home, false) {
+		return "", false
+	}
+	value, err := expand.Literal(&expand.Config{Env: expand.ListEnviron("HOME=" + home), NoUnset: true}, word)
+	return value, err == nil
+}
+
+func staticWorktreeParts(parts []syntax.WordPart, home string, quoted bool) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if !quoted && strings.ContainsAny(p.Value, "*?[") {
+				return false
+			}
+			if !quoted && strings.HasPrefix(p.Value, "~") && (home == "" || len(p.Value) > 1 && p.Value[1] != '/') {
+				return false
+			}
+		case *syntax.SglQuoted:
+		case *syntax.DblQuoted:
+			if !staticWorktreeParts(p.Parts, home, true) {
+				return false
+			}
+		case *syntax.ParamExp:
+			if home == "" || p.Param == nil || p.Param.Value != "HOME" || p.Index != nil || p.NestedParam != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func worktreePath(path, cwd string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	if cwd == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(cwd, path))
+}
+
+func refusesGitWorktreeArgs(args []*syntax.Word, home, cwd string) bool {
+	i, gitCwd := 0, cwd
+	for i < len(args) {
+		arg, ok := worktreeWord(args[i], home)
+		if !ok {
+			return false
+		}
+		if arg == "worktree" {
+			i++
+			break
+		}
+		switch {
+		case arg == "-C" && i+1 < len(args):
+			if value, ok := worktreeWord(args[i+1], home); ok {
+				gitCwd = worktreePath(value, gitCwd)
+			} else {
+				gitCwd = ""
+			}
+			i += 2
+		case strings.HasPrefix(arg, "-C") && len(arg) > 2:
+			gitCwd = worktreePath(strings.TrimPrefix(arg[2:], "="), gitCwd)
+			i++
+		case arg == "-c" || gitValueFlag(arg):
+			i += 2
+		case strings.HasPrefix(arg, "-c") && len(arg) > 2 || gitValueFlagJoined(arg) || gitBoolFlag(arg) || strings.HasPrefix(arg, "-"):
+			i++
+		default:
+			return false
+		}
+	}
+	if i >= len(args) {
+		return false
+	}
+	sub, ok := worktreeWord(args[i], home)
+	if !ok || sub != "remove" {
+		return false
+	}
+	for i++; i < len(args); i++ {
+		arg, ok := worktreeWord(args[i], home)
+		if !ok {
+			return true
+		}
+		if arg == "--" {
+			i++
+			break
+		}
+		if arg != "-f" && arg != "--force" && !strings.HasPrefix(arg, "-") {
+			break
+		}
+	}
+	if i >= len(args) {
+		return true
+	}
+	target, ok := worktreeWord(args[i], home)
+	if !ok {
+		return true
+	}
+	path := worktreePath(target, gitCwd)
+	if path == "" {
+		return true
+	}
+	for _, root := range []string{"/.herdr/worktrees", filepath.Join(home, ".herdr", "worktrees")} {
+		root = filepath.Clean(root)
+		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitValueFlag(arg string) bool {
+	return slices.Contains([]string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env", "--attr-source"}, arg)
+}
+
+func gitValueFlagJoined(arg string) bool {
+	for _, flag := range []string{"--git-dir=", "--work-tree=", "--namespace=", "--super-prefix=", "--exec-path=", "--config-env=", "--attr-source="} {
+		if strings.HasPrefix(arg, flag) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitBoolFlag(arg string) bool {
+	return slices.Contains([]string{"--no-pager", "-p", "-P", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice", "--no-lazy-fetch"}, arg)
+}
+
 func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 	if depth > maxShellCommandDepth {
 		return true
@@ -167,6 +455,35 @@ func unwrapShellWrappers(args []*syntax.Word) []*syntax.Word {
 					break
 				}
 			}
+			args = args[i:]
+			continue
+		}
+		if base == "sudo" {
+			i := 1
+			for i < len(args) {
+				arg, literal := resolveShellWord(args[i])
+				if !literal {
+					break
+				}
+				if arg == "--" {
+					i++
+					break
+				}
+				switch arg {
+				case "-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group", "--host", "--prompt", "--chdir":
+					i += 2
+				default:
+					if strings.HasPrefix(arg, "-") {
+						i++
+					} else {
+						goto sudoDone
+					}
+				}
+				if i > len(args) {
+					return nil
+				}
+			}
+		sudoDone:
 			args = args[i:]
 			continue
 		}
