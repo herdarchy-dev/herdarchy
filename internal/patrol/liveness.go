@@ -9,6 +9,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 )
 
@@ -30,6 +31,39 @@ const (
 
 // KindHookTrustStale reports Codex plugin hook approval for since-changed contents.
 const KindHookTrustStale = "hook_trust_stale"
+
+// KindDisallowedEngine flags an active Meta or Lead outside its engine allowlist.
+const KindDisallowedEngine = "disallowed_engine"
+
+// TierEngineRole is the role identity needed to check a running tier's engine.
+type TierEngineRole struct{ Role, Tier, Engine, PaneID string }
+
+// CheckTierEnginePolicy reports active Meta or Lead roles using a disallowed engine.
+func CheckTierEnginePolicy(spawn config.SpawnConfig, roles []TierEngineRole) []LivenessIssue {
+	var issues []LivenessIssue
+	for _, role := range roles {
+		if role.Role == "" || (role.Tier != "meta" && role.Tier != "lead") || spawn.AllowsKind(role.Tier, role.Engine) {
+			continue
+		}
+		allowed := spawn.MetaAllowedKinds
+		if role.Tier == "lead" {
+			allowed = spawn.LeadAllowedKinds
+		}
+		engine := role.Engine
+		if engine == "" {
+			engine = "unknown"
+		}
+		subject := Printable(role.Role)
+		issues = append(issues, LivenessIssue{
+			Kind:    KindDisallowedEngine,
+			Subject: subject,
+			PaneID:  Printable(role.PaneID),
+			Title:   fmt.Sprintf("%s runs disallowed engine %s", subject, Printable(engine)),
+			Detail:  fmt.Sprintf("Active %s role runs engine %s; spawn.%s_allowed_kinds is [%s]. Use handoff to move it to an allowed engine or update the private allowlist.", role.Tier, Printable(engine), role.Tier, strings.Join(allowed, ", ")),
+		})
+	}
+	return issues
+}
 
 // CheckCodexPluginHookTrust inspects $CODEX_HOME/config.toml (or ~/.codex/config.toml)
 // when the herdarchy@herdarchy Codex plugin is enabled, and flags any missing or

@@ -80,7 +80,7 @@ func newStatusCmd(env Env) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
-	cmd.Flags().BoolVar(&showEnforcers, "enforcers", false, "also show recent hook/gate liveness events and Codex hook trust status")
+	cmd.Flags().BoolVar(&showEnforcers, "enforcers", false, "also show hook/gate liveness, tier engine policy drift, and Codex hook trust status")
 	return writesResult(cmd)
 }
 
@@ -143,6 +143,27 @@ func runStatus(ctx context.Context, env Env, asJSON, showEnforcers bool) int {
 					CreatedAt: ev.CreatedAt.UTC().Format(patrol.DueLayout),
 				})
 			}
+			roles, err := s.Roles()
+			if err != nil {
+				return err
+			}
+			engineRoles := make([]patrol.TierEngineRole, 0)
+			for _, role := range roles {
+				if role.State != store.RoleActive || (role.Tier != store.TierMeta && role.Tier != store.TierLead) {
+					continue
+				}
+				engineRoles = append(engineRoles, patrol.TierEngineRole{
+					Role: role.Role, Tier: role.Tier, Engine: role.AgentKind, PaneID: role.PaneID,
+				})
+			}
+			for _, li := range patrol.CheckTierEnginePolicy(d.cfg.Spawn, engineRoles) {
+				out.EnforcerIssues = append(out.EnforcerIssues, enforcerIssueJSON{
+					Kind:    li.Kind,
+					Subject: li.Subject,
+					Title:   li.Title,
+					Detail:  li.Detail,
+				})
+			}
 			return nil
 		})
 	}
@@ -175,7 +196,7 @@ func runStatus(ctx context.Context, env Env, asJSON, showEnforcers bool) int {
 					return err
 				}
 				for _, iss := range out.EnforcerIssues {
-					if _, err := fmt.Fprintf(w, "  %s: %s — %s\n", iss.Subject, iss.Title, iss.Detail); err != nil {
+					if _, err := fmt.Fprintf(w, "  %s [%s]: %s — %s\n", iss.Subject, iss.Kind, iss.Title, iss.Detail); err != nil {
 						return err
 					}
 				}

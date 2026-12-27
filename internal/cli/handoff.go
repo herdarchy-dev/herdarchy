@@ -42,14 +42,14 @@ func newHandoffPrepareCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "prepare --role ROLE --target-kind KIND [--notes-file PATH]",
-		Short: "Snapshot role state and open asks into a handoff bundle (state=preparing)",
+		Short: "Snapshot role state and open asks when the target engine is allowed (state=preparing)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runHandoffPrepare(cmd.Context(), env, role, targetKind, notesFile, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&role, "role", store.Meta, "role being handed off (e.g. meta or a lead name)")
-	cmd.Flags().StringVar(&targetKind, "target-kind", "", "incoming agent kind: claude, codex, or agy (required)")
+	cmd.Flags().StringVar(&targetKind, "target-kind", "", "incoming agent kind: claude, codex, or agy (must be allowed for the role tier)")
 	cmd.Flags().StringVar(&notesFile, "notes-file", "", "optional file with operator/agent handoff notes")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	_ = cmd.MarkFlagRequired("target-kind")
@@ -121,6 +121,9 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 		return err
 	}); err != nil {
 		return fail(storeFailure(err))
+	}
+	if tier := handoffTier(current.Role, roleRecord); tier != "" && !d.cfg.Spawn.AllowsKind(tier, current.TargetKind) {
+		return fail(tierEnginePolicyRefusal(tier, current.TargetKind, fmt.Sprintf("spawn.%s_allowed_kinds", tier)))
 	}
 
 	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, extraArgs, d.cfg.Worker, allowPolicyOverride)
@@ -305,6 +308,20 @@ type handoffStatusJSON struct {
 	Handoffs []store.HandoffRecord `json:"handoffs"`
 }
 
+func handoffTier(role string, rec store.RoleRecord) string {
+	if rec.Tier == store.TierMeta || rec.Tier == store.TierLead {
+		return rec.Tier
+	}
+	switch {
+	case role == store.Meta:
+		return store.TierMeta
+	case strings.HasPrefix(role, "lead-"):
+		return store.TierLead
+	default:
+		return rec.Tier
+	}
+}
+
 func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile string, asJSON bool) int {
 	r := reply{command: "handoff prepare", outcome: OutcomeError}
 	if err := store.ValidRole(role); err != nil {
@@ -349,8 +366,13 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		r.failure = f
 		return report(env, asJSON, r)
 	}
+	if tier := handoffTier(role, store.RoleRecord{}); tier != "" && !d.cfg.Spawn.AllowsKind(tier, targetKind) {
+		r.failure = tierEnginePolicyRefusal(tier, targetKind, fmt.Sprintf("spawn.%s_allowed_kinds", tier))
+		return report(env, asJSON, r)
+	}
 
 	var fromPane string
+	var roleRecord store.RoleRecord
 	var children []string
 	var openAsks []store.Message
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -368,6 +390,7 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		if rec, ok, err := s.Role(role); err != nil {
 			return err
 		} else if ok {
+			roleRecord = rec
 			fromPane = rec.PaneID
 		}
 		var err error
@@ -382,6 +405,10 @@ func runHandoffPrepare(ctx context.Context, env Env, role, targetKind, notesFile
 		return nil
 	}); err != nil {
 		r.failure = storeFailure(err)
+		return report(env, asJSON, r)
+	}
+	if tier := handoffTier(role, roleRecord); tier != "" && !d.cfg.Spawn.AllowsKind(tier, targetKind) {
+		r.failure = tierEnginePolicyRefusal(tier, targetKind, fmt.Sprintf("spawn.%s_allowed_kinds", tier))
 		return report(env, asJSON, r)
 	}
 

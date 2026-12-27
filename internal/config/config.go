@@ -40,10 +40,10 @@ type Config struct {
 	Handoff Handoff `toml:"handoff"`
 	Remote  Remote  `toml:"remote"`
 	// Naming and Hierarchy feed internal/policy.
-	Naming    Naming    `toml:"naming"`
-	Hierarchy Hierarchy `toml:"hierarchy"`
-	Spawn     Spawn     `toml:"spawn"`
-	Briefs    Briefs    `toml:"briefs"`
+	Naming    Naming      `toml:"naming"`
+	Hierarchy Hierarchy   `toml:"hierarchy"`
+	Spawn     SpawnConfig `toml:"spawn"`
+	Briefs    Briefs      `toml:"briefs"`
 
 	// Deployment and Targets describe this host's enrollment.
 	Deployment *Deployment       `toml:"deployment"`
@@ -105,9 +105,11 @@ type ReviewClaudeConfig struct {
 	ExtraArgs []string          `toml:"extra_args"`
 }
 
-// Spawn holds the lead kind default and launch settings for `herdarchy worker spawn`.
+// SpawnConfig holds tier engine policy, the lead kind default, and launch settings for `herdarchy worker spawn`.
 // Like review, it is accepted only in private.toml.
-type Spawn struct {
+type SpawnConfig struct {
+	MetaAllowedKinds []string `toml:"meta_allowed_kinds"`
+	LeadAllowedKinds []string `toml:"lead_allowed_kinds"`
 	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
 	LeadDefaultKind string      `toml:"lead_default_kind"`
 	Claude          SpawnLaunch `toml:"claude"`
@@ -126,7 +128,7 @@ type SpawnLaunch struct {
 }
 
 // For returns the launch settings for kind.
-func (s Spawn) For(kind string) SpawnLaunch {
+func (s SpawnConfig) For(kind string) SpawnLaunch {
 	switch kind {
 	case "claude":
 		return s.Claude
@@ -136,6 +138,26 @@ func (s Spawn) For(kind string) SpawnLaunch {
 		return s.Agy
 	}
 	return SpawnLaunch{}
+}
+
+// AllowsKind reports whether kind is allowed for the meta or lead tier.
+// Unknown tiers and engine kinds fail closed.
+func (s SpawnConfig) AllowsKind(tier, kind string) bool {
+	var allowed []string
+	switch tier {
+	case "meta":
+		allowed = s.MetaAllowedKinds
+	case "lead":
+		allowed = s.LeadAllowedKinds
+	default:
+		return false
+	}
+	for _, candidate := range allowed {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (l SpawnLaunch) validate(kind string) error {
@@ -260,6 +282,10 @@ func Default() Config {
 			ConnectTimeoutSeconds: 15,
 		},
 		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
+		Spawn: SpawnConfig{
+			MetaAllowedKinds: []string{"agy", "claude"},
+			LeadAllowedKinds: []string{"agy", "claude"},
+		},
 		Review: Review{
 			DefaultBackend: "agy",
 			TimeoutSeconds: 300,
@@ -437,10 +463,19 @@ func (c Config) validate() error {
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
 	}
+	if err := validateAllowedKinds("spawn.meta_allowed_kinds", c.Spawn.MetaAllowedKinds); err != nil {
+		return err
+	}
+	if err := validateAllowedKinds("spawn.lead_allowed_kinds", c.Spawn.LeadAllowedKinds); err != nil {
+		return err
+	}
 	switch c.Spawn.LeadDefaultKind {
 	case "", "agy", "claude", "codex":
 	default:
 		return fmt.Errorf("spawn.lead_default_kind must be agy, claude, or codex, got %q", c.Spawn.LeadDefaultKind)
+	}
+	if c.Spawn.LeadDefaultKind != "" && !c.Spawn.AllowsKind("lead", c.Spawn.LeadDefaultKind) {
+		return fmt.Errorf("spawn.lead_default_kind %q must be present in spawn.lead_allowed_kinds", c.Spawn.LeadDefaultKind)
 	}
 	for _, kind := range []string{"claude", "codex", "agy"} {
 		if err := c.Spawn.For(kind).validate(kind); err != nil {
@@ -464,4 +499,18 @@ func (c Config) validate() error {
 		return err
 	}
 	return c.validateDeployment()
+}
+
+func validateAllowedKinds(name string, kinds []string) error {
+	if len(kinds) == 0 {
+		return fmt.Errorf("%s must contain at least one engine kind", name)
+	}
+	for _, kind := range kinds {
+		switch kind {
+		case "agy", "claude", "codex":
+		default:
+			return fmt.Errorf("%s must contain only agy, claude, or codex, got %q", name, kind)
+		}
+	}
+	return nil
 }

@@ -54,10 +54,24 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 	return nil, errors.New("unexpected command: " + name)
 }
 
+func allowMetaCodexHandoff(t *testing.T, configHome string) {
+	t.Helper()
+	path := filepath.Join(configHome, "herdarchy", "private.toml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, []byte("\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\n")...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHandoffPrepareStageCommitAbortCLI(t *testing.T) {
 	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	rep.closeRoles("w1", "lead")
+	allowMetaCodexHandoff(t, rep.configHome)
 	if err := os.MkdirAll(rep.home(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +310,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	t.Parallel()
 	rep := newReplay(t, clock, clock)
 	rep.closeRoles("w1", "lead")
+	allowMetaCodexHandoff(t, rep.configHome)
 	privPath := filepath.Join(rep.configHome, "herdarchy", "private.toml")
 	rawPriv, err := os.ReadFile(privPath)
 	if err != nil {
