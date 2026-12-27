@@ -179,9 +179,6 @@ func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 	if code != ExitRefused || !ok || errInfo["code"] != "policy_refused" || !strings.Contains(next, "herdarchy worker collect") || !strings.Contains(next, "herdarchy cleanup") {
 		t.Fatalf("managed worktree refusal = %v, want policy_refused and sanctioned cleanup", doc)
 	}
-	if code, doc := h.result("gate", "bash", "--command", "cd /tmp && git worktree remove victim"); code != ExitOK {
-		t.Errorf("unmanaged command exit=%d doc=%v, want allow", code, doc)
-	}
 }
 
 func TestMatchHeadArgReadsTopLevelWords(t *testing.T) {

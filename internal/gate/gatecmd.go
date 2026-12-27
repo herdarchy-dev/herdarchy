@@ -20,14 +20,13 @@ const maxShellCommandDepth = 24
 
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
-type worktreeState struct {
-	home, cwd string
-}
-
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
-	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
-	if err != nil {
+	if !strings.Contains(text, "git") || !strings.Contains(text, "worktree") || !strings.Contains(text, "remove") {
 		return false
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return true
 	}
 	if !filepath.IsAbs(cwd) {
 		cwd = ""
@@ -35,168 +34,113 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if home != "" && !filepath.IsAbs(home) {
 		home = worktreePath(home, cwd)
 	}
-	s := worktreeState{home: home, cwd: cwd}
-	return refusesWorktreeStmts(f.Stmts, &s)
-}
-
-func refusesWorktreeStmts(stmts []*syntax.Stmt, s *worktreeState) bool {
-	for _, stmt := range stmts {
-		if refusesWorktreeStmt(stmt, s) {
-			return true
+	safeCall, safeCwd := topLevelWorktreeCall(file, text, cwd)
+	refused := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok {
+			return !refused
 		}
-	}
-	return false
-}
-
-func refusesWorktreeStmt(stmt *syntax.Stmt, s *worktreeState) bool {
-	if b, ok := stmt.Cmd.(*syntax.BinaryCmd); ok {
-		if b.Op == syntax.AndStmt {
-			return refusesWorktreeStmt(b.X, s) || refusesWorktreeStmt(b.Y, s)
+		candidate, allowed := worktreeCall(call, home, safeCwd)
+		if candidate && (call != safeCall || !allowed) {
+			refused = true
 		}
-		left, right := *s, *s
-		if refusesWorktreeStmt(b.X, &left) || refusesWorktreeStmt(b.Y, &right) {
-			return true
-		}
-		if left.cwd != right.cwd {
-			left.cwd = ""
-		}
-		s.cwd = left.cwd
-		return false
-	}
-	if stmt.Background || stmt.Coprocess || stmt.Negated {
-		local := *s
-		return refusesWorktreeCommand(stmt.Cmd, &local)
-	}
-	return refusesWorktreeCommand(stmt.Cmd, s)
-}
-
-func refusesWorktreeCommand(cmd syntax.Command, s *worktreeState) bool {
-	switch c := cmd.(type) {
-	case *syntax.CallExpr:
-		if len(c.Args) > 0 && wordIs(c.Args[0], "cd") {
-			if len(c.Args) == 1 {
-				s.cwd = s.home
-			} else if len(c.Args) == 2 && !wordIs(c.Args[1], "-") {
-				if dir, ok := worktreeWord(c.Args[1], s.home); ok {
-					s.cwd = worktreePath(dir, s.cwd)
-				} else {
-					s.cwd = ""
-				}
-			} else {
-				s.cwd = ""
-			}
-		}
-	}
-	root, found := cmd.(*syntax.CallExpr)
-	syntax.Walk(cmd, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.CmdSubst:
-			local := *s
-			found = refusesWorktreeStmts(n.Stmts, &local)
-			return false
-		case *syntax.CallExpr:
-			local := *s
-			if n != root {
-				local.cwd = ""
-			}
-			found = refusesWorktreeCall(n, &local)
-		}
-		return !found
+		return !refused
 	})
-	return found
+	return refused
 }
 
-func refusesWorktreeCall(call *syntax.CallExpr, s *worktreeState) bool {
-	local := *s
-	local.home = worktreeCallHome(call.Assigns, s.home, s.cwd)
-	args := unwrapShellWrappers(call.Args, &local)
+func topLevelWorktreeCall(file *syntax.File, text, cwd string) (*syntax.CallExpr, string) {
+	if len(file.Stmts) != 1 || !plainWorktreeStmt(file.Stmts[0]) {
+		return nil, ""
+	}
+	stmt := file.Stmts[0]
+	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
+		return call, cwd
+	}
+	chain, ok := stmt.Cmd.(*syntax.BinaryCmd)
+	if !ok || chain.Op != syntax.AndStmt || !plainCDStmt(chain.X) || !plainWorktreeStmt(chain.Y) {
+		return nil, ""
+	}
+	dir, _ := plainWord(chain.X.Cmd.(*syntax.CallExpr).Args[1])
+	if strings.HasPrefix(dir, "-") {
+		return nil, ""
+	}
+	call, _ := chain.Y.Cmd.(*syntax.CallExpr)
+	return call, LeadingCdCwd(text, cwd)
+}
+
+func plainWorktreeStmt(stmt *syntax.Stmt) bool {
+	return stmt != nil && !stmt.Negated && !stmt.Background && !stmt.Coprocess && len(stmt.Redirs) == 0
+}
+
+func worktreeCall(call *syntax.CallExpr, home, cwd string) (bool, bool) {
+	if len(call.Args) == 0 {
+		return false, false
+	}
+	name, ok := worktreeWord(call.Args[0], home)
+	if !ok {
+		return hasWorktreeRemove(call.Args[1:], home), false
+	}
+	base, simple, args := filepath.Base(name), len(call.Assigns) == 0, call.Args
+	switch base {
+	case "git":
+	case "env", "command", "exec":
+		simple = simple && simpleWorktreeWrapper(args, home)
+	case "sudo":
+		simple = false
+	default:
+		return false, false
+	}
+	if filepath.Base(name) == "command" && len(args) > 1 && (wordIs(args[1], "-v") || wordIs(args[1], "-V")) {
+		return false, false
+	}
+	args = unwrapShellWrappers(args)
+	if len(args) == 0 {
+		return wrapperMayRemove(call.Args, home), false
+	}
+	name, ok = worktreeWord(args[0], home)
+	if !ok {
+		return hasWorktreeRemove(args[1:], home), false
+	}
+	if filepath.Base(name) != "git" {
+		return false, false
+	}
+	found, allowed := gitWorktreeRemove(args[1:], home, cwd)
+	return found, simple && allowed
+}
+
+func simpleWorktreeWrapper(args []*syntax.Word, home string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	name, ok := resolveShellWord(args[0])
-	return ok && filepath.Base(name) == "git" && refusesGitWorktreeArgs(args[1:], local.home, local.cwd)
-}
-
-func worktreeCallHome(assigns []*syntax.Assign, home, cwd string) string {
-	for _, a := range assigns {
-		if a.Name == nil || a.Name.Value != "HOME" {
-			continue
-		}
-		if a.Value == nil || a.Array != nil || a.Index != nil || a.Append {
-			return ""
-		}
-		value, ok := worktreeWord(a.Value, home)
-		if !ok || value == "" {
-			return ""
-		}
-		home = worktreePath(value, cwd)
+	name, ok := worktreeWord(args[0], home)
+	if !ok {
+		return false
 	}
-	return home
-}
-
-func worktreeWord(word *syntax.Word, home string) (string, bool) {
-	if !staticWorktreeParts(word.Parts, home, false) {
-		return "", false
-	}
-	value, err := expand.Literal(&expand.Config{Env: expand.ListEnviron("HOME=" + home), NoUnset: true}, word)
-	return value, err == nil
-}
-
-func staticWorktreeParts(parts []syntax.WordPart, home string, quoted bool) bool {
-	for _, part := range parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			if !quoted && (hasUnescapedGlob(p.Value) || strings.HasPrefix(p.Value, "~") && (home == "" || len(p.Value) > 1 && p.Value[1] != '/')) {
+	switch filepath.Base(name) {
+	case "env":
+		for i := 1; i < len(args); i++ {
+			arg, ok := worktreeWord(args[i], home)
+			if !ok || strings.HasPrefix(arg, "HOME=") {
 				return false
 			}
-		case *syntax.SglQuoted:
-		case *syntax.DblQuoted:
-			if !staticWorktreeParts(p.Parts, home, true) {
-				return false
+			if isShellAssignment(arg) {
+				continue
 			}
-		case *syntax.ParamExp:
-			if !quoted || home == "" || p.Param == nil || p.Param.Value != "HOME" || p.Index != nil || p.NestedParam != nil {
-				return false
-			}
-		default:
-			return false
+			return filepath.Base(arg) == "git"
 		}
-	}
-	return true
-}
-
-func hasUnescapedGlob(value string) bool {
-	for i := 0; i < len(value); i++ {
-		switch value[i] {
-		case '\\':
-			i++
-		case '*', '?':
-			return true
-		case '[':
-			for j := i + 1; j < len(value); j++ {
-				if value[j] == '\\' {
-					j++
-				} else if value[j] == ']' {
-					return true
-				}
-			}
+	case "command", "exec":
+		if len(args) > 1 {
+			arg, ok := worktreeWord(args[1], home)
+			return ok && filepath.Base(arg) == "git"
 		}
 	}
 	return false
 }
 
-func worktreePath(path, cwd string) string {
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path)
-	}
-	if cwd == "" {
-		return ""
-	}
-	return filepath.Clean(filepath.Join(cwd, path))
-}
-
-func refusesGitWorktreeArgs(args []*syntax.Word, home, cwd string) bool {
-	i, gitCwd := 0, cwd
+func gitWorktreeRemove(args []*syntax.Word, home, cwd string) (bool, bool) {
+	safe, gitCwd, i := true, cwd, 0
 	for i < len(args) {
 		arg, ok := worktreeWord(args[i], home)
 		if ok && arg == "worktree" {
@@ -207,77 +151,150 @@ func refusesGitWorktreeArgs(args []*syntax.Word, home, cwd string) bool {
 		}
 		switch {
 		case arg == "-C":
-			if ok && i+1 < len(args) {
-				dir, resolved := worktreeWord(args[i+1], home)
-				if resolved {
-					gitCwd = worktreePath(dir, gitCwd)
-				} else {
-					gitCwd = ""
-				}
-				i += 2
-			} else {
-				gitCwd, i = "", i+1
+			if !ok || i+1 == len(args) {
+				safe = false
+				i++
+				continue
 			}
-		case strings.HasPrefix(arg, "-C") && len(arg) > 2:
-			if ok {
-				gitCwd = worktreePath(strings.TrimPrefix(arg[2:], "="), gitCwd)
+			dir, resolved := worktreeWord(args[i+1], home)
+			if !resolved {
+				safe = false
 			} else {
-				gitCwd = ""
+				gitCwd = worktreePath(dir, gitCwd)
+			}
+			i += 2
+		case strings.HasPrefix(arg, "-C") && len(arg) > 2:
+			if !ok {
+				safe = false
+			} else {
+				gitCwd = worktreePath(strings.TrimPrefix(strings.TrimPrefix(arg, "-C"), "="), gitCwd)
 			}
 			i++
-		case arg == "-c" && ok || gitValueFlag(arg) && !strings.Contains(arg, "="):
-			i += 2
-		case strings.HasPrefix(arg, "-c") && len(arg) > 2 || gitValueFlag(arg) || strings.HasPrefix(arg, "-"):
+		case ok && slices.Contains(gitWorktreeBoolFlags[:], arg):
+			i++
+		case gitValueFlag(arg) > 0:
+			safe = false
+			i += gitValueFlag(arg)
+		case strings.HasPrefix(arg, "-"):
+			if hasWorktreeRemove(args[i+1:], home) {
+				return true, false
+			}
+			safe = false
 			i++
 		default:
-			return false
+			return !ok && hasWorktreeRemove(args[i:], home), false
 		}
 	}
-	if i+1 >= len(args) {
-		return false
+	if i >= len(args) {
+		return false, false
+	}
+	sub, ok := worktreeWord(args[i], home)
+	if !ok {
+		return hasWorktreeRemove(args[i:], home), false
+	}
+	if sub != "worktree" || i+1 >= len(args) {
+		return false, false
 	}
 	verb, ok := worktreeWord(args[i+1], home)
-	if !ok || verb != "remove" {
-		return false
+	if !ok {
+		return true, false
+	}
+	if verb != "remove" {
+		return false, false
 	}
 	i += 2
 	for i < len(args) {
 		arg, ok := worktreeWord(args[i], home)
 		if !ok {
-			return true
+			return true, false
 		}
 		if arg == "--" {
 			i++
 			break
 		}
-		if !strings.HasPrefix(arg, "-") {
-			break
+		if arg == "-f" || arg == "--force" {
+			i++
+			continue
 		}
-		i++
+		if strings.HasPrefix(arg, "-") {
+			return true, false
+		}
+		break
 	}
 	if i >= len(args) {
-		return true
+		return true, false
 	}
 	target, ok := worktreeWord(args[i], home)
-	path := worktreePath(target, gitCwd)
-	if !ok || path == "" {
-		return true
+	if !ok {
+		return true, false
 	}
-	for _, root := range []string{"/.herdr/worktrees", filepath.Join(home, ".herdr", "worktrees")} {
-		root = filepath.Clean(root)
-		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+	path := worktreePath(target, gitCwd)
+	return true, safe && path != "" && !managedWorktreePath(path, home)
+}
+
+func hasWorktreeRemove(args []*syntax.Word, home string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		first, firstOK := worktreeWord(args[i], home)
+		second, secondOK := worktreeWord(args[i+1], home)
+		if firstOK && first == "worktree" && (!secondOK || second == "remove") || !firstOK && secondOK && second == "remove" {
 			return true
 		}
 	}
 	return false
 }
 
-func gitValueFlag(arg string) bool {
-	name, _, _ := strings.Cut(arg, "=")
-	return slices.Contains(gitValueFlags[:], name)
+func wrapperMayRemove(args []*syntax.Word, home string) bool {
+	return hasWorktreeRemove(args, home) || slices.ContainsFunc(args[1:], func(word *syntax.Word) bool {
+		value, ok := worktreeWord(word, home)
+		return ok && strings.Contains(value, "git worktree remove")
+	})
 }
 
-var gitValueFlags = [...]string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env", "--attr-source"}
+func worktreeWord(word *syntax.Word, home string) (string, bool) {
+	if word == nil {
+		return "", false
+	}
+	value, err := expand.Literal(&expand.Config{Env: expand.ListEnviron("HOME=" + home), NoUnset: true}, word)
+	if err != nil || strings.ContainsAny(value, "*?[") || home == "" && strings.HasPrefix(value, "~") {
+		return "", false
+	}
+	return value, true
+}
+
+func worktreePath(path, cwd string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	if !filepath.IsAbs(cwd) {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(cwd, path))
+}
+
+func managedWorktreePath(path, home string) bool {
+	root := "/.herdr/worktrees"
+	if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+		return true
+	}
+	root = filepath.Join(home, ".herdr", "worktrees")
+	return filepath.IsAbs(home) && (path == root || strings.HasPrefix(path, root+string(filepath.Separator)))
+}
+
+var gitWorktreeBoolFlags = [...]string{"--no-pager", "-p", "-P", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice", "--no-lazy-fetch"}
+
+var gitWorktreeValueFlags = [...]string{"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env", "--attr-source"}
+
+func gitValueFlag(arg string) int {
+	for _, flag := range gitWorktreeValueFlags {
+		if arg == flag {
+			return 2
+		}
+		if strings.HasPrefix(arg, flag+"=") || flag == "-c" && strings.HasPrefix(arg, flag) {
+			return 1
+		}
+	}
+	return 0
+}
 
 func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 	if depth > maxShellCommandDepth {
@@ -300,7 +317,7 @@ func shellTextHasAgent(text string, depth int, commandPayload bool) bool {
 }
 
 func herdrPaneRunLaunchesAgent(args []*syntax.Word, depth int) bool {
-	args = unwrapShellWrappers(args, &worktreeState{})
+	args = unwrapShellWrappers(args)
 	if len(args) == 0 {
 		return false
 	}
@@ -359,7 +376,7 @@ func wordIs(word *syntax.Word, value string) bool {
 }
 
 func commandLaunchesAgent(args []*syntax.Word, depth int) bool {
-	args = unwrapShellWrappers(args, &worktreeState{})
+	args = unwrapShellWrappers(args)
 	if len(args) == 0 {
 		return false
 	}
@@ -386,7 +403,7 @@ func commandLaunchesAgent(args []*syntax.Word, depth int) bool {
 	return false
 }
 
-func unwrapShellWrappers(args []*syntax.Word, s *worktreeState) []*syntax.Word {
+func unwrapShellWrappers(args []*syntax.Word) []*syntax.Word {
 	for depth := 0; depth < 16 && len(args) > 0; depth++ {
 		word, ok := resolveShellWord(args[0])
 		if ok && isShellAssignment(word) || !ok && isShellAssignment(leadingShellLiteral(args[0])) {
@@ -402,82 +419,26 @@ func unwrapShellWrappers(args []*syntax.Word, s *worktreeState) []*syntax.Word {
 			for i < len(args) {
 				arg, literal := resolveShellWord(args[i])
 				if !literal && isShellAssignment(leadingShellLiteral(args[i])) {
-					if strings.HasPrefix(leadingShellLiteral(args[i]), "HOME=") {
-						s.home = worktreeHomeFromAssignment(args[i], s.home, s.cwd)
-					}
 					i++
 					continue
 				}
 				if !literal {
-					if strings.HasPrefix(leadingShellLiteral(args[i]), "--chdir=") {
-						worktreeWrapperDir(s, args[i], "--chdir=")
-						i++
-						continue
-					}
 					break
 				}
 				if arg == "--" {
 					i++
 					options = false
 				} else if isShellAssignment(arg) {
-					if strings.HasPrefix(arg, "HOME=") {
-						s.home = worktreeHomeFromAssignment(args[i], s.home, s.cwd)
-					}
-					i++
-				} else if options && (arg == "-C" || arg == "--chdir") {
-					if i+1 < len(args) {
-						worktreeWrapperDir(s, args[i+1], "")
-					}
-					i += 2
-				} else if options && strings.HasPrefix(arg, "--chdir=") {
-					worktreeWrapperDir(s, args[i], "--chdir=")
 					i++
 				} else if options && strings.HasPrefix(arg, "-") {
-					if arg == "-u" || arg == "--unset" || arg == "-S" || arg == "--split-string" {
+					if arg == "-u" || arg == "--unset" || arg == "-C" || arg == "--chdir" || arg == "-S" || arg == "--split-string" {
 						i += 2
+						if i > len(args) {
+							return nil
+						}
 					} else {
 						i++
 					}
-				} else {
-					break
-				}
-				if i > len(args) {
-					return nil
-				}
-			}
-			args = args[i:]
-			continue
-		}
-		if base == "sudo" {
-			i := 1
-			for i < len(args) {
-				arg, ok := resolveShellWord(args[i])
-				if !ok {
-					arg = leadingShellLiteral(args[i])
-				}
-				if arg == "-D" || arg == "--chdir" {
-					if !ok || i+1 >= len(args) {
-						s.cwd = ""
-					} else {
-						worktreeWrapperDir(s, args[i+1], "")
-					}
-					i = min(i+2, len(args))
-				} else if strings.HasPrefix(arg, "-D") || strings.HasPrefix(arg, "--chdir=") {
-					prefix := "-D"
-					if strings.HasPrefix(arg, "--chdir=") {
-						prefix = "--chdir="
-					}
-					worktreeWrapperDir(s, args[i], prefix)
-					i++
-				} else if !ok {
-					break
-				} else if arg == "--" {
-					i++
-					break
-				} else if arg == "-u" || arg == "-g" || arg == "-h" || arg == "-p" || arg == "-C" || arg == "--user" || arg == "--group" || arg == "--host" || arg == "--prompt" {
-					i = min(i+2, len(args))
-				} else if strings.HasPrefix(arg, "-") {
-					i++
 				} else {
 					break
 				}
@@ -511,33 +472,31 @@ func unwrapShellWrappers(args []*syntax.Word, s *worktreeState) []*syntax.Word {
 			args = args[i:]
 			continue
 		}
+		if base == "sudo" {
+			i := 1
+			for i < len(args) {
+				arg, literal := resolveShellWord(args[i])
+				if !literal {
+					return nil
+				}
+				if arg == "--" {
+					i++
+					break
+				}
+				if arg == "-D" || arg == "--chdir" || arg == "-u" || arg == "-g" || arg == "-h" || arg == "-p" {
+					i += 2
+				} else if strings.HasPrefix(arg, "-") {
+					i++
+				} else {
+					break
+				}
+			}
+			args = args[min(i, len(args)):]
+			continue
+		}
 		return args
 	}
 	return args
-}
-
-func worktreeHomeFromAssignment(word *syntax.Word, home, cwd string) string {
-	value, ok := worktreeWord(word, home)
-	if !ok {
-		return ""
-	}
-	_, value, _ = strings.Cut(value, "=")
-	if value == "" {
-		return ""
-	}
-	return worktreePath(value, cwd)
-}
-
-func worktreeWrapperDir(s *worktreeState, word *syntax.Word, prefix string) {
-	value, ok := worktreeWord(word, s.home)
-	if !ok {
-		s.cwd = ""
-		return
-	}
-	if prefix == "-D" {
-		value = strings.TrimPrefix(value, "-D=")
-	}
-	s.cwd = worktreePath(strings.TrimPrefix(value, prefix), s.cwd)
 }
 
 func isShellAssignment(word string) bool {
