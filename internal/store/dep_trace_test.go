@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,33 @@ func TestProviderFingerprints(t *testing.T) {
 			"decision:gate":      "sha|" + store.Stamp(mailClock) + "|2687f86ed678", // sha256("approved")
 			"evidence:run:build": run + "|sha|out", "evidence:" + run: run + "|sha|out"})
 	})
+}
+
+func TestTaskProviderFingerprintRequiresEveryOpenRootAsk(t *testing.T) {
+	root := mailStore(t)
+	var waiting store.Message
+	var taskFingerprint string
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		first := depValue(tx.Send(depTask(ask("meta", "worker", "first"), "multi"), "test"))
+		second := depValue(tx.Send(depTask(ask("meta", "worker", "second"), "multi"), "test"))
+		newer := depValue(tx.Send(depTask(ask("meta", "worker", "newer"), "multi"), "test"))
+		_ = depValue(tx.Reply("worker", newer.ID, "done", "test"))
+		waiting = depValue(tx.Send(depWait("task:multi"), "test"))
+		ok, _, err := tx.ProviderFingerprint(depValue(store.ParseDepRef("task:multi")))
+		depCheck(t, err == nil && !ok && waiting.State == store.StateWaiting, []any{ok, waiting, err})
+		_, err = tx.TransitiveDepsFingerprint("ask:" + waiting.ID)
+		depCheck(t, code(err) == store.CodeDepUnsatisfied, err)
+		_ = depValue(tx.Reply("worker", first.ID, "done", "test"))
+		depCheck(t, depValue(tx.Message(waiting.ID)).State == store.StateWaiting, waiting.ID)
+		_ = depValue(tx.Reply("worker", second.ID, "done", "test"))
+		m := depValue(tx.Message(waiting.ID))
+		depCheck(t, m.State == store.StateSent && len(tx.UnblockedAsks()) == 1, m)
+		ok, taskFingerprint, err = tx.ProviderFingerprint(depValue(store.ParseDepRef("task:multi")))
+		depCheck(t, err == nil && ok, []any{ok, taskFingerprint, err})
+	})
+	want := storetest.Rows(t, root, `SELECT m.message_id||'|'||(SELECT max(event_id) FROM message_events WHERE message_id=m.message_id AND state='answered')
+		FROM messages m WHERE m.task_id='multi' AND m.kind='ask' AND m.re IS NULL AND m.state='answered' ORDER BY m.seq`)
+	depCheck(t, taskFingerprint == strings.Join(want, "\n") && len(want) == 3, taskFingerprint)
 }
 
 func TestTransitiveDepsFingerprint(t *testing.T) {

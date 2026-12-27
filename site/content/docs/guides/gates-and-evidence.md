@@ -61,7 +61,7 @@ The `decision ask` command refuses a key that already has an answer unless you p
 
 ## Prerequisites
 
-When an ask, task, or decision has [prerequisites](/docs/guides/mail/), evidence, reviews, and decisions also record which upstream outcomes they saw. `DONE`, a Worker's `review check` and push, and `herdarchy decision` are refused with `dep_unsatisfied` while a prerequisite is unsatisfied, and with `dep_stale` after it changed. Evidence can be recorded while a prerequisite is pending; record it again once the prerequisite is satisfied.
+When an ask, task, or decision has [prerequisites](/docs/guides/mail/), evidence, reviews, and decisions also record which upstream outcomes they saw. Use repeatable `herdarchy decision ask --after REF` to bind decision prerequisites, `herdarchy dep check REF` to verify current status, and `herdarchy dep list --stale` to find changed providers. `DONE`, a Worker's `review check` and push, and `herdarchy decision` are refused with `dep_unsatisfied` while a prerequisite is unsatisfied, and with `dep_stale` after it changed. Evidence can be recorded while a prerequisite is pending; record it again once the prerequisite is satisfied.
 
 ## The command gate
 

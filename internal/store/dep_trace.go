@@ -23,8 +23,39 @@ func (s *Snapshot) ProviderFingerprint(ref DepRef) (satisfied bool, fp string, e
 	case "ask":
 		q = `SELECT ` + answeredEvent + ` FROM messages m WHERE message_id=? AND kind IN ('ask','forward') AND state='answered'`
 	case "task":
-		q = `SELECT message_id||'|'||` + answeredEvent + ` FROM messages m WHERE state='answered'
-			AND seq=(SELECT max(seq) FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL)`
+		var roots, unsettled, answered int
+		if err := s.tx.QueryRowContext(s.ctx, `SELECT count(*),
+			coalesce(sum(state IN ('sent','delivered','waiting')),0),
+			coalesce(sum(state='answered'),0)
+			FROM messages WHERE task_id=? AND kind='ask' AND re IS NULL`, ref.Value).
+			Scan(&roots, &unsettled, &answered); err != nil {
+			return false, "", err
+		}
+		if roots == 0 || unsettled != 0 || answered == 0 {
+			return false, "", nil
+		}
+		rows, err := s.tx.QueryContext(s.ctx, `SELECT m.message_id||'|'||`+answeredEvent+`
+			FROM messages m WHERE m.task_id=? AND m.kind='ask' AND m.re IS NULL AND m.state='answered' ORDER BY m.seq`, ref.Value)
+		if err != nil {
+			return false, "", err
+		}
+		var outcomes []string
+		for rows.Next() {
+			var outcome string
+			if err := rows.Scan(&outcome); err != nil {
+				rows.Close()
+				return false, "", err
+			}
+			outcomes = append(outcomes, outcome)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return false, "", err
+		}
+		if err := rows.Close(); err != nil {
+			return false, "", err
+		}
+		return true, strings.Join(outcomes, "\n"), nil
 	case "decision":
 		rec, found, err := s.GetDecision(ref.Value)
 		if err != nil || !found || rec.Status != DecisionAnswered || isDeniedAnswer(rec.Answer) {
@@ -101,6 +132,16 @@ func (s *Snapshot) VerifyDepsSnapshot(recorded string, refs ...string) error {
 		return newError(CodeDepStale, "prerequisites of %s changed since this was recorded; record it again", strings.Join(refs, ", "))
 	}
 	return err
+}
+
+// VerifyEvidenceDeps verifies the prerequisites recorded with ev against the
+// current work references for its role and task.
+func (s *Snapshot) VerifyEvidenceDeps(ev EvidenceRecord) error {
+	refs, err := s.workRefs(ev.Role, ev.TaskID)
+	if err != nil {
+		return err
+	}
+	return s.VerifyDepsSnapshot(ev.DepsFingerprint, refs...)
 }
 
 // DepRefs returns the refs whose prerequisites gate DONE on the ask m. An ask
