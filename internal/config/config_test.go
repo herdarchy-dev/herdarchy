@@ -377,6 +377,8 @@ func TestReviewProfilesConfig(t *testing.T) {
 	writeFile(t, dir, PrivateFile, `
 [review]
 default_backend = "agy"
+require_different_family = true
+profile_order = ["example-alt"]
 timeout_seconds = 23
 
 [review.agy]
@@ -408,7 +410,7 @@ REVIEW_MODE = "fixture"
 	if profile.Env["REVIEW_MODE"] != "fixture" || len(profile.UnsetEnv) != 1 || profile.UnsetEnv[0] != "REVIEW_SECRET" {
 		t.Fatalf("profile env config = %+v", profile)
 	}
-	if cfg.Review.TimeoutSeconds != 23 || cfg.Review.Agy.Command != "legacy-agy" {
+	if cfg.Review.TimeoutSeconds != 23 || cfg.Review.Agy.Command != "legacy-agy" || !cfg.Review.RequireDifferentFamily || cfg.Review.ProfileOrder[0] != "example-alt" {
 		t.Fatalf("profile decode changed unrelated review config: %+v", cfg.Review)
 	}
 
@@ -457,8 +459,11 @@ func TestReviewProfileNameValidation(t *testing.T) {
 		"":            {Backend: "codex"},
 		"bad\x01name": {Backend: "codex"},
 	} {
-		if err := validateReviewProfiles(map[string]ReviewProfile{name: profile}); err == nil || !strings.Contains(err.Error(), "review.profiles") {
+		if err := validateReviewProfiles(map[string]ReviewProfile{name: profile}, nil); err == nil || !strings.Contains(err.Error(), "review.profiles") {
 			t.Errorf("profile name %q error = %v, want a named profile error", name, err)
 		}
+	}
+	if validateReviewProfiles(map[string]ReviewProfile{"first": {Backend: "codex"}}, []string{"missing"}) == nil || validateReviewProfiles(map[string]ReviewProfile{"first": {Backend: "codex"}}, []string{"first", "first"}) == nil {
+		t.Error("unknown or repeated profile_order name was accepted")
 	}
 }

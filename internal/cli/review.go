@@ -28,7 +28,16 @@ func newReviewCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--profile NAME] [--cwd DIR]",
 		Short: "Run an isolated read-only independent review and record the verdict in the store",
-		Args:  cobra.NoArgs,
+		Long: `Run an isolated read-only independent review and record its verdict.
+In private.toml, [review].require_different_family (false) refuses same-family reviews. [review].profile_order
+chooses the first eligible [review.profiles] name when --backend and --profile are absent.
+Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address
+Co-authored-by trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
+noreply@google.com or antigravity@google.com=agy. No family or unreadable store/Git range refuses.
+Missing trailers pass if another source identifies a family; false/missing trailers are caught only while the
+role is active. agy is one family across models. review check, pre-push/merge gates and decision ask do not yet
+apply this rule to stored reviews.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runReview(cmd.Context(), env, reviewFlags{
 				criteriaFile: criteriaFile,
@@ -98,10 +107,14 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		r.failure = f
 		return report(env, fl.asJSON, r)
 	}
-	reviewConfig, backend, unsetEnv, pf := selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend)
-	if pf != nil {
-		r.failure = pf
-		return report(env, fl.asJSON, r)
+	reviewConfig, backend, unsetEnv := d.cfg.Review, fl.backend, []string(nil)
+	if !d.cfg.Review.RequireDifferentFamily {
+		var pf *failure
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, nil)
+		if pf != nil {
+			r.failure = pf
+			return report(env, fl.asJSON, r)
+		}
 	}
 	if strings.TrimSpace(fl.criteriaFile) != "" && strings.TrimSpace(fl.criteriaText) != "" {
 		r.failure = &failure{
@@ -111,9 +124,6 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 		return report(env, fl.asJSON, r)
 	}
-
-	// Resolve acceptance criteria:
-	// Tracked Worker with an open parent ask -> lock criteria strictly to parent ask.
 	criteria, criteriaSource, cf := resolveReviewCriteria(ctx, env, d, fl)
 	if cf != nil {
 		r.failure = cf
@@ -165,8 +175,45 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 	}
 
-	// Gather current HEAD evidence and optional prior findings from SQLite.
 	localHead := resolveGitHead(ctx, env.Runner, fl.cwd)
+	var families map[string]struct{}
+	familyRefusal := func(code, message, next string) int {
+		r.failure = &failure{code: code, scope: "review", exit: ExitRefused, message: message, next: next}
+		return report(env, fl.asJSON, r)
+	}
+	if d.cfg.Review.RequireDifferentFamily {
+		var familyErr error
+		families, familyErr = gatecore.ResolveReviewFamilies(ctx, env.Runner, d.root, d.seed(), fl.cwd, baseRef, localHead, env.Getenv("HERDR_PANE_ID"))
+		if familyErr != nil {
+			return familyRefusal("review_family_unavailable", fmt.Sprintf("cannot determine implementation families: %v", familyErr), "Restore access to the local role store and Git merge-base range, then re-run 'herdarchy review'.")
+		}
+		if len(families) == 0 {
+			return familyRefusal("review_family_unknown", "no implementer family was found from active roles or recognized Co-authored-by trailers", "Add a Co-authored-by trailer using noreply@openai.com, noreply@anthropic.com, noreply@google.com, or antigravity@google.com, or run from the active tracked Worker worktree.")
+		}
+		var pf *failure
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, families)
+		if pf != nil {
+			r.failure = pf
+			return report(env, fl.asJSON, r)
+		}
+	}
+	if d.cfg.Review.RequireDifferentFamily {
+		reviewerFamily := gatecore.ReviewFamilyForBackend(backend)
+		if reviewerFamily == "" {
+			reviewerFamily = gatecore.ReviewFamilyForBackend(reviewConfig.DefaultBackend)
+		}
+		if reviewerFamily == "" {
+			reviewerFamily = "agy"
+		}
+		if _, sameFamily := families[reviewerFamily]; sameFamily {
+			next := "Select a reviewer profile or backend from a different family, then re-run 'herdarchy review'."
+			if len(families) == 3 {
+				next = "No reviewer from the supported families is left; ask for an independent reviewer outside these families."
+			}
+			return familyRefusal("review_same_family", fmt.Sprintf("reviewer family %s matches implementer family %s", reviewerFamily, reviewerFamily), next)
+		}
+	}
+
 	gitCommonDir, _ := review.ResolveGitCommonDir(ctx, env.Runner, fl.cwd)
 	wf, workflowEnabled, wfErr := workflowFor(ctx, env, d, "", env.Getenv("HERDR_PANE_ID"), fl.cwd, localHead)
 	if wfErr != nil {
@@ -320,7 +367,24 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	return report(env, fl.asJSON, r)
 }
 
-func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string) (config.Review, string, []string, *failure) {
+func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, families map[string]struct{}) (config.Review, string, []string, *failure) {
+	if !profileSet && strings.TrimSpace(backend) == "" {
+		for _, name := range cfg.ProfileOrder {
+			_, excluded := families[gatecore.ReviewFamilyForBackend(cfg.Profiles[name].Backend)]
+			if !cfg.RequireDifferentFamily || !excluded {
+				profileName, profileSet = name, true
+				break
+			}
+		}
+		if !profileSet && cfg.RequireDifferentFamily && len(cfg.ProfileOrder) > 0 {
+			message, next := "no profile in review.profile_order is independent of implementer families", "Add a configured profile from a different reviewer family to review.profile_order."
+			if len(families) == 3 {
+				message = "no reviewer is left after excluding implementer families"
+				next = "No reviewer from the supported families is left; ask for an independent reviewer outside these families."
+			}
+			return config.Review{}, "", nil, &failure{code: "review_same_family", scope: "review", exit: ExitRefused, message: fmt.Sprintf("%s %v", message, families), next: next}
+		}
+	}
 	if !profileSet {
 		return cfg, backend, nil, nil
 	}

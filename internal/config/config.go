@@ -66,16 +66,18 @@ type Gate struct {
 // Environment-specific values (models, gateway URLs, settings paths, repo
 // visibility rules) live strictly in private.toml.
 type Review struct {
-	DefaultBackend   string                   `toml:"default_backend"`
-	TimeoutSeconds   int                      `toml:"timeout_seconds"`
-	MaxPacketBytes   int                      `toml:"max_packet_bytes"`
-	Gitleaks         *bool                    `toml:"gitleaks"`
-	PublicRepoRules  []string                 `toml:"public_repo_rules"`
-	PrivateRepoRules []string                 `toml:"private_repo_rules"`
-	Agy              ReviewAgyConfig          `toml:"agy"`
-	Codex            ReviewCodexConfig        `toml:"codex"`
-	Claude           ReviewClaudeConfig       `toml:"claude"`
-	Profiles         map[string]ReviewProfile `toml:"profiles"`
+	DefaultBackend         string                   `toml:"default_backend"`
+	RequireDifferentFamily bool                     `toml:"require_different_family"`
+	ProfileOrder           []string                 `toml:"profile_order"`
+	TimeoutSeconds         int                      `toml:"timeout_seconds"`
+	MaxPacketBytes         int                      `toml:"max_packet_bytes"`
+	Gitleaks               *bool                    `toml:"gitleaks"`
+	PublicRepoRules        []string                 `toml:"public_repo_rules"`
+	PrivateRepoRules       []string                 `toml:"private_repo_rules"`
+	Agy                    ReviewAgyConfig          `toml:"agy"`
+	Codex                  ReviewCodexConfig        `toml:"codex"`
+	Claude                 ReviewClaudeConfig       `toml:"claude"`
+	Profiles               map[string]ReviewProfile `toml:"profiles"`
 }
 
 // ReviewProfile selects a complete backend configuration for one review.
@@ -504,7 +506,7 @@ func (c Config) validate() error {
 	if c.Review.MaxPacketBytes < 0 {
 		return fmt.Errorf("review.max_packet_bytes must be >= 0, got %d", c.Review.MaxPacketBytes)
 	}
-	if err := validateReviewProfiles(c.Review.Profiles); err != nil {
+	if err := validateReviewProfiles(c.Review.Profiles, c.Review.ProfileOrder); err != nil {
 		return err
 	}
 	if err := validateAllowedKinds("spawn.meta_allowed_kinds", c.Spawn.MetaAllowedKinds); err != nil {
@@ -619,7 +621,14 @@ func validateReviewProfileFields(md toml.MetaData, profiles map[string]ReviewPro
 	return nil
 }
 
-func validateReviewProfiles(profiles map[string]ReviewProfile) error {
+func validateReviewProfiles(profiles map[string]ReviewProfile, order []string) error {
+	seen := make(map[string]bool, len(order))
+	for _, name := range order {
+		if _, ok := profiles[name]; !ok || seen[name] {
+			return fmt.Errorf("review.profile_order contains an unknown or repeated name %q", name)
+		}
+		seen[name] = true
+	}
 	for name, profile := range profiles {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("review.profiles name must not be empty")
