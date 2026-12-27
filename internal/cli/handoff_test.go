@@ -483,7 +483,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 		]}}`,
 		panes: `{"result":{"panes":[
 			{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude"},
-			{"pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1","agent":"codex"},
+			{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent":"codex"},
 			{"pane_id":"w1:p9","tab_id":"w1:t1","workspace_id":"w1","agent":""}
 		]}}`,
 	}
@@ -556,7 +556,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
 		{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
 	]}}`
-	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p3","tab_id":"w1:t1","workspace_id":"w1","agent":"agy"}]}}`
+	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent":"agy"}]}}`
 	code, out, errOut = runCLI("w1:p2", "", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--json")
 	if code != ExitOK {
 		t.Fatalf("partial prepare exit=%d err=%s", code, errOut)

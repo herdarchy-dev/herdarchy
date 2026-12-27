@@ -29,9 +29,11 @@ type leadFirstTabTestPane struct {
 
 const leadFirstTabAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"}]}}`
 const leadFirstTabSharedAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"live-shared","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"live-shared","agent_status":"idle"}]}}`
+const leadFirstTabTwoLeadAgents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},{"name":"lead-first","agent":"codex","pane_id":"w2:p-other","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"},{"name":"lead-second","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"}]}}`
 
 type leadFirstTabTestRunner struct {
 	agents          string
+	paneListErr     error
 	tabs            []leadFirstTabTestTab
 	panes           []leadFirstTabTestPane
 	closedTabs      []leadFirstTabTestTab
@@ -53,6 +55,9 @@ func (r *leadFirstTabTestRunner) Run(_ context.Context, name string, args ...str
 	case "tab list":
 		return json.Marshal(map[string]any{"result": map[string]any{"tabs": r.tabs}})
 	case "pane list":
+		if r.paneListErr != nil {
+			return nil, r.paneListErr
+		}
 		return json.Marshal(map[string]any{"result": map[string]any{"panes": r.panes}})
 	case "pane move":
 		if len(args) < 3 {
@@ -230,6 +235,14 @@ func seedLeadFirstTabLead(t *testing.T, h *harness, paneID, tabID string) {
 	}
 }
 
+func addLeadFirstTabRole(t *testing.T, h *harness, role, tier, paneID, tabID string) {
+	t.Helper()
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: tier, Machine: "local", PaneID: paneID, TabID: tabID, WorkspaceID: "w2", AgentKind: "codex"})
+		return err
+	})
+}
+
 func assertLeadTabMovedAndConsultKept(t *testing.T, r *leadFirstTabTestRunner, leadPane, originalLabel string, allowPaneClose bool) {
 	t.Helper()
 	joined := strings.Join(r.calls, "\n")
@@ -262,7 +275,8 @@ func TestWorkerAdoptLeadFirstTabMovesConsultPaneAndUpdatesStore(t *testing.T) {
 	h, r := leadFirstTabHarness(t, true)
 	r.tabs[1].Label = "custom-shell"
 	seedLeadFirstTabMeta(t, h)
-	r.agents = leadFirstTabAgents
+	addLeadFirstTabRole(t, h, "worker-fixture", store.TierWorker, "w2:p-other", "w2:t1")
+	r.agents = `{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"w1:p-meta","tab_id":"w1:t1","workspace_id":"w1","agent_status":"idle"},{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"},{"name":"worker-fixture","agent":"codex","pane_id":"w2:p-other","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}]}}`
 	code, doc := h.result("worker", "adopt", "lead-layout", "--as", "lead")
 	if code != ExitOK || doc["outcome"] != "ok" {
 		t.Fatalf("worker adopt: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
@@ -277,22 +291,43 @@ func TestWorkerAdoptLeadFirstTabMovesConsultPaneAndUpdatesStore(t *testing.T) {
 	assertLeadTabMovedAndConsultKept(t, r, "w2:p-lead", "custom-shell", false)
 }
 
+func TestWorkerAdoptLeadFirstTabDoesNotEvictAnotherActiveLead(t *testing.T) {
+	h, r := leadFirstTabHarness(t, true)
+	seedLeadFirstTabMeta(t, h)
+	addLeadFirstTabRole(t, h, "lead-first", store.TierLead, "w2:p-other", "stale-tab")
+	r.agents = leadFirstTabTwoLeadAgents
+	if code := h.run("worker", "adopt", "lead-second", "--as", "lead"); code != ExitOK {
+		t.Fatalf("worker adopt: exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if got := h.rows("SELECT tab_id FROM roles WHERE role='lead-second'"); len(got) != 1 || got[0] != "w2:t2" {
+		t.Fatalf("adopted Lead tab_id = %v, want live tab [w2:t2]", got)
+	}
+	assertNoArrangementMoves(t, r)
+}
+
 func TestHandoffCommitLeadFirstTabArrangesLead(t *testing.T) {
-	runHandoffCommitLeadFirstTab(t, false)
+	runHandoffCommitLeadFirstTab(t, false, false)
 }
 
 func TestHandoffCommitEvictsOutgoingLeadWithoutManagedLabel(t *testing.T) {
-	runHandoffCommitLeadFirstTab(t, true)
+	runHandoffCommitLeadFirstTab(t, true, false)
 }
 
-func runHandoffCommitLeadFirstTab(t *testing.T, outgoingFirst bool) {
+func TestHandoffCommitWithAnotherLeadInFirstTabKeepsReplacementInItsLiveTab(t *testing.T) {
+	runHandoffCommitLeadFirstTab(t, false, true)
+}
+
+func runHandoffCommitLeadFirstTab(t *testing.T, outgoingFirst, protectedFirstTab bool) {
 	h, r := leadFirstTabHarness(t, true)
 	outgoingTab := "w2:t2"
 	if outgoingFirst {
 		outgoingTab, r.tabs[1].Label, r.panes[3].TabID = "w2:t1", "🤖 💤 lead-layout", "w2:t1"
 	}
 	seedLeadFirstTabLead(t, h, "w2:p-lead", outgoingTab)
-	r.agents = strings.Replace(`{"result":{"agents":[{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"},{"name":"","agent":"agy","pane_id":"w2:p-target","tab_id":"w2:t3","workspace_id":"w2","agent_status":"idle"}]}}`, `"tab_id":"w2:t2"`, `"tab_id":"`+outgoingTab+`"`, 1)
+	if protectedFirstTab {
+		addLeadFirstTabRole(t, h, "lead-holder", store.TierLead, "w2:p-other", "stale-tab")
+	}
+	r.agents = strings.Replace(`{"result":{"agents":[{"name":"lead-layout","agent":"codex","pane_id":"w2:p-lead","tab_id":"w2:t2","workspace_id":"w2","agent_status":"idle"},{"name":"","agent":"agy","pane_id":"w2:p-target","tab_id":"w2:t3","workspace_id":"w2","agent_status":"idle"},{"name":"lead-holder","agent":"codex","pane_id":"w2:p-other","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}]}}`, `"tab_id":"w2:t2"`, `"tab_id":"`+outgoingTab+`"`, 1)
 
 	if code := h.run("handoff", "prepare", "--role", "lead-layout", "--target-kind", "agy", "--json"); code != ExitOK {
 		t.Fatalf("prepare: exit=%d stderr=%s", code, h.stderr.String())
@@ -314,10 +349,17 @@ func runHandoffCommitLeadFirstTab(t *testing.T, outgoingFirst bool) {
 	if slices.ContainsFunc(r.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-lead" }) {
 		t.Fatalf("outgoing lead pane remained after commit: %+v", r.panes)
 	}
-	if got := h.rows("SELECT pane_id,tab_id FROM roles WHERE role='lead-layout'"); len(got) != 1 || got[0] != "w2:p-target|w2:t1" {
-		t.Fatalf("committed lead binding = %v, want [w2:p-target|w2:t1]", got)
+	wantTab := map[bool]string{true: "w2:t3", false: "w2:t1"}[protectedFirstTab]
+	if got := h.rows("SELECT pane_id,tab_id FROM roles WHERE role='lead-layout'"); len(got) != 1 || got[0] != "w2:p-target|"+wantTab {
+		t.Fatalf("committed lead binding = %v, want [w2:p-target|%s]", got, wantTab)
 	}
 	joined := strings.Join(r.calls, "\n")
+	if protectedFirstTab {
+		if strings.Contains(joined, "herdr pane move") || !strings.Contains(joined, "herdr pane close w2:p-lead") {
+			t.Fatalf("handoff changed a protected layout or failed to close its outgoing pane: %s panes=%+v", joined, r.panes)
+		}
+		return
+	}
 	if !strings.Contains(joined, "herdr pane move w2:p-target --tab w2:t1 --split right --no-focus") || (!outgoingFirst && !strings.Contains(joined, "herdr tab rename w2:t1 🤖 💤 lead-layout")) {
 		t.Fatalf("lead handoff layout calls = %s", joined)
 	}
@@ -345,6 +387,13 @@ func tabLabel(tabs []leadFirstTabTestTab, id string) string {
 		}
 	}
 	return ""
+}
+
+func assertNoArrangementMoves(t *testing.T, r *leadFirstTabTestRunner) {
+	t.Helper()
+	if calls := strings.Join(r.calls, "\n"); strings.Contains(calls, "herdr pane move") {
+		t.Fatalf("arrangement moved a pane: %s", calls)
+	}
 }
 
 func TestSessionStartLeadFirstTabEnabledAndDisabled(t *testing.T) {
@@ -381,6 +430,72 @@ func TestSessionStartLeadFirstTabEnabledAndDisabled(t *testing.T) {
 			}
 			if code, doc := h.result("role", "arrange", "--all", "--json"); code != ExitOK || doc["outcome"] != "ok" {
 				t.Fatalf("role arrange --all: code=%d data=%v", code, doc)
+			}
+		})
+	}
+}
+
+func TestSessionStartProtectsAnotherActiveLeadInFirstTab(t *testing.T) {
+	for _, tc := range []struct {
+		role, pane, tab string
+		blocked         bool
+	}{
+		{"lead-first", "w2:p-other", "w2:t1", false}, {"lead-second", "w2:p-lead", "w2:t2", true},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			h, r := leadFirstTabHarness(t, true)
+			seedLeadFirstTabMeta(t, h)
+			addLeadFirstTabRole(t, h, "lead-first", store.TierLead, "w2:p-other", "stale-tab")
+			addLeadFirstTabRole(t, h, "lead-second", store.TierLead, "w2:p-lead", "w2:t2")
+			r.agents = leadFirstTabTwoLeadAgents
+			if result := h.start(tc.pane); result.code != ExitOK {
+				t.Fatalf("SessionStart: %+v", result)
+			}
+			if got := h.rows("SELECT tab_id FROM roles WHERE role='" + tc.role + "'"); len(got) != 1 || got[0] != tc.tab {
+				t.Fatalf("stored tab for %s = %v, want [%s]", tc.role, got, tc.tab)
+			}
+			if tc.blocked {
+				assertNoArrangementMoves(t, r)
+			}
+		})
+	}
+}
+
+func TestRoleArrangeRefusesWhenAnotherActiveLeadHoldsFirstTab(t *testing.T) {
+	h, r := leadFirstTabHarness(t, true)
+	seedLeadFirstTabMeta(t, h)
+	addLeadFirstTabRole(t, h, "lead-first", store.TierLead, "w2:p-other", "stale-tab")
+	addLeadFirstTabRole(t, h, "lead-second", store.TierLead, "w2:p-lead", "stale-tab")
+	r.agents = leadFirstTabTwoLeadAgents
+	if code := h.run("role", "arrange", "lead-second"); code != ExitRefused || !strings.Contains(h.stderr.String(), `lead-first`) {
+		t.Fatalf("role arrange did not refuse and name the holder: exit=%d stderr=%s", code, h.stderr.String())
+	}
+	if got := h.rows("SELECT tab_id FROM roles WHERE role='lead-second'"); len(got) != 1 || got[0] != "w2:t2" {
+		t.Fatalf("stale target tab was not refreshed from the live pane: %v", got)
+	}
+	assertNoArrangementMoves(t, r)
+	if strings.Contains(strings.Join(r.calls, "\n"), "herdr tab rename") {
+		t.Fatalf("refused role arrange renamed a tab: %v", r.calls)
+	}
+}
+
+func TestArrangeRoleTabFailsClosedOnStoreOrPaneListError(t *testing.T) {
+	for _, storeFailure := range []bool{true, false} {
+		name := "pane list"
+		if storeFailure {
+			name = "store"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, r := leadFirstTabHarness(t, true)
+			root := h.storeRoot()
+			if storeFailure {
+				root += "/missing"
+			} else {
+				r.paneListErr = errors.New("synthetic pane list failure")
+			}
+			_, err := arrangeRoleTab(context.Background(), r, root, "local", "lead-target", "w2:p-lead", "w2:t2", "w2", true, "")
+			if err == nil || strings.Contains(strings.Join(r.calls, "\n"), "herdr pane move") {
+				t.Fatalf("failed %s read should not arrange panes: err=%v calls=%v", name, err, r.calls)
 			}
 		})
 	}
@@ -438,10 +553,10 @@ func TestRoleArrangeSelectionAndValidation(t *testing.T) {
 
 func TestArrangeRoleTabSanitizesLabels(t *testing.T) {
 	for _, label := range []string{"🤖 💤 lead-layout", "-zsh", "\x01bad", "bad\n", "1", "zsh"} {
-		_, r := leadFirstTabHarness(t, true)
+		h, r := leadFirstTabHarness(t, true)
 		r.tabs[1].Label = label
 		r.panes[3].TabID = "w2:t1"
-		got, err := arrangeRoleTab(context.Background(), r, "w2:p-lead", "w2:t1", "w2", true, "🤖 💤 lead-layout")
+		got, err := arrangeRoleTab(context.Background(), r, h.storeRoot(), "local", "lead-layout", "w2:p-lead", "w2:t1", "w2", true, "🤖 💤 lead-layout")
 		if err != nil || got.TabID != "w2:t1" || strings.Contains(strings.Join(r.calls, "\n"), "--new-tab --label") || tabLabel(r.tabs, "w2:t1") != "🤖 💤 lead-layout" {
 			t.Fatalf("unsafe label copied or Lead relabel missing for %q: result=%+v err=%v calls=%v", label, got, err, r.calls)
 		}

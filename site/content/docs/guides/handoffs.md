@@ -78,4 +78,4 @@ meta_first_tab = true
 meta_tab_label = "Meta"
 ```
 
-With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
+With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed, unless another active Meta or Lead already holds it. In that case, Herdarchy leaves every pane in place and records Meta's live tab. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
