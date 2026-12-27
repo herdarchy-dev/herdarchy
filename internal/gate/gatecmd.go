@@ -23,15 +23,25 @@ func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text,
 // RefusesGitWorktreeRemove reports raw removals of Herdr-managed worktrees.
 const gitGlobalOptions = `(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-[Cc](?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+)|--exec-path(?:=|\s+)(?:"[^"]+"|'[^']+'|[^;&|\s]+))`
 
-var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git(?:\s+` + gitGlobalOptions + `)*\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
+var reGitWorktreeRemoveTarget = regexp.MustCompile(`(^|[;&|(\n'"])\s*(?:(?:sudo|command)\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?git((?:\s+` + gitGlobalOptions + `)*)\s+worktree\s+remove\b(?:\s+(?:-f|--force))*\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^;&|\s]+))`)
 
 func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
 		return false
 	}
 	for _, match := range reGitWorktreeRemoveTarget.FindAllStringSubmatch(text, -1) {
-		for _, path := range match[2:] {
-			if path != "" && managedHerdrWorktreePath(path, home, cwd) {
+		gitCwd, cwdKnown := gitWorktreeRemoveCwd(match[2], cwd, home)
+		for _, path := range match[3:] {
+			if path == "" {
+				continue
+			}
+			base := cwd
+			if cwdKnown {
+				base = gitCwd
+			} else if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "$HOME") && !strings.HasPrefix(path, "${HOME}") {
+				return true
+			}
+			if managedHerdrWorktreePath(path, home, base) {
 				return true
 			}
 		}
@@ -39,31 +49,59 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	return false
 }
 
-func managedHerdrWorktreePath(path, home, cwd string) bool {
-	for _, prefix := range []string{"$HOME", "${HOME}"} {
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
-			suffix := strings.TrimLeft(strings.TrimPrefix(path, prefix), "/")
-			if home == "" {
-				path = filepath.Join("/", suffix)
-			} else {
-				path = filepath.Join(home, suffix)
-			}
-			break
+func gitWorktreeRemoveCwd(options, cwd, home string) (string, bool) {
+	_, call, ok := parseSimple("git" + options)
+	if !ok {
+		return "", false
+	}
+	for i, args := 1, call.Args; i < len(args); i++ {
+		option, ok := resolveShellWord(args[i])
+		if !ok {
+			return "", false
 		}
+		name, value, joined := strings.Cut(option, "=")
+		if name == "-C" {
+			if !joined {
+				i++
+				value, ok = resolveShellWord(args[i])
+				if !ok {
+					return "", false
+				}
+			}
+			if value == "~" || strings.HasPrefix(value, "~/") {
+				if home == "" {
+					return "", false
+				}
+				value = filepath.Join(home, strings.TrimLeft(value, "~/"))
+			}
+			if !filepath.IsAbs(value) {
+				value = filepath.Join(cwd, value)
+			}
+			cwd = filepath.Clean(value)
+		} else if !joined && strings.Contains("|-c|--git-dir|--work-tree|--namespace|--super-prefix|--exec-path|--config-env|--attr-source|", "|"+name+"|") {
+			i++
+		}
+	}
+	return cwd, true
+}
+
+func managedHerdrWorktreePath(path, home, cwd string) bool {
+	if path == "$HOME" || path == "${HOME}" || strings.HasPrefix(path, "$HOME/") || strings.HasPrefix(path, "${HOME}/") {
+		base := home
+		if base == "" {
+			base = "/"
+		}
+		path = filepath.Join(base, strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(path, "$HOME"), "${HOME}"), "/"))
 	}
 	tildePath := path == "~" || strings.HasPrefix(path, "~/")
 	if tildePath {
-		suffix := strings.TrimPrefix(path, "~/")
-		if path == "~" {
-			suffix = ""
+		base := home
+		if base == "" {
+			base = "~"
 		}
-		if home == "" {
-			path = filepath.Join("~", suffix)
-		} else {
-			path = filepath.Join(home, suffix)
-		}
+		path = filepath.Join(base, strings.TrimLeft(path, "~/"))
 	} else if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+		path = filepath.Clean(filepath.Join(cwd, path))
 	}
 	if !tildePath && !filepath.IsAbs(path) {
 		if absolute, err := filepath.Abs(path); err == nil {

@@ -1132,8 +1132,8 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 		t.Fatalf("expected worktree remove on bare collect, calls=%v", runner.calls)
 	}
 
-	// 4. workspace_not_found closes the UI workspace and prunes stale metadata;
-	// a missing checkout also falls back when herdr says it is not a working tree.
+	// 4. workspace_not_found closes the UI workspace and prunes stale metadata,
+	// but cleanup fails while its existing checkout remains on disk.
 	if code, _, errOut := runCLI("worker", "spawn", "w-wt2", "--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/wt2"); code != ExitOK {
 		t.Fatalf("spawn w-wt2: code=%d err=%s", code, errOut)
 	}
@@ -1143,8 +1143,11 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 	runner.worktreeNotFound = true
 	runner.calls = nil
 	code, out, errOut = runCLI("cleanup", "--apply")
-	if code != ExitOK || !strings.Contains(out, "applied worker-sol-wt2") {
+	if code != ExitTempFail || !strings.Contains(out+errOut, "worktree checkout still exists") {
 		t.Fatalf("cleanup workspace_not_found existing dir: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if _, err := os.Stat(wtDir); err != nil {
+		t.Fatalf("fallback must not report removal while checkout remains: %v", err)
 	}
 	foundWorkspaceClose, foundPrune := false, false
 	for _, c := range runner.calls {

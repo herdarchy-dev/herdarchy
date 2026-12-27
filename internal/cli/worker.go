@@ -1464,6 +1464,13 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 	if closeErr != nil {
 		return false, closeErr
 	}
+	if rl.WorktreePath != "" {
+		if _, statErr := os.Stat(rl.WorktreePath); statErr == nil {
+			return false, fmt.Errorf("herdr workspace %s was closed, but worktree checkout still exists at %s; repair the worktree registration, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorkspaceID, rl.WorktreePath)
+		} else if !os.IsNotExist(statErr) {
+			return false, fmt.Errorf("could not verify worktree %s is absent after closing herdr workspace %s: %w", rl.WorktreePath, rl.WorkspaceID, statErr)
+		}
+	}
 	return removeErr == nil || closed, nil
 }
 
