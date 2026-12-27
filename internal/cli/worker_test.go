@@ -57,6 +57,11 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		return []byte(""), nil
 	}
 	if name == "git" && len(args) >= 4 && args[0] == "-C" && args[2] == "worktree" && args[3] == "remove" {
+		if r.removeWorktreeOnSuccess && r.wtDir != "" {
+			if err := os.RemoveAll(r.wtDir); err != nil {
+				return nil, err
+			}
+		}
 		return []byte(""), nil
 	}
 	if name != "herdr" || len(args) < 2 {
@@ -71,28 +76,15 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		if r.workspaceListOverride != "" {
 			return []byte(r.workspaceListOverride), nil
 		}
-		workspaces := []herdr.Workspace{{WorkspaceID: "w1"}, {WorkspaceID: "w2"}}
+		workspaces := []string{`{"workspace_id":"w1"}`, `{"workspace_id":"w2"}`}
 		for id, present := range r.workspaceIDs {
 			if present {
-				workspaces = append(workspaces, herdr.Workspace{WorkspaceID: id})
+				workspaces = append(workspaces, fmt.Sprintf(`{"workspace_id":%q}`, id))
 			}
 		}
-		result := struct {
-			ID     string `json:"id"`
-			Result struct {
-				Type       string            `json:"type"`
-				Workspaces []herdr.Workspace `json:"workspaces"`
-			} `json:"result"`
-		}{ID: "cli:workspace:list"}
-		result.Result.Type = "workspace_list"
-		result.Result.Workspaces = workspaces
-		encoded, _ := json.Marshal(result)
-		return encoded, nil
+		return []byte(`{"result":{"workspaces":[` + strings.Join(workspaces, ",") + `]}}`), nil
 	case "worktree create":
-		if r.workspaceIDs == nil {
-			r.workspaceIDs = map[string]bool{}
-		}
-		r.workspaceIDs["w99"] = true
+		r.workspaceIDs = map[string]bool{"w99": true}
 		return []byte(fmt.Sprintf(
 			`{"result":{"workspace":{"workspace_id":"w99","worktree":{"checkout_path":%q,"repo_root":"/tmp/repo"}},"tab":{"tab_id":"w99:t1"},"root_pane":{"pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99"}}}`,
 			r.wtDir,
@@ -1134,8 +1126,7 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 		t.Fatalf("expected worktree remove on bare collect, calls=%v", runner.calls)
 	}
 
-	// 4. workspace_not_found closes the UI workspace and prunes stale metadata,
-	// but cleanup fails while its existing checkout remains on disk.
+	// 4. workspace_not_found falls back to non-forced Git removal before close.
 	if code, _, errOut := runCLI("worker", "spawn", "w-wt2", "--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/wt2"); code != ExitOK {
 		t.Fatalf("spawn w-wt2: code=%d err=%s", code, errOut)
 	}
@@ -1143,15 +1134,13 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 		t.Fatalf("keep-open w-wt2: code=%d err=%s", code, errOut)
 	}
 	runner.worktreeNotFound = true
+	runner.removeWorktreeOnSuccess = true
 	runner.calls = nil
 	code, out, errOut = runCLI("cleanup", "--apply")
-	if code != ExitTempFail || !strings.Contains(out+errOut, "worktree checkout still exists") {
+	if code != ExitOK || !strings.Contains(out, "applied worker-sol-wt2") {
 		t.Fatalf("cleanup workspace_not_found existing dir: code=%d out=%s err=%s", code, out, errOut)
 	}
-	if _, err := os.Stat(wtDir); err != nil {
-		t.Fatalf("fallback must not report removal while checkout remains: %v", err)
-	}
-	for _, call := range [][]string{{"herdr", "workspace", "close", "w99"}, {"git", "-C", "/tmp/repo", "worktree", "prune"}} {
+	for _, call := range [][]string{{"git", "-C", "/tmp/repo", "worktree", "remove", "--", wtDir}, {"herdr", "workspace", "close", "w99"}, {"git", "-C", "/tmp/repo", "worktree", "prune"}} {
 		if !hasCall(call) {
 			t.Fatalf("missing fallback call %v: %v", call, runner.calls)
 		}
@@ -1266,55 +1255,27 @@ func TestDirtyWorktreeIsNeverRemoved(t *testing.T) {
 }
 
 func TestRemoveWorktreeWithEmptyRepoRoot(t *testing.T) {
-	t.Run("missing directory closes workspace", func(t *testing.T) {
-		worktreePath := filepath.Join(t.TempDir(), "missing-worktree")
-		runner := &workerFlowRunner{worktreeRemoveError: &command.ExitError{Name: "herdr", Code: 1,
-			Stderr: `{"error":{"code":"worktree_remove_failed","message":"worktree is not a working tree"}}`}}
-		role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: worktreePath}
-		closed, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role)
-		if err != nil || !closed {
-			t.Fatalf("removeWorktreeWithFallback = (%v, %v), want closed without error", closed, err)
-		}
-		if err := verifyWorktreeWorkspaceClosed(context.Background(), herdr.Client{Runner: runner}, role.WorkspaceID); err != nil {
-			t.Fatalf("workspace verification: %v", err)
-		}
-		if !slices.ContainsFunc(runner.calls, func(call []string) bool {
-			return slices.Equal(call, []string{"herdr", "workspace", "close", "w99"})
-		}) {
-			t.Fatalf("missing workspace close fallback: %v", runner.calls)
-		}
-	})
-	t.Run("existing directory uses normal removal", func(t *testing.T) {
-		worktreePath := filepath.Join(t.TempDir(), "existing-worktree")
-		if err := os.Mkdir(worktreePath, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		runner := &workerFlowRunner{wtDir: worktreePath, removeWorktreeOnSuccess: true}
-		role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: worktreePath}
-		if closed, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role); err != nil || !closed {
-			t.Fatalf("removeWorktreeWithFallback = (%v, %v), want normal removal", closed, err)
-		}
-		if _, err := os.Stat(worktreePath); !os.IsNotExist(err) {
-			t.Fatalf("normal removal left worktree path present: stat error %v", err)
-		}
-	})
-	t.Run("fallback with existing directory asks for repair", func(t *testing.T) {
-		worktreePath := filepath.Join(t.TempDir(), "existing-worktree")
-		if err := os.Mkdir(worktreePath, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		runner := &workerFlowRunner{worktreeRemoveError: &command.ExitError{Name: "herdr", Code: 1,
-			Stderr: `{"error":{"code":"worktree_remove_failed","message":"worktree is not a working tree"}}`}}
-		role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: worktreePath}
-		if _, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role); err == nil || !strings.Contains(err.Error(), "repo_root is empty") || !strings.Contains(err.Error(), "repair") {
-			t.Fatalf("removeWorktreeWithFallback error = %v, want actionable repo_root repair", err)
-		}
-		if !slices.ContainsFunc(runner.calls, func(call []string) bool {
-			return slices.Equal(call, []string{"herdr", "workspace", "close", "w99"})
-		}) {
-			t.Fatalf("fallback must close workspace before reporting checkout repair: calls=%v", runner.calls)
-		}
-	})
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("directory_exists_%v", exists), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "worktree")
+			if exists {
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &workerFlowRunner{}
+			role := store.RoleRecord{Role: "worker-empty-root", WorkspaceID: "w99", WorktreePath: path}
+			closed, err := removeWorktreeWithFallback(context.Background(), Env{Runner: runner}, herdr.Client{Runner: runner}, role)
+			if exists && (err == nil || !strings.Contains(err.Error(), "repo_root is empty") || !strings.Contains(err.Error(), "repair")) || !exists && err != nil || exists == closed {
+				t.Fatalf("removeWorktreeWithFallback = (%v, %v), want close=%v", closed, err, !exists)
+			}
+			if !exists && !slices.ContainsFunc(runner.calls, func(call []string) bool {
+				return slices.Equal(call, []string{"herdr", "workspace", "close", "w99"})
+			}) {
+				t.Fatalf("missing workspace close for absent worktree: %v", runner.calls)
+			}
+		})
+	}
 }
 
 func TestRemovalFailsClosedWhenWorkspaceRemainsListed(t *testing.T) {

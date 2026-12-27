@@ -29,8 +29,14 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 	if !reGitWorktreeRemoveTarget.MatchString(text) || LiftsRefusal(text, reGitWorktreeRemoveTarget) {
 		return false
 	}
+	start := 0
 	for _, match := range reGitWorktreeRemoveTarget.FindAllStringSubmatch(text, -1) {
-		gitCwd, cwdKnown := gitWorktreeRemoveCwd(match[2], cwd, home)
+		at := start + strings.Index(text[start:], match[0])
+		start = at + len(match[0])
+		gitCwd, cwdKnown := shellCwdBefore(text, at, cwd)
+		if cwdKnown {
+			gitCwd, cwdKnown = gitWorktreeRemoveCwd(match[2], gitCwd, home)
+		}
 		for _, path := range match[3:] {
 			if path == "" {
 				continue
@@ -47,6 +53,30 @@ func RefusesGitWorktreeRemove(text, home, cwd string) bool {
 		}
 	}
 	return false
+}
+
+func shellCwdBefore(text string, offset int, cwd string) (string, bool) {
+	f, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if len(text) > MaxLiftBytes || err != nil {
+		return "", false
+	}
+	for _, stmt := range f.Stmts {
+		if int(stmt.Pos().Offset()) >= offset {
+			break
+		}
+		if containsCD(stmt) {
+			if !plainCDStmt(stmt) {
+				return "", false
+			}
+			call := stmt.Cmd.(*syntax.CallExpr)
+			dir, _ := plainWord(call.Args[1])
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(cwd, dir)
+			}
+			cwd = filepath.Clean(dir)
+		}
+	}
+	return cwd, true
 }
 
 func gitWorktreeRemoveCwd(options, cwd, home string) (string, bool) {

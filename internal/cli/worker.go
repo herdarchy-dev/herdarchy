@@ -1440,7 +1440,7 @@ func worktreeDirty(ctx context.Context, env Env, dir string) (bool, error) {
 // closes the workspace directly and prunes stale Git worktree metadata when
 // the repository root is known. It never forces worktree removal.
 func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Client, rl store.RoleRecord) (bool, error) {
-	worktreeMissing := false
+	worktreeMissing := rl.WorktreePath == ""
 	if rl.WorktreePath != "" {
 		if _, statErr := os.Stat(rl.WorktreePath); statErr != nil {
 			if !os.IsNotExist(statErr) {
@@ -1449,18 +1449,28 @@ func removeWorktreeWithFallback(ctx context.Context, env Env, client herdr.Clien
 			worktreeMissing = true
 		}
 	}
+	if rl.RepoRoot == "" && !worktreeMissing {
+		return false, fmt.Errorf("worktree checkout still exists at %s but role %s: repo_root is empty; repair the role's repository root, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorktreePath, rl.Role)
+	}
 
 	removeErr := client.WorktreeRemove(ctx, rl.WorkspaceID)
 	if removeErr == nil && !worktreeMissing {
 		return true, nil
 	}
 	if !worktreeMissing && !errors.Is(removeErr, herdr.ErrNotFound) && !isWorktreeNotWorkingTreeError(removeErr) {
-		if rl.RepoRoot == "" {
-			return false, fmt.Errorf("role %s has an existing worktree at %s but repo_root is empty; repair the role's repository root, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply' (worktree removal failed: %w)", rl.Role, rl.WorktreePath, removeErr)
-		}
 		return false, removeErr
 	}
-
+	if !worktreeMissing && errors.Is(removeErr, herdr.ErrNotFound) {
+		if _, err := env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "remove", "--", rl.WorktreePath); err != nil {
+			return false, fmt.Errorf("herdr workspace %s not found; git worktree remove fallback failed: %w", rl.WorkspaceID, err)
+		}
+		if _, err := os.Stat(rl.WorktreePath); err == nil {
+			return false, fmt.Errorf("git worktree remove succeeded but checkout still exists at %s; repair the worktree registration, then retry 'herdarchy worker collect' or 'herdarchy cleanup --apply'", rl.WorktreePath)
+		} else if !os.IsNotExist(err) {
+			return false, fmt.Errorf("could not verify worktree %s is absent after Git removal: %w", rl.WorktreePath, err)
+		}
+		worktreeMissing = true
+	}
 	closed, closeErr := closeWorktreeWorkspaceFallback(ctx, env, client, rl)
 	if closeErr != nil {
 		return false, closeErr
@@ -1488,11 +1498,11 @@ func closeWorktreeWorkspaceFallback(ctx context.Context, env Env, client herdr.C
 	if errors.Is(closeErr, herdr.ErrNotFound) {
 		closeErr = nil
 	}
-	if closeErr != nil {
-		return false, closeErr
-	}
 	if rl.RepoRoot != "" {
 		_, _ = env.Runner.Run(ctx, "git", "-C", rl.RepoRoot, "worktree", "prune")
+	}
+	if closeErr != nil {
+		return false, closeErr
 	}
 	return closed, nil
 }
