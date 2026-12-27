@@ -44,10 +44,13 @@ func TestParseAndValidateResponse(t *testing.T) {
 
 func TestCleanReviewEnvAlwaysMarksReviewSubprocess(t *testing.T) {
 	for _, overrides := range []map[string]string{nil, {"HERDARCHY_REVIEW": ""}, {"HERDARCHY_REVIEW": "0"}} {
-		env := cleanReviewEnv([]string{"HERDARCHY_REVIEW=0"}, overrides)
+		env := cleanReviewEnv([]string{"HERDARCHY_REVIEW=0"}, overrides, nil)
 		if got := lookupEnvSlice(env, "HERDARCHY_REVIEW"); got != "1" {
 			t.Fatalf("review marker = %q, want 1", got)
 		}
+	}
+	if env := cleanReviewEnv([]string{"REVIEW_SECRET=caller"}, nil, []string{"REVIEW_SECRET"}); lookupEnvSlice(env, "REVIEW_SECRET") != "" {
+		t.Fatalf("unset variable leaked into review env: %v", env)
 	}
 }
 
@@ -497,29 +500,48 @@ func TestRunDriversWithFakeBinaries(t *testing.T) {
 	settings := filepath.Join(tmp, "settings.json")
 	os.WriteFile(settings, []byte(`{}`), 0o600)
 
-	// Fake agy verifying HERDR_* stripped, stdin stream-json received, and .agents/hooks.json present.
+	// Fake agy checks the fixed isolation arguments, stripped HERDR_* values,
+	// profile environment removal, stream-json stdin, and hook guard.
 	fakeAgy := filepath.Join(tmp, "fake-agy")
 	script := `#!/bin/sh
 if [ -n "$HERDR_PANE_ID" ]; then echo "HERDR_PANE_ID leaked" >&2; exit 2; fi
+if [ -n "$REVIEW_SECRET" ]; then echo "REVIEW_SECRET leaked" >&2; exit 2; fi
+if [ "$PROFILE_MODE" != "fixture" ]; then echo "PROFILE_MODE missing" >&2; exit 2; fi
+case "$HOME" in */home) ;; *) echo "agy temporary HOME missing" >&2; exit 2;; esac
+for required in --no-server --sandbox --disable-slash-commands herdarchy-reviewer; do
+  printf '%s\n' "$@" | grep -Fxq -- "$required" || { echo "missing isolation argument: $required" >&2; exit 2; }
+done
 if [ ! -f ".agents/hooks.json" ]; then echo "missing hooks.json" >&2; exit 2; fi
+grep -q 'hook-guard' .agents/hooks.json || { echo "missing hook guard" >&2; exit 2; }
 BODY=$(cat)
 case "$BODY" in *'"event":"user"'*) ;; *) echo "missing stream-json stdin" >&2; exit 2;; esac
 printf '{"event":"result","result":{"status":"SUCCESS","structured_output":{"verdict":"ACCEPT","deletion_opportunity":"None","findings":[]}}}\n'
 `
 	os.WriteFile(fakeAgy, []byte(script), 0o755)
+	fakePre := filepath.Join(tmp, "fake-pre")
+	preScript := `#!/bin/sh
+if [ -n "$REVIEW_SECRET" ]; then echo 'REVIEW_SECRET leaked to pre-command' >&2; exit 2; fi
+if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-command' >&2; exit 2; fi
+`
+	if err := os.WriteFile(fakePre, []byte(preScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := Run(context.Background(), RunOptions{
 		Backend:  "agy",
 		RepoRoot: repo,
 		SelfExe:  "/usr/local/bin/herdarchy",
 		Prompt:   "review this",
-		BaseEnv:  []string{"PATH=/usr/bin:/bin", "HERDR_PANE_ID=w1:p1", "HOME=" + tmp},
+		BaseEnv:  []string{"PATH=/usr/bin:/bin", "HERDR_PANE_ID=w1:p1", "HOME=" + tmp, "REVIEW_SECRET=caller"},
+		UnsetEnv: []string{"REVIEW_SECRET"},
 		Config: config.Review{
 			TimeoutSeconds: 30,
 			Agy: config.ReviewAgyConfig{
 				Command:      fakeAgy,
 				Model:        "test-model",
 				SettingsFile: settings,
+				PreCommand:   []string{fakePre},
+				Env:          map[string]string{"PROFILE_MODE": "fixture"},
 			},
 		},
 	})
@@ -584,6 +606,33 @@ func TestResolvePastMiseShim(t *testing.T) {
 	// Non-shim absolute path is returned unchanged.
 	if got := resolvePastMiseShim(context.Background(), realBin, env); got != realBin {
 		t.Fatalf("non-shim resolvePastMiseShim = %q, want %q", got, realBin)
+	}
+}
+
+func TestRunCodexDriverKeepsReadOnlyFlags(t *testing.T) {
+	tmp := t.TempDir()
+	argsFile := filepath.Join(tmp, "args.txt")
+	fakeCodex := filepath.Join(tmp, "fake-codex")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nprintf '%s\\n' '{\"verdict\":\"ACCEPT\",\"deletion_opportunity\":\"None\",\"findings\":[]}'\n"
+	if err := os.WriteFile(fakeCodex, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(context.Background(), RunOptions{
+		Backend: "codex", RepoRoot: tmp, Prompt: "review",
+		BaseEnv: []string{"PATH=/usr/bin:/bin", "HOME=" + tmp},
+		Config:  config.Review{TimeoutSeconds: 30, Codex: config.ReviewCodexConfig{Command: fakeCodex, Model: "fixture-model"}},
+	})
+	if err != nil || res.Response.Verdict != store.VerdictAccept {
+		t.Fatalf("Run codex: result=%+v error=%v", res, err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"exec\n", "--ephemeral\n", "--sandbox\nread-only\n", "--disable\nmulti_agent\n", "--output-schema\n", "-m\nfixture-model\n"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("missing read-only argument sequence %q in:\n%s", want, args)
+		}
 	}
 }
 
