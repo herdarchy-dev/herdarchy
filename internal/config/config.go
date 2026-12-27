@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -125,11 +126,12 @@ type SpawnConfig struct {
 	MetaAllowedKinds []string `toml:"meta_allowed_kinds"`
 	LeadAllowedKinds []string `toml:"lead_allowed_kinds"`
 	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
-	LeadDefaultKind string                  `toml:"lead_default_kind"`
-	Claude          SpawnLaunch             `toml:"claude"`
-	Codex           SpawnLaunch             `toml:"codex"`
-	Agy             SpawnLaunch             `toml:"agy"`
-	Profiles        map[string]SpawnProfile `toml:"profiles"`
+	LeadDefaultKind string                         `toml:"lead_default_kind"`
+	Claude          SpawnLaunch                    `toml:"claude"`
+	Codex           SpawnLaunch                    `toml:"codex"`
+	Agy             SpawnLaunch                    `toml:"agy"`
+	TierArgs        map[string]map[string][]string `toml:"tier_args"`
+	Profiles        map[string]SpawnProfile        `toml:"profiles"`
 }
 
 // SpawnLaunch configures how one agent kind is started. PreCommand runs
@@ -144,10 +146,11 @@ type SpawnLaunch struct {
 
 // SpawnProfile configures a named launch and the agent kind it starts.
 type SpawnProfile struct {
-	Kind       string            `toml:"kind"`
-	PreCommand []string          `toml:"pre_command"`
-	Env        map[string]string `toml:"env"`
-	ExtraArgs  []string          `toml:"extra_args"`
+	Kind         string            `toml:"kind"`
+	PreCommand   []string          `toml:"pre_command"`
+	Env          map[string]string `toml:"env"`
+	ExtraArgs    []string          `toml:"extra_args"`
+	SkipTierArgs bool              `toml:"skip_tier_args"`
 }
 
 // Launch returns the profile's launch settings.
@@ -537,6 +540,34 @@ func (c Config) validate() error {
 		}
 		if err := profile.Launch().validate(path); err != nil {
 			return err
+		}
+	}
+	tiers := make([]string, 0, len(c.Spawn.TierArgs))
+	for tier := range c.Spawn.TierArgs {
+		tiers = append(tiers, tier)
+	}
+	sort.Strings(tiers)
+	for _, tier := range tiers {
+		if tier != "lead" && tier != "meta" {
+			return fmt.Errorf("spawn.tier_args.%s: tier must be lead or meta", tier)
+		}
+		kinds := c.Spawn.TierArgs[tier]
+		for _, kind := range []string{"claude", "codex", "agy"} {
+			for _, arg := range kinds[kind] {
+				if hasControl(arg) {
+					return fmt.Errorf("spawn.tier_args.%s.%s: argument contains a control character", tier, kind)
+				}
+			}
+		}
+		unknownKinds := make([]string, 0, len(kinds))
+		for kind := range kinds {
+			if kind != "claude" && kind != "codex" && kind != "agy" {
+				unknownKinds = append(unknownKinds, kind)
+			}
+		}
+		sort.Strings(unknownKinds)
+		if len(unknownKinds) > 0 {
+			return fmt.Errorf("spawn.tier_args.%s.%s: unknown agent kind", tier, unknownKinds[0])
 		}
 	}
 	if trimmed := strings.TrimSpace(c.Handoff.MetaTabLabel); trimmed != "" {

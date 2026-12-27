@@ -976,29 +976,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = f
 		return report(env, o.asJSON, r)
 	}
-	var launch config.SpawnLaunch
-	if o.profileSet {
-		profile, ok := d.cfg.Spawn.Profile(o.profile)
-		if !ok {
-			r.failure = &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
-				message: fmt.Sprintf("unknown spawn profile %q", o.profile),
-				next:    "Choose a profile configured in private [spawn.profiles]."}
-			return report(env, o.asJSON, r)
-		}
-		if o.kindSet && o.kind != profile.Kind {
-			r.failure = &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
-				message: fmt.Sprintf("--kind %q conflicts with profile %q kind %q", o.kind, o.profile, profile.Kind),
-				next:    "Remove --kind or choose a profile with the same kind."}
-			return report(env, o.asJSON, r)
-		}
-		o.kind = profile.Kind
-		launch = profile.Launch()
-	} else {
-		if isLead && o.kind == "" {
-			o.kind = d.cfg.Spawn.LeadDefaultKind
-		}
-		launch = d.cfg.Spawn.For(o.kind)
+	selection, launchFailure := resolveSpawnLaunch(d.cfg.Spawn, o.kind, o.kindSet, o.profile, o.profileSet, o.tier)
+	if launchFailure != nil {
+		r.failure = launchFailure
+		return report(env, o.asJSON, r)
 	}
+	o.kind = selection.kind
+	launch := selection.launch
 	if o.kind == "" {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: "--kind is required unless a lead kind is configured",
@@ -1021,18 +1005,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			parentAgent = a
 		}
 	}
-	// Launch arguments precede the caller's AGENT_ARGS for both per-kind
-	// settings and profiles.
-	if n := len(launch.ExtraArgs); n > 0 && len(o.extraArgs) > 0 {
-		last := launch.ExtraArgs[n-1]
-		if strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && !strings.HasPrefix(o.extraArgs[0], "-") {
-			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
-				message: fmt.Sprintf("spawn.%s.extra_args ends with %s, which could take AGENT_ARGS value %q as its own", o.kind, last, o.extraArgs[0]),
-				next:    "Start AGENT_ARGS with a flag, or give the flag's value in extra_args as --flag=value."}
-			return report(env, o.asJSON, r)
-		}
+	callerArgs := slices.Clone(o.extraArgs)
+	plannedTierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier, "role")
+	if _, f := composeSpawnArgs(selection, plannedTierArgs, callerArgs, tierArgsKey); f != nil {
+		r.failure = f
+		return report(env, o.asJSON, r)
 	}
-	combinedArgs := append(append([]string(nil), launch.ExtraArgs...), o.extraArgs...)
+	combinedArgs := append(slices.Clone(launch.ExtraArgs), callerArgs...)
 	if o.profileSet {
 		// Check caller-supplied flags against [worker], but do not inject its
 		// defaults or apply it to values owned by the selected profile.
@@ -1063,6 +1042,28 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 	o.name = name
+	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier, o.name)
+	if len(tierArgs) > 0 {
+		combinedArgs, f := composeSpawnArgs(selection, tierArgs, callerArgs, tierArgsKey)
+		if f != nil {
+			r.failure = f
+			return report(env, o.asJSON, r)
+		}
+		policyArgs := combinedArgs
+		if selection.profile {
+			policyArgs = append(slices.Clone(tierArgs), callerArgs...)
+		}
+		effectiveArgs, policyErr := applyWorkerPolicy(o.kind, policyArgs, d.cfg.Worker, o.allowPolicyOverride)
+		if policyErr != nil {
+			recordGateEventBestEffort(ctx, env, "worker_spawn_policy", false, policyErr.Error())
+			r.failure = storeFailure(policyErr)
+			return report(env, o.asJSON, r)
+		}
+		if selection.profile {
+			effectiveArgs = append(slices.Clone(launch.ExtraArgs), effectiveArgs...)
+		}
+		o.extraArgs = effectiveArgs
+	}
 	// Refuse if a live herdr agent already uses this name (even if untracked in store).
 	for _, a := range agents {
 		if a.Name == o.name {
@@ -1118,26 +1119,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		fmt.Fprintf(env.Stderr, "herdarchy worker spawn: warning: %s\n", hierarchyWarning)
 	}
 
-	if len(launch.PreCommand) > 0 {
-		pctx, cancel := context.WithTimeout(ctx, o.timeout)
-		_, err := env.Runner.Run(pctx, launch.PreCommand[0], launch.PreCommand[1:]...)
-		cancel()
-		if err != nil {
-			setting := fmt.Sprintf("spawn.%s.pre_command", o.kind)
-			if o.profileSet {
-				setting = fmt.Sprintf("spawn.profiles.%s.pre_command", o.profile)
-			}
-			r.failure = &failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
-				message: fmt.Sprintf("%s failed: %v", setting, err),
-				next:    "Check the pre_command program and what it prepares, then retry."}
-			return report(env, o.asJSON, r)
-		}
+	if err := runSpawnPreCommand(ctx, env.Runner, launch, o.timeout); err != nil {
+		r.failure = &failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
+			message: fmt.Sprintf("%s.pre_command failed: %v", selection.path, err),
+			next:    "Check the pre_command program and what it prepares, then retry."}
+		return report(env, o.asJSON, r)
 	}
-	paneEnv := make([]string, 0, len(launch.Env))
-	for k, v := range launch.Env {
-		paneEnv = append(paneEnv, k+"="+v)
-	}
-	slices.Sort(paneEnv)
+	paneEnv := spawnPaneEnv(launch)
 
 	client := herdr.Client{Runner: env.Runner}
 	var ref herdr.PaneRef

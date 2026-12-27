@@ -57,18 +57,19 @@ func newHandoffPrepareCmd(env Env) *cobra.Command {
 }
 
 func newHandoffSpawnCmd(env Env) *cobra.Command {
-	var id, workspace, cwd string
+	var id, workspace, cwd, profile string
 	var timeout time.Duration
 	var allowPolicyOverride, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "spawn --id HANDOFF_ID [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
+		Use:   "spawn --id HANDOFF_ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
 		Short: "Start a replacement agent and stage a preparing handoff",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runHandoffSpawn(cmd.Context(), env, id, workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
+			return done(runHandoffSpawn(cmd.Context(), env, id, profile, cmd.Flags().Changed("profile"), workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&id, "id", "", "preparing handoff ID returned by handoff prepare")
+	cmd.Flags().StringVar(&profile, "profile", "", "named launch profile from private [spawn.profiles]")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "target live herdr workspace (defaults to the outgoing role's workspace)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the replacement tab (defaults to the outgoing agent's CWD)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "startup timeout for the pane shell and agent")
@@ -78,7 +79,7 @@ func newHandoffSpawnCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 
-func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
+func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSet bool, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
 	r := reply{command: "handoff spawn", outcome: OutcomeError}
 	fail := func(f *failure) int { r.failure = f; return report(env, asJSON, r) }
 	if strings.TrimSpace(id) == "" {
@@ -122,14 +123,30 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 	}); err != nil {
 		return fail(storeFailure(err))
 	}
-	if tier := handoffTier(current.Role, roleRecord); tier != "" && !d.cfg.Spawn.AllowsKind(tier, current.TargetKind) {
+	tier := handoffTier(current.Role, roleRecord)
+	if tier != "" && !d.cfg.Spawn.AllowsKind(tier, current.TargetKind) {
 		return fail(tierEnginePolicyRefusal(tier, current.TargetKind, fmt.Sprintf("spawn.%s_allowed_kinds", tier)))
 	}
-
-	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, extraArgs, d.cfg.Worker, allowPolicyOverride)
+	selection, launchFailure := resolveSpawnLaunch(d.cfg.Spawn, current.TargetKind, true, profile, profileSet, tier)
+	if launchFailure != nil {
+		return fail(launchFailure)
+	}
+	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier, current.Role)
+	combinedArgs, argFailure := composeSpawnArgs(selection, tierArgs, extraArgs, tierArgsKey)
+	if argFailure != nil {
+		return fail(argFailure)
+	}
+	policyArgs := combinedArgs
+	if selection.profile {
+		policyArgs = append(slices.Clone(tierArgs), extraArgs...)
+	}
+	effectiveArgs, policyErr := applyWorkerPolicy(current.TargetKind, policyArgs, d.cfg.Worker, allowPolicyOverride)
 	if policyErr != nil {
 		recordGateEventBestEffort(ctx, env, "handoff_spawn_policy", false, policyErr.Error())
 		return fail(storeFailure(policyErr))
+	}
+	if selection.profile {
+		effectiveArgs = append(slices.Clone(selection.launch.ExtraArgs), effectiveArgs...)
 	}
 
 	client := herdr.Client{Runner: env.Runner}
@@ -163,8 +180,13 @@ func runHandoffSpawn(ctx context.Context, env Env, id, workspace, cwd string, cw
 	if !cwdSet && outgoing != nil {
 		cwd = outgoing.CWD
 	}
+	if err := runSpawnPreCommand(ctx, env.Runner, selection.launch, timeout); err != nil {
+		return fail(&failure{code: "spawn_pre_command_failed", scope: "spawn", exit: ExitTempFail,
+			message: fmt.Sprintf("%s.pre_command failed: %v", selection.path, err),
+			next:    "Check the pre_command program and what it prepares, then retry."})
+	}
 
-	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, nil)
+	ref, err := client.TabCreate(ctx, workspaceID, cwd, current.Role, spawnPaneEnv(selection.launch))
 	if err != nil {
 		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Check that herdr is running and the workspace is available."})
 	}

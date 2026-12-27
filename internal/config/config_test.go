@@ -207,11 +207,15 @@ extra_args = ["--settings", "/path/to/settings.json"]
 [spawn.claude]
 extra_args = ["--remote-control"]
 
+[spawn.tier_args.lead]
+codex = ["--role", "{role}"]
+
 [spawn.profiles.example-alt]
 kind = "codex"
 pre_command = ["/bin/prepare"]
 env = { EXAMPLE_MODE = "alternate" }
 extra_args = ["--model", "model-alt"]
+skip_tier_args = true
 `)
 	cfg, err := Load(dir)
 	if err != nil {
@@ -232,10 +236,13 @@ extra_args = ["--model", "model-alt"]
 		t.Fatalf("spawn.codex = %+v, want empty", got)
 	}
 	profile, ok := cfg.Spawn.Profile("example-alt")
-	if !ok || profile.Kind != "codex" || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
+	if !ok || profile.Kind != "codex" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
 		PreCommand: []string{"/bin/prepare"}, Env: map[string]string{"EXAMPLE_MODE": "alternate"}, ExtraArgs: []string{"--model", "model-alt"},
 	}) {
 		t.Fatalf("spawn profile = %+v, found=%v", profile, ok)
+	}
+	if got := cfg.Spawn.TierArgs["lead"]["codex"]; !reflect.DeepEqual(got, []string{"--role", "{role}"}) {
+		t.Fatalf("spawn.tier_args.lead.codex = %v", got)
 	}
 
 	// Like review, spawn is accepted only in private.toml.
@@ -260,6 +267,9 @@ extra_args = ["--model", "model-alt"]
 		"profile empty program":    {"[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\" \"]\n", "example-alt"},
 		"profile invalid env":      {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { \"A=B\" = \"x\" }\n", "example-alt"},
 		"profile arg control":      {"[spawn.profiles.example-alt]\nkind = \"codex\"\nextra_args = [\"a\\nb\"]\n", "example-alt"},
+		"tier other":               {"[spawn.tier_args.worker]\ncodex = [\"--x\"]\n", "spawn.tier_args.worker"},
+		"tier unknown kind":        {"[spawn.tier_args.lead]\nother = [\"--x\"]\n", "spawn.tier_args.lead.other"},
+		"tier arg control":         {"[spawn.tier_args.meta]\nagy = [\"a\\nb\"]\n", "spawn.tier_args.meta.agy"},
 		"profile launcher unknown": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"/bin/agent\"\n", "unknown keys: spawn.profiles.example-alt.launcher"},
 	}
 	for name, tc := range cases {
