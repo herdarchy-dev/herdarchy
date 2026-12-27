@@ -131,11 +131,12 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 	if launchFailure != nil {
 		return fail(launchFailure)
 	}
-	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier, current.Role)
+	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier)
 	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "handoff_spawn_policy", selection, tierArgs, extraArgs, tierArgsKey, current.TargetKind, d.cfg.Worker, allowPolicyOverride)
 	if argFailure != nil {
 		return fail(argFailure)
 	}
+	selection.expandTierArgs(effectiveArgs, len(tierArgs), current.Role)
 
 	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)

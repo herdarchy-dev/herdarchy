@@ -1006,6 +1006,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 	callerArgs := slices.Clone(o.extraArgs)
+	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier)
+	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "worker_spawn_policy", selection, tierArgs, callerArgs, tierArgsKey, o.kind, d.cfg.Worker, o.allowPolicyOverride)
+	if argFailure != nil {
+		r.failure = argFailure
+		return report(env, o.asJSON, r)
+	}
+	o.extraArgs = effectiveArgs
 	if !o.implementation && gitWorktreeCWD(ctx, env.Runner, cwdAbs) {
 		r.failure = &failure{code: "placement_refused", scope: "placement", exit: ExitRefused,
 			message: fmt.Sprintf("--cwd %q is inside a Git working tree", o.cwd),
@@ -1018,13 +1025,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 	o.name = name
-	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, o.tier, o.name)
-	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "worker_spawn_policy", selection, tierArgs, callerArgs, tierArgsKey, o.kind, d.cfg.Worker, o.allowPolicyOverride)
-	if argFailure != nil {
-		r.failure = argFailure
-		return report(env, o.asJSON, r)
-	}
-	o.extraArgs = effectiveArgs
+	selection.expandTierArgs(o.extraArgs, len(tierArgs), o.name)
 	// Refuse if a live herdr agent already uses this name (even if untracked in store).
 	for _, a := range agents {
 		if a.Name == o.name {

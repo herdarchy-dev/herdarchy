@@ -39,15 +39,17 @@ func resolveSpawnLaunch(spawn config.SpawnConfig, kind string, kindSet bool, pro
 	return resolvedSpawnLaunch{kind: kind, path: "spawn." + kind, launch: spawn.For(kind)}, nil
 }
 
-func (s resolvedSpawnLaunch) tierArgs(spawn config.SpawnConfig, tier, role string) ([]string, string) {
+func (s resolvedSpawnLaunch) tierArgs(spawn config.SpawnConfig, tier string) ([]string, string) {
 	if s.skipTierArgs || tier != store.TierLead && tier != store.TierMeta {
 		return nil, ""
 	}
-	args := slices.Clone(spawn.TierArgs[tier][s.kind])
-	for i := range args {
+	return slices.Clone(spawn.TierArgs[tier][s.kind]), fmt.Sprintf("spawn.tier_args.%s.%s", tier, s.kind)
+}
+
+func (s resolvedSpawnLaunch) expandTierArgs(args []string, count int, role string) {
+	for i := len(s.launch.ExtraArgs); i < len(s.launch.ExtraArgs)+count; i++ {
 		args[i] = strings.ReplaceAll(args[i], "{role}", role)
 	}
-	return args, fmt.Sprintf("spawn.tier_args.%s.%s", tier, s.kind)
 }
 
 func composeSpawnArgs(s resolvedSpawnLaunch, tierArgs, callerArgs []string, tierKey string) ([]string, *failure) {
