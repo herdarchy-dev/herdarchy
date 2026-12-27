@@ -752,7 +752,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 		syncPaneTabTitle(ctx, env, roleRecord.PaneID)
 	}
 	if !keepOld && current.FromPaneID != "" && current.FromPaneID != target.PaneID {
-		if err := closeHandoffOutgoingPane(ctx, client, current.FromPaneID, target.PaneID); err != nil {
+		if err := closeHandoffOutgoingPane(ctx, client, current.FromPaneID); err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: fmt.Sprintf("handoff %s committed, but outgoing pane cleanup failed: %v", id, err),
 				next:    "Inspect 'herdr pane list' and close the remaining outgoing pane without closing the replacement."}
@@ -769,7 +769,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 	return report(env, asJSON, r)
 }
 
-func closeHandoffOutgoingPane(ctx context.Context, client herdr.Client, oldPaneID, newPaneID string) error {
+func closeHandoffOutgoingPane(ctx context.Context, client herdr.Client, oldPaneID string) error {
 	panes, err := client.PaneList(ctx, "")
 	if err != nil {
 		return fmt.Errorf("resolve outgoing pane %s before closing: %w", oldPaneID, err)
@@ -788,23 +788,9 @@ func closeHandoffOutgoingPane(ctx context.Context, client herdr.Client, oldPaneI
 		return fmt.Errorf("outgoing pane %s is still live with no tab ID; cannot close it safely", oldPaneID)
 	}
 
-	paneCount, newPaneSharesTab := 0, false
-	for _, pane := range panes {
-		if pane.TabID != oldPane.TabID {
-			continue
-		}
-		paneCount++
-		if pane.PaneID == newPaneID {
-			newPaneSharesTab = true
-		}
-	}
-
-	var closeErr error
-	if paneCount == 1 && !newPaneSharesTab {
-		closeErr = client.TabClose(ctx, oldPane.TabID)
-	} else {
-		closeErr = client.PaneClose(ctx, oldPaneID)
-	}
+	// Close by pane ID so a pane that moves into this tab after PaneList is
+	// preserved. Herdr removes the tab when this was its last pane.
+	closeErr := client.PaneClose(ctx, oldPaneID)
 
 	remaining, verifyErr := client.PaneList(ctx, "")
 	if verifyErr != nil {

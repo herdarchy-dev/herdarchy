@@ -327,11 +327,13 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 		leadFirstTab    bool
 		keepOld         bool
 		preserveOnClose bool
+		addPaneOnClose  bool
 		wantExit        int
 	}{
 		{name: "default closes evicted t6 and keeps incoming t2", leadFirstTab: true, wantExit: ExitOK},
 		{name: "keep old leaves evicted t6 open", leadFirstTab: true, keepOld: true, wantExit: ExitOK},
 		{name: "pane remaining after close fails commit command", leadFirstTab: true, preserveOnClose: true, wantExit: ExitTempFail},
+		{name: "pane arriving in evicted tab during close survives", leadFirstTab: true, addPaneOnClose: true, wantExit: ExitOK},
 		{name: "shared old tab closes only old pane", wantExit: ExitOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,6 +360,7 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 				}
 			}
 			runner.preserveOnClose = tc.preserveOnClose
+			runner.addPaneOnClose = tc.addPaneOnClose
 			seedLeadFirstTabLead(t, h, "w2:p1", "w2:t2")
 			runner.agents = `{"result":{"agents":[
 				{"name":"lead-layout","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t2","workspace_id":"w2","agent_status":"done"},
@@ -387,7 +390,7 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 			}
 
 			if tc.leadFirstTab {
-				if tc.keepOld || tc.preserveOnClose {
+				if tc.keepOld || tc.preserveOnClose || tc.addPaneOnClose {
 					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" {
 						t.Fatalf("retained tab t6 label=%q, want \"2\"; tabs=%+v", got, runner.tabs)
 					}
@@ -398,6 +401,10 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" && p.TabID == "w2:t6" }) {
 						t.Fatalf("outgoing pane/tab not retained as expected: tabs=%+v panes=%+v", runner.tabs, runner.panes)
 					}
+				} else if tc.addPaneOnClose {
+					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-race" && p.TabID == "w2:t6" }) {
+						t.Fatalf("pane arriving during close was not preserved with its tab: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					}
 				} else {
 					if slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t6" }) || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
 						t.Fatalf("outgoing pane/tab survived default close: tabs=%+v panes=%+v", runner.tabs, runner.panes)
@@ -405,6 +412,9 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 				}
 				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t2" }) {
 					t.Fatalf("incoming pane not preserved in t2: %+v", runner.panes)
+				}
+				if !tc.keepOld && (!slices.Contains(runner.calls, "herdr pane close w2:p1") || slices.Contains(runner.calls, "herdr tab close w2:t6")) {
+					t.Fatalf("automatic cleanup must close only the outgoing pane: %v", runner.calls)
 				}
 			} else {
 				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t5" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p3" && p.TabID == "w2:t2" }) || !slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t2" }) {
