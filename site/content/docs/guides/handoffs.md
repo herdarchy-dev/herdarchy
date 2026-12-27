@@ -33,7 +33,7 @@ Follow these four steps to move Meta or a Lead cleanly to a replacement session:
    herdarchy handoff spawn --id ID [--profile NAME]
    ```
 
-   Use `--profile NAME` to select private launch settings, or omit it to apply `[spawn.<target-kind>]`; a failing `pre_command` leaves the handoff `preparing` and opens no tab. If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
+   Use `--profile NAME` to select private launch settings, or omit it to apply `[spawn.<target-kind>]`. A profile may set `launcher` to one absolute executable path; Herdarchy quotes it and its arguments, waits for the requested kind to become ready in the new pane, then sets and clears the temporary name before staging. A missing or non-executable launcher exits `2` before creating a tab. A failing `pre_command` leaves the handoff `preparing` and opens no tab. If the replacement agent is already running in its own pane, run `herdarchy handoff stage --id ID --pane PANE_ID` instead.
 
 3. Wait for the outgoing agent to finish its active turn and let the replacement read the handoff bundle.
 

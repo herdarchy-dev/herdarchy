@@ -131,6 +131,11 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 	if launchFailure != nil {
 		return fail(launchFailure)
 	}
+	if selection.launcher != "" {
+		if launcherFailure := validateLauncherExecutable(selection.path, selection.launcher); launcherFailure != nil {
+			return fail(launcherFailure)
+		}
+	}
 	tierArgs, tierArgsKey := selection.tierArgs(d.cfg.Spawn, tier)
 	effectiveArgs, argFailure := resolveSpawnArgs(ctx, env, "handoff_spawn_policy", selection, tierArgs, extraArgs, tierArgsKey, current.TargetKind, d.cfg.Worker, allowPolicyOverride)
 	if argFailure != nil {
@@ -186,7 +191,12 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 	}
 
 	tempName := uniqueHandoffAgentName(id, agents)
-	shellReady, err := startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
+	var shellReady bool
+	if selection.launcher == "" {
+		shellReady, err = startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
+	} else {
+		shellReady, err = startAgentWithLauncher(ctx, client, tempName, current.TargetKind, ref.PaneID, selection.launcher, timeout, effectiveArgs)
+	}
 	if err != nil {
 		cleanupOnFail()
 		message := err.Error()

@@ -21,10 +21,13 @@ import (
 
 type workerFlowRunner struct {
 	agents                 string
+	agentsAfterPaneRun     string
+	paneRan                bool
 	wtDir                  string
 	dirtyByPath            map[string]bool
 	failStart              bool
 	failClearName          bool
+	failAgentRename        bool
 	failWorktreeRem        bool
 	failStatus             bool
 	worktreeNotFound       bool
@@ -53,6 +56,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		return []byte(""), nil
 	}
+	if name == "profile-setup" {
+		return nil, nil
+	}
 	if name == "git" && len(args) == 4 && args[0] == "-C" && args[2] == "worktree" && args[3] == "prune" {
 		return []byte(""), r.pruneError
 	}
@@ -67,6 +73,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 	}
 	switch args[0] + " " + args[1] {
 	case "agent list":
+		if r.paneRan && r.agentsAfterPaneRun != "" {
+			return []byte(r.agentsAfterPaneRun), nil
+		}
 		return []byte(r.agents), nil
 	case "pane list":
 		return []byte(`{"result":{"panes":[]}}`), nil
@@ -92,6 +101,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		return []byte(fmt.Sprintf(`{"result":{"process_info":{"pane_id":%q,"shell_pid":100,"foreground_process_group_id":%d,"foreground_processes":[{"pid":%d,"name":"zsh"}]},"type":"pane_process_info"}}`,
 			args[len(args)-1], fg, fg)), nil
+	case "pane run":
+		r.paneRan = true
+		return []byte(`{"result":{"type":"pane_run"}}`), nil
 	case "agent start":
 		if r.busyStarts > 0 {
 			r.busyStarts--
@@ -103,6 +115,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		return []byte(`{"result":{"type":"agent_started"}}`), nil
 	case "agent rename":
+		if r.failAgentRename && args[len(args)-1] != "--clear" {
+			return nil, errors.New("rename failed")
+		}
 		if r.failClearName && args[len(args)-1] == "--clear" {
 			return nil, errors.New("clear failed")
 		}

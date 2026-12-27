@@ -212,6 +212,7 @@ codex = ["--role", "{role}"]
 
 [spawn.profiles.example-alt]
 kind = "codex"
+launcher = "/opt/example/bin/agent wrapper"
 pre_command = ["/bin/prepare"]
 env = { EXAMPLE_MODE = "alternate" }
 extra_args = ["--model", "model-alt"]
@@ -236,7 +237,7 @@ skip_tier_args = true
 		t.Fatalf("spawn.codex = %+v, want empty", got)
 	}
 	profile, ok := cfg.Spawn.Profile("example-alt")
-	if !ok || profile.Kind != "codex" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
+	if !ok || profile.Kind != "codex" || profile.Launcher == nil || *profile.Launcher != "/opt/example/bin/agent wrapper" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
 		PreCommand: []string{"/bin/prepare"}, Env: map[string]string{"EXAMPLE_MODE": "alternate"}, ExtraArgs: []string{"--model", "model-alt"},
 	}) {
 		t.Fatalf("spawn profile = %+v, found=%v", profile, ok)
@@ -253,24 +254,27 @@ skip_tier_args = true
 	}
 
 	cases := map[string]struct{ text, want string }{
-		"unknown kind":             {"[spawn.other]\nextra_args = []\n", "unknown keys: spawn.other"},
-		"unknown key":              {"[spawn.agy]\ncommand = \"agy\"\n", "unknown keys: spawn.agy.command"},
-		"empty program":            {"[spawn.agy]\npre_command = [\"\", \"x\"]\n", "spawn.agy.pre_command"},
-		"env key equals":           {"[spawn.codex]\nenv = { \"A=B\" = \"x\" }\n", "spawn.codex.env"},
-		"env key dash":             {"[spawn.codex]\nenv = { \"-A\" = \"x\" }\n", "spawn.codex.env"},
-		"env ctrl value":           {"[spawn.codex]\nenv = { A = \"x\\u0007\" }\n", "spawn.codex.env"},
-		"arg ctrl":                 {"[spawn.claude]\nextra_args = [\"a\\nb\"]\n", "spawn.claude"},
-		"empty profile name":       {"[spawn.profiles.\"\"]\nkind = \"codex\"\n", "profile name"},
-		"control profile name":     {"[spawn.profiles.\"bad\\u0007name\"]\nkind = \"codex\"\n", "profile name"},
-		"missing profile kind":     {"[spawn.profiles.example-alt]\nextra_args = []\n", "example-alt"},
-		"invalid profile kind":     {"[spawn.profiles.example-alt]\nkind = \"other\"\n", "example-alt"},
-		"profile empty program":    {"[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\" \"]\n", "example-alt"},
-		"profile invalid env":      {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { \"A=B\" = \"x\" }\n", "example-alt"},
-		"profile arg control":      {"[spawn.profiles.example-alt]\nkind = \"codex\"\nextra_args = [\"a\\nb\"]\n", "example-alt"},
-		"tier other":               {"[spawn.tier_args.worker]\ncodex = [\"--x\"]\n", "spawn.tier_args.worker"},
-		"tier unknown kind":        {"[spawn.tier_args.lead]\nother = [\"--x\"]\n", "spawn.tier_args.lead.other"},
-		"tier arg control":         {"[spawn.tier_args.meta]\nagy = [\"a\\nb\"]\n", "spawn.tier_args.meta.agy"},
-		"profile launcher unknown": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"/bin/agent\"\n", "unknown keys: spawn.profiles.example-alt.launcher"},
+		"unknown kind":              {"[spawn.other]\nextra_args = []\n", "unknown keys: spawn.other"},
+		"unknown key":               {"[spawn.agy]\ncommand = \"agy\"\n", "unknown keys: spawn.agy.command"},
+		"empty program":             {"[spawn.agy]\npre_command = [\"\", \"x\"]\n", "spawn.agy.pre_command"},
+		"env key equals":            {"[spawn.codex]\nenv = { \"A=B\" = \"x\" }\n", "spawn.codex.env"},
+		"env key dash":              {"[spawn.codex]\nenv = { \"-A\" = \"x\" }\n", "spawn.codex.env"},
+		"env ctrl value":            {"[spawn.codex]\nenv = { A = \"x\\u0007\" }\n", "spawn.codex.env"},
+		"arg ctrl":                  {"[spawn.claude]\nextra_args = [\"a\\nb\"]\n", "spawn.claude"},
+		"empty profile name":        {"[spawn.profiles.\"\"]\nkind = \"codex\"\n", "profile name"},
+		"control profile name":      {"[spawn.profiles.\"bad\\u0007name\"]\nkind = \"codex\"\n", "profile name"},
+		"missing profile kind":      {"[spawn.profiles.example-alt]\nextra_args = []\n", "example-alt"},
+		"invalid profile kind":      {"[spawn.profiles.example-alt]\nkind = \"other\"\n", "example-alt"},
+		"profile empty program":     {"[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\" \"]\n", "example-alt"},
+		"profile invalid env":       {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { \"A=B\" = \"x\" }\n", "example-alt"},
+		"profile arg control":       {"[spawn.profiles.example-alt]\nkind = \"codex\"\nextra_args = [\"a\\nb\"]\n", "example-alt"},
+		"tier other":                {"[spawn.tier_args.worker]\ncodex = [\"--x\"]\n", "spawn.tier_args.worker"},
+		"tier unknown kind":         {"[spawn.tier_args.lead]\nother = [\"--x\"]\n", "spawn.tier_args.lead.other"},
+		"tier arg control":          {"[spawn.tier_args.meta]\nagy = [\"a\\nb\"]\n", "spawn.tier_args.meta.agy"},
+		"profile empty launcher":    {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"\"\n", "launcher"},
+		"profile relative launcher": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"bin/agent\"\n", "launcher"},
+		"profile control launcher":  {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"/opt/example/bin/agent\\u0007wrapper\"\n", "launcher"},
+		"kind launcher":             {"[spawn.codex]\nlauncher = \"/opt/example/bin/agent-wrapper\"\n", "unknown keys: spawn.codex.launcher"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
