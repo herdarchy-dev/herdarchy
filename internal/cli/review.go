@@ -31,12 +31,11 @@ func newReviewCmd(env Env) *cobra.Command {
 		Long: `Run an isolated read-only independent review and record its verdict.
 In private.toml, [review].require_different_family (false) refuses same-family reviews. [review].profile_order
 chooses the first eligible [review.profiles] name when --backend and --profile are absent.
-Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address
-Co-authored-by trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
+Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address Co-authored-by
+trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
 noreply@google.com or antigravity@google.com=agy. No family or unreadable store/Git range refuses.
-Missing trailers pass if another source identifies a family; false/missing trailers are caught only while the
-role is active. agy is one family across models. review check, pre-push/merge gates and decision ask do not yet
-apply this rule to stored reviews.`,
+Missing trailers pass if another source identifies a family; false/missing trailers are caught only while the role is active.
+agy is one family across models. review check, pre-push/merge gates and decision ask do not yet apply this rule to stored reviews.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runReview(cmd.Context(), env, reviewFlags{
@@ -124,6 +123,8 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 		return report(env, fl.asJSON, r)
 	}
+	// Resolve acceptance criteria:
+	// Tracked Worker with an open parent ask -> lock criteria strictly to parent ask.
 	criteria, criteriaSource, cf := resolveReviewCriteria(ctx, env, d, fl)
 	if cf != nil {
 		r.failure = cf
@@ -175,6 +176,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 	}
 
+	// Gather current HEAD evidence and optional prior findings from SQLite.
 	localHead := resolveGitHead(ctx, env.Runner, fl.cwd)
 	var families map[string]struct{}
 	familyRefusal := func(code, message, next string) int {
