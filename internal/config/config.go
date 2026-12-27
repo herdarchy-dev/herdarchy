@@ -111,10 +111,11 @@ type SpawnConfig struct {
 	MetaAllowedKinds []string `toml:"meta_allowed_kinds"`
 	LeadAllowedKinds []string `toml:"lead_allowed_kinds"`
 	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
-	LeadDefaultKind string      `toml:"lead_default_kind"`
-	Claude          SpawnLaunch `toml:"claude"`
-	Codex           SpawnLaunch `toml:"codex"`
-	Agy             SpawnLaunch `toml:"agy"`
+	LeadDefaultKind string                  `toml:"lead_default_kind"`
+	Claude          SpawnLaunch             `toml:"claude"`
+	Codex           SpawnLaunch             `toml:"codex"`
+	Agy             SpawnLaunch             `toml:"agy"`
+	Profiles        map[string]SpawnProfile `toml:"profiles"`
 }
 
 // SpawnLaunch configures how one agent kind is started. PreCommand runs
@@ -125,6 +126,25 @@ type SpawnLaunch struct {
 	PreCommand []string          `toml:"pre_command"`
 	Env        map[string]string `toml:"env"`
 	ExtraArgs  []string          `toml:"extra_args"`
+}
+
+// SpawnProfile configures a named launch and the agent kind it starts.
+type SpawnProfile struct {
+	Kind       string            `toml:"kind"`
+	PreCommand []string          `toml:"pre_command"`
+	Env        map[string]string `toml:"env"`
+	ExtraArgs  []string          `toml:"extra_args"`
+}
+
+// Launch returns the profile's launch settings.
+func (p SpawnProfile) Launch() SpawnLaunch {
+	return SpawnLaunch{PreCommand: p.PreCommand, Env: p.Env, ExtraArgs: p.ExtraArgs}
+}
+
+// Profile returns the named launch profile, if configured.
+func (s SpawnConfig) Profile(name string) (SpawnProfile, bool) {
+	p, ok := s.Profiles[name]
+	return p, ok
 }
 
 // For returns the launch settings for kind.
@@ -160,18 +180,18 @@ func (s SpawnConfig) AllowsKind(tier, kind string) bool {
 	return false
 }
 
-func (l SpawnLaunch) validate(kind string) error {
+func (l SpawnLaunch) validate(path string) error {
 	if len(l.PreCommand) > 0 && strings.TrimSpace(l.PreCommand[0]) == "" {
-		return fmt.Errorf("spawn.%s.pre_command: the program must not be empty", kind)
+		return fmt.Errorf("%s.pre_command: the program must not be empty", path)
 	}
 	for k, v := range l.Env {
 		if k == "" || strings.HasPrefix(k, "-") || strings.ContainsAny(k, "= ") || hasControl(k) || hasControl(v) {
-			return fmt.Errorf("spawn.%s.env: invalid variable %q", kind, k)
+			return fmt.Errorf("%s.env: invalid variable %q", path, k)
 		}
 	}
 	for _, a := range append(append([]string(nil), l.PreCommand...), l.ExtraArgs...) {
 		if hasControl(a) {
-			return fmt.Errorf("spawn.%s: argument %q contains a control character", kind, a)
+			return fmt.Errorf("%s: argument %q contains a control character", path, a)
 		}
 	}
 	return nil
@@ -478,7 +498,21 @@ func (c Config) validate() error {
 		return fmt.Errorf("spawn.lead_default_kind %q must be present in spawn.lead_allowed_kinds", c.Spawn.LeadDefaultKind)
 	}
 	for _, kind := range []string{"claude", "codex", "agy"} {
-		if err := c.Spawn.For(kind).validate(kind); err != nil {
+		if err := c.Spawn.For(kind).validate("spawn." + kind); err != nil {
+			return err
+		}
+	}
+	for name, profile := range c.Spawn.Profiles {
+		path := fmt.Sprintf("spawn.profiles.%q", name)
+		if name == "" || hasControl(name) {
+			return fmt.Errorf("spawn.profiles: invalid profile name %q", name)
+		}
+		switch profile.Kind {
+		case "claude", "codex", "agy":
+		default:
+			return fmt.Errorf("%s.kind must be claude, codex, or agy, got %q", path, profile.Kind)
+		}
+		if err := profile.Launch().validate(path); err != nil {
 			return err
 		}
 	}

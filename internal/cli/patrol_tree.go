@@ -142,8 +142,8 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 				actual = readLaunchValues(processes)
 			}
 		}
-		if model != "" && actual.model != model || effort != "" && actual.effort != effort {
-			detail := fmt.Sprintf("argv: engine=%s model=%s effort=%s; policy: model=%s effort=%s. Rename, relaunch, or keep it?", patrol.Printable(actual.engine), patrol.Printable(actual.model), patrol.Printable(actual.effort), patrol.Printable(cmp.Or(model, "unknown")), patrol.Printable(cmp.Or(effort, "unknown")))
+		if roleLaunchDrift(cfg, r, actual) {
+			detail := fmt.Sprintf("argv: engine=%s model=%s effort=%s; policy: model=%s effort=%s. Rename, relaunch, or keep it?", patrol.Printable(actual.engine), patrol.Printable(cmp.Or(actual.model, "unknown")), patrol.Printable(cmp.Or(actual.effort, "unknown")), patrol.Printable(cmp.Or(model, "unknown")), patrol.Printable(cmp.Or(effort, "unknown")))
 			issues = append(issues, roleQuestion(machine, a, "launch_drift", detail))
 		}
 	}
@@ -197,10 +197,31 @@ func roleLaunchPolicy(cfg config.Config, r store.RoleRecord) (string, string) {
 	return optionValue(p, "--model", "-m"), effortValue(p)
 }
 
+func roleLaunchDrift(cfg config.Config, r store.RoleRecord, actual launchValues) bool {
+	model, effort := roleLaunchPolicy(cfg, r)
+	if model == "" && effort == "" {
+		return false
+	}
+	if (model == "" || actual.model == model) && (effort == "" || actual.effort == effort) {
+		return false
+	}
+	for _, profile := range cfg.Spawn.Profiles {
+		if profile.Kind != r.AgentKind || actual.engine != r.AgentKind {
+			continue
+		}
+		launch := profile.Launch()
+		if actual.model == optionValue(launch.ExtraArgs, "--model", "-m") &&
+			actual.effort == effortValue(launch.ExtraArgs) {
+			return false
+		}
+	}
+	return true
+}
+
 func readLaunchValues(processes []herdr.Process) launchValues {
 	for _, p := range processes {
 		if engine := argvEngine(p.Argv); engine != "" {
-			return launchValues{engine, cmp.Or(optionValue(p.Argv, "--model", "-m"), "unknown"), cmp.Or(effortValue(p.Argv), "unknown")}
+			return launchValues{engine, optionValue(p.Argv, "--model", "-m"), effortValue(p.Argv)}
 		}
 	}
 	return launchValues{"unknown", "unknown", "unknown"}
