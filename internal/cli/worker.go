@@ -82,7 +82,7 @@ func newWorkerSpawnCmd(env Env) *cobra.Command {
 			return done(runWorkerSpawn(cmd.Context(), env, o))
 		},
 	}
-	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required for workers; leads may use spawn.lead_default_kind)")
+	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: claude, codex, or agy (required for workers; lead kinds must be in spawn.lead_allowed_kinds)")
 	cmd.Flags().StringVar(&o.tier, "as", store.TierWorker, "hierarchy tier for the new role: worker or lead")
 	cmd.Flags().StringVar(&o.task, "task", "", "short task slug used to generate a worker name")
 	cmd.Flags().StringVar(&o.project, "project", "", "project slug used to generate a lead name (defaults from the caller's working directory, not --repo)")
@@ -955,6 +955,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
 			message: "--kind is required unless a lead kind is configured",
 			next:    "Pass --kind claude, --kind codex, or --kind agy; leads may configure [spawn].lead_default_kind."}
+		return report(env, o.asJSON, r)
+	}
+	if isLead && !d.cfg.Spawn.AllowsKind(o.tier, o.kind) {
+		r.failure = tierEnginePolicyRefusal(o.tier, o.kind, "spawn.lead_allowed_kinds")
 		return report(env, o.asJSON, r)
 	}
 	caller, agents, f := callerRoleAndAgents(ctx, env)

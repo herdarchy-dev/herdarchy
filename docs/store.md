@@ -33,7 +33,7 @@ Follow these four steps to configure `private.toml` and initialize a store on a 
    "gemini-*" = "agy"
    ```
 
-   `[naming.engines]` maps model patterns to the engine segment of a Worker name. Without a matching entry, `worker spawn` cannot name a Worker and refuses to launch it.
+   `[naming.engines]` maps model patterns to the engine segment of a Worker name. Without a matching entry, `worker spawn` cannot name a Worker and refuses to launch it. Meta and Lead allowlists default to `agy` and `claude`; `codex` must be added explicitly. Config loading rejects empty lists, unknown engine names, and a Lead default outside its allowlist.
 
 3. Restrict `private.toml` so only you can read or write it:
 

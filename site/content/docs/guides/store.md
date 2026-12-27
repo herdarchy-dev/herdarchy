@@ -31,9 +31,13 @@ machine_id = "local"
 "claude-*" = "claude"
 "gpt-*" = "codex"
 "gemini-*" = "agy"
+
+[spawn]
+meta_allowed_kinds = ["agy", "claude"]
+lead_allowed_kinds = ["agy", "claude"]
 ```
 
-The `[naming.engines]` table maps model names to the engine segment of Worker names. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
+The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. Empty lists, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
 
 ```sh
 chmod 600 ~/.config/herdarchy/private.toml

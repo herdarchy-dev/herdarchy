@@ -17,6 +17,7 @@ type launchValues struct{ engine, model, effort string }
 
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineID string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
 	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
+	engineRoles := make([]patrol.TierEngineRole, 0)
 	activeRolesByPane := map[string]store.RoleRecord{}
 	workspaces, _ := client.WorkspaceList(ctx)
 	wsByID := make(map[string]herdr.Workspace, len(workspaces))
@@ -43,6 +44,11 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 		}
 		if r.State == store.RoleActive && r.PaneID != "" && r.Machine == machineID {
 			activeRolesByPane[r.PaneID] = r
+		}
+	}
+	for _, a := range agents {
+		if r, ok := activeRolesByPane[a.PaneID]; ok {
+			live[r.Role] = a
 		}
 	}
 	for _, a := range agents {
@@ -82,6 +88,11 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 		a, ok := live[r.Role]
 		if r.State != store.RoleActive || !ok {
 			continue
+		}
+		if r.Tier == store.TierMeta || r.Tier == store.TierLead {
+			engineRoles = append(engineRoles, patrol.TierEngineRole{
+				Role: r.Role, Tier: r.Tier, Engine: a.Agent, PaneID: a.PaneID,
+			})
 		}
 		if r.Tier == store.TierMeta || r.Tier == store.TierLead {
 			tabID := cmp.Or(a.TabID, r.TabID)
@@ -135,6 +146,16 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 			detail := fmt.Sprintf("argv: engine=%s model=%s effort=%s; policy: model=%s effort=%s. Rename, relaunch, or keep it?", patrol.Printable(actual.engine), patrol.Printable(actual.model), patrol.Printable(actual.effort), patrol.Printable(cmp.Or(model, "unknown")), patrol.Printable(cmp.Or(effort, "unknown")))
 			issues = append(issues, roleQuestion(machine, a, "launch_drift", detail))
 		}
+	}
+	for _, li := range patrol.CheckTierEnginePolicy(cfg.Spawn, engineRoles) {
+		issues = append(issues, patrolIssue{
+			Machine: machine,
+			Kind:    li.Kind,
+			Subject: li.Subject,
+			PaneID:  li.PaneID,
+			Title:   fmt.Sprintf("[%s] %s", machine, li.Title),
+			Detail:  li.Detail,
+		})
 	}
 	return issues
 }

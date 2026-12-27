@@ -227,12 +227,15 @@ Additional naming constraints apply across tiers:
 
 A Lead is long-lived. Neither `cleanup` nor `mail sweep --auto-cleanup` closes a Lead, and patrol never reports one as `leftover_tab`; only an explicit `worker collect` ends it. Existing agents receive policy-compliant names through `herdarchy role rename`, which updates the `herdr` agent name and store records atomically; renames run with approval per machine.
 
-Four enforcement points apply the policy:
+Meta and Lead engines use tier-specific allowlists in private `[spawn]` config. Both lists default to `agy` and `claude`, so `codex` requires an explicit addition. Config loading rejects empty lists, unknown engine names, and a `lead_default_kind` that is not allowed for Leads. `worker spawn --as lead`, `handoff prepare`, and `handoff spawn` refuse a disallowed engine with exit `2` (`policy_refused`); `handoff spawn` rechecks the allowlist in case it changed after prepare. Patrol reports live engine drift as `disallowed_engine`, while `status --enforcers` reports it from the active role record without calling `herdr`.
 
-- `worker spawn` generates the role name and validates tier and placement rules before creating anything in `herdr`, refusing violations with exit `2` (`name_policy`, `hierarchy_refused`, `placement_refused`). `role rename` validates name grammar the same way.
+Five enforcement points apply the policy:
+
+- `worker spawn` generates the role name and validates tier, engine, and placement rules before creating anything in `herdr`, refusing violations with exit `2` (`name_policy`, `hierarchy_refused`, `placement_refused`, `policy_refused`). `role rename` validates name grammar the same way.
+- Handoff prepare and spawn check the replacement engine against the target role's tier allowlist and refuse violations with exit `2` (`policy_refused`).
 - Mail hooks detect named agents that lack a store role record and refuse them in `enforce` mode with `unregistered_role`.
 - `gate bash` blocks direct `herdr agent start` calls and points callers to the corresponding Herdarchy command. In `enforce` mode, `gate bash` also blocks `herdr agent rename`, `tab create`, `workspace create`, `workspace rename`, and `pane move` across workspaces.
-- Patrol reports `misnamed`, `misplaced`, and `unregistered` agents.
+- Patrol reports `misnamed`, `misplaced`, `unregistered`, and `disallowed_engine` roles. `status --enforcers` exposes engine policy drift from the active role records.
 
 Rollout is staged through `[hierarchy] mode = "warn" | "enforce"` in `herdarchy.toml` (default `"warn"`). Newly spawned roles always receive policy names in both modes, while the mode governs what happens when Meta starts an implementation Worker, a Lead starts another Lead, a Lead is adopted inside Meta's workspace, or an unregistered agent runs a mail hook: `warn` logs a warning and continues, whereas `enforce` refuses. Running agents are never moved or restarted to satisfy policy; patrol flags them so they are corrected at their next handoff (for Leads) or collect (for Workers). Switch to `enforce` once every machine reports zero misnamed or unregistered roles.
 

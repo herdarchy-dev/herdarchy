@@ -505,6 +505,41 @@ func TestStatusText(t *testing.T) {
 	}
 }
 
+func TestStatusEnforcersReportsDisallowedTierEngines(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "p-meta", AgentKind: "codex"}); err != nil {
+			return err
+		}
+		_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-demo", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "p-lead", AgentKind: "codex"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, doc := h.result("status", "--enforcers")
+	if code != ExitOK {
+		t.Fatalf("status --enforcers exit=%d stderr=%s", code, h.stderr.String())
+	}
+	data := doc["data"].(map[string]any)
+	issues := data["enforcer_issues"].([]any)
+	found := map[string]bool{}
+	for _, raw := range issues {
+		issue := raw.(map[string]any)
+		if issue["kind"] == "disallowed_engine" {
+			found[issue["subject"].(string)] = true
+		}
+	}
+	if !found[store.Meta] || !found["lead-demo"] {
+		t.Fatalf("status --enforcers omitted tier engine issues: %+v", issues)
+	}
+	if code := h.run("status", "--enforcers"); code != ExitOK || !strings.Contains(h.stdout.String(), "disallowed_engine") {
+		t.Fatalf("status --enforcers text exit=%d output=%s", code, h.stdout.String())
+	}
+}
+
 func TestStatusErrorText(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -180,3 +180,13 @@ func applyWorkerPolicy(kind string, extraArgs []string, policy config.Worker, al
 	}
 	return out, nil
 }
+
+func tierEnginePolicyRefusal(tier, kind, setting string) *failure {
+	return &failure{
+		code:    store.CodePolicyRefused,
+		scope:   "policy",
+		exit:    ExitRefused,
+		message: fmt.Sprintf("%s tier cannot use engine %q; it is not in %s", tier, kind, setting),
+		next:    fmt.Sprintf("Choose an engine listed in %s or update the private [spawn] allowlist.", setting),
+	}
+}

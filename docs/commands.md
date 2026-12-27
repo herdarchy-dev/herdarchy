@@ -143,7 +143,7 @@ The map defaults to empty. A leading `~` expands to the home directory, source a
 
 ### Handoff (`handoff`)
 
-Handoffs use a transactional state machine to rotate `meta` or switch a Lead's agent engine (`claude`, `codex`, or `agy`) without dropping open asks:
+Handoffs use a transactional state machine to rotate `meta` or switch a Lead's agent engine without dropping open asks. Prepare and spawn enforce the target tier's `[spawn]` allowlist, and spawn rechecks it before launch:
 
 ```text
 prepare (preparing) ──► stage (staged) ──► commit (committed)
@@ -227,7 +227,7 @@ Patrol and cleanup skip panes marked with `herdarchy-consult=1`, including untra
 Inspect live-versus-tracked role alignment and manage the local SQLite store (see the [Store guide](../site/content/docs/guides/store.md) for `private.toml` setup):
 
 - `herdarchy tree plan [--json]` — Compares live `herdr` agents against tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands while leaving empty shell workspaces untouched.
-- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events (`enforcer_events`) and Codex plugin hook trust status.
+- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and active Meta/Lead engine policy drift.
 - `herdarchy store init --target TARGET` — Initializes the local SQLite store at the current schema version for the target named in `deployment.local_target`.
 - `herdarchy store migrate` — Creates a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
 

@@ -506,6 +506,21 @@ func TestWorkerSpawnLeadKindDefaultAndOverride(t *testing.T) {
 	}
 }
 
+func TestWorkerSpawnLeadRefusesDisallowedEngineBeforeHerdr(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1",
+		"worker", "spawn", "lead-sample", "--kind", "codex", "--as", "lead", "--repo", "/synthetic/repository", "--json")
+	if code != ExitRefused || !strings.Contains(out, `"code":"policy_refused"`) {
+		t.Fatalf("disallowed lead engine exit=%d out=%s stderr=%s", code, out, errOut)
+	}
+	for _, call := range runner.calls {
+		if len(call) > 0 && call[0] == "herdr" {
+			t.Fatalf("disallowed lead engine reached herdr: %v", runner.calls)
+		}
+	}
+}
+
 // worker spawn checks the due time of its initial ask against the cap
 // before it opens a tab, so it starts no agent that then has no ask. A due
 // time at the cap spawns the worker with its ask.

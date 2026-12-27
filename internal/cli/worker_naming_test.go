@@ -93,7 +93,7 @@ func TestWorkerSpawnAppliesHierarchyMode(t *testing.T) {
 	}{
 		{"meta implementation worker", store.Meta, "enforce", []string{"--kind", "codex", "--task", "tidy-docs", "--implementation", "--repo", "/tmp/repo", "--branch", "feature", "--", "-m", "model-test"}, true},
 		{"warn implementation worker", store.Meta, "warn", []string{"--kind", "codex", "--task", "tidy-docs", "--implementation", "--repo", "/tmp/repo", "--branch", "feature", "--", "-m", "model-test"}, false},
-		{"lead child lead", "lead-sample", "enforce", []string{"--as", "lead", "--repo", "/tmp/repo", "--project", "child-project", "--kind", "codex"}, true},
+		{"lead child lead", "lead-sample", "enforce", []string{"--as", "lead", "--repo", "/tmp/repo", "--project", "child-project", "--kind", "claude"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := namingHarness(t, tc.parent, tc.mode)
@@ -134,8 +134,8 @@ func TestWorkerSpawnGeneratesLeadProjectName(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--kind", "codex"}, "lead-sample-project"},
-		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--project", "custom-project", "--kind", "codex"}, "lead-custom-project"},
+		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--kind", "claude"}, "lead-sample-project"},
+		{[]string{"--as", "lead", "--repo", "/tmp/repo", "--project", "custom-project", "--kind", "claude"}, "lead-custom-project"},
 	} {
 		if got := spawnRole(t, namingHarness(t, store.Meta, "warn"), tc.args...); got != tc.want {
 			t.Fatalf("lead role=%q, want %q", got, tc.want)

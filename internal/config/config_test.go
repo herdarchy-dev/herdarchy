@@ -24,6 +24,10 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("cfg = %+v, want defaults %+v", cfg, Default())
 	}
+	if !reflect.DeepEqual(cfg.Spawn.MetaAllowedKinds, []string{"agy", "claude"}) ||
+		!reflect.DeepEqual(cfg.Spawn.LeadAllowedKinds, []string{"agy", "claude"}) {
+		t.Fatalf("spawn allowlist defaults = (%v, %v)", cfg.Spawn.MetaAllowedKinds, cfg.Spawn.LeadAllowedKinds)
+	}
 	if cfg.Patrol.DueToken != "due" || cfg.Patrol.NoWaiterAfter != 10*time.Minute {
 		t.Fatalf("defaults = %+v", cfg.Patrol)
 	}
@@ -98,6 +102,7 @@ leads = ["lead-b", "lead-c"]
 		Hierarchy: Hierarchy{Mode: "warn"},
 		Review:    Default().Review,
 		Remote:    Default().Remote,
+		Spawn:     Default().Spawn,
 	}
 	want.Hierarchy = Default().Hierarchy
 	if !reflect.DeepEqual(cfg, want) {
@@ -251,7 +256,12 @@ func TestSpawnLeadDefaultKind(t *testing.T) {
 	for _, kind := range []string{"", "agy", "claude", "codex"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, dir, PrivateFile, "[spawn]\nlead_default_kind = \""+kind+"\"\n")
+			text := "[spawn]\n"
+			if kind == "codex" {
+				text += "lead_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\n"
+			}
+			text += "lead_default_kind = \"" + kind + "\"\n"
+			writeFile(t, dir, PrivateFile, text)
 			cfg, err := Load(dir)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -270,6 +280,39 @@ func TestSpawnLeadDefaultKind(t *testing.T) {
 				t.Fatalf("Load error = %v, want invalid lead_default_kind", err)
 			}
 		})
+	}
+}
+
+func TestSpawnAllowedKindsValidationAndHelper(t *testing.T) {
+	cases := []struct{ text, want string }{
+		{"[spawn]\nmeta_allowed_kinds = []\n", "spawn.meta_allowed_kinds"},
+		{"[spawn]\nlead_allowed_kinds = []\n", "spawn.lead_allowed_kinds"},
+		{"[spawn]\nmeta_allowed_kinds = [\"AGY\"]\n", "spawn.meta_allowed_kinds"},
+		{"[spawn]\nlead_allowed_kinds = [\"codex\", \"other\"]\n", "spawn.lead_allowed_kinds"},
+		{"[spawn]\nlead_default_kind = \"codex\"\n", "must be present in spawn.lead_allowed_kinds"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.want, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, tc.text)
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `[spawn]
+meta_allowed_kinds = ["codex"]
+lead_allowed_kinds = ["claude", "codex"]
+lead_default_kind = "codex"
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Spawn.AllowsKind("meta", "codex") || !cfg.Spawn.AllowsKind("lead", "codex") || cfg.Spawn.AllowsKind("meta", "claude") {
+		t.Fatalf("configured allowlist helper returned unexpected values: %+v", cfg.Spawn)
 	}
 }
 

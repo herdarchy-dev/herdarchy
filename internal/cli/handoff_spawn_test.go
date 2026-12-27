@@ -14,7 +14,7 @@ func spawnFixture(t *testing.T, r *workerFlowRunner, liveWS, storedWS, pane stri
 	t.Helper()
 	r.agents = fmt.Sprintf(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":%q,"tab_id":"w1:t1","workspace_id":%q,"cwd":"/work","agent_status":"working"}]}}`, pane, liveWS)
 	h := newHarness(t)
-	h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\n")
+	h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\n")
 	h.runner.Handle = func(n string, a []string) ([]byte, error) { return r.Run(context.Background(), n, a...) }
 	h.init("solo")
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, clock, func(tx *store.Tx) error {
@@ -46,6 +46,39 @@ func assertNoSpawnTab(t *testing.T, r *workerFlowRunner) {
 	if len(r.tabArgs) != 0 {
 		t.Fatalf("unexpected tab create: %v", r.tabArgs)
 	}
+}
+
+func TestHandoffPrepareAndSpawnRefuseDisallowedTierEngine(t *testing.T) {
+	t.Run("prepare rejects meta and lead", func(t *testing.T) {
+		h := newHarness(t)
+		h.config(soloConfig)
+		h.init("solo")
+		if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+			if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "p-meta", AgentKind: "claude"}); err != nil {
+				return err
+			}
+			_, err := tx.RegisterRole(store.RoleRecord{Role: "lead-demo", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "p-lead", AgentKind: "claude"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{store.Meta, "lead-demo"} {
+			code, doc := h.result("handoff", "prepare", "--role", role, "--target-kind", "codex")
+			assertError(t, code, doc, ExitRefused, "policy_refused")
+		}
+	})
+
+	t.Run("spawn rechecks changed allowlist", func(t *testing.T) {
+		r := &workerFlowRunner{}
+		h, id := spawnFixture(t, r, "w1", "w1", "w1:p1")
+		h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\n")
+		code, doc := h.result("handoff", "spawn", "--id", id)
+		assertError(t, code, doc, ExitRefused, "policy_refused")
+		assertNoSpawnTab(t, r)
+		if state := spawnState(t, h, id); state != store.HandoffPreparing {
+			t.Fatalf("refused spawn changed handoff state to %s", state)
+		}
+	})
 }
 
 func TestHandoffSpawnAndCommit(t *testing.T) {

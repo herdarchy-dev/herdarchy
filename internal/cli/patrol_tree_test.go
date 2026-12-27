@@ -123,7 +123,7 @@ func TestPatrolDetectsLeadPlacementDrift(t *testing.T) {
 			return []byte(`{"result":{"agents":[
 				{"name":"meta","agent":"claude","pane_id":"w-meta:p1","workspace_id":"w-meta","agent_status":"working"},
 				{"name":"lead-drifted","agent":"codex","pane_id":"w-meta:p2","workspace_id":"w-meta","tab_id":"t2","agent_status":"working"},
-				{"name":"lead-clean","agent":"codex","pane_id":"w-b:p1","workspace_id":"w-b","tab_id":"t1","agent_status":"working"}
+				{"name":"","agent":"codex","pane_id":"w-b:p1","workspace_id":"w-b","tab_id":"t1","agent_status":"working"}
 			]}}`), nil
 		case "workspace list":
 			return []byte(`{"result":{"workspaces":[
@@ -158,9 +158,13 @@ func TestPatrolDetectsLeadPlacementDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	var found []patrolIssue
+	disallowed := map[string]bool{}
 	for _, iss := range report.Issues {
 		if iss.Kind == "misplaced" {
 			found = append(found, iss)
+		}
+		if iss.Kind == "disallowed_engine" {
+			disallowed[iss.Subject] = true
 		}
 		if strings.Contains(iss.Subject, "w-shell") || strings.Contains(iss.Detail, "w-shell") {
 			t.Fatalf("empty shell workspace must not trigger patrol issue: %+v", iss)
@@ -168,6 +172,9 @@ func TestPatrolDetectsLeadPlacementDrift(t *testing.T) {
 	}
 	if len(found) != 1 || found[0].Subject != "lead-drifted" {
 		t.Fatalf("expected 1 misplaced issue for lead-drifted, got %+v", report.Issues)
+	}
+	if !disallowed["lead-drifted"] || !disallowed["lead-clean"] {
+		t.Fatalf("expected disallowed_engine findings for both live Codex Leads: %+v", report.Issues)
 	}
 	for _, want := range []string{"meta_coresident", "missing_parent", "repo_workspace_mismatch", "herdarchy role move 'lead-drifted' --workspace 'w-a' --parent meta"} {
 		if !strings.Contains(found[0].Detail, want) {

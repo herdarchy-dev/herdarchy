@@ -19,7 +19,7 @@ func TestPatrolRemotesNotifiesMetaOncePerEpisodeAndNudgesCodexMeta(t *testing.T)
 	h := newHarness(t)
 	home := filepath.Dir(h.configHome)
 	h.env = map[string]string{"HOME": home}
-	h.config(soloConfig)
+	h.config(soloConfig + "\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\n")
 	h.init("solo")
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
 		_, err := tx.AdoptRole(store.RoleRecord{Role: "meta", Tier: store.TierMeta, Machine: "local", PaneID: "w1:p1", AgentKind: "codex"})
