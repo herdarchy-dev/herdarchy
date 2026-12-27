@@ -20,7 +20,6 @@ type handoffTestRunner struct {
 	tabLabels       map[string]string
 	tabRenames      []string
 	panes           []handoffTestPane
-	tabCloses       []string
 	paneCloses      []string
 	preserveOnClose bool
 }
@@ -75,13 +74,6 @@ func (r *handoffTestRunner) Run(_ context.Context, name string, args ...string) 
 		}
 		r.tabLabels[args[2]] = args[3]
 		r.tabRenames = append(r.tabRenames, strings.Join(args[2:], " "))
-		return []byte(`{"result":{"ok":true}}`), nil
-	}
-	if name == "herdr" && len(args) == 3 && args[0] == "tab" && args[1] == "close" {
-		r.tabCloses = append(r.tabCloses, args[2])
-		if !r.preserveOnClose {
-			r.removePanes(func(p handoffTestPane) bool { return p.TabID == args[2] })
-		}
 		return []byte(`{"result":{"ok":true}}`), nil
 	}
 	if name == "herdr" && len(args) == 3 && args[0] == "pane" && args[1] == "close" {
