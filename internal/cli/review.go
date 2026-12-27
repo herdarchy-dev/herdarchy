@@ -198,8 +198,6 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
 		}
-	}
-	if d.cfg.Review.RequireDifferentFamily {
 		reviewerFamily := gatecore.ReviewFamilyForBackend(backend)
 		if reviewerFamily == "" {
 			reviewerFamily = gatecore.ReviewFamilyForBackend(reviewConfig.DefaultBackend)
