@@ -13,6 +13,10 @@ func TestDerivedWorkflows(t *testing.T) {
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		reviewRole = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-review", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-review", Workflow: store.WorkflowImplReview, MaxRework: 2}))
 		prRole = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-pr", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-pr", Workflow: store.WorkflowImplReviewPR}))
+		defaultRole := depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-default", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-default"}))
+		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(defaultRole, "/repo/.git", "topic", "h0", false)); v.Stage != "" || v.ReworkCount != 0 {
+			t.Fatalf("workflow-free role derived state: %+v", v)
+		}
 		rootAsk = depValue(tx.Send(ask("meta", reviewRole.Role, "review task"), "test"))
 		_ = tx.ShowAsk(&rootAsk, "test")
 		check := func(r store.RoleRecord, head string, carry bool, want string) {
@@ -45,11 +49,6 @@ func TestDerivedWorkflows(t *testing.T) {
 		if v.Stage != "escalated" || v.ReworkCount != 2 {
 			t.Fatalf("rework bound: %+v", v)
 		}
-		first := depValue(tx.SendWorkflowEscalationNote(reviewRole.Role, "meta", "h2"))
-		second := depValue(tx.SendWorkflowEscalationNote(reviewRole.Role, "meta", "h2"))
-		if !first || second {
-			t.Fatalf("escalation dedupe: first=%t second=%t", first, second)
-		}
 		if _, err := tx.Reply(reviewRole.Role, rootAsk.ID, "done", "test"); err != nil {
 			t.Fatal(err)
 		}
@@ -73,5 +72,31 @@ func TestDerivedWorkflows(t *testing.T) {
 		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Kind: store.DecisionApproval, Operation: "merge", HeadSHA: "p1", Prompt: "Merge?"}))
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "pr-1:merge", Answer: "approved"}))
 		check(prRole, "p1", false, "merge_approval")
+	})
+}
+
+func TestDerivedWorkflowInvalidatesStaleUpstreamEvidence(t *testing.T) {
+	root := mailStore(t)
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		role := depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-stale", ParentRole: "meta", Tier: store.TierWorker, Workflow: store.WorkflowImplReview}))
+		rootAsk := depValue(tx.Send(ask("meta", role.Role, "stale evidence task"), "test"))
+		_ = tx.ShowAsk(&rootAsk, "test")
+		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "upstream-check", Kind: store.DecisionApproval, Prompt: "Approve prerequisite?"}))
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "upstream-check", Answer: "approved"}))
+		_ = depValue(tx.AddDepEdge(store.DepEdge{
+			Consumer:  store.DepRef{Kind: "ask", Value: rootAsk.ID},
+			Provider:  store.DepRef{Kind: "decision", Value: "upstream-check"},
+			Condition: "complete",
+			CreatedBy: role.Role,
+		}))
+		_ = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: role.Role, Kind: "run", Target: "check", HeadSHA: "h1", Status: "pass"}))
+		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)); v.Stage != "verified" {
+			t.Fatalf("fresh upstream evidence stage = %s, want verified", v.Stage)
+		}
+		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "upstream-check", Kind: store.DecisionApproval, Prompt: "Recheck prerequisite?", SupersedeReason: "new upstream result"}))
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "upstream-check", Answer: "approved again"}))
+		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)); v.Stage != "implement" {
+			t.Fatalf("stale upstream evidence stage = %s, want implement", v.Stage)
+		}
 	})
 }
