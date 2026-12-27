@@ -508,7 +508,7 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 		}
 	}
 	if d.cfg.Handoff.LeadFirstTab && saved.State == store.RoleActive && saved.Tier == store.TierLead {
-		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, saved.PaneID, saved.TabID, saved.WorkspaceID, true, "")
+		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, saved.Role, saved.PaneID, saved.TabID, saved.WorkspaceID, true, "")
 		tabID, workspaceID := arranged.TabID, arranged.WorkspaceID
 		if tabID == "" {
 			tabID = saved.TabID
@@ -1199,7 +1199,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	}
 	if isLead {
 		leadArrangeAttempted = true
-		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, ref.PaneID, ref.TabID, ref.WorkspaceID, true, "")
+		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, o.name, ref.PaneID, ref.TabID, ref.WorkspaceID, true, "")
 		if arrangeErr != nil {
 			cleanupOnFail()
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,

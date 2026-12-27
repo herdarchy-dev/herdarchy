@@ -712,7 +712,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 	finalWorkspaceID := target.WorkspaceID
 	leadArrangementFailed := false
 	if current.Role == store.Meta && (d.cfg.Handoff.MetaFirstTab || strings.TrimSpace(d.cfg.Handoff.MetaTabLabel) != "") {
-		arr, arrErr := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
+		arr, arrErr := arrangeMetaTab(ctx, env.Runner, d.root, d.local.MachineID, target.PaneID, target.TabID, target.WorkspaceID, d.cfg.Handoff.MetaFirstTab, d.cfg.Handoff.MetaTabLabel)
 		if arr.TabID != "" {
 			finalTabID = arr.TabID
 		}
@@ -730,7 +730,7 @@ func runHandoffCommit(ctx context.Context, env Env, id string, asJSON, keepOld b
 			return report(env, asJSON, r)
 		}
 		if activeLead {
-			arr, arrErr := arrangeRoleTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, "")
+			arr, arrErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, current.Role, target.PaneID, target.TabID, target.WorkspaceID, true, "")
 			if arr.TabID != "" {
 				finalTabID = arr.TabID
 			}
@@ -896,6 +896,7 @@ type arrangeMetaResult struct {
 	PaneID       string   `json:"pane_id"`
 	TabID        string   `json:"tab_id"`
 	WorkspaceID  string   `json:"workspace_id"`
+	BlockingRole string   `json:"-"`
 	Moved        bool     `json:"moved"`
 	EvictedPanes []string `json:"evicted_panes,omitempty"`
 	Label        string   `json:"label,omitempty"`
@@ -907,7 +908,7 @@ func newHandoffArrangeMetaCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "arrange-meta [--pane PANE_ID] [--label LABEL]",
-		Short: "Place Meta alone in the first tab of its herdr workspace and apply its tab label",
+		Short: "Place Meta first when no other active role holds the tab and apply its tab label",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runHandoffArrangeMeta(cmd.Context(), env, paneID, label, asJSON))
@@ -1018,7 +1019,7 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 		agentKind = stored.AgentKind
 	}
 
-	res, err := arrangeMetaTab(ctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+	res, err := arrangeMetaTab(ctx, env.Runner, d.root, d.local.MachineID, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
 	if err != nil {
 		if res.Moved && res.TabID != "" {
 			_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
@@ -1047,11 +1048,11 @@ func runHandoffArrangeMeta(ctx context.Context, env Env, paneFlag, labelFlag str
 	return report(env, asJSON, r)
 }
 
-func arrangeMetaTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
-	return arrangeRoleTab(ctx, runner, paneID, currentTabID, workspaceID, enforceFirstTab, label)
+func arrangeMetaTab(ctx context.Context, runner command.Runner, storeRoot, machineID, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+	return arrangeRoleTab(ctx, runner, storeRoot, machineID, store.Meta, paneID, currentTabID, workspaceID, enforceFirstTab, label)
 }
 
-func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
+func arrangeRoleTab(ctx context.Context, runner command.Runner, storeRoot, machineID, roleName, paneID, currentTabID, workspaceID string, enforceFirstTab bool, label string) (arrangeMetaResult, error) {
 	res := arrangeMetaResult{
 		PaneID:      paneID,
 		TabID:       currentTabID,
@@ -1063,6 +1064,16 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 	}
 	if runner == nil {
 		return res, fmt.Errorf("herdr runner unavailable")
+	}
+	var activeRoles []store.RoleRecord
+	if enforceFirstTab {
+		if err := store.Read(ctx, storeRoot, func(s *store.Snapshot) error {
+			var err error
+			activeRoles, err = s.Roles()
+			return err
+		}); err != nil {
+			return res, fmt.Errorf("read active roles before arranging first tab: %w", err)
+		}
 	}
 	client := herdr.Client{Runner: runner}
 	if enforceFirstTab {
@@ -1092,6 +1103,39 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 			}
 		}
 		if firstTabID != "" {
+			panes, err := client.PaneList(ctx, targetWS)
+			if err != nil {
+				return res, err
+			}
+			roleByPane := make(map[string]string, len(activeRoles))
+			for _, role := range activeRoles {
+				if role.State != store.RoleActive || (role.Tier != store.TierMeta && role.Tier != store.TierLead) ||
+					(role.Machine != "" && role.Machine != "local" && role.Machine != machineID) || role.Role == roleName || role.PaneID == "" {
+					continue
+				}
+				roleByPane[role.PaneID] = role.Role
+			}
+			var targetFound bool
+			for _, p := range panes {
+				if p.PaneID == paneID {
+					targetFound = true
+					res.TabID = p.TabID
+					if p.WorkspaceID != "" {
+						res.WorkspaceID = p.WorkspaceID
+					}
+				}
+				if p.TabID == firstTabID {
+					if holdingRole := roleByPane[p.PaneID]; holdingRole != "" && res.BlockingRole == "" {
+						res.BlockingRole = holdingRole
+					}
+				}
+			}
+			if !targetFound {
+				return res, fmt.Errorf("pane %s is missing from the live pane list", paneID)
+			}
+			if res.BlockingRole != "" {
+				return res, nil
+			}
 			cleanLabel := strings.TrimSpace(firstTabLabel)
 			evictedTabLabel := cleanLabel
 			if strings.HasPrefix(cleanLabel, "🤖") ||
@@ -1105,10 +1149,6 @@ func arrangeRoleTab(ctx context.Context, runner command.Runner, paneID, currentT
 				}
 				res.Moved = true
 				res.TabID = firstTabID
-			}
-			panes, err := client.PaneList(ctx, targetWS)
-			if err != nil {
-				return res, err
 			}
 			for _, p := range panes {
 				if p.TabID == res.TabID && p.PaneID != paneID {
@@ -1191,7 +1231,7 @@ func arrangeRoleOnStart(ctx context.Context, env Env, h hook) {
 	if target == nil {
 		return
 	}
-	res, err := arrangeRoleTab(mctx, env.Runner, target.PaneID, target.TabID, target.WorkspaceID, enforceFirstTab, label)
+	res, err := arrangeRoleTab(mctx, env.Runner, h.d.root, h.d.local.MachineID, roleName, target.PaneID, target.TabID, target.WorkspaceID, enforceFirstTab, label)
 	if (err != nil && !res.Moved) || res.TabID == "" {
 		return
 	}

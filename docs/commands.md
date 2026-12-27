@@ -33,7 +33,7 @@ herdarchy
 │   └── text                  Lint outbound PR, commit, or report text for quality and denylist violations
 ├── handoff                   Transactional role handoffs (Meta rotation & Lead engine switching)
 │   ├── abort                 Cancel a preparing or staged handoff
-│   ├── arrange-meta          Place Meta alone in the first tab of its workspace and apply its tab label
+│   ├── arrange-meta          Place Meta first when no other active role holds the tab and apply its tab label
 │   ├── commit                Atomically rebind role to replacement pane (state=committed)
 │   ├── prepare               Snapshot role state and open asks (state=preparing)
 │   ├── spawn                 Start a replacement agent and stage a preparing handoff
@@ -69,7 +69,7 @@ herdarchy
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
 │   └── list                  List recorded independent reviews
 ├── role                      Query and manage tracked roles
-│   ├── arrange               Place an active Meta or Lead alone in the first tab (--all, --label, --json)
+│   ├── arrange               Arrange an active Meta or Lead without evicting another active role (--all, --label, --json)
 │   ├── move                  Move a tracked role to another workspace and/or update its parent
 │   ├── pause                 Pause nudges and unread/silent sweep alerts until an RFC3339 timestamp
 │   ├── rename                Rename a tracked role and sync its herdr agent and dedicated worktree label
@@ -154,11 +154,11 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 ```
 
 - `herdarchy handoff abort --id ID` — Cancels a `preparing` or `staged` handoff without modifying the role.
-- `herdarchy handoff arrange-meta [--pane PANE_ID] [--label LABEL]` — Places `meta` alone in the first tab of its `herdr` workspace (moving any other panes in that tab to new tabs without closing them), preserves custom labels on evicted tabs, applies the configured or `--label` tab name, and syncs `roles.tab_id`.
-- `herdarchy handoff commit --id ID [--keep-old]` — Transfers the role name and store binding to the staged pane. After the store commit and optional layout, it resolves the outgoing pane's current tab and closes that tab only when it contains no other pane; otherwise it closes only the outgoing pane. `--keep-old` leaves the outgoing pane open. With `lead_first_tab` enabled, it places the active Lead in the first tab and reapplies its managed label; custom labels stay on other evicted tabs.
+- `herdarchy handoff arrange-meta [--pane PANE_ID] [--label LABEL]` — Places `meta` alone in the first tab of its `herdr` workspace when no other active Meta or Lead is there (moving other panes to new tabs without closing them), preserves custom labels on evicted tabs, applies the configured or `--label` tab name, and syncs `roles.tab_id`. If another active Meta or Lead holds the first tab, it leaves the layout in place and records Meta's live tab.
+- `herdarchy handoff commit --id ID [--keep-old]` — Transfers the role name and store binding to the staged pane. After the store commit and optional layout, it resolves the outgoing pane's current tab and closes that tab only when it contains no other pane; otherwise it closes only the outgoing pane. `--keep-old` leaves the outgoing pane open. With `lead_first_tab` enabled, it places the active Lead in the first tab and reapplies its managed label unless another active Meta or Lead holds that tab; then it leaves panes in place and records the replacement's live tab. The outgoing pane of the same role does not block the replacement. Custom labels stay on other evicted tabs.
   - **Caller and state guards**: Must be run by the incoming agent (after reading the bundle), the parent role, or an operator shell (no `HERDR_PANE_ID`); running from the outgoing pane exits `2` (`handoff_invalid`). Refuses while the outgoing agent is `working`, while allowing `idle`, `done`, `blocked`, `unknown`, or a gone outgoing pane.
   - **Name move and rollback**: Clears the role name from the outgoing pane (`herdr agent rename <outgoing> --clear`) when present, then assigns it to the staged pane (`herdr agent rename <staged> <role>`). If either rename fails, `commit` restores the previous names, leaves the store unchanged, and exits `75`.
-  - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, also arranges `meta` alone in its workspace's first tab and renames that tab before recording `roles.tab_id`.
+  - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, also arranges `meta` in its workspace's first tab when no other active Meta or Lead holds it; otherwise it leaves the layout in place and records the live tab.
   - **Outgoing pane verification**: A failed close or post-close check exits `75` and names any outgoing pane and tab that remain. The role binding is already committed when this cleanup error is reported.
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — Snapshots role state and open asks to a handoff bundle file.
 - `herdarchy handoff spawn --id ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies launch settings and policy, clears its temporary name, and stages the handoff.
@@ -241,7 +241,7 @@ Inspect live-versus-tracked role alignment and manage the local SQLite store (se
 
 ### Roles (`role`)
 
-- `herdarchy role arrange [ROLE | --all] [--label LABEL] [--json]` — Repairs tab placement for an active Meta or Lead by moving it into the first tab without taking focus. With no role, it uses the tracked role in `HERDR_PANE_ID`; `--all` arranges all active local Meta and Lead roles and refuses when selected roles share a workspace. Meta uses `handoff.meta_tab_label` unless `--label` overrides it. Lead labels stay managed (`🤖 ...`), so `--label` is refused for a Lead. The command updates `roles.tab_id`; `handoff arrange-meta` uses the same placement helper.
+- `herdarchy role arrange [ROLE | --all] [--label LABEL] [--json]` — Repairs tab placement for an active Meta or Lead by moving it into the first tab without taking focus. If another active Meta or Lead holds the first tab, it refuses with exit `2`, names that role, leaves panes in place, and records the target pane's live tab. With no role, it uses the tracked role in `HERDR_PANE_ID`; `--all` arranges all active local Meta and Lead roles and refuses when selected roles share a workspace. Meta uses `handoff.meta_tab_label` unless `--label` overrides it. Lead labels stay managed (`🤖 ...`), so `--label` is refused for a Lead. The command updates `roles.tab_id`; `handoff arrange-meta` uses the same placement helper.
 - `herdarchy role move ROLE [--workspace WS_ID | --new-workspace [--label TEXT]] [--parent ROLE] [--json]` — Moves a live tracked role pane to an existing `herdr` workspace (`--new-tab --no-focus`, closing a sole idle bare-shell tab there after verifying the move) or into a new background workspace (`--new-workspace --no-focus`, without creating a spare shell tab), projects the role name and current status onto its tab label, and/or updates `parent_role` atomically in the local store.
 - `herdarchy role pause [--role R] --until RFC3339 [--reason TEXT] [--json]` — Pauses nudges and `unread`/`silent` sweep alerts for an active role (defaulting to `HERDR_PANE_ID`) until a future UTC timestamp; expired pauses clear automatically on the next `mail sweep` or `mail send`.
 - `herdarchy role rename OLD NEW` — Atomically renames a live idle or done role in `herdr` and the local store, sends a quiet rename note, and syncs a dedicated linked worktree workspace label.
