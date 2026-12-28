@@ -52,25 +52,18 @@ func newReviewFallbackHarness(t *testing.T, configure func(root string) string) 
 func writeReviewProfileStub(t *testing.T, root, name, marker, stdout, stderr string, exitCode int) string {
 	t.Helper()
 	path := filepath.Join(root, name)
-	var script strings.Builder
-	script.WriteString("#!/bin/sh\n")
+	script := "#!/bin/sh\n"
 	if marker != "" {
-		script.WriteString("printf 'called\\n' >> '")
-		script.WriteString(strings.ReplaceAll(marker, "'", "'\\''"))
-		script.WriteString("'\n")
+		script += "printf 'called\\n' >> " + shellQuote(marker) + "\n"
 	}
 	if stderr != "" {
-		script.WriteString("printf '%s\\n' '")
-		script.WriteString(strings.ReplaceAll(stderr, "'", "'\\''"))
-		script.WriteString("' >&2\n")
+		script += "printf '%s\\n' " + shellQuote(stderr) + " >&2\n"
 	}
 	if stdout != "" {
-		script.WriteString("printf '%s\\n' '")
-		script.WriteString(strings.ReplaceAll(stdout, "'", "'\\''"))
-		script.WriteString("'\n")
+		script += "printf '%s\\n' " + shellQuote(stdout) + "\n"
 	}
-	script.WriteString(fmt.Sprintf("exit %d\n", exitCode))
-	if err := os.WriteFile(path, []byte(script.String()), 0o755); err != nil {
+	script += fmt.Sprintf("exit %d\n", exitCode)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -82,14 +75,11 @@ func reviewProfileBlock(name, backend, command string) string {
 
 func markerWasCalled(t *testing.T, path string) bool {
 	t.Helper()
-	contents, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return false
-	}
-	if err != nil {
+	_, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	return strings.Contains(string(contents), "called")
+	return err == nil
 }
 
 func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
@@ -102,12 +92,10 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 				same := writeReviewProfileStub(t, root, "same-family", filepath.Join(root, "same.called"), "", "", 0)
 				limited := writeReviewProfileStub(t, root, "limited", filepath.Join(root, "limited.called"), "", tc.message, 1)
 				winner := writeReviewProfileStub(t, root, "winner", filepath.Join(root, "winner.called"), reviewFallbackAccept, "", 0)
-				unlisted := writeReviewProfileStub(t, root, "unlisted", filepath.Join(root, "unlisted.called"), "", "", 0)
 				return "\n[review]\nrequire_different_family = true\nprofile_order = [\"same-family\", \"limited\", \"winner\"]\n" +
 					reviewProfileBlock("same-family", "agy", same) +
 					reviewProfileBlock("limited", "claude", limited) +
-					reviewProfileBlock("winner", "codex", winner) +
-					reviewProfileBlock("unlisted", "agy", unlisted)
+					reviewProfileBlock("winner", "codex", winner)
 			})
 			code, doc := h.result("review", "--cwd", repo, "--base", "main", "--criteria-text", "Review the committed change")
 			if code != ExitOK || doc["outcome"] != "ok" {
@@ -117,8 +105,8 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 			if reviewData["backend"] != "codex" {
 				t.Fatalf("stored backend = %v, want codex", reviewData["backend"])
 			}
-			if markerWasCalled(t, filepath.Join(root, "same.called")) || markerWasCalled(t, filepath.Join(root, "unlisted.called")) {
-				t.Fatal("same-family or unlisted profile was invoked")
+			if markerWasCalled(t, filepath.Join(root, "same.called")) {
+				t.Fatal("same-family profile was invoked")
 			}
 			if !markerWasCalled(t, filepath.Join(root, "limited.called")) || !markerWasCalled(t, filepath.Join(root, "winner.called")) {
 				t.Fatal("expected limited and next eligible profiles to run")
@@ -195,9 +183,11 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 			first := writeReviewProfileStub(t, root, "first", filepath.Join(root, "first.called"), "", "HTTP 429 rate limit exceeded", 1)
 			second := writeReviewProfileStub(t, root, "second", filepath.Join(root, "second.called"), "", "quota exceeded", 1)
 			same := writeReviewProfileStub(t, root, "same-family", filepath.Join(root, "same.called"), "", "", 0)
+			unlisted := writeReviewProfileStub(t, root, "unlisted", filepath.Join(root, "unlisted.called"), "", "", 0)
 			return "\n[review]\nrequire_different_family = true\nprofile_order = [\"same-family\", \"first\", \"second\"]\n" +
 				reviewProfileBlock("same-family", "agy", same) +
-				reviewProfileBlock("first", "claude", first) + reviewProfileBlock("second", "codex", second)
+				reviewProfileBlock("first", "claude", first) + reviewProfileBlock("second", "codex", second) +
+				reviewProfileBlock("unlisted", "codex", unlisted)
 		})
 		code, doc := h.result("review", "--cwd", repo, "--base", "main", "--criteria-text", "Review the committed change")
 		assertError(t, code, doc, ExitTempFail, "review_backend_unavailable")
@@ -209,6 +199,9 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 		}
 		if strings.Contains(message, "same-family") || markerWasCalled(t, filepath.Join(root, "same.called")) {
 			t.Fatal("same-family profile was included in exhaustion or invoked")
+		}
+		if markerWasCalled(t, filepath.Join(root, "unlisted.called")) {
+			t.Fatal("unlisted profile was invoked after ordered candidates were exhausted")
 		}
 	})
 }

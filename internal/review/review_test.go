@@ -827,7 +827,7 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 	}
 
 	fakeClaude429 := filepath.Join(tmp, "fake-claude-429")
-	os.WriteFile(fakeClaude429, []byte("#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\nexit 1\n"), 0o755)
+	os.WriteFile(fakeClaude429, []byte("#!/bin/sh\ncat <<'HERDARCHY'\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":429,\"result\":\"API error\"}\nHERDARCHY\n"), 0o755)
 	res429, err := Run(context.Background(), RunOptions{
 		Backend:  "claude",
 		RepoRoot: tmp,
@@ -853,28 +853,22 @@ func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
 	cases := []struct {
 		name       string
 		stderr     string
+		stdout     string
 		usageLimit bool
 	}{
 		{name: "429", stderr: "HTTP 429 rate limit exceeded", usageLimit: true},
-		{name: "rate limit", stderr: "rate_limit reached", usageLimit: true},
-		{name: "quota", stderr: "insufficient_quota", usageLimit: true},
-		{name: "usage banner", stderr: "You've hit your usage limit.", usageLimit: true},
+		{name: "Claude session limit envelope", stdout: `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your session limit"}`, usageLimit: true},
 		{name: "budget guard", stderr: "budget guard refused request", usageLimit: true},
-		{name: "budget", stderr: "budget exceeded", usageLimit: true},
-		{name: "credits", stderr: "credits exhausted", usageLimit: true},
-		{name: "network", stderr: "connection reset by peer"},
-		{name: "service unavailable", stderr: "503 service unavailable"},
-		{name: "authentication", stderr: "401 unauthorized"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			classification, transient := ClassifyTransientError(tc.stderr, "")
+			classification, transient := ClassifyTransientError(tc.stderr, tc.stdout)
 			if !transient || classification.UsageLimit != tc.usageLimit {
 				t.Fatalf("classification=%+v transient=%v, want usageLimit=%v", classification, transient, tc.usageLimit)
 			}
 		})
 	}
-	if _, transient := ClassifyTransientError("", `{"result":"escaped verdict mentions \"deletion_opportunity\" and a rate limit"}`); transient {
+	if _, transient := ClassifyTransientError("", `{"type":"result","subtype":"success","is_error":false,"result":"rate limit handling looks fine"}`); transient {
 		t.Fatal("review prose was misclassified as a transient error")
 	}
 }

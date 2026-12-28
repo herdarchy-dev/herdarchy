@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -165,6 +166,7 @@ type claudeEnvelope struct {
 	Type             string          `json:"type"`
 	Subtype          string          `json:"subtype"`
 	IsError          bool            `json:"is_error"`
+	APIErrorStatus   int             `json:"api_error_status"`
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
 }
@@ -240,13 +242,21 @@ type TransientClassification struct {
 // budget-guard, or timeout failures. Only usage limits may trigger automatic
 // fallback across review.profile_order; other transient failures remain terminal.
 func ClassifyTransientError(stderr, stdout string) (TransientClassification, bool) {
-	// Inspect stderr primarily; include stdout only when it does not look like a
-	// normal review verdict payload so prose discussing e.g. diff_budget or line
-	// numbers never misclassifies a schema error as a transient outage.
-	combined := strings.ToLower(stderr)
-	trimmedOut := strings.TrimSpace(stdout)
-	if trimmedOut != "" && !strings.Contains(trimmedOut, `"deletion_opportunity"`) && !strings.Contains(trimmedOut, `\"deletion_opportunity\"`) {
-		combined += "\n" + strings.ToLower(trimmedOut)
+	var envelope claudeEnvelope
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &envelope) == nil && envelope.Type == "result" {
+		if envelope.APIErrorStatus == 429 {
+			stdout = envelope.Result + "\nHTTP 429"
+		} else if envelope.IsError || (envelope.Subtype != "" && envelope.Subtype != "success") {
+			stdout = envelope.Result
+		} else {
+			stdout = ""
+		}
+	} else if strings.Contains(stdout, `"deletion_opportunity"`) || strings.Contains(stdout, `\"deletion_opportunity\"`) {
+		stdout = ""
+	}
+	combined := strings.ToLower(stderr + "\n" + stdout)
+	if code, _, ok := patrol.DetectQuotaOrAPIStop(combined); ok && code == patrol.InfraAPIQuotaLimit {
+		return TransientClassification{Reason: "usage limit reached", UsageLimit: true}, true
 	}
 	patterns := []struct {
 		needle     string
@@ -256,17 +266,11 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 		{"http 429", "HTTP 429 rate limit", true},
 		{"status 429", "HTTP 429 rate limit", true},
 		{"status code 429", "HTTP 429 rate limit", true},
-		{"rate limit", "rate limit exceeded", true},
+		{"rate limit exceeded", "rate limit exceeded", true},
 		{"rate_limit", "rate limit exceeded", true},
 		{"too many requests", "too many requests", true},
 		{"quota exceeded", "quota exhausted", true},
 		{"insufficient_quota", "quota exhausted", true},
-		{"hit your usage limit", "usage limit reached", true},
-		{"usage limit exceeded", "usage limit exceeded", true},
-		{"usage limit exhausted", "usage limit exhausted", true},
-		{"usage limit reached", "usage limit reached", true},
-		{"spend_limit_exceeded", "spend limit exceeded", true},
-		{"credit balance is too low", "credit balance too low", true},
 		{"budget guard", "budget guard refused request", true},
 		{"budget exceeded", "budget exhausted", true},
 		{"credits exhausted", "credits exhausted", true},
