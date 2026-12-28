@@ -6,12 +6,12 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-func CheckWorkflowDoneInTx(tx *store.Tx, role, common, branch, head string, carried bool) error {
+func CheckWorkflowDoneInTx(tx *store.Tx, role, common, branch, head string, reviewVerified, requireVerifiedReview bool) error {
 	r, ok, err := tx.Role(role)
 	if err != nil || !ok || r.Workflow == "" {
 		return err
 	}
-	v, err := tx.Snapshot.DeriveRoleWorkflow(r, common, branch, head, carried)
+	v, err := tx.Snapshot.DeriveRoleWorkflow(r, common, branch, head, reviewVerified, requireVerifiedReview)
 	if err != nil {
 		return err
 	}

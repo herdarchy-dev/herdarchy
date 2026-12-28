@@ -13,7 +13,8 @@ type workflowContext struct {
 	role                          store.RoleRecord
 	view                          store.WorkflowView
 	gitCommonDir, branch, headSHA string
-	reviewedByCarryOver           bool
+	reviewVerified                bool
+	requireVerifiedReview         bool
 	reviewCheckErr                error
 }
 
@@ -52,15 +53,23 @@ func workflowFor(ctx context.Context, env Env, d deployment, roleName, paneID, c
 		w.gitCommonDir, _ = review.ResolveGitCommonDir(ctx, env.Runner, cwd)
 		w.branch = vcs.ResolveBranch(ctx, env.Runner, cwd)
 	}
-	if w.gitCommonDir != "" && w.branch != "" && w.headSHA != "" {
-		_, w.reviewedByCarryOver, w.reviewCheckErr = gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), w.gitCommonDir, cwd, w.branch, "", w.headSHA, role.PaneID)
+	w.requireVerifiedReview = d.cfg.Review.RequireDifferentFamily
+	if w.requireVerifiedReview {
+		if w.gitCommonDir == "" || w.headSHA == "" {
+			w.reviewCheckErr = gatecore.ReviewFamilyUnavailableError("cannot resolve the Git common directory or current HEAD")
+		} else {
+			_, _, w.reviewCheckErr = gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), w.gitCommonDir, cwd, w.branch, "", w.headSHA, role.PaneID, true)
+			w.reviewVerified = w.reviewCheckErr == nil
+		}
+	} else if w.gitCommonDir != "" && w.branch != "" && w.headSHA != "" {
+		_, w.reviewVerified, w.reviewCheckErr = gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), w.gitCommonDir, cwd, w.branch, "", w.headSHA, role.PaneID, false)
 	}
 	err = store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
 		}
 		var err error
-		w.view, err = s.DeriveRoleWorkflow(role, w.gitCommonDir, w.branch, w.headSHA, w.reviewedByCarryOver)
+		w.view, err = s.DeriveRoleWorkflow(role, w.gitCommonDir, w.branch, w.headSHA, w.reviewVerified, w.requireVerifiedReview)
 		return err
 	})
 	if err != nil {
@@ -78,7 +87,7 @@ func sendWorkflowEscalationInTx(tx *store.Tx, w workflowContext) error {
 	if err != nil || !found || role.Workflow == "" {
 		return err
 	}
-	view, err := tx.Snapshot.DeriveRoleWorkflow(role, w.gitCommonDir, w.branch, w.headSHA, w.reviewedByCarryOver)
+	view, err := tx.Snapshot.DeriveRoleWorkflow(role, w.gitCommonDir, w.branch, w.headSHA, w.reviewVerified, w.requireVerifiedReview)
 	if err != nil || view.Stage != "escalated" || role.ParentRole == "" {
 		return err
 	}

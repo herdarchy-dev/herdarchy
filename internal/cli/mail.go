@@ -277,7 +277,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		}
 		if isOpenAskToRole(orig, caller) {
 			if workflowEnabled {
-				if err := gatecore.CheckWorkflowDoneInTx(tx, caller, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver); err != nil {
+				if err := gatecore.CheckWorkflowDoneInTx(tx, caller, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewVerified, wf.requireVerifiedReview); err != nil {
 					return err
 				}
 			}
@@ -511,7 +511,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 			}
 			if isOpenAskToRole(orig, from) {
 				if workflowEnabled {
-					if err := gatecore.CheckWorkflowDoneInTx(tx, from, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver); err != nil {
+					if err := gatecore.CheckWorkflowDoneInTx(tx, from, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewVerified, wf.requireVerifiedReview); err != nil {
 						return err
 					}
 				}

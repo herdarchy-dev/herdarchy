@@ -256,7 +256,7 @@ func runGatePrePush(ctx context.Context, env Env, cwd, remoteName, remoteURL str
 			if pushedBranch == u.LocalRef {
 				pushedBranch = ""
 			}
-			_, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, pushedBranch, "", u.LocalOID, env.Getenv("HERDR_PANE_ID"))
+			_, _, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, pushedBranch, "", u.LocalOID, env.Getenv("HERDR_PANE_ID"), d.cfg.Review.RequireDifferentFamily)
 			if err != nil {
 				recordGateEventBestEffort(ctx, env, "gate_pre_push", false, err.Error())
 				r.failure = reviewGateFailure(err)

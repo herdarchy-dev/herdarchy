@@ -23,20 +23,20 @@ const (
 
 // DecisionRecord is one persisted user question, approval, or ruling.
 type DecisionRecord struct {
-	DecisionKey               string    `json:"decision_key"`
-	Kind                      string    `json:"kind"`
-	RepoRef                   string    `json:"repo_ref,omitempty"`
-	Operation                 string    `json:"operation,omitempty"`
-	HeadSHA                   string    `json:"head_sha,omitempty"`
-	Prompt                    string    `json:"prompt,omitempty"`
-	Answer                    string    `json:"answer,omitempty"`
-	Status                    string    `json:"status"`
-	SupersedeReason           string    `json:"supersede_reason,omitempty"`
-	MessageID                 string    `json:"message_id,omitempty"`
-	GitCommonDir              string    `json:"-"` // transient repo scope for merge review verification
-	ReviewVerifiedByRangeDiff bool      `json:"-"` // transient: CLI verified range-diff carry-over from prior ACCEPT
-	CreatedAt                 time.Time `json:"created_at"`
-	UpdatedAt                 time.Time `json:"updated_at"`
+	DecisionKey     string    `json:"decision_key"`
+	Kind            string    `json:"kind"`
+	RepoRef         string    `json:"repo_ref,omitempty"`
+	Operation       string    `json:"operation,omitempty"`
+	HeadSHA         string    `json:"head_sha,omitempty"`
+	Prompt          string    `json:"prompt,omitempty"`
+	Answer          string    `json:"answer,omitempty"`
+	Status          string    `json:"status"`
+	SupersedeReason string    `json:"supersede_reason,omitempty"`
+	MessageID       string    `json:"message_id,omitempty"`
+	GitCommonDir    string    `json:"-"` // transient repo scope for merge review verification
+	ReviewVerified  bool      `json:"-"` // transient: CLI verified the current or carried-over review
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// DepsFingerprint is the TransitiveDepsFingerprint when this was recorded.
 	DepsFingerprint string `json:"deps_fingerprint,omitempty"`
 }
@@ -157,7 +157,7 @@ func (t *Tx) AskDecision(in DecisionRecord) (DecisionRecord, error) {
 			return DecisionRecord{}, newError(CodeEvidenceMissing,
 				"merge approval %q refused: no fresh green PR evidence recorded for HEAD %s", in.DecisionKey, shortSHA(in.HeadSHA))
 		}
-		if !in.ReviewVerifiedByRangeDiff {
+		if !in.ReviewVerified {
 			revOK, revRec, err := t.HasAcceptedReview(in.GitCommonDir, in.HeadSHA)
 			if err != nil {
 				return DecisionRecord{}, err

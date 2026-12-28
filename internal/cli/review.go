@@ -35,7 +35,9 @@ Families union active roles on the resolved worktree (or caller Worker if none o
 trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
 noreply@google.com or antigravity@google.com=agy. No family or unreadable store/Git range refuses.
 Missing trailers pass if another source identifies a family; false/missing trailers are caught only while the role is active.
-agy is one family across models. review check, pre-push/merge gates and decision ask do not yet apply this rule to stored reviews.`,
+agy is one family across models. When enabled, review check, gate pre-push, gate bash for public PR creation and merge,
+and decision ask recheck stored ACCEPT reviews against the current HEAD families, including range-diff carry-over.
+Unknown reviewer or implementer families and unavailable Git ranges refuse the stored review.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runReview(cmd.Context(), env, reviewFlags{
@@ -598,7 +600,7 @@ func newReviewCheckCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "check [--head SHA] [--base REF] [--cwd DIR]",
-		Short: "Verify an ACCEPT review exists for HEAD (or carries over via unchanged range-diff)",
+		Short: "Verify an ACCEPT review for HEAD, including required cross-family checks",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return done(runReviewCheck(cmd.Context(), env, headSHA, baseRef, cwd, asJSON))
@@ -633,7 +635,7 @@ func runReviewCheck(ctx context.Context, env Env, headSHA, baseRef, cwd string, 
 		return report(env, asJSON, r)
 	}
 
-	rec, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, "", baseRef, headSHA, env.Getenv("HERDR_PANE_ID"))
+	rec, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), gitCommonDir, cwd, "", baseRef, headSHA, env.Getenv("HERDR_PANE_ID"), d.cfg.Review.RequireDifferentFamily)
 	if err != nil {
 		r.failure = reviewGateFailure(err)
 		return report(env, asJSON, r)

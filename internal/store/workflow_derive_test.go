@@ -14,13 +14,13 @@ func TestDerivedWorkflows(t *testing.T) {
 		reviewRole = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-review", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-review", Workflow: store.WorkflowImplReview, MaxRework: 2}))
 		prRole = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-pr", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-pr", Workflow: store.WorkflowImplReviewPR}))
 		defaultRole := depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-default", ParentRole: "meta", Tier: store.TierWorker, PaneID: "pane-default"}))
-		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(defaultRole, "/repo/.git", "topic", "h0", false)); v.Stage != "" || v.ReworkCount != 0 {
+		if v := depValue(tx.Snapshot.DeriveRoleWorkflow(defaultRole, "/repo/.git", "topic", "h0", false, false)); v.Stage != "" || v.ReworkCount != 0 {
 			t.Fatalf("workflow-free role derived state: %+v", v)
 		}
 		rootAsk = depValue(tx.Send(ask("meta", reviewRole.Role, "review task"), "test"))
 		_ = tx.ShowAsk(&rootAsk, "test")
 		check := func(r store.RoleRecord, head string, carry bool, want string) {
-			v := depValue(tx.Snapshot.DeriveRoleWorkflow(r, "/repo/.git", "topic", head, carry))
+			v := depValue(tx.Snapshot.DeriveRoleWorkflow(r, "/repo/.git", "topic", head, carry, false))
 			if v.Stage != want {
 				t.Fatalf("%s/%s: got %s, want %s", r.Role, head, v.Stage, want)
 			}
@@ -46,7 +46,7 @@ func TestDerivedWorkflows(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			review("h2", store.VerdictReject)
 		}
-		v := depValue(tx.Snapshot.DeriveRoleWorkflow(reviewRole, "/repo/.git", "topic", "h2", true))
+		v := depValue(tx.Snapshot.DeriveRoleWorkflow(reviewRole, "/repo/.git", "topic", "h2", true, false))
 		if v.Stage != "escalated" || v.ReworkCount != 2 {
 			t.Fatalf("rework bound: %+v", v)
 		}
@@ -94,9 +94,9 @@ func TestDerivedWorkflowInvalidatesStaleUpstreamEvidence(t *testing.T) {
 			CreatedBy: role.Role,
 		}))
 		_ = depValue(tx.RecordEvidence(store.EvidenceRecord{Role: role.Role, Kind: "run", Target: "check", HeadSHA: "h1", Status: "pass"}))
-		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)).Stage == "verified", "fresh upstream evidence")
+		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false, false)).Stage == "verified", "fresh upstream evidence")
 		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "upstream-check", Kind: store.DecisionApproval, Prompt: "Recheck prerequisite?", SupersedeReason: "new upstream result"}))
 		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "upstream-check", Answer: "approved again"}))
-		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false)).Stage == "implement", "stale upstream evidence")
+		depCheck(t, depValue(tx.Snapshot.DeriveRoleWorkflow(role, "/repo/.git", "topic", "h1", false, false)).Stage == "implement", "stale upstream evidence")
 	})
 }
