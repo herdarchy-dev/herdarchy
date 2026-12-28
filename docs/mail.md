@@ -383,6 +383,8 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
 
+An active Lead session that reaches 72 hours produces a `lead_stale` patrol episode and one waking note to Meta; the finding advises a handoff or refresh without taking either action.
+
 Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
 
 Nothing in this repository schedules `mail sweep` automatically. Run it periodically—for example every two minutes from a launchd agent or systemd timer—passing `--every 2m` so the feed publishes a `staleAfterMs` liveness bound equal to twice the interval.

@@ -27,6 +27,7 @@ const (
 	maxPaneReadsPerHost   = 64
 	maxRemoteIssues       = 100
 	remotePatrolTimeout   = 15 * time.Second
+	leadStaleAfter        = 72 * time.Hour
 )
 
 // patrolIssue is one actionable observation across local or remote hosts.
@@ -230,6 +231,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	consultRoles := map[string]bool{}
 	var activeRoles []store.RoleRecord
 	if hasDeployment {
+		leadSessionStarts := map[string]time.Time{}
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -255,6 +257,15 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				activeRoles = append(activeRoles, r)
+				if r.Tier == store.TierLead && r.Machine == d.local.MachineID {
+					startedAt, err := leadSessionStartedAt(s, r)
+					if err != nil {
+						return err
+					}
+					if !startedAt.IsZero() {
+						leadSessionStarts[r.Role] = startedAt
+					}
+				}
 				createdAt, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
 				tracked = append(tracked, patrol.TrackedRoleLiveness{
 					Role:      r.Role,
@@ -275,6 +286,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
+			snap.Issues = append(snap.Issues, leadStaleIssues(machineLabel, d.local.MachineID, now, patrolAgents, allRoles, leadSessionStarts)...)
 			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
 				if !consultRoles[iss.Subject] {
 					snap.Issues = append(snap.Issues, iss)

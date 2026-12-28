@@ -99,6 +99,8 @@ On macOS, `herdarchy service install --every 2m` installs a background LaunchAge
 
 For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
 
+Patrol also sends Meta one note per `lead_stale` episode when an active Lead session reaches 72 hours. It only advises a handoff or refresh.
+
 | Cause          | What it reports                                                                   |
 | -------------- | --------------------------------------------------------------------------------- |
 | `user_ask`     | An open ask or forward addressed to you.                                          |

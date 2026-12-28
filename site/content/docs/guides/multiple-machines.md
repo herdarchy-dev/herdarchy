@@ -42,7 +42,7 @@ Patrol notes filed for Meta on a remote host travel through the same relay and k
 
 ## Patrol across hosts
 
-By default, `herdarchy patrol` inspects every enabled remote host unless you pass `--local-only`. Patrol distinguishes hosts it cannot reach (`ssh_unreachable`, `ssh_timeout`, `ssh_auth_failed`, `ssh_cert_expired`) from hosts that respond with agent or workspace problems. For a slow or heavily loaded host, raise the SSH connection timeout in `herdarchy.toml` or `private.toml`:
+By default, `herdarchy patrol` inspects every enabled remote host unless you pass `--local-only`. Patrol distinguishes hosts it cannot reach (`ssh_unreachable`, `ssh_timeout`, `ssh_auth_failed`, `ssh_cert_expired`) from hosts that respond with agent or workspace problems, including active Lead sessions reported as `lead_stale` after 72 hours. For a slow or heavily loaded host, raise the SSH connection timeout in `herdarchy.toml` or `private.toml`:
 
 ```toml
 [remote]
