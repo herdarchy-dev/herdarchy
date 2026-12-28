@@ -83,6 +83,7 @@ const (
 	CodeReviewRequired = "review_required"
 	// CodeReviewRejected: the independent reviewer returned REJECT.
 	CodeReviewRejected        = "review_rejected"
+	CodeReviewRejectLimit     = "review_reject_limit"
 	CodeWorkflowOrderRefused  = "workflow_order_refused"
 	CodeWorkflowBoundExceeded = "workflow_bound_exceeded"
 	CodeWorkflowIncomplete    = "workflow_incomplete"

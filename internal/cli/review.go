@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -29,6 +30,7 @@ func newReviewCmd(env Env) *cobra.Command {
 		Use:   "review [--criteria FILE | --criteria-text TEXT] [--pr NUM|URL] [--base REF] [--pr-body FILE] [--backend agy|codex|claude] [--profile NAME] [--cwd DIR]",
 		Short: "Run an isolated read-only independent review and record the verdict in the store",
 		Long: `Run an isolated read-only independent review and record its verdict.
+After three consecutive REJECTs on one branch, tracked roles with a parent must stop small fixes and end the turn with QUESTION: to that parent, giving the repeated findings and another approach. A newer parent ask or reply is required before reviewing again; workflow roles are also subject to their existing configured limit, and the first limit reached applies.
 In private.toml, [review].require_different_family (false) refuses same-family reviews. [review].profile_order
 chooses the first eligible [review.profiles] name when --backend and --profile are absent.
 Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address Co-authored-by
@@ -232,6 +234,20 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		r.failure = storeFailure(err)
 		return report(env, fl.asJSON, r)
 	}
+	streak, refused, limitErr := checkReviewRejectLimit(ctx, d.root, d.seed(), gitCommonDir,
+		resolveGitBranch(ctx, env.Runner, fl.cwd), wf.role.Role)
+	if limitErr != nil {
+		r.failure = storeFailure(limitErr)
+		return report(env, fl.asJSON, r)
+	}
+	if refused {
+		r.failure = &failure{
+			code: store.CodeReviewRejectLimit, scope: "review", exit: ExitRefused,
+			message: fmt.Sprintf("%d reviews in a row were REJECT on this branch", streak),
+			next:    "Stop making small fixes. End the turn with QUESTION: to your parent, giving the repeated findings and proposing another approach.",
+		}
+		return report(env, fl.asJSON, r)
+	}
 	var headEvidence []store.EvidenceRecord
 	var priorFindings []store.ReviewFinding
 	_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
@@ -351,13 +367,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 		r.data = data
 		r.keepData = true
-		r.failure = &failure{
-			code:    store.CodeReviewRejected,
-			scope:   "review",
-			exit:    ExitRefused,
-			message: fmt.Sprintf("review REJECTED for HEAD %s (%d finding(s))", shortSHA(stored.HeadSHA), len(stored.Findings)),
-			next:    "Fix every [blocker] finding, commit, and re-run 'herdarchy review'.",
-		}
+		r.failure = reviewRejectionFailure(stored, streak)
 		return report(env, fl.asJSON, r)
 	}
 
@@ -367,6 +377,42 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		return writeReviewHuman(w, stored, len(pkt.ChangedFiles))
 	}
 	return report(env, fl.asJSON, r)
+}
+
+func reviewRejectionFailure(stored store.ReviewRecord, streak int) *failure {
+	message := fmt.Sprintf("review REJECTED for HEAD %s (%d finding(s))", shortSHA(stored.HeadSHA), len(stored.Findings))
+	next := "Fix every [blocker] finding, commit, and re-run 'herdarchy review'."
+	if streak+1 >= 3 {
+		message = fmt.Sprintf("%s; %d reviews in a row were REJECT", message, streak+1)
+		next = "Stop making small fixes. End this turn with QUESTION: to your parent, giving the repeated findings and proposing another approach."
+	}
+	return &failure{code: store.CodeReviewRejected, scope: "review", exit: ExitRefused, message: message, next: next}
+}
+
+func checkReviewRejectLimit(ctx context.Context, root string, seed store.Seed, gitCommonDir, branch, roleName string) (int, bool, error) {
+	if strings.TrimSpace(roleName) == "" || strings.TrimSpace(gitCommonDir) == "" || strings.TrimSpace(branch) == "" {
+		return 0, false, nil
+	}
+	var streak int
+	var refused bool
+	err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		if _, err := s.Enrollment(seed); err != nil {
+			return err
+		}
+		role, found, err := s.Role(roleName)
+		if err != nil || !found || role.State != store.RoleActive || role.ParentRole == "" {
+			return err
+		}
+		var newest time.Time
+		streak, newest, err = s.ReviewRejectionStreakForBranch(gitCommonDir, branch)
+		if err != nil || streak < 3 {
+			return err
+		}
+		parentDecided, err := s.HasParentAskOrReplyAfter(role.Role, role.ParentRole, newest)
+		refused = !parentDecided
+		return err
+	})
+	return streak, refused, err
 }
 
 func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, families map[string]struct{}) (config.Review, string, []string, *failure) {
