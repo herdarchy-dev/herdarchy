@@ -16,13 +16,14 @@ import (
 
 type tabConsultHandoffOptions struct {
 	to, due, file, taskID string
+	after                 []string
 	ask, note, asJSON     bool
 }
 
 func newTabConsultHandoffCmd(env Env) *cobra.Command {
 	var o tabConsultHandoffOptions
 	cmd := &cobra.Command{
-		Use:   "handoff --to ROLE (--ask --due T | --note) [--file PATH | BODY...|-] [--task ID] [--json]",
+		Use:   "handoff --to ROLE (--ask --due T [--after REF...] | --note) [--file PATH | BODY...|-] [--task ID] [--json]",
 		Short: "Send a waking ask or note from a consultation pane to a role",
 		Args:  cobra.ArbitraryArgs,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -37,6 +38,14 @@ func newTabConsultHandoffCmd(env Env) *cobra.Command {
 			}
 			if !o.ask && cmd.Flags().Changed("due") {
 				return errors.New("--due requires --ask")
+			}
+			if !o.ask && len(o.after) > 0 {
+				return errors.New("--after requires --ask")
+			}
+			for _, ref := range o.after {
+				if strings.TrimSpace(ref) == "" {
+					return errors.New("--after refs must not be empty")
+				}
 			}
 			if cmd.Flags().Changed("task") && o.taskID == "" {
 				return errors.New("--task must not be empty")
@@ -66,6 +75,7 @@ func newTabConsultHandoffCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&o.ask, "ask", false, "send an ask that needs an answer by --due")
 	cmd.Flags().BoolVar(&o.note, "note", false, "send a note")
 	cmd.Flags().StringVar(&o.due, "due", "", "ask deadline: +DURATION or an RFC 3339 time, at most 4h ahead")
+	cmd.Flags().StringArrayVar(&o.after, "after", nil, "dependency reference that must complete before the ask wakes its recipient (repeatable)")
 	cmd.Flags().StringVar(&o.file, "file", "", "read the message body from a file")
 	cmd.Flags().StringVar(&o.taskID, "task", "", "optional external task ID")
 	cmd.Flags().BoolVar(&o.asJSON, "json", false, "write the result as JSON")
@@ -138,10 +148,14 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 			r.failure = invalidTabArg(dueErr.Error())
 			return report(env, o.asJSON, r)
 		}
-		m.Due = &due
+		if len(o.after) > 0 {
+			m.Prerequisites, m.DueAfterSec = o.after, dueAfterSeconds(due, now)
+		} else {
+			m.Due = &due
+		}
 	}
 	var sent store.Message
-	err = store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, now, wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		if m.To != store.Meta {
 			recipient, ok, err := tx.Role(m.To)
 			if err != nil {
@@ -159,8 +173,8 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		r.failure = storeFailure(err)
 		return report(env, o.asJSON, r)
 	}
-	nudgeWaiting(ctx, env, d.root, d.seed(), agents, map[string]bool{sent.To: true})
-	if sent.Kind == store.KindAsk && sent.TaskID != "" {
+	if sent.Kind == store.KindAsk && len(o.after) == 0 && sent.TaskID != "" {
+		// writeAndWake reports a gated ask, once it is released.
 		notifyTask(ctx, env, d.taskCommand, taskStatusWorking, &sent)
 	}
 	data := toMessageJSON(sent)
@@ -172,6 +186,9 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		}
 		if data.Due != nil {
 			line += ", due " + *data.Due
+		}
+		if data.State == store.StateWaiting {
+			line += ", waiting for prerequisites"
 		}
 		_, err := fmt.Fprintln(w, line)
 		return err

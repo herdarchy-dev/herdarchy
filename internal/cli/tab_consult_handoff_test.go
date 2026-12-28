@@ -115,6 +115,54 @@ func TestTabConsultHandoffNoteUsesUnnamedLauncherIdentityAndNudges(t *testing.T)
 	}
 }
 
+func TestTabConsultHandoffAfterHoldsAskUntilPrerequisitesAreSatisfied(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarness(t, true)
+	h.config(soloConfig + "\n[mail]\ntask_command = \"task-sync\"\n")
+	reports := func() int {
+		return strings.Count(strings.Join(h.commands(), "\n"), "task-sync working --task gated-task")
+	}
+	check := func(when, want string, wakes int) {
+		t.Helper()
+		if got := h.rows(`SELECT state, due, due_after_sec FROM messages`); len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: ask = %v, want %s", when, got, want)
+		}
+		if got := promptedPanes(h); len(got) != wakes || reports() != wakes {
+			t.Fatalf("%s: nudges %v and %d task reports, want %d of each", when, got, reports(), wakes)
+		}
+	}
+	decide := func(key string) {
+		t.Helper()
+		h.env["HERDR_PANE_ID"] = metaPane
+		if code := h.run("decision", "record", "--key", key, "--head", "abcdef", "yes"); code != ExitOK {
+			t.Fatalf("record %s: exit=%d stderr=%q", key, code, h.stderr.String())
+		}
+	}
+	args := []string{"tab", "consult", "handoff", "--to", "worker-codex-active", "--ask", "--due", "+2h", "--task", "gated-task",
+		"--after", "decision:first", "--after", "decision:second", "Start the next stage"}
+	if code := h.run(args...); code != ExitOK || !strings.Contains(h.stdout.String(), ", waiting for prerequisites") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, h.stdout.String(), h.stderr.String())
+	}
+	check("filed", "waiting|NULL|7200", 0)
+	if got := h.rows(`SELECT provider_ref, state FROM dep_edges ORDER BY provider_ref`); strings.Join(got, ",") != "decision:first|pending,decision:second|pending" {
+		t.Fatalf("edges = %v", got)
+	}
+	decide("first")
+	check("one satisfied", "waiting|NULL|7200", 0)
+	decide("second")
+	check("all satisfied", "sent|2030-01-01T11:00:00Z|7200", 1)
+
+	// An ask whose prerequisites already hold is sent, reported and nudged once.
+	h.env["HERDR_PANE_ID"] = handoffPaneID
+	code, doc := h.result(append(args, "--json")...)
+	if data, _ := doc["data"].(map[string]any); code != ExitOK || data["state"] != "sent" || data["due"] != "2030-01-01T11:00:00Z" {
+		t.Fatalf("satisfied handoff: exit=%d doc=%v", code, doc)
+	}
+	if got := promptedPanes(h); len(got) != 2 || reports() != 2 {
+		t.Fatalf("satisfied handoff: nudges %v and %d task reports, want 2 of each", got, reports())
+	}
+}
+
 func TestTabConsultHandoffReadsFileAndStdinBodies(t *testing.T) {
 	t.Parallel()
 	t.Run("file", func(t *testing.T) {
@@ -161,6 +209,11 @@ func TestTabConsultHandoffRefusals(t *testing.T) {
 		{name: "unknown recipient", marked: true, pane: true, args: []string{"--to", "worker-missing", "--note", "x"}, code: store.CodePolicyRefused, exit: ExitRefused},
 		{name: "inactive recipient", marked: true, pane: true, args: []string{"--to", "w1", "--note", "x"}, code: store.CodePolicyRefused, exit: ExitRefused},
 		{name: "invalid due", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+0s", "x"}, code: store.CodeMailDue, exit: ExitRefused},
+		{name: "after with note", marked: true, pane: true, args: []string{"--to", "meta", "--note", "--after", "task:a", "x"}, exit: ExitError},
+		{name: "empty after", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+30m", "--after", "", "x"}, exit: ExitError},
+		{name: "blank after", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+30m", "--after", "task:a", "--after", " ", "x"}, exit: ExitError},
+		{name: "invalid after", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+30m", "--after", "task:a", "--after", "not-a-ref", "x"}, code: store.CodeDepInvalid, exit: ExitRefused},
+		{name: "after due too far", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+5h", "--after", "task:a", "x"}, code: store.CodeDepInvalid, exit: ExitRefused},
 		{name: "ask and note", marked: true, pane: true, args: []string{"--to", "meta", "--ask", "--due", "+30m", "--note", "x"}, exit: ExitError},
 		{name: "file and inline body", marked: true, pane: true, args: []string{"--to", "meta", "--note", "--file", "unused.txt", "x"}, exit: ExitError},
 	}
