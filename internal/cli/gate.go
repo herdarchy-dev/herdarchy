@@ -135,10 +135,11 @@ type preToolUsePayload struct {
 		Args map[string]any `json:"args"`
 	} `json:"toolCall"`
 	ToolInputCamel struct {
-		Command     string `json:"command"`
-		CommandLine string `json:"CommandLine"`
-		Cwd         string `json:"Cwd"`
-		CwdLower    string `json:"cwd"`
+		Command         string `json:"command"`
+		CommandLine     string `json:"CommandLine"`
+		Cwd             string `json:"Cwd"`
+		CwdLower        string `json:"cwd"`
+		RunInBackground bool   `json:"run_in_background"`
 	} `json:"toolInput"`
 	Cwd           string `json:"cwd"`
 	WorkspacePath string `json:"workspacePath"`
@@ -183,7 +184,7 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string, runIn
 			cwd = p.WorkspacePath
 		}
 	}
-	runInBackground = p.ToolInput.RunInBackground || p.ToolCall.Args["run_in_background"] == true
+	runInBackground = p.ToolInput.RunInBackground || p.ToolInputCamel.RunInBackground || p.ToolCall.Args["run_in_background"] == true
 	return cmd, cwd, runInBackground
 }
 
@@ -702,9 +703,6 @@ func extractGHPRMergeRef(segment string) string {
 }
 
 func gateBashCallerTier(ctx context.Context, env Env) string {
-	if env.Getenv("HERDR_PANE_ID") == "" {
-		return ""
-	}
 	d, f := loadDeployment(env)
 	if f != nil {
 		return ""
