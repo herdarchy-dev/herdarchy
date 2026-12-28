@@ -97,9 +97,7 @@ herdarchy mail sweep --every 2m
 
 On macOS, `herdarchy service install --every 2m` installs a background LaunchAgent for this sweep; on Linux, schedule the command yourself with systemd or cron because Herdarchy runs no sweep unless scheduled. Each pass classifies unhandled mail by cause:
 
-For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
-
-Patrol sends Meta one note per `lead_stale` episode when an active Lead session reaches 72 hours since role creation, re-spawn, or handoff. It only advises a handoff or refresh.
+For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta. Patrol sends Meta one note per `lead_stale` episode when an active Lead session reaches 72 hours since role creation, re-spawn, or handoff. It advises a handoff or re-spawn.
 
 | Cause          | What it reports                                                                   |
 | -------------- | --------------------------------------------------------------------------------- |

@@ -73,14 +73,14 @@ func (s *Snapshot) OpenHandoffForRole(role string) (HandoffRecord, bool, error) 
 	return r, true, nil
 }
 
-// Handoffs returns tracked handoffs, optionally filtered by role and open-only state.
+// Handoffs returns a role's handoffs, including rename aliases and optionally closed records.
 func (s *Snapshot) Handoffs(role string, includeClosed bool) ([]HandoffRecord, error) {
 	query := `SELECT handoff_id, role, from_pane_id, to_pane_id, target_kind, bundle_path, state, created_at, updated_at FROM handoffs`
 	var clauses []string
 	var args []any
 	if role != "" {
-		clauses = append(clauses, "role = ?")
-		args = append(args, role)
+		clauses = append(clauses, "(role IN (SELECT old_role FROM role_renames WHERE new_role = ? AND state = 'applied') OR (role = ? AND updated_at >= COALESCE((SELECT MAX(updated_at) FROM role_renames WHERE new_role = ? AND state = 'applied'), '')))")
+		args = append(args, role, role, role)
 	}
 	if !includeClosed {
 		clauses = append(clauses, "state IN ('preparing', 'staged')")

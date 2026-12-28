@@ -19,7 +19,7 @@ func leadSessionStartedAt(s *store.Snapshot, role store.RoleRecord) (time.Time, 
 		return time.Time{}, err
 	}
 	for _, handoff := range handoffs {
-		if handoff.State != store.HandoffCommitted {
+		if handoff.State != store.HandoffCommitted || handoff.ToPaneID != role.PaneID {
 			continue
 		}
 		if parsed, err := time.Parse(time.RFC3339Nano, handoff.UpdatedAt); err == nil && parsed.After(started) {
@@ -58,7 +58,7 @@ func leadStaleIssues(s *store.Snapshot, machine, machineID string, now time.Time
 			Kind:    "lead_stale",
 			Subject: patrol.Printable(role.Role),
 			Title:   fmt.Sprintf("[%s] lead_stale: %s", machine, patrol.Printable(role.Role)),
-			Detail:  fmt.Sprintf("session age=%dd %dh; consider a handoff or session refresh.", int(age/(24*time.Hour)), int(age%(24*time.Hour)/time.Hour)),
+			Detail:  fmt.Sprintf("session age=%dd %dh; consider a handoff or re-spawn.", int(age/(24*time.Hour)), int(age%(24*time.Hour)/time.Hour)),
 		})
 	}
 	return issues, nil
