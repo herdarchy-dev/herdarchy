@@ -11,8 +11,11 @@ const patrolLong = `Check local (and enabled remote) herdr hosts once and write 
 findings as persistent rows to the herdarchy-patrol Inbox feed
 ($HOME/.local/state/inbox/feeds/herdarchy-patrol.json).
 
-Findings stay visible in Inbox until cleared on a subsequent pass and also
-wake meta once per episode unless --notify-meta=false is passed.
+Findings stay visible in Inbox until cleared on a subsequent pass and notify
+meta according to each episode's escalation rule unless --notify-meta=false is passed. Local
+blocked and leftover_tab findings about an active Worker under an active Lead
+send a quiet note to the Lead first; the next pass sends a waking note to meta
+after 60 minutes or sooner if the Worker/Lead relationship stops qualifying.
 
 Exit status: 0 done, 1 error (or any finding/host error with --check-clean), 75 local herdr unavailable (with --local-snapshot).`
 
@@ -41,7 +44,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&localOnly, "local-only", false,
 		"inspect only the local host without SSHing to remote machines")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", true,
-		"file waking notes to meta for newly opened patrol episodes")
+		"notify meta of new episodes; eligible local blocked/leftover Workers go to their Lead first")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().BoolVar(&checkClean, "check-clean", false,

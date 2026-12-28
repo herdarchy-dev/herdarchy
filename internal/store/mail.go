@@ -22,7 +22,7 @@ const Meta = "meta"
 // files User's answers with Reply.
 const User = "user"
 
-// Patrol is the automated patrol/sweep sender for Meta notifications.
+// Patrol is the automated patrol/sweep sender for notice mail.
 const Patrol = "patrol"
 
 // ReservedRoles name no agent: user is the person and patrol the sweep.
@@ -139,8 +139,9 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			aliased, m.To = to, to
 		}
 	}
-	if !(m.From == User && m.To == Meta && m.Kind == KindReply) &&
-		!(m.From == Patrol && m.To == Meta && m.Kind == KindNote && actor == Patrol) {
+	patrolNotice := m.From == Patrol && m.Kind == KindNote && actor == Patrol &&
+		(m.To == Meta || (m.To != User && !m.Wakes))
+	if !(m.From == User && m.To == Meta && m.Kind == KindReply) && !patrolNotice {
 		if err := ValidRole(m.From); err != nil {
 			return Message{}, err
 		}

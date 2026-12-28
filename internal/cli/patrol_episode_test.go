@@ -11,6 +11,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/remote"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 func patrolSnapshot(issues ...patrolIssue) []byte {
@@ -48,6 +49,24 @@ func patrolEpisodeReport(t *testing.T, h *harness, args ...string) remotePatrolR
 		t.Fatal(err)
 	}
 	return report
+}
+
+func TestPatrolLeadNoticeDoesNotCountAsMeta(t *testing.T) {
+	h := newPatrolHarness(t, "")
+	h.env = map[string]string{"HOME": h.env["HOME"], "XDG_CONFIG_HOME": h.configHome, "XDG_STATE_HOME": h.stateHome}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.RegisterRole(store.RoleRecord{Role: "lead-fixture", ParentRole: store.Meta, Tier: store.TierLead}); err != nil {
+			return err
+		}
+		_, err := tx.RegisterRole(store.RoleRecord{Role: "worker-fixture", ParentRole: "lead-fixture", Tier: store.TierWorker})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Getenv: func(k string) string { return h.env[k] }, Runner: h.runner, Now: h.now}
+	if got := notifyMetaPatrolIssues(context.Background(), env, h.now(), []patrolIssue{{Machine: "local", Kind: "blocked", Subject: "worker-fixture", Title: "blocked", Detail: "review"}}, nil); got != 0 {
+		t.Fatalf("Meta notified count = %d, want 0 for a Lead-only notice", got)
+	}
 }
 
 func TestPatrolUninspectedHostsKeepEpisodesOpen(t *testing.T) {

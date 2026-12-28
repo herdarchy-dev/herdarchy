@@ -200,7 +200,7 @@ func TestPatrolSendGuards(t *testing.T) {
 		t.Fatalf("expected CodeMailRole for spoofed patrol actor, got %v", err)
 	}
 
-	// Patrol sending to a non-meta role must be refused.
+	// Patrol waking a non-meta role must be refused.
 	err = store.Write(ctx, root, seed, base, func(tx *store.Tx) error {
 		_, err := tx.Send(store.Message{
 			From:  store.Patrol,
@@ -213,6 +213,17 @@ func TestPatrolSendGuards(t *testing.T) {
 	})
 	if !errors.As(err, &se) || se.Code != store.CodeMailRole {
 		t.Fatalf("expected CodeMailRole for patrol->worker, got %v", err)
+	}
+	var note store.Message
+	err = store.Write(ctx, root, seed, base, func(tx *store.Tx) error {
+		var err error
+		note, err = tx.Send(store.Message{
+			From: store.Patrol, To: "worker-1", Kind: store.KindNote, Body: "quiet notice",
+		}, store.Patrol)
+		return err
+	})
+	if err != nil || note.To != "worker-1" || note.Wakes {
+		t.Fatalf("patrol quiet notice = %+v, %v; want non-waking note to worker", note, err)
 	}
 }
 

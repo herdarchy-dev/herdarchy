@@ -21,14 +21,25 @@ func closeNoticeHarness(t *testing.T) *harness {
 	return h
 }
 
-func seedCloseNoticeRole(t *testing.T, h *harness, surface string, collected bool) {
+func seedCloseNoticeRole(t *testing.T, h *harness, surface string, collected bool, parents ...string) {
 	t.Helper()
 	seed := store.Seed{Target: "solo", MachineID: "local"}
 	err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
 		if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "pane-meta"}); err != nil {
 			return err
 		}
-		rec := store.RoleRecord{Role: "worker-fixture", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "pane-worker", AgentKind: "codex"}
+		parent := store.Meta
+		if len(parents) > 0 {
+			parent = parents[0]
+		}
+		if parent != store.Meta {
+			for _, role := range []string{parent, "lead-other"} {
+				if _, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "pane-" + role, AgentKind: "codex"}); err != nil {
+					return err
+				}
+			}
+		}
+		rec := store.RoleRecord{Role: "worker-fixture", ParentRole: parent, Tier: store.TierWorker, Machine: "local", PaneID: "pane-worker", AgentKind: "codex"}
 		if surface == "tab" {
 			rec.TabID = "tab-fixture"
 		} else if surface == "worktree" || surface == "workspace" {
@@ -131,6 +142,28 @@ func assertNoCloseNotice(t *testing.T, h *harness) {
 	}
 }
 
+func assertQuietParentLeadClose(t *testing.T, h *harness, reason string) {
+	t.Helper()
+	if messages := storetest.Rows(t, h.storeRoot(), `SELECT message_id FROM messages WHERE sender='patrol' AND recipient='meta' AND kind='note'`); len(messages) != 0 {
+		t.Fatalf("parent Lead close sent Meta notes: %v", messages)
+	}
+	body := "Closed tab tab-fixture; Role: worker-fixture; Actor: lead-parent; Reason: " + reason
+	events := storetest.Rows(t, h.storeRoot(), `SELECT enforcer || '|' || role || '|' || decision || '|' || detail FROM enforcer_events WHERE enforcer='close_notice'`)
+	if !slices.Equal(events, []string{"close_notice|worker-fixture|ok|" + body}) {
+		t.Fatalf("close_notice events = %v", events)
+	}
+	want := []string{"notification", "show", "--sound", "none", "--body", body, "Herdarchy worker collect closed worker-fixture"}
+	var got [][]string
+	for _, c := range h.runner.Calls() {
+		if c.Name == "herdr" && len(c.Args) >= 2 && c.Args[0] == "notification" && c.Args[1] == "show" {
+			got = append(got, c.Args)
+		}
+	}
+	if len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("notification calls = %v, want %v", got, want)
+	}
+}
+
 func TestCleanupCloseNotices(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, seedSurface, surface, target, role, reason string
@@ -193,6 +226,33 @@ func TestWorkerCollectCloseNotices(t *testing.T) {
 				assertCloseNotice(t, h, "worker collect", tc.surface, tc.target, "worker-fixture", "meta", tc.reason)
 			} else {
 				assertNoCloseNotice(t, h)
+			}
+		})
+	}
+}
+
+func TestWorkerCollectParentLeadCloseOnlyNotifiesLocally(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor, pane string
+		metaNotice        bool
+	}{
+		{name: "parent Lead", actor: "lead-parent", pane: "pane-lead-parent"},
+		{name: "another Lead", actor: "lead-other", pane: "pane-lead-other", metaNotice: true},
+		{name: "Meta", actor: "meta", pane: "pane-meta", metaNotice: true},
+		{name: "unknown actor", pane: "pane-operator", metaNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := closeNoticeHarness(t)
+			seedCloseNoticeRole(t, h, "tab", false, "lead-parent")
+			h.env["HERDR_PANE_ID"] = tc.pane
+			setCloseNoticeRunner(h, "", nil)
+			if code := h.run("worker", "collect", "worker-fixture"); code != ExitOK {
+				t.Fatalf("worker collect exit=%d stderr=%s", code, h.stderr.String())
+			}
+			if tc.metaNotice {
+				assertCloseNotice(t, h, "worker collect", "tab", "tab-fixture", "worker-fixture", tc.actor, "collected worker; closed tab")
+			} else {
+				assertQuietParentLeadClose(t, h, "collected worker; closed tab")
 			}
 		})
 	}
