@@ -292,11 +292,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	}
 
 	selfExe, _ := os.Executable()
-	runReviewer := env.reviewRun
-	if runReviewer == nil {
-		runReviewer = review.Run
-	}
-	driverRes, runErr := runReviewer(ctx, review.RunOptions{
+	driverRes, runErr := review.Run(ctx, review.RunOptions{
 		Backend:  backend,
 		Config:   reviewConfig,
 		UnsetEnv: unsetEnv,
@@ -371,19 +367,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 		r.data = data
 		r.keepData = true
-		message := fmt.Sprintf("review REJECTED for HEAD %s (%d finding(s))", shortSHA(stored.HeadSHA), len(stored.Findings))
-		next := "Fix every [blocker] finding, commit, and re-run 'herdarchy review'."
-		if streak+1 >= 3 {
-			message = fmt.Sprintf("%s; %d reviews in a row were REJECT", message, streak+1)
-			next = "Stop making small fixes. End this turn with QUESTION: to your parent, giving the repeated findings and proposing another approach."
-		}
-		r.failure = &failure{
-			code:    store.CodeReviewRejected,
-			scope:   "review",
-			exit:    ExitRefused,
-			message: message,
-			next:    next,
-		}
+		r.failure = reviewRejectionFailure(stored, streak)
 		return report(env, fl.asJSON, r)
 	}
 
@@ -393,6 +377,16 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		return writeReviewHuman(w, stored, len(pkt.ChangedFiles))
 	}
 	return report(env, fl.asJSON, r)
+}
+
+func reviewRejectionFailure(stored store.ReviewRecord, streak int) *failure {
+	message := fmt.Sprintf("review REJECTED for HEAD %s (%d finding(s))", shortSHA(stored.HeadSHA), len(stored.Findings))
+	next := "Fix every [blocker] finding, commit, and re-run 'herdarchy review'."
+	if streak+1 >= 3 {
+		message = fmt.Sprintf("%s; %d reviews in a row were REJECT", message, streak+1)
+		next = "Stop making small fixes. End this turn with QUESTION: to your parent, giving the repeated findings and proposing another approach."
+	}
+	return &failure{code: store.CodeReviewRejected, scope: "review", exit: ExitRefused, message: message, next: next}
 }
 
 func checkReviewRejectLimit(ctx context.Context, root string, seed store.Seed, gitCommonDir, branch, roleName string) (int, bool, error) {

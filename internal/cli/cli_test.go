@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command/commandtest"
-	"github.com/herdarchy-dev/herdarchy/internal/review"
 )
 
 var clock = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
@@ -46,8 +45,7 @@ type harness struct {
 	// hookEnv adds variables to the environment of the mail hooks.
 	hookEnv map[string]string
 	// at is the CLI's clock when set; clock otherwise.
-	at        time.Time
-	reviewRun func(context.Context, review.RunOptions) (review.DriverResult, error)
+	at time.Time
 }
 
 // harnessRunner gives unconfigured Herdr pane listings an empty fixture. Tests
@@ -126,16 +124,14 @@ func (h *harness) run(args ...string) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e := Env{
+	return Run(ctx, args, Env{
 		Stdin:  strings.NewReader(h.stdin),
 		Stdout: stdout,
 		Stderr: &h.stderr,
 		Getenv: func(k string) string { return env[k] },
 		Runner: harnessRunner{delegate: h.runner},
 		Now:    h.now,
-	}
-	e.reviewRun = h.reviewRun
-	return Run(ctx, args, e)
+	})
 }
 
 // commands returns the recorded commands as "name arg1 arg2 ...".

@@ -216,36 +216,21 @@ func (s *Snapshot) ReviewRejectionStreakForBranch(gitCommonDir, branch string) (
 	return streak, newest, nil
 }
 
-// HasParentAskOrReplyAfter reports whether parent sent role an ask or reply
-// strictly after after. Waiting asks do not count as sent decisions.
+// HasParentAskOrReplyAfter reports whether parent sent role an ask or reply strictly after after.
 func (s *Snapshot) HasParentAskOrReplyAfter(role, parent string, after time.Time) (bool, error) {
 	role = strings.TrimSpace(role)
 	parent = strings.TrimSpace(parent)
 	if role == "" || parent == "" || after.IsZero() {
 		return false, nil
 	}
-	rows, err := s.tx.QueryContext(s.ctx, `
-		SELECT sent_at FROM messages
-		WHERE sender = ? AND recipient = ? AND kind IN ('ask', 'reply') AND state <> 'waiting'`, parent, role)
+	msgs, err := s.messages(`WHERE sender = ? AND recipient = ? AND kind IN ('ask', 'reply') AND state <> 'waiting'`, parent, role)
 	if err != nil {
 		return false, fmt.Errorf("query parent review decisions: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var sentAt string
-		if err := rows.Scan(&sentAt); err != nil {
-			return false, fmt.Errorf("scan parent review decision: %w", err)
-		}
-		sent, err := parseTime(sentAt)
-		if err != nil {
-			return false, fmt.Errorf("parse parent review decision time %q: %w", sentAt, err)
-		}
-		if sent.After(after) {
+	for _, msg := range msgs {
+		if msg.SentAt.After(after) {
 			return true, nil
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("iterate parent review decisions: %w", err)
 	}
 	return false, nil
 }

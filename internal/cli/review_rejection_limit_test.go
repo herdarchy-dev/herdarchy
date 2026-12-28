@@ -8,12 +8,11 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
-	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 const (
-	rejectLimitMeta   = store.Meta
 	rejectLimitParent = "parent-limit-fixture"
 	rejectLimitWorker = "worker-limit-fixture"
 	rejectLimitOther  = "other-limit-fixture"
@@ -32,10 +31,10 @@ func newReviewRejectLimitHarness(t *testing.T) *harness {
 	h.init("solo")
 	h.storeWrite(func(tx *store.Tx) error {
 		for _, role := range []store.RoleRecord{
-			{Role: rejectLimitMeta, Tier: store.TierMeta, Machine: "local", PaneID: "pane-meta-fixture"},
-			{Role: rejectLimitParent, ParentRole: rejectLimitMeta, Tier: store.TierLead, Machine: "local", PaneID: "pane-parent-fixture"},
+			{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "pane-meta-fixture"},
+			{Role: rejectLimitParent, ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "pane-parent-fixture"},
 			{Role: rejectLimitWorker, ParentRole: rejectLimitParent, Tier: store.TierWorker, Machine: "local", PaneID: "pane-worker-fixture"},
-			{Role: rejectLimitOther, ParentRole: rejectLimitMeta, Tier: store.TierLead, Machine: "local", PaneID: "pane-other-fixture"},
+			{Role: rejectLimitOther, ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "pane-other-fixture"},
 		} {
 			if _, err := tx.AdoptRole(role); err != nil {
 				return err
@@ -103,7 +102,7 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 		{name: "other role message does not count", reviews: threeRejects, message: "other-ask", wantStreak: 3, wantBlock: true},
 		{name: "untracked caller", reviews: threeRejects, untracked: true},
 		{name: "inactive caller", reviews: threeRejects, closeCaller: true},
-		{name: "role without parent", reviews: threeRejects, caller: rejectLimitMeta},
+		{name: "role without parent", reviews: threeRejects, caller: store.Meta},
 		{name: "detached head", reviews: threeRejects, detached: true},
 		{name: "new message required after fourth reject", reviews: threeRejects, message: "reply", fourth: true, wantStreak: 4, wantBlock: true},
 	}
@@ -180,15 +179,21 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 	runRealGit(t, repo, "init", "-b", "topic")
 	runRealGit(t, repo, "config", "user.name", "Test")
 	runRealGit(t, repo, "config", "user.email", "test@example.invalid")
+	runRealGit(t, repo, "config", "commit.gpgsign", "false")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("fixture\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runRealGit(t, repo, "add", "file.txt")
 	runRealGit(t, repo, "commit", "-m", "fixture")
-	common, branch := filepath.Join(repo, ".git"), runRealGit(t, repo, "branch", "--show-current")
+	common, branch, head := filepath.Join(repo, ".git"), runRealGit(t, repo, "branch", "--show-current"), runRealGit(t, repo, "rev-parse", "HEAD")
+	storetest.Exec(t, h.storeRoot(), "UPDATE roles SET workflow='impl-review', max_rework=5 WHERE role='"+rejectLimitWorker+"'")
 	h.env = map[string]string{"HERDR_PANE_ID": "pane-worker-fixture"}
 	addLimitAsk(t, h, rejectLimitParent, rejectLimitWorker)
 	h.storeWrite(func(tx *store.Tx) error { _, err := tx.Deliver(rejectLimitWorker, "test"); return err })
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.RecordEvidence(store.EvidenceRecord{Role: rejectLimitWorker, Kind: store.EvidenceRun, Target: "fixture", HeadSHA: head, Status: store.EvidencePass, Summary: "fixture"})
+		return err
+	})
 	for _, rec := range threeRejects {
 		addLimitReview(t, h, common, branch, rec.verdict)
 	}
@@ -198,19 +203,21 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 		}
 		return nil, nil
 	}
-	called := false
-	h.reviewRun = func(context.Context, review.RunOptions) (review.DriverResult, error) {
-		called = true
-		return review.DriverResult{}, nil
-	}
-	code, doc := h.result("review", "--cwd", repo)
+	code, doc := h.result("review", "--cwd", repo, "--base", "HEAD")
 	assertError(t, code, doc, ExitRefused, store.CodeReviewRejectLimit)
 	info := doc["error"].(map[string]any)
 	if info["message"] != "3 reviews in a row were REJECT on this branch" || info["next_action"] != "Stop making small fixes. End the turn with QUESTION: to your parent, giving the repeated findings and proposing another approach." {
 		t.Fatalf("refusal = %v", info)
 	}
 	reviews, messages := h.rows(`SELECT verdict FROM reviews WHERE git_common_dir=? AND branch=?`, common, branch), h.rows(`SELECT kind FROM messages`)
-	if called || len(reviews) != 3 || len(messages) != 1 {
-		t.Fatalf("review refusal had side effects: reviewer=%v reviews=%v messages=%v", called, reviews, messages)
+	if len(reviews) != 3 || len(messages) != 1 {
+		t.Fatalf("review refusal had side effects: reviews=%v messages=%v", reviews, messages)
+	}
+}
+
+func TestThirdRejectAsksParentForAnotherApproach(t *testing.T) {
+	f := reviewRejectionFailure(store.ReviewRecord{HeadSHA: "0123456789abcdef", Findings: []store.ReviewFinding{{}}}, 2)
+	if f.code != store.CodeReviewRejected || f.message != "review REJECTED for HEAD 0123456789ab (1 finding(s)); 3 reviews in a row were REJECT" || f.next != "Stop making small fixes. End this turn with QUESTION: to your parent, giving the repeated findings and proposing another approach." {
+		t.Fatalf("third REJECT failure = %+v", f)
 	}
 }

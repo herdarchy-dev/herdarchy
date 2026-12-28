@@ -39,7 +39,7 @@ herdarchy review --pr 42 --pr-body body.md
 herdarchy review check
 ```
 
-After three consecutive `REJECT` reviews on the same branch, an active role with a parent must stop small fixes and end its turn with `QUESTION:` to the parent, giving the repeated findings and another approach. A new parent ask or reply after the latest review is required before another review. Workflow roles remain subject to their configured `max_rework` limit too; whichever limit is reached first stops review.
+After three consecutive `REJECT` reviews on the same branch, an active role with a parent must stop small fixes and end its turn with `QUESTION:` to the parent, giving the repeated findings and another approach; before another review, a newer parent ask or reply after the latest review is required. Workflow roles remain subject to their configured `max_rework` limit too; whichever limit is reached first stops review.
 
 Keep these rules in mind when running or configuring independent reviews:
 
