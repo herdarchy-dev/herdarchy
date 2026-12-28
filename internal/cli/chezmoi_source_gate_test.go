@@ -62,6 +62,48 @@ chezmoi_sources = { "nested/source" = "~/mapped" }
 	}
 }
 
+func TestGateBashAllowsSSHChezmoiSourcePaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{name: "absolute quoted", command: `ssh example-host "chezmoi -S /remote/src apply ~/.config/app"`},
+		{name: "relative quoted", command: `ssh example-host "chezmoi -S ../remote/src apply ~/.config/app"`},
+		{name: "absolute unquoted", command: `ssh example-host chezmoi -S /remote/src apply ~/.config/app`},
+		{name: "relative unquoted", command: `ssh example-host chezmoi -S ../remote/src apply ~/.config/app`},
+		{name: "quoted remote command chain", command: `ssh example-host "cd /tmp && chezmoi -S /remote/src apply ~/.config/app"`},
+		{name: "quoted relative remote command chain", command: `ssh example-host "cd /tmp && chezmoi -S ../remote/src apply ~/.config/app"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cwd := t.TempDir()
+			h := newChezmoiGateHarness(t, home, "")
+			code, doc := h.result("gate", "bash", "--cwd", cwd, "--command", tc.command)
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("remote source apply was refused: exit=%d doc=%v stderr=%q", code, doc, h.stderr.String())
+			}
+		})
+	}
+}
+
+func TestGateBashStillRefusesLocalDangerousCommands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{name: "hook bypass", command: "git commit --no-verify -m demo"},
+		{name: "worktree removal", command: "git worktree remove victim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newChezmoiGateHarness(t, t.TempDir(), "")
+			code, doc := h.result("gate", "bash", "--cwd", t.TempDir(), "--command", tc.command)
+			assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+		})
+	}
+}
+
 func newChezmoiGateHarness(t *testing.T, home, gateConfig string) *harness {
 	t.Helper()
 	h := newHarness(t)
