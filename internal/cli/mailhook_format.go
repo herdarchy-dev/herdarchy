@@ -123,6 +123,87 @@ func negatedBlocked(rest string) bool {
 // mailInlineLimit characters, it is written in full to the mail directory
 // of root, named after the first message, and only its start is returned.
 func deliverText(root string, msgs []store.Message, held *store.Message) (string, error) {
+	fullText := renderMailText(msgs, held, nil, nil)
+	summaries, folded := foldProgressNotes(msgs)
+	firstID := ""
+	if len(msgs) != 0 {
+		firstID = msgs[0].ID
+	}
+	if len(folded) == 0 {
+		return deliverFullText(root, firstID, fullText)
+	}
+
+	text := renderMailText(msgs, held, summaries, folded)
+	dir, err := store.PrivateDir(root, "mail")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, msgs[0].ID+".md")
+	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(fullText)); err != nil {
+		return "", err
+	}
+	n := utf8.RuneCountInString(text)
+	if n <= mailInlineLimit {
+		return text + fmt.Sprintf("\n[The full, unfolded mail is in %s.]\n", path), nil
+	}
+	shown := []rune(text)[:mailShownLimit]
+	return fmt.Sprintf(
+		"%s\n\n[Cut at %d of %d characters. The full, unfolded mail is in %s.]\n",
+		string(shown), mailShownLimit, n, path), nil
+}
+
+func deliverFullText(root, firstID, text string) (string, error) {
+	n := utf8.RuneCountInString(text)
+	if n <= mailInlineLimit {
+		return text, nil
+	}
+	dir, err := store.PrivateDir(root, "mail")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, firstID+".md")
+	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(text)); err != nil {
+		return "", err
+	}
+	shown := []rune(text)[:mailShownLimit]
+	return fmt.Sprintf(
+		"%s\n\n[Cut at %d of %d characters. The full mail is in %s.]\n",
+		string(shown), mailShownLimit, n, path), nil
+}
+
+// foldProgressNotes hides every eligible note except the newest for each
+// sender and task, returning its summary at the newest note's position.
+func foldProgressNotes(msgs []store.Message) (map[int]string, map[int]bool) {
+	type key struct{ sender, task string }
+	groups := make(map[key][]int)
+	for i, m := range msgs {
+		if m.Kind == store.KindNote && m.TaskID != "" && verdictOf(m.Body) != store.VerdictQuestion {
+			k := key{m.From, m.TaskID}
+			groups[k] = append(groups[k], i)
+		}
+	}
+	summaries, folded := make(map[int]string), make(map[int]bool)
+	for _, indices := range groups {
+		if len(indices) < 2 {
+			continue
+		}
+		ids := make([]string, 0, len(indices)-1)
+		for _, i := range indices[:len(indices)-1] {
+			folded[i] = true
+			ids = append(ids, msgs[i].ID)
+		}
+		latest := indices[len(indices)-1]
+		n := len(ids)
+		noteWord := "notes"
+		if n == 1 {
+			noteWord = "note"
+		}
+		summaries[latest] = fmt.Sprintf("Folded %d older %s (IDs: %s).", n, noteWord, strings.Join(ids, ", "))
+	}
+	return summaries, folded
+}
+
+func renderMailText(msgs []store.Message, held *store.Message, summaries map[int]string, folded map[int]bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b,
 		"Herdarchy mail: %d message(s), oldest first. Each starts with a line "+
@@ -131,7 +212,13 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 	if held != nil {
 		b.WriteString(filedOn(held) + " Other asks are shown one at a time, after this one.\n")
 	}
-	for _, m := range msgs {
+	for i, m := range msgs {
+		if folded[i] {
+			continue
+		}
+		if summary := summaries[i]; summary != "" {
+			b.WriteString("\n" + summary + "\n")
+		}
 		fmt.Fprintf(&b, "\n--- %s %s from %s", m.Kind, m.ID, m.From)
 		if m.Re != nil {
 			fmt.Fprintf(&b, ", re %s", *m.Re)
@@ -147,21 +234,5 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 			b.WriteString("  " + strings.TrimSuffix(line, "\n") + "\n")
 		}
 	}
-	text := b.String()
-	n := utf8.RuneCountInString(text)
-	if n <= mailInlineLimit {
-		return text, nil
-	}
-	dir, err := store.PrivateDir(root, "mail")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, msgs[0].ID+".md")
-	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(text)); err != nil {
-		return "", err
-	}
-	shown := []rune(text)[:mailShownLimit]
-	return fmt.Sprintf(
-		"%s\n\n[Cut at %d of %d characters. The full mail is in %s.]\n",
-		string(shown), mailShownLimit, n, path), nil
+	return b.String()
 }
