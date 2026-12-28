@@ -293,7 +293,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 					Body:       body,
 				})
 			}
-			if _, serr := tx.SyncPatrolNotices("sweep:", sweepNotices); serr != nil {
+			if _, serr := tx.SyncPatrolNotices("sweep:", sweepNotices, nil); serr != nil {
 				return serr
 			}
 		}

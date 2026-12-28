@@ -1,6 +1,6 @@
 # Patrol
 
-`herdarchy patrol` inspects the local machine—and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH—in a single non-LLM pass. Each pass writes all active findings to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for external Inbox apps and files one waking note to `meta` per active episode in the local SQLite store (`patrol_notices`). Schedule recurring passes with `herdarchy service install --every 2m --remotes` on macOS or `herdarchy mail sweep --remotes --with-patrol` on Linux.
+`herdarchy patrol` inspects the local machine—and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH—in a single non-LLM pass. Each pass writes all active findings, with their exact finding codes, to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for external Inbox apps. It records episodes in the local SQLite store (`patrol_notices`) and sends waking notes to `meta`: newly opened SSH connection episodes across hosts share one note per pass, while other episodes each receive one note. Schedule recurring passes with `herdarchy service install --every 2m --remotes` on macOS or `herdarchy mail sweep --remotes --with-patrol` on Linux.
 
 The local `mail sweep` pass also clears expired policy overrides and records their expiry events; this maintenance runs whether or not patrol is enabled.
 
@@ -75,7 +75,9 @@ The episode resolves as soon as the mail is read or a live waiter appears. Remot
 Patrol tracks findings as episodes so `meta` is notified once per incident rather than on every pass:
 
 - Every active finding remains in `herdarchy-patrol.json` until a subsequent pass observes that it has cleared.
-- Unless `--dry-run` or `--notify-meta=false` is passed, Patrol records each active finding key in the local store's `patrol_notices` table and sends **one** waking note to `meta` per episode (skipping self-wakeup when `meta` itself is the subject).
+- Patrol resolves an open row only after fully inspecting that machine and finding the problem gone. SSH failures, slow remote commands, invalid config or snapshots, unavailable `herdr`, and `--local-only` leave findings on uninspected machines open; a successful listing resolves rows for removed remote machines. A host-level alert resolves when a later pass reports it over, including when another host-level failure replaces it.
+- Unless `--dry-run` or `--notify-meta=false` is passed, Patrol records one row per machine episode in `patrol_notices`. New `ssh_timeout`, `ssh_unreachable`, `ssh_auth_failed`, and `ssh_error` episodes share one waking note per pass; each machine still has its own row, and the feed and command output retain the exact code. Other episodes send one note each, skipping self-wakeup when `meta` itself is the subject.
+- `orphan_worktree` and `dirty_orphan_worktree` for the same machine and workspace are one episode, even if the reported pane changes. Existing SSH and workspace episode rows under the earlier key formats continue those episodes and resolve on a later full inspection, without a schema migration. `sweep:` episodes from `mail sweep` retain their existing reconciliation behavior.
 - When a finding clears, Patrol marks its row in `patrol_notices` as resolved (`resolved_at`); if the same problem recurs later, the row reopens and wakes `meta` once again.
 - `herdarchy-patrol.json` is written atomically and declares a liveness TTL of `2 * --every` when `--every` is supplied.
 

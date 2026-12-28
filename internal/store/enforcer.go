@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,7 +17,15 @@ type PatrolNoticeInput struct {
 	Machine    string
 	Kind       string
 	Subject    string
+	PaneID     string
 	Body       string
+}
+
+// PatrolNoticeScope records inspected machines and whether the remote list is complete.
+type PatrolNoticeScope struct {
+	InspectedMachines   []string
+	ListedMachines      []string
+	MachineListComplete bool
 }
 
 // PatrolNotice is a persisted episode notification row.
@@ -30,15 +39,38 @@ type PatrolNotice struct {
 	ResolvedAt *time.Time
 }
 
+// PatrolEpisodeKind maps related finding kinds to their shared episode kind.
+func PatrolEpisodeKind(kind string) string {
+	if kind == "ssh_timeout" || kind == "ssh_unreachable" || kind == "ssh_auth_failed" || kind == "ssh_error" {
+		return "ssh_connection"
+	}
+	if kind == "orphan_worktree" || kind == "dirty_orphan_worktree" {
+		return "orphan_workspace"
+	}
+	return kind
+}
+
+type patrolNoticeRow struct {
+	resolved string
+	machine  string
+	kind     string
+	subject  string
+}
+
 // SyncPatrolNotices reconciles the active set of patrol/sweep episodes with
 // patrol_notices and files one waking note from patrol to meta for each newly
 // opened (or reopened after resolution) episode. Episodes that disappear from
 // active (matching keyPrefix when non-empty) are marked resolved so a later
 // recurrence will notify once again.
-func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput) ([]Message, error) {
+// A nil scope resolves every inactive episode; a non-nil scope limits resolution
+// to inspected machines, removed hosts, or cleared host issues. New SSH connection episodes share one waking note per pass.
+func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, scope *PatrolNoticeScope) ([]Message, error) {
 	nowStamp := Stamp(t.now)
 	activeMap := make(map[string]PatrolNoticeInput, len(active))
 	activeKeys := make([]string, 0, len(active))
+	type episodeID struct{ machine, subject, kind string }
+	activeEpisodes := make(map[episodeID]string)
+	hostIssues := make(map[string]bool)
 	for _, in := range active {
 		key := strings.TrimSpace(in.EpisodeKey)
 		if key == "" || in.Machine == "" || in.Kind == "" || in.Subject == "" || strings.TrimSpace(in.Body) == "" {
@@ -57,30 +89,28 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput) ([]
 		in.EpisodeKey = key
 		activeMap[key] = in
 		activeKeys = append(activeKeys, key)
+		activeEpisodes[episodeID{in.Machine, in.Subject, PatrolEpisodeKind(in.Kind)}] = key
+		if in.Subject == in.Machine && in.PaneID == "" {
+			hostIssues[in.Machine] = true
+		}
 	}
 
 	// Load existing rows under keyPrefix.
-	var rows *sql.Rows
-	var err error
-	if keyPrefix == "" {
-		rows, err = t.tx.QueryContext(t.ctx,
-			`SELECT episode_key, resolved_at FROM patrol_notices`)
-	} else {
-		rows, err = t.tx.QueryContext(t.ctx,
-			`SELECT episode_key, resolved_at FROM patrol_notices WHERE substr(episode_key, 1, ?) = ?`,
-			utf8.RuneCountInString(keyPrefix), keyPrefix)
-	}
+	rows, err := t.tx.QueryContext(t.ctx,
+		`SELECT episode_key, resolved_at, machine, kind, subject FROM patrol_notices WHERE ? = '' OR substr(episode_key, 1, ?) = ?`,
+		keyPrefix, utf8.RuneCountInString(keyPrefix), keyPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read patrol_notices: %w", err)
 	}
-	existing := make(map[string]string)
+	existing := make(map[string]patrolNoticeRow)
 	for rows.Next() {
-		var k, resolved string
-		if err := rows.Scan(&k, &resolved); err != nil {
+		var k string
+		var row patrolNoticeRow
+		if err := rows.Scan(&k, &row.resolved, &row.machine, &row.kind, &row.subject); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan patrol_notices: %w", err)
 		}
-		existing[k] = resolved
+		existing[k] = row
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -88,12 +118,44 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput) ([]
 	}
 	_ = rows.Close()
 
-	// Resolve any open episodes that are no longer active.
-	for k, resolved := range existing {
-		if resolved != "" {
+	for oldKey, row := range existing {
+		if row.resolved != "" || PatrolEpisodeKind(row.kind) == row.kind {
 			continue
 		}
-		if _, stillActive := activeMap[k]; !stillActive {
+		key := activeEpisodes[episodeID{row.machine, row.subject, PatrolEpisodeKind(row.kind)}]
+		if key == "" || key == oldKey {
+			continue
+		}
+		if current, ok := existing[key]; ok {
+			if current.resolved == "" {
+				if _, err := t.tx.ExecContext(t.ctx, `UPDATE patrol_notices SET resolved_at = ? WHERE episode_key = ?`, nowStamp, oldKey); err != nil {
+					return nil, fmt.Errorf("resolve duplicate patrol notice %s: %w", oldKey, err)
+				}
+				row.resolved = nowStamp
+				existing[oldKey] = row
+				continue
+			}
+			if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM patrol_notices WHERE episode_key = ?`, key); err != nil {
+				return nil, fmt.Errorf("remove resolved patrol notice %s: %w", key, err)
+			}
+			delete(existing, key)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE patrol_notices SET episode_key = ? WHERE episode_key = ?`, key, oldKey); err != nil {
+			return nil, fmt.Errorf("re-key patrol notice %s: %w", oldKey, err)
+		}
+		delete(existing, oldKey)
+		existing[key] = row
+	}
+
+	// Resolve any open episodes that are no longer active.
+	for k, row := range existing {
+		if row.resolved != "" {
+			continue
+		}
+		if _, stillActive := activeMap[k]; stillActive {
+			continue
+		}
+		if patrolNoticeCanResolve(row, scope, hostIssues) {
 			if _, err := t.tx.ExecContext(t.ctx,
 				`UPDATE patrol_notices SET resolved_at = ? WHERE episode_key = ?`,
 				nowStamp, k); err != nil {
@@ -102,24 +164,45 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput) ([]
 		}
 	}
 
-	// Notify meta once for every new or previously-resolved active episode.
-	var sent []Message
+	// Select newly opened episodes, coalescing inputs that share a wake group.
+	var pending [][]PatrolNoticeInput
+	groupIndexes := map[string]int{}
 	for _, key := range activeKeys {
 		in := activeMap[key]
-		if resolved, ok := existing[key]; ok && resolved == "" {
+		if row, ok := existing[key]; ok && row.resolved == "" {
 			continue
 		}
+		groupKey := "episode:" + key
+		if PatrolEpisodeKind(in.Kind) == "ssh_connection" {
+			groupKey = "ssh_connection"
+		}
+		if i, ok := groupIndexes[groupKey]; ok {
+			pending[i] = append(pending[i], in)
+		} else {
+			groupIndexes[groupKey] = len(pending)
+			pending = append(pending, []PatrolNoticeInput{in})
+		}
+	}
+
+	var sent []Message
+	for _, group := range pending {
+		bodies := make([]string, 0, len(group))
+		for _, in := range group {
+			bodies = append(bodies, strings.TrimSpace(in.Body))
+		}
+		body := strings.Join(bodies, "\n\n")
 		msg, err := t.Send(Message{
 			From:  Patrol,
 			To:    Meta,
 			Kind:  KindNote,
-			Body:  strings.TrimSpace(in.Body),
+			Body:  body,
 			Wakes: true,
 		}, Patrol)
 		if err != nil {
-			return nil, fmt.Errorf("send patrol notice %s: %w", key, err)
+			return nil, fmt.Errorf("send patrol notice group %s: %w", group[0].EpisodeKey, err)
 		}
-		if _, err := t.tx.ExecContext(t.ctx, `
+		for _, in := range group {
+			if _, err := t.tx.ExecContext(t.ctx, `
 			INSERT INTO patrol_notices (episode_key, machine, kind, subject, message_id, notified_at, resolved_at)
 			VALUES (?, ?, ?, ?, ?, ?, '')
 			ON CONFLICT(episode_key) DO UPDATE SET
@@ -129,12 +212,20 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput) ([]
 				message_id = excluded.message_id,
 				notified_at = excluded.notified_at,
 				resolved_at = ''`,
-			key, in.Machine, in.Kind, in.Subject, msg.ID, nowStamp); err != nil {
-			return nil, fmt.Errorf("upsert patrol notice %s: %w", key, err)
+				in.EpisodeKey, in.Machine, in.Kind, in.Subject, msg.ID, nowStamp); err != nil {
+				return nil, fmt.Errorf("upsert patrol notice %s: %w", in.EpisodeKey, err)
+			}
 		}
 		sent = append(sent, msg)
 	}
 	return sent, nil
+}
+
+func patrolNoticeCanResolve(row patrolNoticeRow, scope *PatrolNoticeScope, hostIssues map[string]bool) bool {
+	return scope == nil ||
+		slices.Contains(scope.InspectedMachines, row.machine) ||
+		(scope.MachineListComplete && row.machine != "local" && !slices.Contains(scope.ListedMachines, row.machine)) ||
+		(row.subject == row.machine && hostIssues[row.machine])
 }
 
 // EnforcerEvent records one hook or gate execution for R3 liveness verification.

@@ -423,6 +423,7 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 	// 2. Discover and inspect enabled remote hosts concurrently over hardened SSH.
 	// Surface discovery failure as a patrol issue so remote alerts are never silently cleared.
 	var machines []remote.Machine
+	var machineListComplete bool
 	if includeRemotes {
 		var listErr error
 		machines, listErr = remote.ListMachinesStrict(ctx, env.Runner, env.Stderr)
@@ -441,6 +442,8 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 				Title:   "[local] failed to list remote machines",
 				Detail:  patrol.Printable(listErr.Error()),
 			})
+		} else {
+			machineListComplete = true
 		}
 	}
 	rep.Hosts = append(rep.Hosts, localHost)
@@ -516,7 +519,19 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		rep.Feed = filepath.Join(feedsDir, patrolFeedSource+".json")
 
 		if notifyMeta {
-			rep.MetaNotified = notifyMetaPatrolIssues(ctx, env, now, rep.Issues)
+			scope := &store.PatrolNoticeScope{MachineListComplete: machineListComplete}
+			if localSnap.Error == "" {
+				scope.InspectedMachines = append(scope.InspectedMachines, "local")
+			}
+			for _, host := range rep.Hosts {
+				if host.Machine != "local" {
+					scope.ListedMachines = append(scope.ListedMachines, host.Machine)
+					if host.OK {
+						scope.InspectedMachines = append(scope.InspectedMachines, host.Machine)
+					}
+				}
+			}
+			rep.MetaNotified = notifyMetaPatrolIssues(ctx, env, now, rep.Issues, scope)
 		}
 	}
 
@@ -652,7 +667,7 @@ func patrolRemotesQuiet(ctx context.Context, env Env, every time.Duration, notif
 	_ = runPatrolRemotes(ctx, qEnv, every, false, false, notifyMeta, true, false)
 }
 
-func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues []patrolIssue) int {
+func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues []patrolIssue, scope *store.PatrolNoticeScope) int {
 	d, f := loadDeployment(env)
 	if f != nil {
 		return 0
@@ -666,10 +681,11 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 			sanitizeFeedToken(iss.Machine),
 			sanitizeFeedToken(iss.Subject),
 		}
-		if iss.PaneID != "" {
+		episodeKind := sanitizeFeedToken(store.PatrolEpisodeKind(iss.Kind))
+		if iss.PaneID != "" && episodeKind != "orphan_workspace" {
 			keyParts = append(keyParts, sanitizeFeedToken(iss.PaneID))
 		}
-		epKey := "patrol:" + strings.Join(keyParts, ":") + "/" + sanitizeFeedToken(iss.Kind)
+		epKey := "patrol:" + strings.Join(keyParts, ":") + "/" + episodeKind
 		body := iss.Title
 		if iss.Detail != "" {
 			body += "\n" + iss.Detail
@@ -679,13 +695,14 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 			Machine:    iss.Machine,
 			Kind:       iss.Kind,
 			Subject:    iss.Subject,
+			PaneID:     iss.PaneID,
 			Body:       body,
 		})
 	}
 	var sent []store.Message
 	err := writeAndWake(ctx, env, d, now, wakeOpts{}, func(tx *store.Tx) error {
 		var serr error
-		sent, serr = tx.SyncPatrolNotices("patrol:", notices)
+		sent, serr = tx.SyncPatrolNotices("patrol:", notices, scope)
 		return serr
 	})
 	if err != nil {

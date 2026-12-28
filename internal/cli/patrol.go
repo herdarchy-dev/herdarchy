@@ -41,7 +41,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&localOnly, "local-only", false,
 		"inspect only the local host without SSHing to remote machines")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", true,
-		"file one waking note to meta per active patrol episode")
+		"file waking notes to meta for newly opened patrol episodes")
 	cmd.Flags().DurationVar(&every, "every", 0,
 		"expected interval between passes; declares feed liveness (2x interval)")
 	cmd.Flags().BoolVar(&checkClean, "check-clean", false,
