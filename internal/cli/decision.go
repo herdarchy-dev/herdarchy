@@ -91,7 +91,11 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, after
 				in.HeadSHA = wf.headSHA
 			}
 			in.GitCommonDir = wf.gitCommonDir
-			in.ReviewVerifiedByRangeDiff = wf.reviewedByCarryOver
+			in.ReviewVerified = wf.reviewVerified
+			if d.cfg.Review.RequireDifferentFamily && wf.reviewCheckErr != nil {
+				r.failure = reviewGateFailure(wf.reviewCheckErr)
+				return report(env, asJSON, r)
+			}
 			if err := gatecore.CheckWorkflowBeforeMergeAsk(wf.view); err != nil {
 				r.failure = storeFailure(err)
 				return report(env, asJSON, r)
@@ -101,13 +105,19 @@ func runDecisionAsk(ctx context.Context, env Env, in store.DecisionRecord, after
 				return report(env, asJSON, r)
 			}
 		} else if in.HeadSHA != "" {
-			if commonDir, err := review.ResolveGitCommonDir(ctx, env.Runner, cwd); err == nil && commonDir != "" {
+			commonDir, commonErr := review.ResolveGitCommonDir(ctx, env.Runner, cwd)
+			if d.cfg.Review.RequireDifferentFamily && (commonErr != nil || commonDir == "") {
+				r.failure = reviewGateFailure(gatecore.ReviewFamilyUnavailableError("cannot resolve the Git common directory"))
+				return report(env, asJSON, r)
+			}
+			if commonErr == nil && commonDir != "" {
 				in.GitCommonDir = commonDir
-				if _, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA, env.Getenv("HERDR_PANE_ID")); err != nil {
+				_, carriedOver, err := gatecore.VerifyAcceptedReviewOrRangeDiff(ctx, env.Runner, d.root, d.seed(), commonDir, cwd, "", "", in.HeadSHA, env.Getenv("HERDR_PANE_ID"), d.cfg.Review.RequireDifferentFamily)
+				if err != nil {
 					r.failure = reviewGateFailure(err)
 					return report(env, asJSON, r)
-				} else if carriedOver {
-					in.ReviewVerifiedByRangeDiff = true
+				} else if carriedOver || d.cfg.Review.RequireDifferentFamily {
+					in.ReviewVerified = true
 				}
 			}
 		}

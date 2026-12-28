@@ -21,7 +21,7 @@ type WorkflowView struct {
 }
 
 // DeriveRoleWorkflow calculates a role's stage from current HEAD records.
-func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head string, carried bool) (WorkflowView, error) {
+func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head string, reviewVerified, requireVerifiedReview bool) (WorkflowView, error) {
 	v := WorkflowView{Template: role.Workflow, HeadSHA: strings.TrimSpace(head), MaxRework: role.MaxRework}
 	if v.MaxRework == 0 {
 		v.MaxRework = DefaultMaxRework
@@ -43,8 +43,8 @@ func (s *Snapshot) DeriveRoleWorkflow(role RoleRecord, common, branch, head stri
 		if err != nil {
 			return v, err
 		}
-		reviewed := carried
-		if !reviewed && common != "" && v.HeadSHA != "" {
+		reviewed := reviewVerified
+		if !reviewed && !requireVerifiedReview && common != "" && v.HeadSHA != "" {
 			r, ok, err := s.LatestReviewForHead(common, v.HeadSHA)
 			if err != nil {
 				return v, err

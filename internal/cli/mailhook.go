@@ -1042,7 +1042,7 @@ func stopHook(ctx context.Context, env Env, h hook, in hookInput) error {
 				}
 				if !waiting {
 					if workflowEnabled {
-						evErr = gatecore.CheckWorkflowDoneInTx(tx, h.role, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewedByCarryOver)
+						evErr = gatecore.CheckWorkflowDoneInTx(tx, h.role, wf.gitCommonDir, wf.branch, wf.headSHA, wf.reviewVerified, wf.requireVerifiedReview)
 					}
 					if evErr == nil {
 						evErr = gatecore.CheckDoneEvidenceInTx(tx, h.role, ask, isImpl, headSHA)

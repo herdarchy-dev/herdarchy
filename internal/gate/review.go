@@ -26,7 +26,7 @@ func (e *ReviewError) Error() string { return e.Message }
 // allowing carry-over only when the target-base range-diff is unchanged. When a
 // worker with an open ask runs in callerPane, the review must also have seen the
 // prerequisites of that ask as they are now.
-func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner, root string, seed store.Seed, gitCommonDir, cwd, branchOverride, baseRef, headSHA, callerPane string) (store.ReviewRecord, bool, error) {
+func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner, root string, seed store.Seed, gitCommonDir, cwd, branchOverride, baseRef, headSHA, callerPane string, requireDifferentFamily bool) (store.ReviewRecord, bool, error) {
 	var exactRec store.ReviewRecord
 	var exactFound bool
 	var branchRec store.ReviewRecord
@@ -63,6 +63,25 @@ func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner,
 		}); err != nil {
 			return store.ReviewRecord{}, false, err
 		}
+		if requireDifferentFamily {
+			if expectedBase == "" {
+				return store.ReviewRecord{}, false, ReviewFamilyUnavailableError("cannot resolve the target merge base")
+			}
+			families, err := ResolveReviewFamilies(ctx, runner, root, seed, cwd, expectedBase, headSHA, callerPane)
+			if err != nil {
+				return store.ReviewRecord{}, false, ReviewFamilyUnavailableError(fmt.Sprintf("cannot determine implementation families: %v", err))
+			}
+			if len(families) == 0 {
+				return store.ReviewRecord{}, false, reviewFamilyError("review_family_unknown", "no implementer family was found for the current HEAD")
+			}
+			reviewerFamily := ReviewFamilyForBackend(rec.Backend)
+			if reviewerFamily == "" {
+				return store.ReviewRecord{}, false, reviewFamilyError("review_family_unknown", fmt.Sprintf("stored review backend %q has no recognized family", rec.Backend))
+			}
+			if _, same := families[reviewerFamily]; same {
+				return store.ReviewRecord{}, false, reviewFamilyError("review_same_family", fmt.Sprintf("stored review family %s matches an implementer family", reviewerFamily))
+			}
+		}
 		return rec, carriedOver, nil
 	}
 	if exactFound {
@@ -96,6 +115,20 @@ func VerifyAcceptedReviewOrRangeDiff(ctx context.Context, runner command.Runner,
 		Code:    store.CodeReviewRequired,
 		Message: fmt.Sprintf("no ACCEPT review recorded for HEAD %s", shortSHA(headSHA)),
 		Next:    "Run 'herdarchy review' to obtain an ACCEPT verdict for the current HEAD.",
+	}
+}
+
+// ReviewFamilyUnavailableError refuses a stored review when its implementer
+// family cannot be checked against the current HEAD.
+func ReviewFamilyUnavailableError(reason string) *ReviewError {
+	return reviewFamilyError("review_family_unavailable", reason)
+}
+
+func reviewFamilyError(code, message string) *ReviewError {
+	return &ReviewError{
+		Code:    code,
+		Message: message + "; get a review from another family",
+		Next:    "Get a review from another family after resolving the implementation family check.",
 	}
 }
 
