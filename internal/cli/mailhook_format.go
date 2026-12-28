@@ -125,15 +125,14 @@ func negatedBlocked(rest string) bool {
 func deliverText(root string, msgs []store.Message, held *store.Message) (string, error) {
 	fullText := renderMailText(msgs, held, nil, nil)
 	summaries, folded := foldProgressNotes(msgs)
-	firstID := ""
-	if len(msgs) != 0 {
-		firstID = msgs[0].ID
+	text := fullText
+	if len(folded) != 0 {
+		text = renderMailText(msgs, held, summaries, folded)
 	}
-	if len(folded) == 0 {
-		return deliverFullText(root, firstID, fullText)
+	n := utf8.RuneCountInString(text)
+	if len(folded) == 0 && n <= mailInlineLimit {
+		return text, nil
 	}
-
-	text := renderMailText(msgs, held, summaries, folded)
 	dir, err := store.PrivateDir(root, "mail")
 	if err != nil {
 		return "", err
@@ -142,28 +141,8 @@ func deliverText(root string, msgs []store.Message, held *store.Message) (string
 	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(fullText)); err != nil {
 		return "", err
 	}
-	n := utf8.RuneCountInString(text)
 	if n <= mailInlineLimit {
-		return text + fmt.Sprintf("\n[The full, unfolded mail is in %s.]\n", path), nil
-	}
-	shown := []rune(text)[:mailShownLimit]
-	return fmt.Sprintf(
-		"%s\n\n[Cut at %d of %d characters. The full, unfolded mail is in %s.]\n",
-		string(shown), mailShownLimit, n, path), nil
-}
-
-func deliverFullText(root, firstID, text string) (string, error) {
-	n := utf8.RuneCountInString(text)
-	if n <= mailInlineLimit {
-		return text, nil
-	}
-	dir, err := store.PrivateDir(root, "mail")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, firstID+".md")
-	if err := safefs.WritePrivateFile(path, ".mail-*", []byte(text)); err != nil {
-		return "", err
+		return text + fmt.Sprintf("\n[The full mail is in %s.]\n", path), nil
 	}
 	shown := []rune(text)[:mailShownLimit]
 	return fmt.Sprintf(

@@ -2013,7 +2013,7 @@ func TestFoldedMailSavesUnfoldedDelivery(t *testing.T) {
 	foldedText := renderMailText(msgs, nil, summaries, folded)
 	if utf8.RuneCountInString(foldedText) <= mailInlineLimit || len([]rune(got)) > mailInlineLimit ||
 		!strings.Contains(got, fmt.Sprintf("Cut at %d of %d characters", mailShownLimit, utf8.RuneCountInString(foldedText))) ||
-		!strings.Contains(got, "The full, unfolded mail is in "+path) {
+		!strings.Contains(got, "The full mail is in "+path) {
 		t.Fatalf("folded cutoff or file reference is wrong: %d chars\n%s", len([]rune(got)), got[len(got)-200:])
 	}
 	for i := 0; i < 4; i++ {
