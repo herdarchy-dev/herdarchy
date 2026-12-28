@@ -23,7 +23,11 @@ import (
 const mailHookLong = `Run one mail step from a Claude Code hook. Claude Code passes the hook
 input as JSON on standard input.
 
-Each delivery folds older eligible notes from the same sender and non-empty task into a one-line ID summary before the newest note; asks, forwards, replies, taskless notes, and QUESTION notes stay separate, regardless of wake state. When anything is folded, the full, unfolded delivery is saved in the private mail directory.
+Each delivery folds older eligible notes from the same sender and non-empty
+task into a one-line ID summary before the newest note. Asks, forwards,
+replies, taskless notes, and QUESTION notes stay separate, regardless of wake
+state. When anything is folded, the full, unfolded delivery is saved in the
+private mail directory.
 
 An ask is answered only by the end of the turn it was shown to, and a turn
 is shown one ask. Only the Stop hook shows asks, and the store records the

@@ -119,9 +119,10 @@ func negatedBlocked(rest string) bool {
 
 // deliverText renders msgs, oldest first, and says that the turn's last
 // message is filed on held, when it is not nil. Body lines are indented, so
-// that no body can pass for a message header. When the text is longer than
-// mailInlineLimit characters, it is written in full to the mail directory
-// of root, named after the first message, and only its start is returned.
+// that no body can pass for a message header. The length limit applies after
+// folding. When notes are folded, the full delivery is saved in the mail
+// directory of root even if the folded text fits inline. Otherwise, text over
+// the limit is saved there and only its start is returned.
 func deliverText(root string, msgs []store.Message, held *store.Message) (string, error) {
 	fullText := renderMailText(msgs, held, nil, nil)
 	summaries, folded := foldProgressNotes(msgs)
@@ -172,12 +173,7 @@ func foldProgressNotes(msgs []store.Message) (map[int]string, map[int]bool) {
 			ids = append(ids, msgs[i].ID)
 		}
 		latest := indices[len(indices)-1]
-		n := len(ids)
-		noteWord := "notes"
-		if n == 1 {
-			noteWord = "note"
-		}
-		summaries[latest] = fmt.Sprintf("Folded %d older %s (IDs: %s).", n, noteWord, strings.Join(ids, ", "))
+		summaries[latest] = fmt.Sprintf("Folded %d older note(s) (IDs: %s).", len(ids), strings.Join(ids, ", "))
 	}
 	return summaries, folded
 }
