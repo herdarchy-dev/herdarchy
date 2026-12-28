@@ -86,7 +86,7 @@ Before opening `state.sqlite3` read-write, every store command validates file pe
 
 `herdarchy patrol` is a non-LLM, single-pass health check designed to run on a schedule via `herdarchy service install --every 2m --remotes` or `herdarchy mail sweep --remotes --with-patrol`. By default (`--remotes=true`), patrol inspects the local host and all enabled remote `herdr` hosts over SSH for transport and SSH errors, sign-in expiration (`api_auth_expired`), API rate/quota/non-retrying errors (`api_error`), enforcer liveness (`enforcer_down`), Lead health (`due_passed`, `stalled`, `invalid_due`), `blocked` agents, and leftover tabs (`leftover_tab`, `untracked_tabs`).
 
-Active findings are written to `herdarchy-patrol.json` for human visibility and wake `meta` once per episode via `patrol_notices`. See the [Patrol guide](patrol.md) for finding definitions and wake behavior.
+Active findings, with exact codes, are written to `herdarchy-patrol.json` for human visibility. Patrol resolves rows only after a full inspection finds the problem gone, or a successful listing shows the remote machine was removed. Newly opened SSH connection episodes share one waking note per pass while retaining one `patrol_notices` row per machine; other episodes wake `meta` once each. See the [Patrol guide](patrol.md) for finding definitions and wake behavior.
 
 ## Enforcers and verification gates
 

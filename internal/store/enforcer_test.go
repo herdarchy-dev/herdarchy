@@ -56,7 +56,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 				Subject:    store.Meta,
 				Body:       "[local] meta blocked (must not wake meta)",
 			},
-		})
+		}, nil)
 		return serr
 	})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 				Subject:    "gpu-1",
 				Body:       "[gpu-1] SSH unreachable: connection timed out",
 			},
-		})
+		}, nil)
 		return serr
 	})
 	if err != nil {
@@ -110,7 +110,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 				Subject:    "w-2",
 				Body:       "w-2 past due",
 			},
-		})
+		}, nil)
 		return serr
 	})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 				Subject:    "gpu-1",
 				Body:       "[gpu-1] SSH unreachable: connection timed out",
 			},
-		})
+		}, nil)
 		return serr
 	})
 	if err != nil {
@@ -159,7 +159,7 @@ func TestSyncPatrolNoticesDedupResolveRecurAndSkipMeta(t *testing.T) {
 				Subject:    "gpu-1",
 				Body:       "[gpu-1] SSH unreachable: connection timed out",
 			},
-		})
+		}, nil)
 		return serr
 	})
 	if err != nil {
