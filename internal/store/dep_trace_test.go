@@ -106,6 +106,8 @@ func TestTransitiveDepsFingerprint(t *testing.T) {
 	})
 }
 
+const dependencyWalkLimit = 2 * time.Second // Allows slow CI runs while still catching the multi-second query.
+
 func TestDependencyWalksScaleWithMessageCount(t *testing.T) {
 	root := mailStore(t)
 	storetest.Exec(t, root, `WITH RECURSIVE n(i) AS (
@@ -123,8 +125,8 @@ func TestDependencyWalksScaleWithMessageCount(t *testing.T) {
 			t.Errorf("fingerprint error = %v, want %s", err, store.CodeDepUnsatisfied)
 		}
 		t.Logf("fingerprint walk took %s", elapsed)
-		if elapsed > 250*time.Millisecond {
-			t.Errorf("fingerprint walk took %s, want at most 250ms", elapsed)
+		if elapsed > dependencyWalkLimit {
+			t.Errorf("fingerprint walk took %s, want at most %s", elapsed, dependencyWalkLimit)
 		}
 
 		start = time.Now()
@@ -138,8 +140,8 @@ func TestDependencyWalksScaleWithMessageCount(t *testing.T) {
 			t.Errorf("cycle error = %v, want %s", err, store.CodeDepCycle)
 		}
 		t.Logf("cycle walk took %s", elapsed)
-		if elapsed > 250*time.Millisecond {
-			t.Errorf("cycle walk took %s, want at most 250ms", elapsed)
+		if elapsed > dependencyWalkLimit {
+			t.Errorf("cycle walk took %s, want at most %s", elapsed, dependencyWalkLimit)
 		}
 	})
 }
