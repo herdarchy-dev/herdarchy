@@ -43,6 +43,46 @@ func RefusesGitWorktreeRemove(text, home string) bool {
 	return refused
 }
 
+// MaskSSHRemoteCommandArgs hides literal ssh arguments from local path checks.
+// Dynamic words remain visible so checks stay conservative when they cannot
+// determine what the local shell will expand.
+func MaskSSHRemoteCommandArgs(text string) string {
+	if len(text) > MaxLiftBytes {
+		return text
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return text
+	}
+	masked := []byte(text)
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		name, ok := resolveShellWord(call.Args[0])
+		if !ok || filepath.Base(name) != "ssh" {
+			return true
+		}
+		for _, arg := range call.Args[1:] {
+			if _, ok := resolveShellWord(arg); !ok {
+				continue
+			}
+			start, end := int(arg.Pos().Offset()), int(arg.End().Offset())
+			if start < 0 || end > len(masked) {
+				continue
+			}
+			for i := start; i < end; i++ {
+				if masked[i] != '\n' && masked[i] != '\r' {
+					masked[i] = ' '
+				}
+			}
+		}
+		return true
+	})
+	return string(masked)
+}
+
 func topLevelWorktreeCall(file *syntax.File) *syntax.CallExpr {
 	if len(file.Stmts) != 1 || !plainWorktreeStmt(file.Stmts[0]) {
 		return nil

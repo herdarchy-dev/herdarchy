@@ -435,6 +435,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		approvalKey string
 	}
 	var gatedOps []gatedOp
+	localCommandText := gatecore.MaskSSHRemoteCommandArgs(cmdText)
 	if refuses(reGHPRMerge) {
 		effectiveDir := gatecore.LeadingCdCwd(cmdText, cwd)
 		for _, seg := range reCmdSplit.Split(cmdText, -1) {
@@ -444,10 +445,10 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 			gatedOps = append(gatedOps, gatedOp{op: "merge", dir: effectiveDir, command: seg})
 		}
 	}
-	if reChezmoiApply.MatchString(cmdText) {
+	if reChezmoiApply.MatchString(localCommandText) {
 		gatedOps = append(gatedOps, gatedOp{
 			op:  "apply",
-			dir: extractChezmoiSourceDir(cmdText, cwd, cfg.Gate.ChezmoiSources, env.Getenv("HOME")),
+			dir: extractChezmoiSourceDir(localCommandText, cwd, cfg.Gate.ChezmoiSources, env.Getenv("HOME")),
 		})
 	}
 	if len(gatedOps) > 0 {
