@@ -111,7 +111,7 @@ no_waiter_after = "10m"   # unread waking mail with no live waiter reports no_wa
 connect_timeout_seconds = 15   # ssh ConnectTimeout for patrol, mail sweep and mail sync over SSH
 ```
 
-Each SSH call enforces a total deadline of `connect_timeout_seconds` plus 15 seconds for the remote command. Raise `connect_timeout_seconds` when the local machine is heavily loaded or the remote host is reached through a slow `ProxyCommand`.
+Patrol, mail sweep, and mail sync each contact at most two remote hosts at a time, and every SSH call sets `ClearAllForwardings=yes` so that port forwardings in your SSH configuration are not opened. Each SSH call enforces a total deadline of `connect_timeout_seconds` plus 15 seconds for the remote command. Raise `connect_timeout_seconds` when the local machine is heavily loaded or the remote host is reached through a slow `ProxyCommand`.
 
 ## Run a pass
 
