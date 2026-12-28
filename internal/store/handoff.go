@@ -73,14 +73,14 @@ func (s *Snapshot) OpenHandoffForRole(role string) (HandoffRecord, bool, error) 
 	return r, true, nil
 }
 
-// Handoffs returns a role's handoffs, including rename aliases and optionally closed records.
+// Handoffs returns tracked handoffs, optionally filtered by role and open-only state.
 func (s *Snapshot) Handoffs(role string, includeClosed bool) ([]HandoffRecord, error) {
 	query := `SELECT handoff_id, role, from_pane_id, to_pane_id, target_kind, bundle_path, state, created_at, updated_at FROM handoffs`
 	var clauses []string
 	var args []any
 	if role != "" {
-		clauses = append(clauses, "(role IN (SELECT old_role FROM role_renames WHERE new_role = ? AND state = 'applied') OR (role = ? AND updated_at >= COALESCE((SELECT MAX(updated_at) FROM role_renames WHERE new_role = ? AND state = 'applied'), '')))")
-		args = append(args, role, role, role)
+		clauses = append(clauses, "role = ?")
+		args = append(args, role)
 	}
 	if !includeClosed {
 		clauses = append(clauses, "state IN ('preparing', 'staged')")
@@ -109,6 +109,21 @@ func (s *Snapshot) Handoffs(role string, includeClosed bool) ([]HandoffRecord, e
 		return nil, classify(err)
 	}
 	return out, nil
+}
+
+// LastHandoffCommit returns when role's latest handoff was committed, or "" if none was.
+// It follows applied renames and skips handoffs that a name's previous owner committed.
+func (s *Snapshot) LastHandoffCommit(role, paneID string) (string, error) {
+	var at string
+	err := s.tx.QueryRowContext(s.ctx, `
+		WITH names(name, left_at) AS (
+			SELECT old_role, created_at FROM role_renames WHERE new_role = ? AND state = 'applied'
+			UNION ALL SELECT ?, '9999')
+		SELECT COALESCE(MAX(h.updated_at), '') FROM handoffs h JOIN names n ON n.name = h.role
+		WHERE h.state = 'committed' AND (h.to_pane_id = ?
+			OR h.updated_at >= COALESCE((SELECT MAX(p.left_at) FROM names p WHERE p.left_at < n.left_at), ''))`,
+		role, role, paneID).Scan(&at)
+	return at, classify(err)
 }
 
 // OpenAsksForRole returns open asks/forwards addressed to role, oldest first.
