@@ -8,7 +8,7 @@ next: docs/guides/gates-and-evidence
 
 Herdarchy mail routes asks, forwards, replies, and notes between named agent roles. Agent hooks deliver incoming mail to the recipient's pane and automatically file the final message of any turn that was shown an ask. Before using mail commands, initialize your local store as described in the [Store guide](/docs/guides/store/).
 
-Each hook delivery folds older eligible notes from the same sender and non-empty task into a one-line ID summary before the newest note; asks, forwards, replies, taskless notes, and QUESTION notes stay separate, regardless of wake state. When anything is folded, the full, unfolded delivery is saved in the private mail directory.
+Each hook delivery folds older eligible notes from the same sender and non-empty task into a one-line ID summary before the newest note. Asks, forwards, replies, taskless notes, and QUESTION notes stay separate regardless of wake state, and folding saves the full, unfolded delivery in the private mail directory.
 
 ## Message kinds
 

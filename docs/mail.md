@@ -210,7 +210,7 @@ Hook output formats each message with a header line followed by body lines inden
 
 `start` and `prompt` inject unread replies and notes into the agent's context. The `Stop` hook delivers the single ask a turn will answer by blocking the stop and placing the ask in the block reason, prompting Claude Code to continue the turn. After compaction, `start` re-injects the currently held ask into context.
 
-When formatted hook output exceeds 9,000 characters, the hook writes the complete text to `mail/ID.md` in the state root (using the first message's ID), then displays the first 8,000 characters along with the file path.
+When formatted output exceeds 9,000 characters or notes are folded, the hook writes the complete unfolded text to `mail/ID.md` in the state root (using the first message's ID). If the displayed text fits within the inline limit, the hook shows it with the file path; otherwise, it shows the first 8,000 characters along with the path.
 
 ### One ask per turn
 

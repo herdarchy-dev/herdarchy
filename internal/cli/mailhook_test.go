@@ -1884,10 +1884,18 @@ func TestDeliverTextFoldsEligibleNotes(t *testing.T) {
 			if !strings.Contains(got, msgs[len(msgs)-1].Body) || !strings.Contains(got, "Herdarchy mail: "+strconv.Itoa(len(msgs))+" message(s)") {
 				t.Fatalf("newest note or full count missing: %s", got)
 			}
+			oldIDs := make([]string, 0, len(msgs)-1)
 			for _, m := range msgs[:len(msgs)-1] {
+				oldIDs = append(oldIDs, m.ID)
 				if !strings.Contains(got, m.ID) {
 					t.Errorf("summary omitted %s: %s", m.ID, got)
 				}
+			}
+			newest := msgs[len(msgs)-1]
+			summary := fmt.Sprintf("Folded %d older note(s) (IDs: %s).", len(oldIDs), strings.Join(oldIDs, ", "))
+			header := fmt.Sprintf("\n\n--- %s %s from %s", newest.Kind, newest.ID, newest.From)
+			if !strings.Contains(got, summary+header) {
+				t.Fatalf("summary is not immediately before the newest note: %s", got)
 			}
 		}
 	})
