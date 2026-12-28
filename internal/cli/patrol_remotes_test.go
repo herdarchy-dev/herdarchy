@@ -337,7 +337,7 @@ func TestPatrolLocalSnapshotDetectsCodexHookReviewScreen(t *testing.T) {
 	runner := &patrolRemotesRunner{
 		localAgents: `{"result":{"agents":[{"name":"worker-codex","agent":"codex","pane_id":"w1:p1","agent_status":"idle"}]}}`,
 		panes: map[string]string{
-			"w1:p1": "Hooks need review\n3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)",
+			"w1:p1": codexHookReviewPaneOutput,
 		},
 	}
 	env := Env{

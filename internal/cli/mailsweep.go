@@ -61,7 +61,7 @@ active Lead, the Lead gets a quiet note first. If one remains open for 60
 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends
 a waking note to meta.
 
-Each task message has one status line; an exact hook failure may add a restart line. herdr
+Each task message has one status line; a detected hook approval issue may add a separate restart line. herdr
 can show a role working long after it stopped, so its state holds back no
 past_due line. A status that herdr does not document counts as unknown, and
 so does a name that herdr lists twice: that role then gets no unread or
@@ -904,7 +904,7 @@ func (p *sweeper) silentWithNoAsk(role string, state herdr.State) error {
 	return nil
 }
 
-// hookFailures says which waiting Codex roles show the hook-approval failure, read before the store is locked.
+// hookFailures says which waiting Codex roles show a hook-approval issue, read before the store is locked.
 func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map[string]bool {
 	roles, failed := herdr.RolesOf(agents), map[string]bool{}
 	for _, a := range agents {

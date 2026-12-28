@@ -1211,14 +1211,26 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 	if o.kind == "codex" {
-		if paneText, readErr := client.PaneRead(ctx, ref.PaneID); readErr == nil && patrol.DetectCodexHookApprovalFailure(paneText) {
+		paneText, readErr := client.PaneRead(ctx, ref.PaneID)
+		if readErr != nil {
+			cleanupOnFail()
+			r.failure = &failure{
+				code:    "codex_startup_inspection_failed",
+				scope:   "worker",
+				exit:    ExitTempFail,
+				message: "Could not inspect Codex startup output; worker spawn stopped.",
+				next:    "Check Herdr pane-read access, then retry worker spawn.",
+			}
+			return report(env, o.asJSON, r)
+		}
+		if patrol.DetectCodexHookApprovalFailure(paneText) {
 			cleanupOnFail()
 			r.failure = &failure{
 				code:    "codex_hook_approval_required",
 				scope:   "worker",
 				exit:    ExitTempFail,
-				message: "Codex hooks need approval; worker spawn stopped.",
-				next:    "Approve the hooks and restart the Codex session, then retry worker spawn.",
+				message: "Codex hooks need approval; worker spawn stopped before role registration.",
+				next:    "Approve the hooks in a separate Codex session, then retry worker spawn to start a fresh session.",
 			}
 			return report(env, o.asJSON, r)
 		}

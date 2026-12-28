@@ -45,7 +45,7 @@ Agent-pane API findings require a recognized error-banner line among the bottom 
 
 Home workspaces (`~`) and tracked repository workspaces follow dedicated anchor rules for idle bare shells. Patrol never emits `empty_shell_workspace` for `~`; instead, it audits idle bare-shell tabs in `~` even when no tracked roles exist, retains the smallest tab ID as a single anchor, and reports any later idle bare-shell tabs as `empty_shell_tab`. In a tracked role's repository workspace, Patrol retains the smallest repo-root tab as an anchor only when every repo-root tab is an idle bare shell and reports all remaining idle shell tabs.
 
-To keep passes bounded, Patrol skips `working` panes and reads at most 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. When scanning for Codex hook failures, Patrol matches only the documented two-line hook approval error rather than inferring unrelated hook failures.
+To keep passes bounded, Patrol skips `working` panes and reads at most 64 non-working panes per host (`maxPaneReadsPerHost = 64`) in `herdr agent list` order. For Codex hook approval, it recognizes the review screen when the title and `Trust all and continue` option appear together, plus the existing two-line approval failure; unrelated prose does not match.
 
 ## No waiter
 

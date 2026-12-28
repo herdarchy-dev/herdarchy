@@ -406,10 +406,10 @@ Each finding is assigned a cause that determines when it appears in the Inbox fe
 | `past_due`     | An open message is past its due time                                                       | At once                                |
 | `blocked`      | Recipient filed a `BLOCKED` or `QUESTION` note after the ask was shown                     | At once, quoting the verdict line      |
 | `unread`       | A waiting agent has unread waking mail that is not past due                                | On the 2nd consecutive pass            |
-| `hook_failure` | A waiting (`idle`, `done`, or `blocked`) Codex session shows the exact plugin hook approval failure | At once; restart the session           |
+| `hook_failure` | A waiting (`idle`, `done`, or `blocked`) Codex session shows the hook review screen or the existing plugin approval failure | At once; approve hooks and restart the session |
 | `silent`       | A waiting agent has filed nothing its asker can act on                                     | As described below                     |
 
-An agent counts as _waiting_ when `herdr` reports its state as `idle`, `done`, or `blocked`. Each task message produces at most one status row, though an exact `hook_failure` can add a separate restart finding.
+An agent counts as _waiting_ when `herdr` reports its state as `idle`, `done`, or `blocked`. Each task message produces at most one status row, though a detected hook approval issue can add a separate approval-and-restart finding.
 
 - **`past_due`**: Applies to any unanswered ask or unclosed reply past its deadline. Because `herdr` can continue showing an agent as `working` after it has stopped, agent state never suppresses a `past_due` row.
 - **`unread`**: Covers unread waking mail that is not yet past due. One row per agent aggregates all of that agent's unread waking mail and reports the timestamp of the oldest unread message (measuring from the return time for asks returned to unread). For `meta`, the row reports that `meta` is not listening.

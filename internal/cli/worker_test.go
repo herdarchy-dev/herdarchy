@@ -37,6 +37,7 @@ type workerFlowRunner struct {
 	workspaceCloseNotFound bool
 	tabNotFound            bool
 	paneOutput             string
+	paneReadError          bool
 	// busyShell is how many pane process-info answers report a startup
 	// command in the foreground before the shell owns it; -1 means always.
 	busyShell int
@@ -127,6 +128,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		return []byte(`{"result":{"ok":true}}`), nil
 	case "pane read":
+		if r.paneReadError {
+			return nil, errors.New("pane read failed")
+		}
 		return []byte(r.paneOutput), nil
 	case "worktree remove":
 		if r.worktreeRemoveError != nil {
@@ -262,11 +266,11 @@ func TestWorkerSpawnRejectsCodexHookReviewScreen(t *testing.T) {
 	runner := &workerFlowRunner{
 		wtDir:      t.TempDir(),
 		agents:     `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
-		paneOutput: "Hooks need review\n3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n",
+		paneOutput: codexHookReviewPaneOutput,
 	}
 	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-hooks",
 		"--kind", "codex")
-	if code != ExitTempFail || !strings.Contains(errOut, "Codex hooks need approval") || !strings.Contains(errOut, "restart the Codex session") {
+	if code != ExitTempFail || !strings.Contains(errOut, "Codex hooks need approval") || !strings.Contains(errOut, "start a fresh session") {
 		t.Fatalf("modal spawn exit=%d, stderr=%s", code, errOut)
 	}
 	start, read, close := -1, -1, -1
@@ -289,6 +293,30 @@ func TestWorkerSpawnRejectsCodexHookReviewScreen(t *testing.T) {
 	}
 }
 
+func TestWorkerSpawnStopsWhenCodexPaneReadFails(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{
+		wtDir:         t.TempDir(),
+		agents:        `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+		paneReadError: true,
+	}
+	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-read", "--kind", "codex")
+	if code != ExitTempFail || !strings.Contains(errOut, "Could not inspect Codex startup output") {
+		t.Fatalf("unreadable pane spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if !slices.ContainsFunc(runner.calls, func(call []string) bool {
+		return slices.Equal(call, []string{"herdr", "tab", "close", "w1:t9"})
+	}) {
+		t.Fatalf("failed inspection must clean up the unregistered tab: %v", runner.calls)
+	}
+	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "list", "--json")
+	if code != ExitOK || strings.Contains(out, "worker-sol-read") {
+		t.Fatalf("failed inspection was registered: exit=%d out=%s stderr=%s", code, out, errOut)
+	}
+}
+
 func TestWorkerSpawnDoesNotApplyCodexHookGuardToClaude(t *testing.T) {
 	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
 	shellPollInterval = time.Millisecond
@@ -296,7 +324,7 @@ func TestWorkerSpawnDoesNotApplyCodexHookGuardToClaude(t *testing.T) {
 	runner := &workerFlowRunner{
 		wtDir:      t.TempDir(),
 		agents:     `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
-		paneOutput: "Hooks need review\n2. Trust all and continue",
+		paneOutput: codexHookReviewPaneOutput,
 	}
 	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "w-claude", "--kind", "claude")
 	if code != ExitOK {
