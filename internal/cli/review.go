@@ -32,9 +32,7 @@ func newReviewCmd(env Env) *cobra.Command {
 		Long: `Run an isolated read-only independent review and record its verdict.
 After three consecutive REJECTs on one branch, tracked roles with a parent must stop small fixes and end the turn with QUESTION: to that parent, giving the repeated findings and another approach. A newer parent ask or reply is required before reviewing again; workflow roles are also subject to their existing configured limit, and the first limit reached applies.
 In private.toml, [review].require_different_family (false) refuses same-family reviews. [review].profile_order
-chooses the first eligible [review.profiles] name when --backend and --profile are absent.
-When an automatically selected profile hits a classified usage limit, review tries the next eligible profile in order.
-Other failures stop review without fallback.
+chooses the first eligible [review.profiles] name when --backend and --profile are absent; only usage-limit failures advance an automatically selected profile to the next eligible profile.
 Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address Co-authored-by
 trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
 noreply@google.com or antigravity@google.com=agy. No family or unreadable store/Git range refuses.

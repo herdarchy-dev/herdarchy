@@ -25,6 +25,9 @@ type Response struct {
 const ResponseJSONSchema = `{"type":"object","additionalProperties":false,"required":["verdict","deletion_opportunity","findings"],"properties":{"verdict":{"type":"string","enum":["ACCEPT","REJECT"]},"deletion_opportunity":{"type":"string","minLength":1},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","location","impact","evidence"],"properties":{"severity":{"type":"string","enum":["blocker","advisory"]},"location":{"type":"string","minLength":1},"impact":{"type":"string","minLength":1},"evidence":{"type":"string","minLength":1}}}}}}`
 
 var reTruncatedMarker = regexp.MustCompile(`(?i)<\s*truncated\b`)
+var reReviewVerdictField = regexp.MustCompile(`(?i)"verdict"\s*:\s*"(?:ACCEPT|REJECT)"`)
+var reTerminalUsageLimit = regexp.MustCompile(`(?im)^\s*(?:http 429\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit)`)
+var reUsageLimitCode = regexp.MustCompile(`(?i)(rate[_-]?limit|too[_-]?many[_-]?requests|usage[_-]?limit|quota|spend[_-]?limit|credit[_-]?balance)`)
 
 // ContainsTruncationMarker reports whether transport/tool output contains a
 // truncation sentinel such as `<truncated ...>`.
@@ -231,17 +234,13 @@ func extractJSONObject(text string) (string, bool) {
 	return first, first != ""
 }
 
-// TransientClassification describes a transient reviewer failure and whether
-// it is a usage limit eligible for ordered profile fallback.
-type TransientClassification struct {
-	Reason     string
-	UsageLimit bool
-}
-
 // ClassifyTransientError identifies infrastructure, Gateway, rate-limit, quota,
 // budget-guard, or timeout failures. Only usage limits may trigger automatic
 // fallback across review.profile_order; other transient failures remain terminal.
-func ClassifyTransientError(stderr, stdout string) (TransientClassification, bool) {
+func ClassifyTransientError(stderr, stdout string) (bool, string, bool) {
+	if isUsageLimitFailure(stderr, stdout) {
+		return true, "usage limit reached", true
+	}
 	var envelope claudeEnvelope
 	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &envelope) == nil && envelope.Type == "result" {
 		if envelope.APIErrorStatus == 429 {
@@ -251,48 +250,100 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 		} else {
 			stdout = ""
 		}
-	} else if strings.Contains(stdout, `"deletion_opportunity"`) || strings.Contains(stdout, `\"deletion_opportunity\"`) {
+	} else if reReviewVerdictField.MatchString(stdout) || strings.Contains(stdout, `"deletion_opportunity"`) || strings.Contains(stdout, `\"deletion_opportunity\"`) {
 		stdout = ""
 	}
 	combined := strings.ToLower(stderr + "\n" + stdout)
-	if code, _, ok := patrol.DetectQuotaOrAPIStop(combined); ok && (code == patrol.InfraAPIQuotaLimit || code == patrol.InfraAPIRateLimit) {
-		return TransientClassification{Reason: "usage limit reached", UsageLimit: true}, true
-	}
 	patterns := []struct {
-		needle     string
-		reason     string
-		usageLimit bool
+		needle string
+		reason string
 	}{
-		{"http 429", "HTTP 429 rate limit", true},
-		{"status 429", "HTTP 429 rate limit", true},
-		{"status code 429", "HTTP 429 rate limit", true},
-		{"rate limit", "rate limit exceeded", true},
-		{"rate_limit", "rate limit exceeded", true},
-		{"too many requests", "too many requests", true},
-		{"quota exceeded", "quota exhausted", true},
-		{"insufficient_quota", "quota exhausted", true},
-		{"budget guard", "budget guard refused request", true},
-		{"budget exceeded", "budget exhausted", true},
-		{"credits exhausted", "credits exhausted", true},
-		{"connection refused", "gateway/relay connection refused", false},
-		{"connection reset", "gateway/relay connection reset", false},
-		{"no such host", "network/DNS unreachable", false},
-		{"i/o timeout", "network timeout", false},
-		{"context deadline exceeded", "reviewer timed out", false},
-		{"timed out", "reviewer timed out", false},
-		{"502 bad gateway", "HTTP 502 bad gateway", false},
-		{"503 service unavailable", "HTTP 503 service unavailable", false},
-		{"504 gateway timeout", "HTTP 504 gateway timeout", false},
-		{"relay check failed", "gateway relay unavailable", false},
-		{"sign-in expired", "authentication expired", false},
-		{"please run /login", "authentication expired", false},
-		{"http 401", "gateway authentication failed", false},
-		{"401 unauthorized", "gateway authentication failed", false},
+		{"http 429", "HTTP 429 rate limit"},
+		{"status 429", "HTTP 429 rate limit"},
+		{"status code 429", "HTTP 429 rate limit"},
+		{"rate limit", "rate limit exceeded"},
+		{"rate_limit", "rate limit exceeded"},
+		{"too many requests", "too many requests"},
+		{"quota exceeded", "quota exhausted"},
+		{"insufficient_quota", "quota exhausted"},
+		{"budget guard", "budget guard refused request"},
+		{"budget exceeded", "budget exhausted"},
+		{"credits exhausted", "credits exhausted"},
+		{"connection refused", "gateway/relay connection refused"},
+		{"connection reset", "gateway/relay connection reset"},
+		{"no such host", "network/DNS unreachable"},
+		{"i/o timeout", "network timeout"},
+		{"context deadline exceeded", "reviewer timed out"},
+		{"timed out", "reviewer timed out"},
+		{"502 bad gateway", "HTTP 502 bad gateway"},
+		{"503 service unavailable", "HTTP 503 service unavailable"},
+		{"504 gateway timeout", "HTTP 504 gateway timeout"},
+		{"relay check failed", "gateway relay unavailable"},
+		{"sign-in expired", "authentication expired"},
+		{"please run /login", "authentication expired"},
+		{"http 401", "gateway authentication failed"},
+		{"401 unauthorized", "gateway authentication failed"},
 	}
 	for _, p := range patterns {
 		if strings.Contains(combined, p.needle) {
-			return TransientClassification{Reason: p.reason, UsageLimit: p.usageLimit}, true
+			return true, p.reason, false
 		}
 	}
-	return TransientClassification{}, false
+	return false, "", false
+}
+
+func isUsageLimitFailure(stderr, stdout string) bool {
+	if reReviewVerdictField.MatchString(stdout) {
+		return false
+	}
+	if structuredUsageLimit(stderr) || structuredUsageLimit(stdout) {
+		return true
+	}
+	var envelope claudeEnvelope
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &envelope) == nil && envelope.Type == "result" {
+		return envelope.APIErrorStatus == 429 ||
+			((envelope.IsError || (envelope.Subtype != "" && envelope.Subtype != "success")) && terminalUsageLimitText(envelope.Result))
+	}
+	return terminalUsageLimitText(stderr) || terminalUsageLimitText(stdout)
+}
+
+func structuredUsageLimit(output string) bool {
+	for _, candidate := range append(strings.Split(output, "\n"), output) {
+		var document struct {
+			Type, Code string
+			Error      struct {
+				Type, Code, Message string
+				ErrorCode           string `json:"error_code"`
+				CodexErrorInfo      string `json:"codexErrorInfo"`
+				Details             struct {
+					ErrorCode string `json:"error_code"`
+				} `json:"details"`
+				Status int
+			} `json:"error"`
+			Status int
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(candidate)), &document) != nil {
+			continue
+		}
+		err := document.Error
+		if isUsageLimitCode(document.Type + document.Code + err.Type + err.Code + err.ErrorCode + err.CodexErrorInfo + err.Details.ErrorCode) {
+			return true
+		}
+		if (err.Type != "" || err.Code != "" || err.Message != "") &&
+			(document.Status == 429 || err.Status == 429) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUsageLimitCode(value string) bool {
+	return reUsageLimitCode.MatchString(value)
+}
+
+func terminalUsageLimitText(output string) bool {
+	if code, _, ok := patrol.DetectQuotaOrAPIStop(output); ok && (code == patrol.InfraAPIQuotaLimit || code == patrol.InfraAPIRateLimit) {
+		return true
+	}
+	return reTerminalUsageLimit.MatchString(patrol.StripANSI(output))
 }
