@@ -161,6 +161,10 @@ func runWorkerCLI(ctx context.Context, rep *replay, runner command.Runner, paneI
 
 func runWorkerCLIWithConfig(ctx context.Context, rep *replay, runner command.Runner, paneID, configText string, args ...string) (int, string, string) {
 	rep.config(configText)
+	if rep.env["HERDR_SOCKET_PATH"] == "" {
+		socketPath, _ := startTabMoveSocket(rep.t, nil)
+		rep.env = map[string]string{"HERDR_SOCKET_PATH": socketPath}
+	}
 	if len(args) > 2 && args[0] == "worker" {
 		switch args[1] {
 		case "spawn":
@@ -190,7 +194,7 @@ func runWorkerCLIWithConfig(ctx context.Context, rep *replay, runner command.Run
 			case "HERDR_PANE_ID":
 				return paneID
 			}
-			return ""
+			return rep.env[k]
 		},
 		Runner: runner,
 		Now:    func() time.Time { return time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC) },
@@ -251,7 +255,6 @@ type leadPlacementRunner struct {
 	workspaces    string
 	paneLists     map[string]string
 	gitTopLevels  map[string]string
-	protectedWS   string
 	started       bool
 	failStart     bool
 	failTabCreate bool
@@ -276,15 +279,8 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	switch args[0] + " " + args[1] {
 	case "agent list":
 		agents := `{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/tmp","agent_status":"working"}`
-		if r.protectedWS != "" {
-			agents += `,{"name":"lead-holder","agent":"codex","pane_id":"w2:p-other","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"}`
-		}
 		if r.started {
-			if r.protectedWS != "" {
-				agents += `,{"name":"lead-sample","agent":"claude","pane_id":"w2:p9","tab_id":"w2:t9","workspace_id":"w2","agent_status":"working"}`
-			} else {
-				agents += `,{"name":"lead-sample","agent":"claude","pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}`
-			}
+			agents += `,{"name":"lead-sample","agent":"claude","pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new","agent_status":"working"}`
 		}
 		return []byte(`{"result":{"agents":[` + agents + `]}}`), nil
 	case "workspace list":
@@ -294,9 +290,6 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 	case "tab create":
 		if r.failTabCreate {
 			return nil, errors.New("tab create failed")
-		}
-		if r.protectedWS != "" {
-			return []byte(`{"result":{"tab":{"tab_id":"w2:t9"},"root_pane":{"pane_id":"w2:p9","tab_id":"w2:t9","workspace_id":"w2"}}}`), nil
 		}
 		return []byte(`{"result":{"tab":{"tab_id":"w-new:t9"},"root_pane":{"pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new"}}}`), nil
 	case "pane process-info":
@@ -308,34 +301,16 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 		r.started = true
 		return []byte(`{"result":{"ok":true}}`), nil
 	case "tab list":
-		if r.protectedWS != "" {
-			return []byte(`{"result":{"tabs":[{"tab_id":"w2:t1","workspace_id":"w2","number":1},{"tab_id":"w2:t9","workspace_id":"w2","number":9}]}}`), nil
-		}
 		return []byte(`{"result":{"tabs":[{"tab_id":"w-new:t1","workspace_id":"w-new","number":1},{"tab_id":"w-new:t9","workspace_id":"w-new","number":9}]}}`), nil
 	case "pane list":
-		if r.protectedWS != "" && len(args) >= 4 && args[2] == "--workspace" && args[3] == r.protectedWS {
-			panes := `{"result":{"panes":[{"pane_id":"w2:p-other","tab_id":"w2:t1","workspace_id":"w2"}`
-			if r.started {
-				panes += `,{"pane_id":"w2:p9","tab_id":"w2:t9","workspace_id":"w2","agent_status":"working"}`
-			}
-			return []byte(panes + `]}}`), nil
-		}
 		if len(args) >= 4 && args[2] == "--workspace" {
 			if panes, ok := r.paneLists[args[3]]; ok {
 				return []byte(panes), nil
 			}
 		}
-		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t1","workspace_id":"w-new","agent_status":"working"}]}}`), nil
+		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new","agent_status":"working"}]}}`), nil
 	case "tab get":
-		if r.protectedWS != "" {
-			return []byte(`{"result":{"tab":{"tab_id":"w2:t9","workspace_id":"w2","label":"9"}}}`), nil
-		}
-		return []byte(`{"result":{"tab":{"tab_id":"w-new:t1","workspace_id":"w-new","label":"1"}}}`), nil
-	case "pane move":
-		if r.failArrange {
-			return nil, errors.New("pane move failed")
-		}
-		return []byte(`{"result":{"ok":true}}`), nil
+		return []byte(`{"result":{"tab":{"tab_id":"w-new:t9","workspace_id":"w-new","label":"9"}}}`), nil
 	case "tab rename", "tab close", "workspace close":
 		return []byte(`{"result":{"ok":true}}`), nil
 	default:
@@ -428,6 +403,8 @@ func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
 	shellPollInterval = time.Millisecond
 	rep := newReplay(t, clock, clock)
 	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+	socketPath, moveCount := startTabMoveSocket(t, nil)
+	rep.env = map[string]string{"HERDR_SOCKET_PATH": socketPath}
 	code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
 		"--kind", "claude", "--as", "lead", "--repo", "/tmp/repo")
 	if code != ExitOK {
@@ -443,8 +420,7 @@ func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
 		"workspace create --no-focus --cwd /tmp/repo --label sample",
 		"tab create --no-focus --workspace w-new --cwd " + leadDir,
 		"agent start lead-sample --kind claude --pane w-new:p9",
-		"pane move w-new:p1 --new-tab --no-focus",
-		"tab rename w-new:t1 🤖 🚧 lead-sample",
+		"tab rename w-new:t9 🤖 🚧 lead-sample",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in calls: %s", want, joined)
@@ -452,34 +428,12 @@ func TestWorkerSpawnLeadCreatesAndArrangesInPrimaryWorkspace(t *testing.T) {
 	}
 	if strings.Index(joined, "workspace create") > strings.Index(joined, "tab create") ||
 		strings.Index(joined, "tab create") > strings.Index(joined, "agent start") ||
-		strings.Index(joined, "agent start") > strings.Index(joined, "pane move") {
-		t.Fatalf("lead spawn steps are out of order: %s", joined)
+		strings.Index(joined, "agent start") > strings.Index(joined, "pane list") || moveCount.Load() != 1 {
+		t.Fatalf("lead spawn steps are out of order or arrangement was skipped: %s", joined)
 	}
 	code, out, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "list", "--json")
-	if code != ExitOK || !strings.Contains(out, `"workspace_id":"w-new"`) || !strings.Contains(out, `"tab_id":"w-new:t1"`) {
+	if code != ExitOK || !strings.Contains(out, `"workspace_id":"w-new"`) || !strings.Contains(out, `"tab_id":"w-new:t9"`) {
 		t.Fatalf("saved role placement: code=%d out=%s err=%s", code, out, errOut)
-	}
-}
-
-func TestWorkerSpawnLeadKeepsItsTabWhenAnotherLeadHoldsFirstTab(t *testing.T) {
-	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
-	shellPollInterval = time.Millisecond
-	rep := newReplay(t, clock, clock)
-	addLeadFirstTabRole(t, rep.harness, "lead-holder", store.TierLead, "w2:p-other", "stale-tab")
-	runner := &leadPlacementRunner{
-		protectedWS: "w2",
-		workspaces:  `{"result":{"workspaces":[{"workspace_id":"w2","worktree":{"repo_root":"/synthetic/repository","is_linked_worktree":false}}]}}`,
-	}
-	configText := soloConfig + "\n[handoff]\nlead_first_tab = true\n[naming.engines]\n\"*\" = \"sol\"\n"
-	if code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
-		"worker", "spawn", "lead-sample", "--kind", "claude", "--as", "lead", "--repo", "/synthetic/repository", "--workspace", "w2"); code != ExitOK {
-		t.Fatalf("spawn Lead: exit=%d, stderr=%s", code, errOut)
-	}
-	if got := rep.rows("SELECT tab_id FROM roles WHERE role='lead-sample'"); len(got) != 1 || got[0] != "w2:t9" {
-		t.Fatalf("spawned Lead tab_id = %v, want its live tab [w2:t9]", got)
-	}
-	if strings.Contains(fmt.Sprint(runner.calls), "pane move") {
-		t.Fatalf("spawn moved a pane while another Lead held the first tab: %v", runner.calls)
 	}
 }
 
@@ -530,6 +484,13 @@ func TestWorkerSpawnLeadClosesCreatedWorkspaceAfterFailure(t *testing.T) {
 				failStart:     tc.failStart,
 				failArrange:   tc.failArrange,
 			}
+			socketPath, _ := startTabMoveSocket(t, func(string, int) error {
+				if tc.failArrange {
+					return errors.New("synthetic tab move failure")
+				}
+				return nil
+			})
+			rep.env = map[string]string{"HERDR_SOCKET_PATH": socketPath}
 			code, _, errOut := runWorkerCLI(context.Background(), rep, runner, "w1:p1", "worker", "spawn", "lead-sample",
 				"--kind", "claude", "--as", "lead", "--repo", "/synthetic/repository")
 			if code != ExitTempFail {

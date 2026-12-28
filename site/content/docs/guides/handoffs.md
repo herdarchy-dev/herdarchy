@@ -70,7 +70,7 @@ Running `herdarchy handoff abort --id ID` transitions an uncommitted handoff to 
 
 ## Meta's tab
 
-To keep Meta alone in the first tab of its workspace across handoffs, add the `[handoff]` table to `herdarchy.toml` or `private.toml`:
+To keep Meta's tab first and active Lead tabs immediately after it across handoffs, add the `[handoff]` table to `herdarchy.toml` or `private.toml`:
 
 ```toml
 [handoff]
@@ -78,4 +78,4 @@ meta_first_tab = true
 meta_tab_label = "Meta"
 ```
 
-With these options enabled, every Meta handoff commit restores that layout by moving other panes out of the first tab as needed, unless another active Meta or Lead already holds it. In that case, Herdarchy leaves every pane in place and records Meta's live tab. The outgoing pane is then closed by default; `--keep-old` retains it, while other evicted panes stay in their new tabs. You can also enforce the same layout at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).
+With these options enabled, a Meta handoff commit arranges the tabs of active local Meta and Lead roles at the front of the workspace, with Meta first and Leads in their current order. It moves whole tabs, preserving their IDs and labels, and leaves other tabs in their current order. The outgoing pane is then closed by default; `--keep-old` retains it. You can also enforce this order at any time with [`handoff arrange-meta`](/docs/reference/cli/handoff/arrange-meta/).

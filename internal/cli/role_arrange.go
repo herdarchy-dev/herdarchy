@@ -18,7 +18,7 @@ func newRoleArrangeCmd(env Env) *cobra.Command {
 	var label string
 	cmd := &cobra.Command{
 		Use:   "arrange [ROLE | --all] [--label LABEL] [--json]",
-		Short: "Arrange an active Meta or Lead without evicting another active role",
+		Short: "Arrange active Meta and Lead tabs at the front of their workspace",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return done(runRoleArrange(cmd.Context(), env, strings.Join(args, " "), all, cmd.Flags().Changed("label"), label, asJSON))
@@ -104,7 +104,6 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 		return reject("herdr_unavailable", "herdr", ExitTempFail, err.Error(), "Retry when 'herdr agent list' answers.")
 	}
 	targets := make(map[string]*herdr.Agent, len(selected))
-	workspaces := map[string]bool{}
 	for _, role := range selected {
 		i := slices.IndexFunc(agents, func(a herdr.Agent) bool {
 			return a.Name == role.Role || a.Name == "" && role.PaneID != "" && a.PaneID == role.PaneID
@@ -113,10 +112,6 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 			return reject(store.CodeRoleNotFound, "orchestration", ExitRefused, fmt.Sprintf("active role %q is not live in herdr", role.Role), "Start the role in herdr or refresh its tracked pane, then retry.")
 		}
 		target := &agents[i]
-		if all && target.WorkspaceID != "" && workspaces[target.WorkspaceID] {
-			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused, "active roles share a workspace; move one role to a separate workspace before using --all", "")
-		}
-		workspaces[target.WorkspaceID] = true
 		targets[role.Role] = target
 	}
 	var results []arrangeMetaResult
@@ -129,7 +124,7 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 				effectiveLabel = strings.TrimSpace(label)
 			}
 		}
-		arranged, arrangeErr := arrangeRoleTab(ctx, env.Runner, d.root, d.local.MachineID, saved.Role, target.PaneID, target.TabID, target.WorkspaceID, true, effectiveLabel)
+		arranged, arrangeErr := arrangeRoleTab(ctx, env, d.root, d.local.MachineID, saved.Role, target.PaneID, true, effectiveLabel)
 		changed := arranged.TabID != "" && (saved.PaneID != target.PaneID || saved.TabID != arranged.TabID || arranged.WorkspaceID != "" && saved.WorkspaceID != arranged.WorkspaceID)
 		tabID, workspaceID := saved.TabID, saved.WorkspaceID
 		if arranged.TabID != "" {
@@ -153,11 +148,6 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 			}
 		}
 		saved.PaneID, saved.TabID, saved.WorkspaceID = target.PaneID, tabID, workspaceID
-		if arranged.BlockingRole != "" {
-			return reject(store.CodeHierarchyRefused, "orchestration", ExitRefused,
-				fmt.Sprintf("first tab is held by active role %q; refusing to move role %q", arranged.BlockingRole, saved.Role),
-				"Move the active role out of the first tab, then retry.")
-		}
 		if arrangeErr == nil && arranged.TabID != "" && effectiveLabel == "" {
 			syncPaneTabTitle(ctx, env, saved.PaneID)
 		}

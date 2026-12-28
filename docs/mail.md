@@ -297,7 +297,7 @@ An interrupted turn does not immediately return its set-aside ask to unread, bec
 If a `Stop`, `StopFailure`, or `Interrupt` arrives with a `prompt_id` different from the turn holding an ask, the earlier turn ended without answering it. Herdarchy returns the ask to unread, sends a non-waking note to the asker, and lets the new `Stop` show the ask again.
 
 When a session starts with a new session ID, runs `/clear`, or resumes a cut-off turn, every ask shown to the previous session returns to unread and its asker receives a note. The new session then shows or wakes for those asks at its first `Stop`.
-With `lead_first_tab = true` under `[handoff]`, a Lead's session-start hook arranges its tab only when the first tab does not hold another active Meta or Lead. On a conflict, it moves no pane and refreshes the role's stored tab ID from the live pane list.
+With `lead_first_tab = true` under `[handoff]`, a Lead's session-start hook puts active local Meta and Lead tabs first in the workspace, with Meta first and Leads in their current order. It resolves role tabs from stored pane IDs matched against live panes.
 
 After context compaction inside an active turn, `start` leaves the turn state untouched and re-injects the held ask into context in case the compaction summary omitted it.
 
