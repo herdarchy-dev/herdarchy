@@ -377,6 +377,8 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 `herdarchy mail sweep` evaluates pending PR dependencies and flushes pending outbound relays before checking `herdr agent list` and the local store. It identifies open mail that no agent is acting on and rewrites the Inbox feed file with one row per finding. A waiting ask with a failed prerequisite stays open, appears as `dep_failed`, and sends one waking note to its sender. A finding leaves the feed on the first pass where its cause no longer holds.
 
+For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
+
 Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
 
 Nothing in this repository schedules `mail sweep` automatically. Run it periodically—for example every two minutes from a launchd agent or systemd timer—passing `--every 2m` so the feed publishes a `staleAfterMs` liveness bound equal to twice the interval.

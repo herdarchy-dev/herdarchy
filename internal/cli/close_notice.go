@@ -61,10 +61,25 @@ func notifySurfaceCloseBestEffort(ctx context.Context, env Env, d deployment, cl
 		now = env.Now()
 	}
 	_ = writeAndWake(ctx, env, d, now, wakeOpts{}, func(tx *store.Tx) error {
-		if _, err := tx.Send(store.Message{
-			From: store.Patrol, To: store.Meta, Kind: store.KindNote, Body: body, Wakes: false,
-		}, store.Patrol); err != nil {
-			return err
+		notifyMeta := true
+		if n.Actor != "" && n.Role != "" {
+			actor, actorOK, err := tx.Role(n.Actor)
+			if err != nil {
+				return err
+			}
+			role, roleOK, err := tx.Role(n.Role)
+			if err != nil {
+				return err
+			}
+			notifyMeta = !(actorOK && actor.Tier == store.TierLead && actor.State == store.RoleActive &&
+				roleOK && role.Tier == store.TierWorker && role.ParentRole == actor.Role)
+		}
+		if notifyMeta {
+			if _, err := tx.Send(store.Message{
+				From: store.Patrol, To: store.Meta, Kind: store.KindNote, Body: body, Wakes: false,
+			}, store.Patrol); err != nil {
+				return err
+			}
 		}
 		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
 			Enforcer: "close_notice", Role: n.Role, Decision: "ok", Detail: body,

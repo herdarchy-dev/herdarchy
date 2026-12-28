@@ -709,5 +709,11 @@ func notifyMetaPatrolIssues(ctx context.Context, env Env, now time.Time, issues 
 		fmt.Fprintf(env.Stderr, "herdarchy patrol: notify meta warning: %v\n", err)
 		return 0
 	}
-	return len(sent)
+	metaNotified := 0
+	for _, msg := range sent {
+		if msg.To == store.Meta {
+			metaNotified++
+		}
+	}
+	return metaNotified
 }

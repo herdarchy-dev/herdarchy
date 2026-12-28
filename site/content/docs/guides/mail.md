@@ -95,6 +95,8 @@ herdarchy mail sweep --every 2m
 
 On macOS, `herdarchy service install --every 2m` installs a background LaunchAgent for this sweep; on Linux, schedule the command yourself with systemd or cron because Herdarchy runs no sweep unless scheduled. Each pass classifies unhandled mail by cause:
 
+For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
+
 | Cause          | What it reports                                                                   |
 | -------------- | --------------------------------------------------------------------------------- |
 | `user_ask`     | An open ask or forward addressed to you.                                          |

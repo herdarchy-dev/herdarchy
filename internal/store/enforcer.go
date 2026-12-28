@@ -51,17 +51,22 @@ func PatrolEpisodeKind(kind string) string {
 }
 
 type patrolNoticeRow struct {
-	resolved string
-	machine  string
-	kind     string
-	subject  string
+	resolved  string
+	machine   string
+	kind      string
+	subject   string
+	notified  string
+	recipient string
 }
 
+const patrolNoticeLeadEscalationAfter = 60 * time.Minute
+
 // SyncPatrolNotices reconciles the active set of patrol/sweep episodes with
-// patrol_notices and files one waking note from patrol to meta for each newly
-// opened (or reopened after resolution) episode. Episodes that disappear from
-// active (matching keyPrefix when non-empty) are marked resolved so a later
-// recurrence will notify once again.
+// patrol_notices and files notices for newly opened (or reopened after
+// resolution) episodes. Local blocked and leftover_tab episodes for a Worker
+// with an active Lead parent go to that Lead first; unresolved episodes then
+// escalate to meta. Episodes that disappear from active (matching keyPrefix
+// when non-empty) are marked resolved so a later recurrence starts again.
 // A nil scope resolves every inactive episode; a non-nil scope limits resolution
 // to inspected machines, removed hosts, or cleared host issues. New SSH connection episodes share one waking note per pass.
 func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, scope *PatrolNoticeScope) ([]Message, error) {
@@ -97,7 +102,10 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 
 	// Load existing rows under keyPrefix.
 	rows, err := t.tx.QueryContext(t.ctx,
-		`SELECT episode_key, resolved_at, machine, kind, subject FROM patrol_notices WHERE ? = '' OR substr(episode_key, 1, ?) = ?`,
+		`SELECT n.episode_key, n.resolved_at, n.machine, n.kind, n.subject,
+		       n.notified_at, COALESCE(m.recipient, '')
+		 FROM patrol_notices n LEFT JOIN messages m ON m.message_id = n.message_id
+		 WHERE ? = '' OR substr(n.episode_key, 1, ?) = ?`,
 		keyPrefix, utf8.RuneCountInString(keyPrefix), keyPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read patrol_notices: %w", err)
@@ -106,7 +114,8 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 	for rows.Next() {
 		var k string
 		var row patrolNoticeRow
-		if err := rows.Scan(&k, &row.resolved, &row.machine, &row.kind, &row.subject); err != nil {
+		if err := rows.Scan(&k, &row.resolved, &row.machine, &row.kind, &row.subject,
+			&row.notified, &row.recipient); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan patrol_notices: %w", err)
 		}
@@ -164,44 +173,75 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 		}
 	}
 
-	// Select newly opened episodes, coalescing inputs that share a wake group.
-	var pending [][]PatrolNoticeInput
-	groupIndexes := map[string]int{}
+	// Select newly opened episodes and due escalations, coalescing the same
+	// SSH connection group as before.
+	type noticeGroup struct {
+		to     string
+		wakes  bool
+		inputs []PatrolNoticeInput
+	}
+	type noticeGroupKey struct {
+		group string
+		to    string
+		wakes bool
+	}
+	var pending []noticeGroup
+	groupIndexes := map[noticeGroupKey]int{}
 	for _, key := range activeKeys {
 		in := activeMap[key]
+		to, wakes := Meta, true
 		if row, ok := existing[key]; ok && row.resolved == "" {
-			continue
+			if row.recipient == Meta || row.recipient == "" {
+				continue
+			}
+			lead, err := patrolNoticeLeadRecipient(t, in)
+			if err != nil {
+				return nil, err
+			}
+			notifiedAt, err := time.Parse(time.RFC3339Nano, row.notified)
+			if lead != "" && row.recipient == lead && err == nil && t.now.Sub(notifiedAt) < patrolNoticeLeadEscalationAfter {
+				continue
+			}
+		} else {
+			lead, err := patrolNoticeLeadRecipient(t, in)
+			if err != nil {
+				return nil, err
+			}
+			if lead != "" {
+				to, wakes = lead, false
+			}
 		}
 		groupKey := "episode:" + key
 		if PatrolEpisodeKind(in.Kind) == "ssh_connection" {
 			groupKey = "ssh_connection"
 		}
-		if i, ok := groupIndexes[groupKey]; ok {
-			pending[i] = append(pending[i], in)
+		groupID := noticeGroupKey{group: groupKey, to: to, wakes: wakes}
+		if i, ok := groupIndexes[groupID]; ok {
+			pending[i].inputs = append(pending[i].inputs, in)
 		} else {
-			groupIndexes[groupKey] = len(pending)
-			pending = append(pending, []PatrolNoticeInput{in})
+			groupIndexes[groupID] = len(pending)
+			pending = append(pending, noticeGroup{to: to, wakes: wakes, inputs: []PatrolNoticeInput{in}})
 		}
 	}
 
 	var sent []Message
 	for _, group := range pending {
-		bodies := make([]string, 0, len(group))
-		for _, in := range group {
+		bodies := make([]string, 0, len(group.inputs))
+		for _, in := range group.inputs {
 			bodies = append(bodies, strings.TrimSpace(in.Body))
 		}
 		body := strings.Join(bodies, "\n\n")
 		msg, err := t.Send(Message{
 			From:  Patrol,
-			To:    Meta,
+			To:    group.to,
 			Kind:  KindNote,
 			Body:  body,
-			Wakes: true,
+			Wakes: group.wakes,
 		}, Patrol)
 		if err != nil {
-			return nil, fmt.Errorf("send patrol notice group %s: %w", group[0].EpisodeKey, err)
+			return nil, fmt.Errorf("send patrol notice group %s: %w", group.inputs[0].EpisodeKey, err)
 		}
-		for _, in := range group {
+		for _, in := range group.inputs {
 			if _, err := t.tx.ExecContext(t.ctx, `
 			INSERT INTO patrol_notices (episode_key, machine, kind, subject, message_id, notified_at, resolved_at)
 			VALUES (?, ?, ?, ?, ?, ?, '')
@@ -219,6 +259,27 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 		sent = append(sent, msg)
 	}
 	return sent, nil
+}
+
+func patrolNoticeLeadRecipient(t *Tx, in PatrolNoticeInput) (string, error) {
+	if in.Machine != "local" || (in.Kind != "blocked" && in.Kind != "leftover_tab") {
+		return "", nil
+	}
+	worker, ok, err := t.Role(in.Subject)
+	if err != nil {
+		return "", err
+	}
+	if !ok || worker.Tier != TierWorker || worker.State != RoleActive || worker.ParentRole == "" {
+		return "", nil
+	}
+	lead, ok, err := t.Role(worker.ParentRole)
+	if err != nil {
+		return "", err
+	}
+	if !ok || lead.Tier != TierLead || lead.State != RoleActive {
+		return "", nil
+	}
+	return lead.Role, nil
 }
 
 func patrolNoticeCanResolve(row patrolNoticeRow, scope *PatrolNoticeScope, hostIssues map[string]bool) bool {

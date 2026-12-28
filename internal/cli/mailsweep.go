@@ -51,6 +51,11 @@ no longer holds.
             sent.
   hook_failure  A waiting Codex role's pane shows the exact hook-approval failure, in place of silent: restart it.
 
+For local blocked and leftover_tab episodes about an active Worker under an
+active Lead, the Lead gets a quiet note first. If one remains open for 60
+minutes, or the Worker/Lead relationship stops qualifying, the next pass sends
+a waking note to meta.
+
 Each task message has one status line; an exact hook failure may add a restart line. herdr
 can show a role working long after it stopped, so its state holds back no
 past_due line. A status that herdr does not document counts as unknown, and
@@ -109,7 +114,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&withPatrol, "with-patrol", false,
 		"also run cross-host patrol and refresh the herdarchy-patrol Inbox feed")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", false,
-		"file one waking note to meta per unhandled gone/past_due/silent sweep episode (enabled automatically with --with-patrol)")
+		"notify meta of unhandled episodes; eligible local blocked/leftover Workers go to their Lead first (enabled with --with-patrol)")
 	cmd.Flags().BoolVar(&autoCleanup, "auto-cleanup", false,
 		"also run safe low/medium-risk tracked-role cleanup (never touches meta, untracked tabs, dirty worktrees, open asks, or active children)")
 	cmd.Flags().DurationVar(&every, "every", 0,
