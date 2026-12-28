@@ -25,6 +25,13 @@ type DriverResult struct {
 	RawLogPath      string
 	Transient       bool
 	TransientReason string
+	UsageLimit      bool
+}
+
+func (res *DriverResult) markTransient(classification TransientClassification) {
+	res.Transient = true
+	res.TransientReason = classification.Reason
+	res.UsageLimit = classification.UsageLimit
 }
 
 // RunOptions configures one backend invocation.
@@ -85,6 +92,10 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 			res.RawLogPath = saveFailureLog("agy-precmd-", preOut, preErr)
 			res.Transient = true
 			res.TransientReason = fmt.Sprintf("review pre_command failed: %v", err)
+			if classification, transient := ClassifyTransientError(preErr, preOut); transient && classification.UsageLimit {
+				res.UsageLimit = true
+				res.TransientReason = classification.Reason
+			}
 			return res, errors.New(res.TransientReason)
 		}
 	}
@@ -218,10 +229,9 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 			res.TransientReason = "agy reviewer timed out"
 			return res, errors.New(res.TransientReason)
 		}
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("agy review transient failure (%s): %w", reason, runErr)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("agy review transient failure (%s): %w", classification.Reason, runErr)
 		}
 		return res, fmt.Errorf("agy review failed: %w", runErr)
 	}
@@ -229,10 +239,9 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	resp, err := ParseAgyEnvelope(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("agy-review-failure-", stdout, stderr)
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("agy review transient failure (%s): %w", reason, err)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("agy review transient failure (%s): %w", classification.Reason, err)
 		}
 		return res, err
 	}
@@ -356,10 +365,9 @@ func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
 			res.TransientReason = "codex reviewer timed out"
 			return res, errors.New(res.TransientReason)
 		}
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("codex review transient failure (%s): %w", reason, runErr)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("codex review transient failure (%s): %w", classification.Reason, runErr)
 		}
 		return res, fmt.Errorf("codex review failed: %w", runErr)
 	}
@@ -370,10 +378,9 @@ func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	resp, err := ParseAndValidateResponse(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("codex review transient failure (%s): %w", reason, err)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("codex review transient failure (%s): %w", classification.Reason, err)
 		}
 		return res, err
 	}
@@ -430,10 +437,9 @@ func runClaude(ctx context.Context, opts RunOptions) (DriverResult, error) {
 			res.TransientReason = "claude reviewer timed out"
 			return res, errors.New(res.TransientReason)
 		}
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("claude review transient failure (%s): %w", reason, runErr)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("claude review transient failure (%s): %w", classification.Reason, runErr)
 		}
 		return res, fmt.Errorf("claude review failed: %w", runErr)
 	}
@@ -444,10 +450,9 @@ func runClaude(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	resp, err := ParseClaudeEnvelope(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("claude-review-failure-", stdout, stderr)
-		if transient, reason := ClassifyTransientError(stderr, stdout); transient {
-			res.Transient = true
-			res.TransientReason = reason
-			return res, fmt.Errorf("claude review transient failure (%s): %w", reason, err)
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
+			res.markTransient(classification)
+			return res, fmt.Errorf("claude review transient failure (%s): %w", classification.Reason, err)
 		}
 		return res, err
 	}

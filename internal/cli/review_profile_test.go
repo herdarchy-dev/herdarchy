@@ -27,7 +27,7 @@ func TestSelectReviewProfileReplacesBackendConfig(t *testing.T) {
 			},
 		},
 	}
-	selected, backend, unset, failure := selectReviewProfile(cfg, "example-alt", true, "", nil)
+	selected, backend, unset, failure := selectReviewProfile(cfg, "example-alt", true, "", false, nil)
 	if failure != nil {
 		t.Fatalf("selectReviewProfile: %v", failure)
 	}
@@ -50,7 +50,7 @@ func TestSelectReviewProfilePassesAgyHostAuth(t *testing.T) {
 		Profiles: map[string]config.ReviewProfile{
 			"oauth": {Backend: "agy", UseHostAuth: true},
 		},
-	}, "oauth", true, "", nil)
+	}, "oauth", true, "", false, nil)
 	if failure != nil || backend != "agy" || !selected.Agy.UseHostAuth {
 		t.Fatalf("selected=%+v backend=%q failure=%v", selected.Agy, backend, failure)
 	}
@@ -152,17 +152,17 @@ func TestReviewFamilyRefusalAndAutomaticProfile(t *testing.T) {
 	cfg := config.Review{RequireDifferentFamily: true, ProfileOrder: []string{"first", "second"}, Profiles: map[string]config.ReviewProfile{
 		"first": {Backend: "codex"}, "second": {Backend: "claude"},
 	}}
-	_, backend, _, failure := selectReviewProfile(cfg, "", false, "", map[string]struct{}{"codex": {}})
+	_, backend, _, failure := selectReviewProfile(cfg, "", false, "", false, map[string]struct{}{"codex": {}})
 	if failure != nil || backend != "claude" {
 		t.Fatalf("ordered choice = %q, %v; want claude", backend, failure)
 	}
 	cfg.Profiles["second"] = config.ReviewProfile{Backend: "agy"}
-	_, _, _, failure = selectReviewProfile(cfg, "", false, "", map[string]struct{}{"codex": {}, "claude": {}, "agy": {}})
+	_, _, _, failure = selectReviewProfile(cfg, "", false, "", false, map[string]struct{}{"codex": {}, "claude": {}, "agy": {}})
 	if failure == nil || failure.code != "review_same_family" || !strings.Contains(failure.message, "no reviewer is left") {
 		t.Fatalf("all families excluded error = %+v", failure)
 	}
 	cfg.RequireDifferentFamily = false
-	_, backend, _, failure = selectReviewProfile(cfg, "", false, "", nil)
+	_, backend, _, failure = selectReviewProfile(cfg, "", false, "", false, nil)
 	if failure != nil || backend != "codex" {
 		t.Fatalf("disabled rule order = %q, %v; want codex", backend, failure)
 	}

@@ -33,6 +33,8 @@ func newReviewCmd(env Env) *cobra.Command {
 After three consecutive REJECTs on one branch, tracked roles with a parent must stop small fixes and end the turn with QUESTION: to that parent, giving the repeated findings and another approach. A newer parent ask or reply is required before reviewing again; workflow roles are also subject to their existing configured limit, and the first limit reached applies.
 In private.toml, [review].require_different_family (false) refuses same-family reviews. [review].profile_order
 chooses the first eligible [review.profiles] name when --backend and --profile are absent.
+When an automatically selected profile hits a classified usage limit, review tries the next eligible profile in order.
+Other failures stop review without fallback.
 Families union active roles on the resolved worktree (or caller Worker if none owns it) and exact-address Co-authored-by
 trailers since merge base: noreply@openai.com=codex, noreply@anthropic.com=claude,
 noreply@google.com or antigravity@google.com=agy. No family or unreadable store/Git range refuses.
@@ -49,6 +51,7 @@ Unknown reviewer or implementer families and unavailable Git ranges refuse the s
 				baseRef:      baseRef,
 				prBodyFile:   prBodyFile,
 				backend:      backend,
+				backendSet:   cmd.Flags().Changed("backend"),
 				profile:      profile,
 				profileSet:   cmd.Flags().Changed("profile"),
 				cwd:          cwd,
@@ -84,6 +87,7 @@ type reviewFlags struct {
 	baseRef      string
 	prBodyFile   string
 	backend      string
+	backendSet   bool
 	profile      string
 	profileSet   bool
 	cwd          string
@@ -110,13 +114,18 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		r.failure = f
 		return report(env, fl.asJSON, r)
 	}
+	autoProfileOrder := !fl.profileSet && !fl.backendSet && strings.TrimSpace(fl.backend) == "" && len(d.cfg.Review.ProfileOrder) > 0
+	var autoProfileNames []string
 	reviewConfig, backend, unsetEnv := d.cfg.Review, fl.backend, []string(nil)
 	if !d.cfg.Review.RequireDifferentFamily {
 		var pf *failure
-		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, nil)
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, fl.backendSet, nil)
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
+		}
+		if autoProfileOrder {
+			autoProfileNames = reviewProfileOrderCandidates(d.cfg.Review, nil)
 		}
 	}
 	if strings.TrimSpace(fl.criteriaFile) != "" && strings.TrimSpace(fl.criteriaText) != "" {
@@ -197,10 +206,13 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			return familyRefusal("review_family_unknown", "no implementer family was found from active roles or recognized Co-authored-by trailers", "Add a Co-authored-by trailer using noreply@openai.com, noreply@anthropic.com, noreply@google.com, or antigravity@google.com, or run from the active tracked Worker worktree.")
 		}
 		var pf *failure
-		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, families)
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, fl.backendSet, families)
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
+		}
+		if autoProfileOrder {
+			autoProfileNames = reviewProfileOrderCandidates(d.cfg.Review, families)
 		}
 		reviewerFamily := gatecore.ReviewFamilyForBackend(backend)
 		if reviewerFamily == "" {
@@ -292,14 +304,45 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	}
 
 	selfExe, _ := os.Executable()
-	driverRes, runErr := review.Run(ctx, review.RunOptions{
-		Backend:  backend,
-		Config:   reviewConfig,
-		UnsetEnv: unsetEnv,
-		RepoRoot: pkt.RepoRoot,
-		SelfExe:  selfExe,
-		Prompt:   pkt.RenderedPrompt,
-	})
+	attemptProfiles := []string{""}
+	if autoProfileOrder {
+		attemptProfiles = autoProfileNames
+	}
+	var driverRes review.DriverResult
+	var runErr error
+	var exhaustedProfiles []string
+	allProfilesUsageLimited := false
+	for i, profileName := range attemptProfiles {
+		if i > 0 {
+			var pf *failure
+			reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, profileName, true, "", false, families)
+			if pf != nil {
+				r.failure = pf
+				return report(env, fl.asJSON, r)
+			}
+		}
+		driverRes, runErr = review.Run(ctx, review.RunOptions{
+			Backend:  backend,
+			Config:   reviewConfig,
+			UnsetEnv: unsetEnv,
+			RepoRoot: pkt.RepoRoot,
+			SelfExe:  selfExe,
+			Prompt:   pkt.RenderedPrompt,
+		})
+		if runErr == nil || !autoProfileOrder || !driverRes.UsageLimit {
+			break
+		}
+		exhaustedProfiles = append(exhaustedProfiles, fmt.Sprintf("%s (%s)", profileName, driverRes.TransientReason))
+		if i+1 < len(attemptProfiles) {
+			if env.Stderr != nil {
+				_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped after %s; trying next profile %q\n", profileName, driverRes.TransientReason, attemptProfiles[i+1])
+			}
+			continue
+		}
+		allProfilesUsageLimited = true
+		runErr = fmt.Errorf("review profiles exhausted after usage limits: %s", strings.Join(exhaustedProfiles, "; "))
+		break
+	}
 	if runErr != nil {
 		msg := runErr.Error()
 		if driverRes.RawLogPath != "" {
@@ -312,6 +355,9 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			exit = ExitTempFail
 			code = "review_backend_unavailable"
 			next = "Report BLOCKED to the user and wait for Gateway/quota recovery or explicit user direction before switching backends."
+		}
+		if allProfilesUsageLimited {
+			next = "Wait for one of the configured usage limits to recover, then re-run 'herdarchy review'."
 		}
 		recordGateEventBestEffort(ctx, env, "review", false, msg)
 		r.failure = &failure{code: code, scope: "review", exit: exit, message: msg, next: next}
@@ -415,14 +461,11 @@ func checkReviewRejectLimit(ctx context.Context, root string, seed store.Seed, g
 	return streak, refused, err
 }
 
-func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, families map[string]struct{}) (config.Review, string, []string, *failure) {
-	if !profileSet && strings.TrimSpace(backend) == "" {
-		for _, name := range cfg.ProfileOrder {
-			_, excluded := families[gatecore.ReviewFamilyForBackend(cfg.Profiles[name].Backend)]
-			if !cfg.RequireDifferentFamily || !excluded {
-				profileName, profileSet = name, true
-				break
-			}
+func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, backendSet bool, families map[string]struct{}) (config.Review, string, []string, *failure) {
+	if !profileSet && !backendSet && strings.TrimSpace(backend) == "" {
+		candidates := reviewProfileOrderCandidates(cfg, families)
+		if len(candidates) > 0 {
+			profileName, profileSet = candidates[0], true
 		}
 		if !profileSet && cfg.RequireDifferentFamily && len(cfg.ProfileOrder) > 0 {
 			message, next := "no profile in review.profile_order is independent of implementer families", "Add a configured profile from a different reviewer family to review.profile_order."
@@ -479,6 +522,20 @@ func selectReviewProfile(cfg config.Review, profileName string, profileSet bool,
 		}
 	}
 	return selected, selectedBackend, profile.UnsetEnv, nil
+}
+
+func reviewProfileOrderCandidates(cfg config.Review, families map[string]struct{}) []string {
+	candidates := make([]string, 0, len(cfg.ProfileOrder))
+	for _, name := range cfg.ProfileOrder {
+		if cfg.RequireDifferentFamily {
+			family := gatecore.ReviewFamilyForBackend(cfg.Profiles[name].Backend)
+			if _, excluded := families[family]; excluded {
+				continue
+			}
+		}
+		candidates = append(candidates, name)
+	}
+	return candidates
 }
 
 func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error {

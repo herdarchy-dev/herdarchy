@@ -229,10 +229,17 @@ func extractJSONObject(text string) (string, bool) {
 	return first, first != ""
 }
 
+// TransientClassification describes a transient reviewer failure and whether
+// it is a usage limit eligible for ordered profile fallback.
+type TransientClassification struct {
+	Reason     string
+	UsageLimit bool
+}
+
 // ClassifyTransientError identifies infrastructure, Gateway, rate-limit, quota,
-// budget-guard, or timeout failures that must exit 75 instead of triggering
-// automatic model fallback or recording a REJECT verdict.
-func ClassifyTransientError(stderr, stdout string) (bool, string) {
+// budget-guard, or timeout failures. Only usage limits may trigger automatic
+// fallback across review.profile_order; other transient failures remain terminal.
+func ClassifyTransientError(stderr, stdout string) (TransientClassification, bool) {
 	// Inspect stderr primarily; include stdout only when it does not look like a
 	// normal review verdict payload so prose discussing e.g. diff_budget or line
 	// numbers never misclassifies a schema error as a transient outage.
@@ -242,39 +249,40 @@ func ClassifyTransientError(stderr, stdout string) (bool, string) {
 		combined += "\n" + strings.ToLower(trimmedOut)
 	}
 	patterns := []struct {
-		needle string
-		reason string
+		needle     string
+		reason     string
+		usageLimit bool
 	}{
-		{"http 429", "HTTP 429 rate limit"},
-		{"status 429", "HTTP 429 rate limit"},
-		{"status code 429", "HTTP 429 rate limit"},
-		{"rate limit", "rate limit exceeded"},
-		{"rate_limit", "rate limit exceeded"},
-		{"too many requests", "too many requests"},
-		{"quota exceeded", "quota exhausted"},
-		{"insufficient_quota", "quota exhausted"},
-		{"budget guard", "budget guard refused request"},
-		{"budget exceeded", "budget exhausted"},
-		{"credits exhausted", "credits exhausted"},
-		{"connection refused", "gateway/relay connection refused"},
-		{"connection reset", "gateway/relay connection reset"},
-		{"no such host", "network/DNS unreachable"},
-		{"i/o timeout", "network timeout"},
-		{"context deadline exceeded", "reviewer timed out"},
-		{"timed out", "reviewer timed out"},
-		{"502 bad gateway", "HTTP 502 bad gateway"},
-		{"503 service unavailable", "HTTP 503 service unavailable"},
-		{"504 gateway timeout", "HTTP 504 gateway timeout"},
-		{"relay check failed", "gateway relay unavailable"},
-		{"sign-in expired", "authentication expired"},
-		{"please run /login", "authentication expired"},
-		{"http 401", "gateway authentication failed"},
-		{"401 unauthorized", "gateway authentication failed"},
+		{"http 429", "HTTP 429 rate limit", true},
+		{"status 429", "HTTP 429 rate limit", true},
+		{"status code 429", "HTTP 429 rate limit", true},
+		{"rate limit", "rate limit exceeded", true},
+		{"rate_limit", "rate limit exceeded", true},
+		{"too many requests", "too many requests", true},
+		{"quota exceeded", "quota exhausted", true},
+		{"insufficient_quota", "quota exhausted", true},
+		{"budget guard", "budget guard refused request", true},
+		{"budget exceeded", "budget exhausted", true},
+		{"credits exhausted", "credits exhausted", true},
+		{"connection refused", "gateway/relay connection refused", false},
+		{"connection reset", "gateway/relay connection reset", false},
+		{"no such host", "network/DNS unreachable", false},
+		{"i/o timeout", "network timeout", false},
+		{"context deadline exceeded", "reviewer timed out", false},
+		{"timed out", "reviewer timed out", false},
+		{"502 bad gateway", "HTTP 502 bad gateway", false},
+		{"503 service unavailable", "HTTP 503 service unavailable", false},
+		{"504 gateway timeout", "HTTP 504 gateway timeout", false},
+		{"relay check failed", "gateway relay unavailable", false},
+		{"sign-in expired", "authentication expired", false},
+		{"please run /login", "authentication expired", false},
+		{"http 401", "gateway authentication failed", false},
+		{"401 unauthorized", "gateway authentication failed", false},
 	}
 	for _, p := range patterns {
 		if strings.Contains(combined, p.needle) {
-			return true, p.reason
+			return TransientClassification{Reason: p.reason, UsageLimit: p.usageLimit}, true
 		}
 	}
-	return false, ""
+	return TransientClassification{}, false
 }

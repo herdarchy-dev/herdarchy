@@ -676,7 +676,7 @@ if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-com
 			},
 		},
 	})
-	if err == nil || !res429.Transient {
+	if err == nil || !res429.Transient || !res429.UsageLimit {
 		t.Fatalf("expected transient error on 429, got res=%+v err=%v", res429, err)
 	}
 	if res429.RawLogPath != "" {
@@ -838,7 +838,7 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 			Claude:         config.ReviewClaudeConfig{Command: fakeClaude429, Model: "claude-opus-5-5"},
 		},
 	})
-	if err == nil || !res429.Transient || res429.Model != "claude-opus-5-5" {
+	if err == nil || !res429.Transient || !res429.UsageLimit || res429.Model != "claude-opus-5-5" {
 		t.Fatalf("expected transient 429, got res=%+v err=%v", res429, err)
 	}
 	if res429.RawLogPath != "" {
@@ -846,5 +846,31 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 		if fi, serr := os.Stat(res429.RawLogPath); serr != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("expected 0600 failure log, got fi=%v err=%v", fi, serr)
 		}
+	}
+}
+
+func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
+	cases := []struct {
+		name       string
+		stderr     string
+		usageLimit bool
+	}{
+		{name: "429", stderr: "HTTP 429 rate limit exceeded", usageLimit: true},
+		{name: "rate limit", stderr: "rate_limit reached", usageLimit: true},
+		{name: "quota", stderr: "insufficient_quota", usageLimit: true},
+		{name: "budget guard", stderr: "budget guard refused request", usageLimit: true},
+		{name: "budget", stderr: "budget exceeded", usageLimit: true},
+		{name: "credits", stderr: "credits exhausted", usageLimit: true},
+		{name: "network", stderr: "connection reset by peer"},
+		{name: "service unavailable", stderr: "503 service unavailable"},
+		{name: "authentication", stderr: "401 unauthorized"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classification, transient := ClassifyTransientError(tc.stderr, "")
+			if !transient || classification.UsageLimit != tc.usageLimit {
+				t.Fatalf("classification=%+v transient=%v, want usageLimit=%v", classification, transient, tc.usageLimit)
+			}
+		})
 	}
 }
