@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
@@ -1842,6 +1843,188 @@ func TestWaitStopsWhenItsParentIsGone(t *testing.T) {
 	}
 	if _, err := os.Stat(h.waiterFile(session)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the lock file remains: %v", err)
+	}
+}
+
+func formattedTestMessage(id, from, kind, task, body string) store.Message {
+	return store.Message{
+		ID: id, From: from, To: "reader", Kind: kind, TaskID: task, Body: body,
+		SentAt: time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC),
+	}
+}
+
+func TestDeliverTextFoldsEligibleNotes(t *testing.T) {
+	t.Run("two and three notes", func(t *testing.T) {
+		for _, msgs := range [][]store.Message{
+			{
+				formattedTestMessage("note-a", "writer-a", store.KindNote, "task-a", "older two-note update"),
+				formattedTestMessage("note-b", "writer-a", store.KindNote, "task-a", "newest two-note update"),
+			},
+			{
+				formattedTestMessage("note-c", "writer-a", store.KindNote, "task-a", "oldest three-note update"),
+				formattedTestMessage("note-d", "writer-a", store.KindNote, "task-a", "middle three-note update"),
+				formattedTestMessage("note-e", "writer-a", store.KindNote, "task-a", "newest three-note update"),
+			},
+		} {
+			root := newMailHarness(t).storeRoot()
+			got, err := deliverText(root, msgs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "mail", msgs[0].ID+".md")
+			saved, err := os.ReadFile(path)
+			if err != nil || string(saved) != renderMailText(msgs, nil, nil, nil) || !strings.Contains(got, path) {
+				t.Fatalf("folded delivery did not preserve its full text at %s: %v", path, err)
+			}
+			for _, m := range msgs[:len(msgs)-1] {
+				if strings.Contains(got, m.Body) {
+					t.Errorf("folded body %q remains visible", m.Body)
+				}
+			}
+			if !strings.Contains(got, msgs[len(msgs)-1].Body) || !strings.Contains(got, "Herdarchy mail: "+strconv.Itoa(len(msgs))+" message(s)") {
+				t.Fatalf("newest note or full count missing: %s", got)
+			}
+			oldIDs := make([]string, 0, len(msgs)-1)
+			for _, m := range msgs[:len(msgs)-1] {
+				oldIDs = append(oldIDs, m.ID)
+				if !strings.Contains(got, m.ID) {
+					t.Errorf("summary omitted %s: %s", m.ID, got)
+				}
+			}
+			newest := msgs[len(msgs)-1]
+			summary := fmt.Sprintf("Folded %d older note(s) (IDs: %s).", len(oldIDs), strings.Join(oldIDs, ", "))
+			header := fmt.Sprintf("\n\n--- %s %s from %s", newest.Kind, newest.ID, newest.From)
+			if !strings.Contains(got, summary+header) {
+				t.Fatalf("summary is not immediately before the newest note: %s", got)
+			}
+		}
+	})
+
+	t.Run("sender and task groups", func(t *testing.T) {
+		msgs := []store.Message{
+			formattedTestMessage("a-old", "writer-a", store.KindNote, "task-a", "a old"),
+			formattedTestMessage("b-old", "writer-a", store.KindNote, "task-b", "b old"),
+			formattedTestMessage("c-old", "writer-b", store.KindNote, "task-a", "c old"),
+			formattedTestMessage("a-new", "writer-a", store.KindNote, "task-a", "a new"),
+			formattedTestMessage("b-new", "writer-a", store.KindNote, "task-b", "b new"),
+			formattedTestMessage("c-new", "writer-b", store.KindNote, "task-a", "c new"),
+		}
+		got, err := deliverText(newMailHarness(t).storeRoot(), msgs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"Folded 1 older note(s) (IDs: a-old).", "Folded 1 older note(s) (IDs: b-old).", "Folded 1 older note(s) (IDs: c-old).", "a new", "b new", "c new"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %s", want, got)
+			}
+		}
+		for _, hidden := range []string{"a old", "b old", "c old"} {
+			if strings.Contains(got, hidden) {
+				t.Errorf("folded body %q remains visible", hidden)
+			}
+		}
+	})
+
+	t.Run("waking BLOCKED note", func(t *testing.T) {
+		msgs := []store.Message{
+			formattedTestMessage("blocked-old", "writer-a", store.KindNote, "task-a", "progress"),
+			formattedTestMessage("blocked-new", "writer-a", store.KindNote, "task-a", "BLOCKED waiting on input"),
+		}
+		msgs[1].Wakes = true
+		got, err := deliverText(newMailHarness(t).storeRoot(), msgs, nil)
+		if err != nil || !strings.Contains(got, "Folded 1 older note(s) (IDs: blocked-old).") || !strings.Contains(got, "BLOCKED waiting on input") {
+			t.Fatalf("waking BLOCKED note was not folded normally: %s, %v", got, err)
+		}
+	})
+
+	t.Run("QUESTION stays between folded notes", func(t *testing.T) {
+		msgs := []store.Message{
+			formattedTestMessage("progress-old", "writer-a", store.KindNote, "task-a", "old progress"),
+			formattedTestMessage("question", "writer-a", store.KindNote, "task-a", "QUESTION: choose a direction"),
+			formattedTestMessage("progress-new", "writer-a", store.KindNote, "task-a", "new progress"),
+		}
+		got, err := deliverText(newMailHarness(t).storeRoot(), msgs, nil)
+		if err != nil || !strings.Contains(got, "QUESTION: choose a direction") || !strings.Contains(got, "Folded 1 older note(s) (IDs: progress-old).") || strings.Contains(got, "old progress") {
+			t.Fatalf("QUESTION handling: %s, %v", got, err)
+		}
+		if strings.Index(got, "QUESTION: choose a direction") > strings.Index(got, "Folded 1 older note(s)") {
+			t.Fatalf("QUESTION note moved after the summary: %s", got)
+		}
+	})
+
+	t.Run("asks replies forwards and taskless notes stay visible", func(t *testing.T) {
+		msgs := []store.Message{
+			formattedTestMessage("progress-old", "writer-a", store.KindNote, "task-a", "old progress"),
+			formattedTestMessage("ask", "writer-a", store.KindAsk, "task-a", "ask body"),
+			formattedTestMessage("reply", "writer-a", store.KindReply, "task-a", "reply body"),
+			formattedTestMessage("forward", "writer-a", store.KindForward, "task-a", "forward body"),
+			formattedTestMessage("taskless-old", "writer-a", store.KindNote, "", "taskless old"),
+			formattedTestMessage("taskless-new", "writer-a", store.KindNote, "", "taskless new"),
+			formattedTestMessage("progress-new", "writer-a", store.KindNote, "task-a", "new progress"),
+		}
+		got, err := deliverText(newMailHarness(t).storeRoot(), msgs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"Folded 1 older note(s) (IDs: progress-old).", "--- ask ask from writer-a", "--- reply reply from writer-a", "--- forward forward from writer-a", "taskless old", "taskless new", "new progress"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %s", want, got)
+			}
+		}
+	})
+}
+
+func TestFoldedMailSavesUnfoldedDelivery(t *testing.T) {
+	msgs := make([]store.Message, 0, 8)
+	for i := 0; i < 4; i++ {
+		task := fmt.Sprintf("task-%d", i)
+		from := fmt.Sprintf("writer-%d", i)
+		msgs = append(msgs,
+			formattedTestMessage(fmt.Sprintf("old-%d", i), from, store.KindNote, task, "superseded"),
+			formattedTestMessage(fmt.Sprintf("new-%d", i), from, store.KindNote, task, strings.Repeat("x", 2400)),
+		)
+	}
+	root := newMailHarness(t).storeRoot()
+	got, err := deliverText(root, msgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "mail", msgs[0].ID+".md")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := renderMailText(msgs, nil, nil, nil); string(saved) != want {
+		t.Fatal("saved file does not contain the full unfolded delivery")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode: %v, %v", info, err)
+	}
+	summaries, folded := foldProgressNotes(msgs)
+	foldedText := renderMailText(msgs, nil, summaries, folded)
+	if utf8.RuneCountInString(foldedText) <= mailInlineLimit || len([]rune(got)) > mailInlineLimit ||
+		!strings.Contains(got, fmt.Sprintf("Cut at %d of %d characters", mailShownLimit, utf8.RuneCountInString(foldedText))) ||
+		!strings.Contains(got, "The full mail is in "+path) {
+		t.Fatalf("folded cutoff or file reference is wrong: %d chars\n%s", len([]rune(got)), got[len(got)-200:])
+	}
+	for i := 0; i < 4; i++ {
+		if strings.Contains(foldedText, "superseded") || !strings.Contains(foldedText, fmt.Sprintf("new-%d", i)) {
+			t.Fatalf("folded text lost a newest note or kept an older body (%d)", i)
+		}
+	}
+}
+
+func TestFoldedMailFileFailureIsReturned(t *testing.T) {
+	root := filepath.Join(newMailHarness(t).storeRoot(), "not-a-directory")
+	if err := os.WriteFile(root, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgs := []store.Message{
+		formattedTestMessage("old", "writer-a", store.KindNote, "task-a", "old"),
+		formattedTestMessage("new", "writer-a", store.KindNote, "task-a", "new"),
+	}
+	if _, err := deliverText(root, msgs, nil); err == nil {
+		t.Fatal("expected private mail file write to fail")
 	}
 }
 

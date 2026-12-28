@@ -4,6 +4,8 @@ Herdarchy carries mail—asks that require an answer, replies that answer them, 
 
 Agents send messages with `herdarchy mail send` and never poll the store directly. Instead, agent lifecycle hooks (`--host claude|codex|agy`) present incoming mail to the agent and file the final message of a turn as the answer to the ask shown to that turn, while `herdarchy mail sweep` flags unhandled mail.
 
+Each hook delivery folds older eligible notes from the same sender and non-empty task into a one-line ID summary before the newest note; asks, forwards, replies, taskless notes, and QUESTION notes stay separate, regardless of wake state. When anything is folded, the full, unfolded delivery is saved in the private mail directory.
+
 ## Roles
 
 A caller's role is the active local SQLite role whose `pane_id` matches `HERDR_PANE_ID`; no CLI flag overrides this identity. A blank live agent name does not affect caller resolution. When no active role is bound to the pane, Herdarchy resolves `meta` only if `herdr` lists that same pane with the exact name `meta`. Caller resolution does not use session IDs or working directories.
@@ -208,7 +210,7 @@ Hook output formats each message with a header line followed by body lines inden
 
 `start` and `prompt` inject unread replies and notes into the agent's context. The `Stop` hook delivers the single ask a turn will answer by blocking the stop and placing the ask in the block reason, prompting Claude Code to continue the turn. After compaction, `start` re-injects the currently held ask into context.
 
-When formatted hook output exceeds 9,000 characters, the hook writes the complete text to `mail/ID.md` in the state root (using the first message's ID), then displays the first 8,000 characters along with the file path.
+When formatted output exceeds 9,000 characters or notes are folded, the hook writes the complete unfolded text to `mail/ID.md` in the state root (using the first message's ID). If the displayed text fits within the inline limit, the hook shows it with the file path; otherwise, it shows the first 8,000 characters along with the path.
 
 ### One ask per turn
 
