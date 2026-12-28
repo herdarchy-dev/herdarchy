@@ -883,6 +883,7 @@ func TestClassifyTransientErrorBoundaries(t *testing.T) {
 		{"codex network after transcript", limit + "\nERROR: " + network, "", true, false},
 		{"claude generic envelope", limit, fmt.Sprintf(claudeError, "request failed"), true, true},
 		{"claude JSON in result", "", fmt.Sprintf(claudeError, `{"type":"error","error":{"type":"rate_limit_error"}}`), true, true},
+		{"claude bare code", "API Error: 429 {\"error\":{\"code\":429}}", "", true, true},
 		{"claude status", "", `{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limited"}`, true, true},
 		{"claude reject", "", fmt.Sprintf(`{"type":"result","subtype":"success","result":%q}`, reject), false, false},
 		{"claude auth", "", fmt.Sprintf(claudeError, auth), true, false},

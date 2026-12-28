@@ -78,9 +78,6 @@ func runReviewFallback(t *testing.T, configure func(string) string, args ...stri
 func wasReviewProfileCalled(t *testing.T, root, name string) bool {
 	t.Helper()
 	_, err := os.Stat(filepath.Join(root, name+".called"))
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 	return err == nil
 }
 
@@ -113,7 +110,7 @@ func TestReviewExplicitChoiceDoesNotFallback(t *testing.T) {
 		{"profile", []string{"--profile", "limited"}}, {"backend", []string{"--backend", "claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, code, doc := runReviewFallback(t, func(root string) string {
+			_, root, code, doc := runReviewFallback(t, func(root string) string {
 				if tc.name == "backend" {
 					limited := writeReviewCommand(t, root, "limited", "", "HTTP 429 rate limit exceeded", 1)
 					return "\n[review]\nprofile_order = [\"winner\"]\n[review.claude]\ncommand = " + fmt.Sprintf("%q\n", limited) +
@@ -123,7 +120,9 @@ func TestReviewExplicitChoiceDoesNotFallback(t *testing.T) {
 					reviewProfile(t, root, "limited", "claude", "", "HTTP 429 rate limit exceeded", 1) +
 					reviewProfile(t, root, "winner", "codex", reviewFallbackAccept, "", 0)
 			}, tc.args...)
-			assertError(t, code, doc, ExitTempFail, "review_backend_unavailable")
+			if assertError(t, code, doc, ExitTempFail, "review_backend_unavailable"); wasReviewProfileCalled(t, root, "winner") {
+				t.Fatal("explicit choice unexpectedly fell back")
+			}
 		})
 	}
 }

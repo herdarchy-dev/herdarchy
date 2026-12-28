@@ -29,7 +29,7 @@ var reTruncatedMarker = regexp.MustCompile(`(?i)<\s*truncated\b`)
 
 // reReviewerText marks reviewer output, including malformed or escaped verdicts and successful agy envelopes.
 var reReviewerText = regexp.MustCompile(`(?i:verdict\W{0,8}(?:accept|reject)\b|deletion_opportunity|"status"\s*:\s*"success")|\b(?:ACCEPT|REJECT)\b`)
-var reTerminalUsageLimit = regexp.MustCompile(`(?i)^\s*(?:(?:api )?error:?\s*)?(?:http 429\b|resource_exhausted\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit)`)
+var reTerminalUsageLimit = regexp.MustCompile(`(?i)^\s*(?:(?:api )?error:?\s*429\b|(?:(?:api )?error:?\s*)?(?:http 429\b|resource_exhausted\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit))`)
 var reUsageLimitCode = regexp.MustCompile(`(?i)(\b429\b|resource[_-]?exhausted|budget[_-]?exceeded|rate[_-]?limit|too[_-]?many[_-]?requests|usage[_-]?limit|quota|spend[_-]?limit|credit[_-]?balance)`)
 
 // ContainsTruncationMarker reports whether transport/tool output contains a
