@@ -184,8 +184,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					Kind:    "enforcer_down",
 					Subject: subject,
 					PaneID:  patrol.Printable(a.PaneID),
-					Title:   fmt.Sprintf("[%s] %s's Codex hooks are failing; restart the session", machineLabel, subject),
-					Detail:  "The pane shows the exact `plugin contents changed; hook approval required` failure. Restart this session so its hooks can run.",
+					Title:   fmt.Sprintf("[%s] %s's Codex hooks need approval; restart the session", machineLabel, subject),
+					Detail:  "The pane shows Codex's hook review screen or a hook approval failure. Approve the hooks and restart this session so they can run.",
 				})
 			} else if a.Agent == "codex" && patrol.DetectCodexHookScriptMissing(raw) {
 				subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))

@@ -16,6 +16,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -1208,6 +1209,19 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 		r.failure = f
 		return report(env, o.asJSON, r)
+	}
+	if o.kind == "codex" {
+		if paneText, readErr := client.PaneRead(ctx, ref.PaneID); readErr == nil && patrol.DetectCodexHookApprovalFailure(paneText) {
+			cleanupOnFail()
+			r.failure = &failure{
+				code:    "codex_hook_approval_required",
+				scope:   "worker",
+				exit:    ExitTempFail,
+				message: "Codex hooks need approval; worker spawn stopped.",
+				next:    "Approve the hooks and restart the Codex session, then retry worker spawn.",
+			}
+			return report(env, o.asJSON, r)
+		}
 	}
 	if isLead {
 		leadArrangeAttempted = true

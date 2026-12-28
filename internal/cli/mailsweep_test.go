@@ -1083,7 +1083,7 @@ func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 	r.passLines(clock.Add(pass))
 	addBlockedNote(t, r, "lead", leadAsk, "**BLOCKED**: need creds")
 	r.herdrDown()
-	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's session hooks are failing; restart the session"}
+	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's Codex hooks need approval; approve them and restart the session"}
 	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, blocked) {
 		t.Fatalf("lines with herdr down = %q, want %q", got, blocked)
 	}
@@ -1098,7 +1098,7 @@ func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
 	r.set("w1", "blocked")
 	r.hookFailurePane()
 	r.passLines(clock.Add(pass))
-	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's session hooks are failing; restart the session"}) {
+	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's Codex hooks need approval; approve them and restart the session"}) {
 		t.Fatalf("lines = %q", got)
 	}
 }
@@ -1127,7 +1127,7 @@ func (r *replay) hookFailurePane() {
 	list := r.runner.Handle
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
-			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
+			return []byte("Hooks need review\n3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)"), nil
 		}
 		return list(name, args)
 	}

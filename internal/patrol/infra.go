@@ -50,14 +50,26 @@ func ClassifyRemoteError(err error) (code, summary, nextAction string) {
 	return ClassifySSHError(err.Error())
 }
 
-// DetectCodexHookApprovalFailure matches "• Hook failed" followed by "└ plugin
-// contents changed; hook approval required", each trimmed (rows can be padded).
+// DetectCodexHookApprovalFailure matches either the hook failure emitted when
+// approval is stale or Codex's hook review screen.
 func DetectCodexHookApprovalFailure(paneText string) bool {
 	lines := strings.Split(StripANSI(paneText), "\n")
 	for i := 1; i < len(lines); i++ {
 		if strings.TrimSpace(lines[i-1]) == "• Hook failed" &&
 			strings.TrimSpace(lines[i]) == "└ plugin contents changed; hook approval required" {
 			return true
+		}
+	}
+	for i, raw := range lines {
+		if strings.TrimSpace(raw) != "Hooks need review" {
+			continue
+		}
+		for j := i + 1; j < len(lines) && j <= i+8; j++ {
+			option := strings.TrimSpace(lines[j])
+			option = strings.TrimSpace(strings.TrimPrefix(option, "›"))
+			if option == "2. Trust all and continue" {
+				return true
+			}
 		}
 	}
 	return false
