@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
@@ -193,8 +194,8 @@ func roleLaunchPolicy(cfg config.Config, r store.RoleRecord) (string, string) {
 	if r.Tier == store.TierWorker {
 		return strings.TrimSpace(cfg.Worker.DefaultModel), strings.TrimSpace(cfg.Worker.DefaultEffort)
 	}
-	p := cfg.Spawn.For(r.AgentKind).ExtraArgs
-	return optionValue(p, "--model", "-m"), effortValue(p)
+	args := roleLaunchArgs(cfg, r, cfg.Spawn.For(r.AgentKind).ExtraArgs, false)
+	return optionValue(args, "--model", "-m"), effortValue(args)
 }
 
 func roleLaunchDrift(cfg config.Config, r store.RoleRecord, actual launchValues) bool {
@@ -210,12 +211,21 @@ func roleLaunchDrift(cfg config.Config, r store.RoleRecord, actual launchValues)
 			continue
 		}
 		launch := profile.Launch()
-		if actual.model == optionValue(launch.ExtraArgs, "--model", "-m") &&
-			actual.effort == effortValue(launch.ExtraArgs) {
+		args := roleLaunchArgs(cfg, r, launch.ExtraArgs, profile.SkipTierArgs)
+		if actual.model == optionValue(args, "--model", "-m") &&
+			actual.effort == effortValue(args) {
 			return false
 		}
 	}
 	return true
+}
+
+func roleLaunchArgs(cfg config.Config, r store.RoleRecord, args []string, skipTierArgs bool) []string {
+	args = slices.Clone(args)
+	if skipTierArgs || r.Tier != store.TierMeta && r.Tier != store.TierLead {
+		return args
+	}
+	return append(args, cfg.Spawn.TierArgs[r.Tier][r.AgentKind]...)
 }
 
 func readLaunchValues(processes []herdr.Process) launchValues {
@@ -238,17 +248,23 @@ func argvEngine(argv []string) string {
 }
 
 func optionValue(argv []string, options ...string) string {
+	value := ""
 	for i, arg := range argv {
 		for _, option := range options {
-			if arg == option && i+1 < len(argv) {
-				return argv[i+1]
+			if arg == option {
+				value = ""
+				if i+1 < len(argv) {
+					value = argv[i+1]
+				}
+				break
 			}
-			if value, ok := strings.CutPrefix(arg, option+"="); ok {
-				return value
+			if optionValue, ok := strings.CutPrefix(arg, option+"="); ok {
+				value = optionValue
+				break
 			}
 		}
 	}
-	return ""
+	return value
 }
 
 func effortValue(argv []string) string {
