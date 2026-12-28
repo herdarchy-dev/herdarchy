@@ -56,6 +56,8 @@ func spawnLaunchHarness(t *testing.T, config string, failPre *bool) *harness {
 			return []byte(`{"result":{"workspace":{"workspace_id":"w99","worktree":{"checkout_path":"/wt/x","repo_root":"/repo"}},"tab":{"tab_id":"w99:t1"},"root_pane":{"pane_id":"w99:p1","tab_id":"w99:t1","workspace_id":"w99"}}}`), nil
 		case "pane process-info":
 			return []byte(`{"result":{"process_info":{"pane_id":"x","shell_pid":100,"foreground_process_group_id":100,"foreground_processes":[{"pid":100,"name":"zsh"}]},"type":"pane_process_info"}}`), nil
+		case "pane read":
+			return []byte("› Ask Codex to do anything\n"), nil
 		case "agent start", "tab close", "worktree remove":
 			return []byte(`{"result":{"type":"ok"}}`), nil
 		}

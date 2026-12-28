@@ -296,7 +296,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
 
   - **Lead and meta launch arguments**: `[spawn.tier_args.lead]` and `[spawn.tier_args.meta]` map agent kinds to argument lists. They are inserted between launch `extra_args` and caller `AGENT_ARGS` for Lead and meta launches, including handoffs. `{role}` becomes the role name; Workers never receive these arguments. Keep model and effort in launch `extra_args`, because Patrol `launch_drift` does not read `tier_args`.
 
-  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout.
+  - **Initial ask and startup readiness**: Optionally accepts `--ask BODY` (or `--prompt-file PATH`) with `--due` (at most 4 hours ahead, validated before opening the tab) and `--task`. Before running `herdr agent start`, `spawn` waits up to `--timeout` (default `60s`) until the new pane's shell owns the terminal foreground alone (`herdr pane process-info`), retrying `agent_pane_busy` within that window and cleaning up the created tab or worktree workspace on timeout. After a Codex agent starts, `spawn` reads its pane once: a hook review screen or hook approval failure (`codex_hook_approval_required`), or an unreadable pane (`codex_startup_inspection_failed`), cleans up the same way, registers no role, and exits `75`.
 
 ### Workspaces
 

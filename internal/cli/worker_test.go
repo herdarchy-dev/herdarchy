@@ -395,6 +395,8 @@ func (r *leadPlacementRunner) Run(_ context.Context, name string, args ...string
 			}
 		}
 		return []byte(`{"result":{"panes":[{"pane_id":"w-new:p1","tab_id":"w-new:t1","workspace_id":"w-new"},{"pane_id":"w-new:p9","tab_id":"w-new:t9","workspace_id":"w-new","agent_status":"working"}]}}`), nil
+	case "pane read":
+		return []byte("› Ask Codex to do anything\n"), nil
 	case "tab get":
 		return []byte(`{"result":{"tab":{"tab_id":"w-new:t9","workspace_id":"w-new","label":"9"}}}`), nil
 	case "tab rename", "tab close", "workspace close":
