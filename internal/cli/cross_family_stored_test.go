@@ -21,12 +21,19 @@ func TestStoredReviewCrossFamilyCommandGates(t *testing.T) {
 	h.config(soloConfig + "\n[worker]\ndiff_budget = 500\n[review]\npublic_repo_rules = [\"github.com/herdarchy-dev/*\"]\n")
 	h.init("solo")
 	realExec := command.Exec{}
-	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+	runReal := func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && strings.Join(args, " ") == "agent list" {
 			return []byte(`{"result":{"agents":[]}}`), nil
 		}
-		return realExec.Run(context.Background(), name, args...)
+		if name == "gitleaks" {
+			return nil, nil
+		}
+		if name == "git" {
+			return realExec.Run(context.Background(), name, args...)
+		}
+		return nil, errors.New("unexpected executable: " + name)
 	}
+	h.runner.Handle = runReal
 	repo := filepath.Join(home, "example-repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
@@ -123,7 +130,7 @@ func TestStoredReviewCrossFamilyCommandGates(t *testing.T) {
 		if name == "gh" {
 			return ghJSON, nil
 		}
-		return realExec.Run(context.Background(), name, args...)
+		return runReal(name, args)
 	}
 	code, doc = h.result("gate", "bash", "--cwd", repo, "--approval-key", "herdarchy-dev/example:pr-7:merge", "--command", "gh pr merge 7 --squash --match-head-commit "+head)
 	if code != ExitOK || doc["outcome"] != "ok" {
