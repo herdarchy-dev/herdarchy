@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 type handoffTestRunner struct {
@@ -317,24 +319,27 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 		addPaneOnClose  bool
 		wantExit        int
 	}{
-		{name: "default closes evicted t6 and keeps incoming t2", leadFirstTab: true, wantExit: ExitOK},
-		{name: "keep old leaves evicted t6 open", leadFirstTab: true, keepOld: true, wantExit: ExitOK},
+		{name: "default closes the outgoing tab", leadFirstTab: true, wantExit: ExitOK},
+		{name: "keep old leaves the outgoing tab open", leadFirstTab: true, keepOld: true, wantExit: ExitOK},
 		{name: "pane remaining after close fails commit command", leadFirstTab: true, preserveOnClose: true, wantExit: ExitTempFail},
-		{name: "pane arriving in evicted tab during close survives", leadFirstTab: true, addPaneOnClose: true, wantExit: ExitOK},
+		{name: "pane arriving in outgoing tab during close survives", leadFirstTab: true, addPaneOnClose: true, wantExit: ExitOK},
 		{name: "shared old tab closes only old pane", wantExit: ExitOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, runner := leadFirstTabHarness(t, tc.leadFirstTab)
 			if tc.leadFirstTab {
 				runner.tabs = []leadFirstTabTestTab{
+					{TabID: "w2:t1", WorkspaceID: "w2", Label: "1", Number: 1},
 					{TabID: "w2:t2", WorkspaceID: "w2", Label: "2", Number: 2},
+					{TabID: "w2:t3", WorkspaceID: "w2", Label: "3", Number: 3},
 					{TabID: "w2:t5", WorkspaceID: "w2", Label: "5", Number: 5},
 				}
 				runner.panes = []leadFirstTabTestPane{
+					{PaneID: "w2:p-holder", TabID: "w2:t1", WorkspaceID: "w2"},
 					{PaneID: "w2:p1", TabID: "w2:t2", WorkspaceID: "w2"},
+					{PaneID: "w2:p-consult", TabID: "w2:t3", WorkspaceID: "w2"},
 					{PaneID: "w2:p2", TabID: "w2:t5", WorkspaceID: "w2"},
 				}
-				runner.nextTabNumber = 6
 			} else {
 				runner.tabs = []leadFirstTabTestTab{
 					{TabID: "w2:t2", WorkspaceID: "w2", Label: "2", Number: 2},
@@ -349,7 +354,11 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 			runner.preserveOnClose = tc.preserveOnClose
 			runner.addPaneOnClose = tc.addPaneOnClose
 			seedLeadFirstTabLead(t, h, "w2:p1", "w2:t2")
+			if tc.leadFirstTab {
+				addLeadFirstTabRole(t, h, "lead-holder", store.TierLead, "w2:p-holder", "w2:t1")
+			}
 			runner.agents = `{"result":{"agents":[
+				{"name":"lead-holder","agent":"codex","pane_id":"w2:p-holder","tab_id":"w2:t1","workspace_id":"w2","agent_status":"idle"},
 				{"name":"lead-layout","agent":"codex","pane_id":"w2:p1","tab_id":"w2:t2","workspace_id":"w2","agent_status":"done"},
 				{"name":"","agent":"agy","pane_id":"w2:p2","tab_id":"w2:t5","workspace_id":"w2","agent_status":"idle"}
 			]}}`
@@ -377,35 +386,42 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 			}
 
 			if tc.leadFirstTab {
+				tabs := runner.tabSnapshot()
 				if tc.keepOld || tc.preserveOnClose || tc.addPaneOnClose {
-					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" {
-						t.Fatalf("retained tab t6 label=%q, want \"2\"; tabs=%+v", got, runner.tabs)
+					if got := tabLabel(tabs, "w2:t2"); got != "2" {
+						t.Fatalf("outgoing tab label=%q, want \"2\"; tabs=%+v", got, tabs)
 					}
-				} else if got := tabLabel(runner.closedTabs, "w2:t6"); got != "2" {
-					t.Fatalf("evicted tab t6 label=%q, want \"2\"; tabs=%+v", got, runner.closedTabs)
+				} else if slices.ContainsFunc(tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t2" }) {
+					t.Fatalf("outgoing tab remained after its only pane closed: %+v", tabs)
 				}
 				if tc.keepOld || tc.preserveOnClose {
-					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" && p.TabID == "w2:t6" }) {
-						t.Fatalf("outgoing pane/tab not retained as expected: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" && p.TabID == "w2:t2" }) {
+						t.Fatalf("outgoing pane/tab not retained as expected: tabs=%+v panes=%+v", tabs, runner.panes)
 					}
 				} else if tc.addPaneOnClose {
-					if got := tabLabel(runner.tabs, "w2:t6"); got != "2" || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-race" && p.TabID == "w2:t6" }) {
-						t.Fatalf("pane arriving during close was not preserved with its tab: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+					if slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p-race" && p.TabID == "w2:t2" }) {
+						t.Fatalf("pane arriving during close was not preserved with its tab: tabs=%+v panes=%+v", tabs, runner.panes)
 					}
-				} else {
-					if slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t6" }) || slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
-						t.Fatalf("outgoing pane/tab survived default close: tabs=%+v panes=%+v", runner.tabs, runner.panes)
-					}
+				} else if slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
+					t.Fatalf("outgoing pane survived default close: tabs=%+v panes=%+v", tabs, runner.panes)
 				}
-				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t2" }) {
-					t.Fatalf("incoming pane not preserved in t2: %+v", runner.panes)
+				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t5" }) {
+					t.Fatalf("incoming pane not preserved in t5: %+v", runner.panes)
 				}
-				if !tc.keepOld && (!slices.Contains(runner.calls, "herdr pane close w2:p1") || slices.Contains(runner.calls, "herdr tab close w2:t6")) {
+				wantTabs := []string{"w2:t1", "w2:t5", "w2:t3"}
+				if tc.keepOld || tc.preserveOnClose || tc.addPaneOnClose {
+					wantTabs = []string{"w2:t1", "w2:t5", "w2:t2", "w2:t3"}
+				}
+				if got := tabIDs(runner.tabSnapshot(), "w2"); !slices.Equal(got, wantTabs) {
+					t.Fatalf("tab order=%v, want %v", got, wantTabs)
+				}
+				if !tc.keepOld && (!slices.Contains(runner.calls, "herdr pane close w2:p1") || slices.Contains(runner.calls, "herdr tab close w2:t2")) {
 					t.Fatalf("automatic cleanup must close only the outgoing pane: %v", runner.calls)
 				}
 			} else {
-				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t5" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p3" && p.TabID == "w2:t2" }) || !slices.ContainsFunc(runner.tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t2" }) {
-					t.Fatalf("shared tab cleanup removed a surviving pane/tab: tabs=%+v panes=%+v", runner.tabs, runner.panes)
+				tabs := runner.tabSnapshot()
+				if !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p2" && p.TabID == "w2:t5" }) || !slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p3" && p.TabID == "w2:t2" }) || !slices.ContainsFunc(tabs, func(tab leadFirstTabTestTab) bool { return tab.TabID == "w2:t2" }) {
+					t.Fatalf("shared tab cleanup removed a surviving pane/tab: tabs=%+v panes=%+v", tabs, runner.panes)
 				}
 				if slices.ContainsFunc(runner.panes, func(p leadFirstTabTestPane) bool { return p.PaneID == "w2:p1" }) {
 					t.Fatalf("outgoing pane survived in shared tab: %+v", runner.panes)
@@ -415,7 +431,7 @@ func TestHandoffCommitClosesOutgoingPaneAfterArrangement(t *testing.T) {
 				}
 			}
 			if tc.preserveOnClose {
-				if !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:p1") || !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:t6") {
+				if !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:p1") || !strings.Contains(h.stdout.String()+h.stderr.String(), "w2:t2") {
 					t.Fatalf("close verification error lacks remaining pane/tab: stdout=%s stderr=%s", h.stdout.String(), h.stderr.String())
 				}
 			}
@@ -427,6 +443,7 @@ type metaLayoutTestRunner struct {
 	agents        string
 	tabs          string
 	panes         string
+	socketPath    string
 	failTabRename bool
 	calls         []string
 }
@@ -449,7 +466,7 @@ func (r *metaLayoutTestRunner) Run(_ context.Context, name string, args ...strin
 			return nil, errors.New("simulated tab rename failure")
 		}
 		return []byte(`{"result":{"ok":true}}`), nil
-	case "pane move", "agent rename":
+	case "agent rename":
 		return []byte(`{"result":{"ok":true}}`), nil
 	default:
 		return nil, errors.New("unexpected command: " + line)
@@ -477,9 +494,8 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 			{"name":"","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}
 		]}}`,
 		tabs: `{"result":{"tabs":[
-			{"tab_id":"w9:t0","workspace_id":"w9","label":"other-ws","number":1,"pane_count":1,"focused":false},
-			{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":2,"pane_count":2,"focused":true},
-			{"tab_id":"w1:t2","workspace_id":"w1","label":"2","number":3,"pane_count":1,"focused":false}
+			{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":1,"pane_count":2,"focused":true},
+			{"tab_id":"w1:t2","workspace_id":"w1","label":"2","number":2,"pane_count":1,"focused":false}
 		]}}`,
 		panes: `{"result":{"panes":[
 			{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","agent":"claude"},
@@ -487,6 +503,7 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 			{"pane_id":"w1:p9","tab_id":"w1:t1","workspace_id":"w1","agent":""}
 		]}}`,
 	}
+	runner.socketPath, _ = startTabMoveSocket(t, nil)
 
 	runCLI := func(paneID string, stdin string, args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
@@ -504,6 +521,8 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 					return rep.stateHome
 				case "HERDR_PANE_ID":
 					return paneID
+				case "HERDR_SOCKET_PATH":
+					return runner.socketPath
 				}
 				return ""
 			},
@@ -513,8 +532,6 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 		return Run(context.Background(), args, env), out.String(), errOut.String()
 	}
 
-	// After meta (w1:p1) ends its turn, the incoming agent w1:p2 commits: it moves w1:p2 into
-	// w1:t1, evicts other panes, renames w1:t1, and stores w1:t1.
 	code, out, errOut := runCLI("w1:p1", "", "handoff", "prepare", "--role", "meta", "--target-kind", "codex", "--json")
 	if code != ExitOK {
 		t.Fatalf("prepare exit=%d err=%s", code, errOut)
@@ -536,27 +553,24 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	joined := strings.Join(runner.calls, "\n")
 	for _, want := range []string{
 		"herdr agent rename w1:p1 --clear\nherdr agent rename w1:p2 meta",
-		"herdr pane move w1:p2 --tab w1:t1 --split right --no-focus",
-		"herdr pane move w1:p1 --new-tab --label old --no-focus",
-		"herdr pane move w1:p9 --new-tab --label old --no-focus",
-		"herdr tab rename w1:t1 🤖 Meta",
+		"herdr tab rename w1:t2 🤖 Meta",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing call %q in:\n%s", want, joined)
 		}
 	}
-	if code, out, errOut := runCLI("w1:p2", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t1"`) {
+	runner.tabs = `{"result":{"tabs":[{"tab_id":"w1:t2","workspace_id":"w1","label":"🤖 Meta","number":1,"pane_count":1,"focused":false},{"tab_id":"w1:t1","workspace_id":"w1","label":"old","number":2,"pane_count":2,"focused":true}]}}`
+	if code, out, errOut := runCLI("w1:p2", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t2"`) {
 		t.Fatalf("worker list after commit: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// Partial failure (tab rename fails after pane move) still commits moved tab w1:t1 with warning.
 	runner.calls = nil
 	runner.failTabRename = true
 	runner.agents = `{"result":{"agents":[
-		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1","agent_status":"working"},
+		{"name":"meta","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"},
 		{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"idle"}
 	]}}`
-	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent":"agy"}]}}`
+	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","agent":"codex"},{"pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent":"agy"}]}}`
 	code, out, errOut = runCLI("w1:p2", "", "handoff", "prepare", "--role", "meta", "--target-kind", "agy", "--json")
 	if code != ExitOK {
 		t.Fatalf("partial prepare exit=%d err=%s", code, errOut)
@@ -567,12 +581,12 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	if code, _, errOut := runCLI("w1:p2", "", "handoff", "stage", "--id", prep.Data.HandoffID, "--pane", "w1:p3"); code != ExitOK {
 		t.Fatalf("partial stage exit=%d err=%s", code, errOut)
 	}
-	// The outgoing pane is gone: commit does not check it and only names the incoming pane.
+	runner.panes = `{"result":{"panes":[{"pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent":"agy"}]}}`
 	runner.agents = `{"result":{"agents":[{"name":"","agent":"agy","pane_id":"w1:p3","tab_id":"w1:t2","workspace_id":"w1","agent_status":"working"}]}}`
 	if code, _, errOut := runCLI("w1:p3", "", "handoff", "commit", "--id", prep.Data.HandoffID); code != ExitOK || !strings.Contains(errOut, "meta tab layout warning") {
 		t.Fatalf("partial commit: code=%d err=%s", code, errOut)
 	}
-	if code, out, _ := runCLI("w1:p3", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"pane_id":"w1:p3"`) || !strings.Contains(out, `"tab_id":"w1:t1"`) {
+	if code, out, _ := runCLI("w1:p3", "", "worker", "list", "--json"); code != ExitOK || !strings.Contains(out, `"pane_id":"w1:p3"`) || !strings.Contains(out, `"tab_id":"w1:t2"`) {
 		t.Fatalf("partial commit lost moved tab_id: out=%s", out)
 	}
 	runner.failTabRename = false
@@ -593,18 +607,16 @@ func TestHandoffCommitAndStartHookEnforceMetaFirstTabAndLabel(t *testing.T) {
 	if code, _, _ := runCLI("w1:p3", `{"session_id":"s2","source":"startup"}`, "mail", "hook", "start", "--host", "agy"); code != ExitOK {
 		t.Fatalf("meta start hook exit=%d", code)
 	}
-	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t1 🤖 Meta") {
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t2 🤖 Meta") {
 		t.Fatalf("meta start hook did not rename tab: %v", runner.calls)
 	}
 
-	// Standalone `handoff arrange-meta` moves Meta into tab 1, supports --label override,
-	// and refuses another named role's pane or invalid --label without mutating herdr.
 	runner.calls = nil
 	code, out, errOut = runCLI("w1:p3", "", "handoff", "arrange-meta", "--label", "🤖 Custom", "--json")
-	if code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t1"`) || !strings.Contains(out, `"moved":true`) || !strings.Contains(out, `"label":"🤖 Custom"`) {
+	if code != ExitOK || !strings.Contains(out, `"tab_id":"w1:t2"`) || !strings.Contains(out, `"label":"🤖 Custom"`) {
 		t.Fatalf("arrange-meta: code=%d out=%s err=%s", code, out, errOut)
 	}
-	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t1 🤖 Custom") {
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "herdr tab rename w1:t2 🤖 Custom") {
 		t.Fatalf("arrange-meta did not rename tab: %v", runner.calls)
 	}
 

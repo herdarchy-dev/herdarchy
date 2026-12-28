@@ -41,6 +41,13 @@ func MoveWorkspaceBlock(ctx context.Context, socketPath string, ids []string) er
 	})
 }
 
+// MoveTab moves one tab to an index in its workspace's ordered tab list.
+func MoveTab(ctx context.Context, socketPath, tabID string, insertIndex int) error {
+	return socketRequest(ctx, socketPath, "tab.move", map[string]any{
+		"tab_id": tabID, "insert_index": insertIndex,
+	})
+}
+
 func socketRequest(ctx context.Context, path, method string, params any) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
