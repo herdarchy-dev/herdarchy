@@ -93,38 +93,42 @@ func markerWasCalled(t *testing.T, path string) bool {
 }
 
 func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
-	t.Run("fallback respects family and order boundaries", func(t *testing.T) {
-		h, repo, root := newReviewFallbackHarness(t, func(root string) string {
-			same := writeReviewProfileStub(t, root, "same-family", filepath.Join(root, "same.called"), "", "", 0)
-			limited := writeReviewProfileStub(t, root, "limited", filepath.Join(root, "limited.called"), "", "HTTP 429 rate limit exceeded", 1)
-			winner := writeReviewProfileStub(t, root, "winner", filepath.Join(root, "winner.called"), reviewFallbackAccept, "", 0)
-			unlisted := writeReviewProfileStub(t, root, "unlisted", filepath.Join(root, "unlisted.called"), "", "", 0)
-			return "\n[review]\nrequire_different_family = true\nprofile_order = [\"same-family\", \"limited\", \"winner\"]\n" +
-				reviewProfileBlock("same-family", "agy", same) +
-				reviewProfileBlock("limited", "claude", limited) +
-				reviewProfileBlock("winner", "codex", winner) +
-				reviewProfileBlock("unlisted", "agy", unlisted)
-		})
-		code, doc := h.result("review", "--cwd", repo, "--base", "main", "--criteria-text", "Review the committed change")
-		if code != ExitOK || doc["outcome"] != "ok" {
-			t.Fatalf("fallback review failed: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
-		}
-		reviewData := doc["data"].(map[string]any)["review"].(map[string]any)
-		if reviewData["backend"] != "codex" {
-			t.Fatalf("stored backend = %v, want codex", reviewData["backend"])
-		}
-		if markerWasCalled(t, filepath.Join(root, "same.called")) || markerWasCalled(t, filepath.Join(root, "unlisted.called")) {
-			t.Fatal("same-family or unlisted profile was invoked")
-		}
-		if !markerWasCalled(t, filepath.Join(root, "limited.called")) || !markerWasCalled(t, filepath.Join(root, "winner.called")) {
-			t.Fatal("expected limited and next eligible profiles to run")
-		}
-		for _, want := range []string{`profile "limited" skipped`, "HTTP 429 rate limit", `next profile "winner"`} {
+	for _, tc := range []struct{ name, message, reason string }{
+		{"429", "HTTP 429 rate limit exceeded", "HTTP 429 rate limit"},
+		{"usage banner", "You've hit your usage limit.", "usage limit reached"},
+	} {
+		t.Run("fallback respects family and order boundaries: "+tc.name, func(t *testing.T) {
+			h, repo, root := newReviewFallbackHarness(t, func(root string) string {
+				same := writeReviewProfileStub(t, root, "same-family", filepath.Join(root, "same.called"), "", "", 0)
+				limited := writeReviewProfileStub(t, root, "limited", filepath.Join(root, "limited.called"), "", tc.message, 1)
+				winner := writeReviewProfileStub(t, root, "winner", filepath.Join(root, "winner.called"), reviewFallbackAccept, "", 0)
+				unlisted := writeReviewProfileStub(t, root, "unlisted", filepath.Join(root, "unlisted.called"), "", "", 0)
+				return "\n[review]\nrequire_different_family = true\nprofile_order = [\"same-family\", \"limited\", \"winner\"]\n" +
+					reviewProfileBlock("same-family", "agy", same) +
+					reviewProfileBlock("limited", "claude", limited) +
+					reviewProfileBlock("winner", "codex", winner) +
+					reviewProfileBlock("unlisted", "agy", unlisted)
+			})
+			code, doc := h.result("review", "--cwd", repo, "--base", "main", "--criteria-text", "Review the committed change")
+			if code != ExitOK || doc["outcome"] != "ok" {
+				t.Fatalf("fallback review failed: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
+			}
+			reviewData := doc["data"].(map[string]any)["review"].(map[string]any)
+			if reviewData["backend"] != "codex" {
+				t.Fatalf("stored backend = %v, want codex", reviewData["backend"])
+			}
+			if markerWasCalled(t, filepath.Join(root, "same.called")) || markerWasCalled(t, filepath.Join(root, "unlisted.called")) {
+				t.Fatal("same-family or unlisted profile was invoked")
+			}
+			if !markerWasCalled(t, filepath.Join(root, "limited.called")) || !markerWasCalled(t, filepath.Join(root, "winner.called")) {
+				t.Fatal("expected limited and next eligible profiles to run")
+			}
+			want := `profile "limited" skipped after ` + tc.reason + `; trying next profile "winner"`
 			if !strings.Contains(h.stderr.String(), want) {
 				t.Fatalf("fallback diagnostics %q missing %q", h.stderr.String(), want)
 			}
-		}
-	})
+		})
+	}
 
 	t.Run("explicit profile does not fall back", func(t *testing.T) {
 		h, repo, root := newReviewFallbackHarness(t, func(root string) string {

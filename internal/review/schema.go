@@ -245,7 +245,7 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 	// numbers never misclassifies a schema error as a transient outage.
 	combined := strings.ToLower(stderr)
 	trimmedOut := strings.TrimSpace(stdout)
-	if trimmedOut != "" && !strings.Contains(trimmedOut, `"deletion_opportunity"`) {
+	if trimmedOut != "" && !strings.Contains(trimmedOut, `"deletion_opportunity"`) && !strings.Contains(trimmedOut, `\"deletion_opportunity\"`) {
 		combined += "\n" + strings.ToLower(trimmedOut)
 	}
 	patterns := []struct {
@@ -261,6 +261,12 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 		{"too many requests", "too many requests", true},
 		{"quota exceeded", "quota exhausted", true},
 		{"insufficient_quota", "quota exhausted", true},
+		{"hit your usage limit", "usage limit reached", true},
+		{"usage limit exceeded", "usage limit exceeded", true},
+		{"usage limit exhausted", "usage limit exhausted", true},
+		{"usage limit reached", "usage limit reached", true},
+		{"spend_limit_exceeded", "spend limit exceeded", true},
+		{"credit balance is too low", "credit balance too low", true},
 		{"budget guard", "budget guard refused request", true},
 		{"budget exceeded", "budget exhausted", true},
 		{"credits exhausted", "credits exhausted", true},

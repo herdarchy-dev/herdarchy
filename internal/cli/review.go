@@ -115,7 +115,6 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		return report(env, fl.asJSON, r)
 	}
 	autoProfileOrder := !fl.profileSet && !fl.backendSet && strings.TrimSpace(fl.backend) == "" && len(d.cfg.Review.ProfileOrder) > 0
-	var autoProfileNames []string
 	reviewConfig, backend, unsetEnv := d.cfg.Review, fl.backend, []string(nil)
 	if !d.cfg.Review.RequireDifferentFamily {
 		var pf *failure
@@ -123,9 +122,6 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
-		}
-		if autoProfileOrder {
-			autoProfileNames = reviewProfileOrderCandidates(d.cfg.Review, nil)
 		}
 	}
 	if strings.TrimSpace(fl.criteriaFile) != "" && strings.TrimSpace(fl.criteriaText) != "" {
@@ -210,9 +206,6 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
-		}
-		if autoProfileOrder {
-			autoProfileNames = reviewProfileOrderCandidates(d.cfg.Review, families)
 		}
 		reviewerFamily := gatecore.ReviewFamilyForBackend(backend)
 		if reviewerFamily == "" {
@@ -306,12 +299,11 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	selfExe, _ := os.Executable()
 	attemptProfiles := []string{""}
 	if autoProfileOrder {
-		attemptProfiles = autoProfileNames
+		attemptProfiles = reviewProfileOrderCandidates(d.cfg.Review, families)
 	}
 	var driverRes review.DriverResult
 	var runErr error
 	var exhaustedProfiles []string
-	allProfilesUsageLimited := false
 	for i, profileName := range attemptProfiles {
 		if i > 0 {
 			var pf *failure
@@ -335,13 +327,15 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		exhaustedProfiles = append(exhaustedProfiles, fmt.Sprintf("%s (%s)", profileName, driverRes.TransientReason))
 		if i+1 < len(attemptProfiles) {
 			if env.Stderr != nil {
-				_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped after %s; trying next profile %q\n", profileName, driverRes.TransientReason, attemptProfiles[i+1])
+				_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped after %s; trying next profile %q", profileName, driverRes.TransientReason, attemptProfiles[i+1])
+				if driverRes.RawLogPath != "" {
+					_, _ = fmt.Fprintf(env.Stderr, " (raw output saved with mode 0600 to %s)", driverRes.RawLogPath)
+				}
+				_, _ = fmt.Fprintln(env.Stderr)
 			}
 			continue
 		}
-		allProfilesUsageLimited = true
 		runErr = fmt.Errorf("review profiles exhausted after usage limits: %s", strings.Join(exhaustedProfiles, "; "))
-		break
 	}
 	if runErr != nil {
 		msg := runErr.Error()
@@ -356,7 +350,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			code = "review_backend_unavailable"
 			next = "Report BLOCKED to the user and wait for Gateway/quota recovery or explicit user direction before switching backends."
 		}
-		if allProfilesUsageLimited {
+		if autoProfileOrder && len(exhaustedProfiles) == len(attemptProfiles) {
 			next = "Wait for one of the configured usage limits to recover, then re-run 'herdarchy review'."
 		}
 		recordGateEventBestEffort(ctx, env, "review", false, msg)

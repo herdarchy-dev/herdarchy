@@ -858,6 +858,7 @@ func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
 		{name: "429", stderr: "HTTP 429 rate limit exceeded", usageLimit: true},
 		{name: "rate limit", stderr: "rate_limit reached", usageLimit: true},
 		{name: "quota", stderr: "insufficient_quota", usageLimit: true},
+		{name: "usage banner", stderr: "You've hit your usage limit.", usageLimit: true},
 		{name: "budget guard", stderr: "budget guard refused request", usageLimit: true},
 		{name: "budget", stderr: "budget exceeded", usageLimit: true},
 		{name: "credits", stderr: "credits exhausted", usageLimit: true},
@@ -872,5 +873,8 @@ func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
 				t.Fatalf("classification=%+v transient=%v, want usageLimit=%v", classification, transient, tc.usageLimit)
 			}
 		})
+	}
+	if _, transient := ClassifyTransientError("", `{"result":"escaped verdict mentions \"deletion_opportunity\" and a rate limit"}`); transient {
+		t.Fatal("review prose was misclassified as a transient error")
 	}
 }
