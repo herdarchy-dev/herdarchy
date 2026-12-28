@@ -74,7 +74,7 @@ When an ask, task, or decision has [prerequisites](/docs/guides/mail/), evidence
 
 ## The command gate
 
-The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before every shell command. When a command is blocked, it never executes and the agent receives the sanctioned replacement:
+The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before every shell command. When a command is blocked, it never executes and the agent receives the sanctioned replacement. Meta and Lead roles are also refused for foreground sleep calls adding up to at least 60 seconds; wait for a Herdarchy notification or schedule a timer:
 
 | Refused                                                                                                                                    | Use instead                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |

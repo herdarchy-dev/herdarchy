@@ -74,3 +74,20 @@ func TestRefusesGitWorktreeRemove(t *testing.T) {
 		t.Error("the system managed-worktree root should be recognized")
 	}
 }
+
+func TestRefusesLongForegroundSleep(t *testing.T) {
+	for command, want := range map[string]bool{
+		"sleep 60": true, "sleep 120": true, "sleep 1m": true, "sleep 1.5m": true,
+		"sleep 30 && sleep 30": true, "sleep 60 & sleep 60": true, "bash -c 'sleep 60'": true,
+		"sleep 5": false, "sleep 59": false, "sleep 20 && sleep 30": false,
+		"sleep 5 && sleep 10": false, "sleep 30s": false, "sleep 0.5m": false,
+		"echo \"sleep 120\"": false, "rg \"sleep 60\"": false, "echo sleep 120": false, "sleep 120 &": false,
+	} {
+		if got := RefusesLongForegroundSleep(command, false); got != want {
+			t.Errorf("RefusesLongForegroundSleep(%q, false) = %t, want %t", command, got, want)
+		}
+	}
+	if RefusesLongForegroundSleep("sleep 120", true) {
+		t.Error("background hook execution was refused")
+	}
+}

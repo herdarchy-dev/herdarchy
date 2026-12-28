@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
@@ -19,6 +20,10 @@ const MaxLiftBytes = 16 << 10
 type textSpan struct{ a, b int }
 
 const maxShellCommandDepth = 24
+
+const foregroundSleepWaitLimit = 60 * time.Second
+
+var reSleepDuration = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:s|m|h)?$`)
 
 func RefusesHerdrPaneRunAgent(text string) bool { return shellTextHasAgent(text, 0, false) }
 
@@ -507,6 +512,103 @@ func parseSimple(text string) (*syntax.Stmt, *syntax.CallExpr, bool) {
 		return nil, nil, false
 	}
 	return s, call, true
+}
+
+// RefusesLongForegroundSleep reports whether foreground sleep commands total a minute.
+func RefusesLongForegroundSleep(text string, runInBackground bool) bool {
+	if runInBackground {
+		return false
+	}
+	return foregroundSleepDuration(text, 0) >= foregroundSleepWaitLimit
+}
+
+func foregroundSleepDuration(text string, depth int) time.Duration {
+	if depth > maxShellCommandDepth {
+		return foregroundSleepWaitLimit
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return 0
+	}
+	var total time.Duration
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if stmt, ok := node.(*syntax.Stmt); ok && (stmt.Background || stmt.Coprocess) {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		args := unwrapShellWrappers(call.Args)
+		if len(args) == 0 {
+			return true
+		}
+		name, ok := resolveShellWord(args[0])
+		if !ok {
+			return true
+		}
+		if filepath.Base(name) == "sleep" {
+			for _, arg := range args[1:] {
+				value, literal := resolveShellWord(arg)
+				if !literal {
+					continue
+				}
+				wait, valid := parseSleepDuration(value)
+				if !valid {
+					continue
+				}
+				if wait >= foregroundSleepWaitLimit-total {
+					total = foregroundSleepWaitLimit
+					return false
+				}
+				total += wait
+			}
+		} else if payload := shellCommandPayload(args); payload != "" {
+			wait := foregroundSleepDuration(payload, depth+1)
+			if wait >= foregroundSleepWaitLimit-total {
+				total = foregroundSleepWaitLimit
+				return false
+			}
+			total += wait
+		}
+		return total < foregroundSleepWaitLimit
+	})
+	return total
+}
+
+func parseSleepDuration(value string) (time.Duration, bool) {
+	if !reSleepDuration.MatchString(value) {
+		return 0, false
+	}
+	if value[0] == '.' {
+		value = "0" + value
+	}
+	if !strings.ContainsRune("smh", rune(value[len(value)-1])) {
+		value += "s"
+	}
+	wait, err := time.ParseDuration(value)
+	if err != nil || wait >= foregroundSleepWaitLimit {
+		return foregroundSleepWaitLimit, true
+	}
+	return wait, true
+}
+
+func shellCommandPayload(args []*syntax.Word) string {
+	name, ok := resolveShellWord(args[0])
+	if !ok || !slices.Contains([]string{"sh", "bash", "zsh"}, filepath.Base(name)) {
+		return ""
+	}
+	for i := 1; i+1 < len(args); i++ {
+		flag, literal := resolveShellWord(args[i])
+		if !literal || flag == "--" || !strings.HasPrefix(flag, "-") {
+			break
+		}
+		if !strings.HasPrefix(flag, "--") && strings.Contains(flag[1:], "c") {
+			payload, _ := resolveShellWord(args[i+1])
+			return payload
+		}
+	}
+	return ""
 }
 
 // LeadingCdCwd returns the directory selected by an exact leading `cd WORD &&`

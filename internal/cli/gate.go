@@ -123,10 +123,11 @@ func newGateBashCmd(env Env) *cobra.Command {
 type preToolUsePayload struct {
 	ToolName  string `json:"tool_name"`
 	ToolInput struct {
-		Command     string `json:"command"`
-		CommandLine string `json:"CommandLine"`
-		Cwd         string `json:"Cwd"`
-		CwdLower    string `json:"cwd"`
+		Command         string `json:"command"`
+		CommandLine     string `json:"CommandLine"`
+		Cwd             string `json:"Cwd"`
+		CwdLower        string `json:"cwd"`
+		RunInBackground bool   `json:"run_in_background"`
 	} `json:"tool_input"`
 	// Antigravity camelCase PreToolUse fields.
 	ToolCall struct {
@@ -143,7 +144,7 @@ type preToolUsePayload struct {
 	WorkspacePath string `json:"workspacePath"`
 }
 
-func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
+func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string, runInBackground bool) {
 	for _, c := range []string{
 		p.ToolInput.Command,
 		p.ToolInput.CommandLine,
@@ -182,7 +183,8 @@ func extractPreToolUseCommandAndCwd(p preToolUsePayload) (cmd, cwd string) {
 			cwd = p.WorkspacePath
 		}
 	}
-	return cmd, cwd
+	runInBackground = p.ToolInput.RunInBackground || p.ToolCall.Args["run_in_background"] == true
+	return cmd, cwd, runInBackground
 }
 
 func payloadArgString(args map[string]any, keys ...string) string {
@@ -264,6 +266,7 @@ var (
 
 func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, denylistOverride, host string, asJSON bool) int {
 	r := reply{command: "gate bash", outcome: OutcomeError}
+	runInBackground := false
 	if host != "" {
 		if err := validHost(host); err != nil {
 			r.failure = &failure{code: "invalid_invocation", scope: "cli", exit: ExitError, message: err.Error(), next: "Pass --host claude, codex, or agy."}
@@ -296,13 +299,14 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg, next: "Provide valid PreToolUse JSON on stdin or pass --command CMD."}
 				return finish()
 			}
-			extractedCmd, extractedCwd := extractPreToolUseCommandAndCwd(payload)
+			extractedCmd, extractedCwd, extractedBackground := extractPreToolUseCommandAndCwd(payload)
 			if extractedCmd != "" {
 				commandStr = extractedCmd
 			}
 			if cwd == "" && extractedCwd != "" {
 				cwd = extractedCwd
 			}
+			runInBackground = extractedBackground
 		}
 	}
 	cmdText := strings.TrimSpace(commandStr)
@@ -322,6 +326,16 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 	if cf != nil {
 		r.failure = cf
 		return finish()
+	}
+	if gatecore.RefusesLongForegroundSleep(cmdText, runInBackground) {
+		tier := gateBashCallerTier(ctx, env)
+		if tier == store.TierMeta || tier == store.TierLead {
+			msg := "foreground sleep waits totaling at least 60 seconds are refused for Lead and Meta roles"
+			record(false, msg)
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+				next: "Wait for the next Herdarchy notification or schedule a timer instead of keeping a foreground sleep running."}
+			return finish()
+		}
 	}
 	if gatecore.RefusesGitWorktreeRemove(cmdText, env.Getenv("HOME")) {
 		msg := "raw 'git worktree remove' requires an existing absolute target outside Herdr-managed worktree roots"
@@ -685,6 +699,21 @@ func extractGHPRMergeRef(segment string) string {
 		}
 	}
 	return ""
+}
+
+func gateBashCallerTier(ctx context.Context, env Env) string {
+	if env.Getenv("HERDR_PANE_ID") == "" {
+		return ""
+	}
+	d, f := loadDeployment(env)
+	if f != nil {
+		return ""
+	}
+	role, err := resolveCallerByPane(ctx, env, d)
+	if err != nil {
+		return ""
+	}
+	return role.Tier
 }
 
 func loadGateConfig(env Env) (config.Config, *failure) {
