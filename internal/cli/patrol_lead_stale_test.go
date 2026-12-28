@@ -17,8 +17,13 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 	h.config(strings.Replace(soloConfig, `machine_id = "local"`, `machine_id = "test-machine"`, 1))
 	h.init("solo")
 	seed := store.Seed{Target: "solo", MachineID: "test-machine"}
-	h.at = clock.Add(-10 * 24 * time.Hour)
-	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+	write := func(at time.Time, fn func(*store.Tx) error) {
+		h.at = at
+		if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(clock.Add(-10*24*time.Hour), func(tx *store.Tx) error {
 		if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "test:p-meta", AgentKind: "codex"}); err != nil {
 			return err
 		}
@@ -39,25 +44,16 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.at = clock.Add(-72 * time.Hour)
-	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+	})
+	write(clock.Add(-72*time.Hour), func(tx *store.Tx) error {
 		_, err := tx.RegisterRole(store.RoleRecord{Role: "lead-stale", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-stale", AgentKind: "agy"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.at = clock.Add(-71 * time.Hour)
-	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+	})
+	write(clock.Add(-71*time.Hour), func(tx *store.Tx) error {
 		_, err := tx.RegisterRole(store.RoleRecord{Role: "lead-young", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-young", AgentKind: "agy"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.at = clock.Add(-48 * time.Hour)
-	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+	})
+	write(clock.Add(-48*time.Hour), func(tx *store.Tx) error {
 		if _, err := tx.PrepareHandoff("handoff-fixture", "lead-handoff", "test:p-handoff", "agy", ""); err != nil {
 			return err
 		}
@@ -66,16 +62,14 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 		}
 		_, err := tx.CommitHandoff("handoff-fixture", "test:t-new", "test", "")
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.at = clock.Add(-24 * time.Hour)
-	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+	})
+	write(clock.Add(-24*time.Hour), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: "lead-stale", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-stale", AgentKind: "agy"}); err != nil {
+			return err
+		}
 		_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-adopted", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-adopt-new", AgentKind: "agy"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	h.at = clock
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "agent list" {
@@ -107,7 +101,10 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 	if got := h.rows(`SELECT count(*) FROM messages m JOIN patrol_notices n ON n.message_id=m.message_id WHERE n.kind='lead_stale' AND n.subject='lead-stale' AND m.recipient='meta'`); len(got) != 1 || got[0] != "1" {
 		t.Fatalf("lead_stale Meta notices = %v, want one", got)
 	}
-	h.at = h.now().Add(time.Minute)
+	write(clock.Add(time.Minute), func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-stale", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-stale", AgentKind: "agy"})
+		return err
+	})
 	second := run()
 	if second.MetaNotified != 0 {
 		t.Fatalf("repeat patrol sent %d new Meta notices", second.MetaNotified)

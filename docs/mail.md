@@ -383,7 +383,7 @@ Because `wait` never wakes a session whose turn is recorded as running, an agent
 
 For local `blocked` and `leftover_tab` episodes about an active Worker under an active Lead, the Lead gets a quiet note first. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta.
 
-An active Lead with no role update for 72 hours produces a `lead_stale` patrol episode and one waking note to Meta; it advises a handoff or refresh without taking either action.
+`lead_stale` produces one waking note to Meta when an active Lead session reaches 72 hours since role creation, re-spawn, or committed handoff; it advises a handoff or refresh without taking either action.
 
 Each local sweep pass also best-effort clears expired policy overrides and records an `expired` event with actor `sweep`.
 

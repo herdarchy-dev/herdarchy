@@ -231,7 +231,6 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	consultRoles := map[string]bool{}
 	var activeRoles []store.RoleRecord
 	if hasDeployment {
-		leadSessionStarts := map[string]time.Time{}
 		var tracked []patrol.TrackedRoleLiveness
 		var seen map[string]time.Time
 		openAsks := map[string]int{}
@@ -257,12 +256,6 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				activeRoles = append(activeRoles, r)
-				if r.Tier == store.TierLead && (r.Machine == "" || r.Machine == "local" || r.Machine == d.local.MachineID) {
-					startedAt := leadSessionStartedAt(r)
-					if !startedAt.IsZero() {
-						leadSessionStarts[r.Role] = startedAt
-					}
-				}
 				createdAt, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
 				tracked = append(tracked, patrol.TrackedRoleLiveness{
 					Role:      r.Role,
@@ -280,10 +273,14 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				}
 				lastActivity[r.Role] = roleLastActivity(s, r)
 			}
+			leadIssues, err := leadStaleIssues(s, machineLabel, d.local.MachineID, now, patrolAgents, allRoles)
+			if err != nil {
+				return err
+			}
+			snap.Issues = append(snap.Issues, leadIssues...)
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
-			snap.Issues = append(snap.Issues, leadStaleIssues(machineLabel, now, patrolAgents, allRoles, leadSessionStarts)...)
 			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
 				if !consultRoles[iss.Subject] {
 					snap.Issues = append(snap.Issues, iss)

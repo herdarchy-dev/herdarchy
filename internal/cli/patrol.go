@@ -17,9 +17,7 @@ blocked and leftover_tab findings about an active Worker under an active Lead
 send a quiet note to the Lead first; the next pass sends a waking note to meta
 after 60 minutes or sooner if the Worker/Lead relationship stops qualifying.
 
-Active Lead sessions whose role record has not been updated for at least 72 hours
-are reported as lead_stale, with advice to hand off or refresh the session.
-Patrol takes no automatic handoff, restart, or close action.
+Active Lead sessions reaching 72 hours since role creation, re-spawn, or latest committed handoff emit lead_stale; Patrol advises a handoff or refresh without acting automatically.
 
 Exit status: 0 done, 1 error (or any finding/host error with --check-clean), 75 local herdr unavailable (with --local-snapshot).`
 
@@ -29,7 +27,7 @@ func newPatrolCmd(env Env) *cobra.Command {
 	var every time.Duration
 	cmd := &cobra.Command{
 		Use:   "patrol",
-		Short: "Check local and remote hosts, including long-running Leads, and refresh the patrol Inbox feed",
+		Short: "Check local and remote herdr hosts and refresh the herdarchy-patrol Inbox feed",
 		Long:  patrolLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
