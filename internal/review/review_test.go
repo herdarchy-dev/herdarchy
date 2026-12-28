@@ -659,26 +659,31 @@ if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-com
 		t.Fatalf("unexpected verdict: %+v", res)
 	}
 
-	for _, tc := range []struct{ name, script string }{
-		{"nonzero exit 429", "#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\nexit 1\n"},
-	} {
-		fake := filepath.Join(tmp, strings.ReplaceAll(tc.name, " ", "-"))
-		if err := os.WriteFile(fake, []byte(tc.script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		res, err := Run(context.Background(), RunOptions{
-			Backend: "agy", RepoRoot: repo, SelfExe: "/usr/local/bin/herdarchy", Prompt: "review this",
-			BaseEnv: []string{"PATH=/usr/bin:/bin", "HOME=" + tmp},
-			Config:  config.Review{TimeoutSeconds: 30, Agy: config.ReviewAgyConfig{Command: fake, SettingsFile: settings}},
-		})
-		if err == nil || !res.Transient || !res.UsageLimit {
-			t.Fatalf("%s: expected transient usage-limit error, got res=%+v err=%v", tc.name, res, err)
-		}
-		if res.RawLogPath != "" {
-			defer os.Remove(res.RawLogPath)
-			if fi, serr := os.Stat(res.RawLogPath); serr != nil || fi.Mode().Perm() != 0o600 {
-				t.Fatalf("%s: expected 0600 failure log, got fi=%v err=%v", tc.name, fi, serr)
-			}
+	// Fake agy returning 429 must classify as Transient and save a 0600 failure log.
+	fakeAgy429 := filepath.Join(tmp, "fake-agy-429")
+	os.WriteFile(fakeAgy429, []byte("#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\nexit 1\n"), 0o755)
+	res429, err := Run(context.Background(), RunOptions{
+		Backend:  "agy",
+		RepoRoot: repo,
+		SelfExe:  "/usr/local/bin/herdarchy",
+		Prompt:   "review this",
+		BaseEnv:  []string{"PATH=/usr/bin:/bin", "HOME=" + tmp},
+		Config: config.Review{
+			TimeoutSeconds: 30,
+			Agy: config.ReviewAgyConfig{
+				Command:      fakeAgy429,
+				SettingsFile: settings,
+			},
+		},
+	})
+	if err == nil || !res429.Transient || !res429.UsageLimit {
+		t.Fatalf("expected transient error on 429, got res=%+v err=%v", res429, err)
+	}
+	if res429.RawLogPath != "" {
+		defer os.Remove(res429.RawLogPath)
+		fi, serr := os.Stat(res429.RawLogPath)
+		if serr != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 failure log, got fi=%v err=%v", fi, serr)
 		}
 	}
 
@@ -857,11 +862,20 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 }
 
 func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
-	if transient, _, usageLimit := ClassifyTransientError("", `{"type":"error","error":{"type":"rate_limit_error","message":"limited"}}`); !transient || !usageLimit {
-		t.Fatal("structured rate limit error was not fallback eligible")
+	for _, output := range []string{
+		`{"type":"error","error":{"type":"rate_limit_error","message":"limited"}}`,
+		`{"error":{"code":429,"message":"limited","status":"RESOURCE_EXHAUSTED"}}`,
+		`{"error":{"type":"budget_exceeded","code":"429"}}`,
+		`{"event":"result","result":{"status":"ERROR","error":"HTTP 429 rate limit exceeded"}}`,
+	} {
+		if transient, _, usageLimit := ClassifyTransientError("", output); !transient || !usageLimit {
+			t.Fatalf("usage limit error was not fallback eligible: %s", output)
+		}
 	}
 	for _, output := range []string{
 		`{"type":"result","subtype":"success","is_error":false,"result":"rate limit handling looks fine"}`,
+		`{"status":"SUCCESS","response":"HTTP 429 rate limit exceeded is mishandled"}`,
+		`{"status":"ERROR","error":"HTTP 401 unauthorized","response":"HTTP 429 rate limit exceeded"}`,
 		`{"verdict":"REJECT","deletion_opportunity":"None","findings":[{"severity":"blocker","location":"app.go:2","impact":"rate limit handling is broken","evidence":"review finding"}]}`,
 	} {
 		if _, _, usageLimit := ClassifyTransientError("", output); usageLimit {

@@ -26,8 +26,8 @@ const ResponseJSONSchema = `{"type":"object","additionalProperties":false,"requi
 
 var reTruncatedMarker = regexp.MustCompile(`(?i)<\s*truncated\b`)
 var reReviewVerdictField = regexp.MustCompile(`(?i)"verdict"\s*:\s*"(?:ACCEPT|REJECT)"`)
-var reTerminalUsageLimit = regexp.MustCompile(`(?im)^\s*(?:http 429\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit)`)
-var reUsageLimitCode = regexp.MustCompile(`(?i)(rate[_-]?limit|too[_-]?many[_-]?requests|usage[_-]?limit|quota|spend[_-]?limit|credit[_-]?balance)`)
+var reTerminalUsageLimit = regexp.MustCompile(`(?im)^\s*(?:error:\s*)?(?:http 429\b|resource_exhausted\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit)`)
+var reUsageLimitCode = regexp.MustCompile(`(?i)(\b429\b|resource[_-]?exhausted|budget[_-]?exceeded|rate[_-]?limit|too[_-]?many[_-]?requests|usage[_-]?limit|quota|spend[_-]?limit|credit[_-]?balance)`)
 
 // ContainsTruncationMarker reports whether transport/tool output contains a
 // truncation sentinel such as `<truncated ...>`.
@@ -114,6 +114,11 @@ type agyStreamEvent struct {
 	Result *agyEnvelope `json:"result"`
 }
 
+// agyFailure is the CLI's own error text from a failed agy envelope.
+type agyFailure string
+
+func (e agyFailure) Error() string { return string(e) }
+
 // ParseAgyEnvelope extracts and validates the reviewer Response from either
 // `agy --output-format stream-json` NDJSON lines (extracting the final
 // `{"event":"result","result":{...}}` line) or a single-object `agy --output-format json` envelope.
@@ -149,11 +154,10 @@ func ParseAgyEnvelope(stdout string) (Response, error) {
 	}
 
 	if !strings.EqualFold(strings.TrimSpace(env.Status), "SUCCESS") {
-		msg := strings.TrimSpace(env.Error)
-		if msg == "" {
-			msg = fmt.Sprintf("status=%q", env.Status)
+		if msg := strings.TrimSpace(env.Error); msg != "" {
+			return Response{}, fmt.Errorf("agy review did not succeed: %w", agyFailure(msg))
 		}
-		return Response{}, fmt.Errorf("agy review did not succeed: %s", msg)
+		return Response{}, fmt.Errorf("agy review did not succeed: status=%q", env.Status)
 	}
 	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
 		return ParseAndValidateResponse(string(env.StructuredOutput))
@@ -238,6 +242,10 @@ func extractJSONObject(text string) (string, bool) {
 // budget-guard, or timeout failures. Only usage limits may trigger automatic
 // fallback across review.profile_order; other transient failures remain terminal.
 func ClassifyTransientError(stderr, stdout string) (bool, string, bool) {
+	var failed agyFailure
+	if _, err := ParseAgyEnvelope(stdout); errors.As(err, &failed) {
+		stdout = string(failed) // Ignore reviewer prose in a failed envelope.
+	}
 	if isUsageLimitFailure(stderr, stdout) {
 		return true, "usage limit reached", true
 	}
@@ -310,35 +318,26 @@ func isUsageLimitFailure(stderr, stdout string) bool {
 func structuredUsageLimit(output string) bool {
 	for _, candidate := range append(strings.Split(output, "\n"), output) {
 		var document struct {
-			Type, Code string
-			Error      struct {
-				Type, Code, Message string
-				ErrorCode           string `json:"error_code"`
-				CodexErrorInfo      string `json:"codexErrorInfo"`
-				Details             struct {
-					ErrorCode string `json:"error_code"`
-				} `json:"details"`
-				Status int
+			Type         string
+			Code, Status any
+			Error        struct {
+				Type           string
+				Code, Status   any
+				ErrorCode      string `json:"error_code"`
+				CodexErrorInfo any    `json:"codexErrorInfo"`
+				Details        any
 			} `json:"error"`
-			Status int
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(candidate)), &document) != nil {
 			continue
 		}
 		err := document.Error
-		if isUsageLimitCode(document.Type + document.Code + err.Type + err.Code + err.ErrorCode + err.CodexErrorInfo + err.Details.ErrorCode) {
-			return true
-		}
-		if (err.Type != "" || err.Code != "" || err.Message != "") &&
-			(document.Status == 429 || err.Status == 429) {
+		details, _ := err.Details.(map[string]any)
+		if reUsageLimitCode.MatchString(fmt.Sprintln(document.Type, document.Code, document.Status, err.Type, err.Code, err.Status, err.ErrorCode, err.CodexErrorInfo, details["error_code"])) {
 			return true
 		}
 	}
 	return false
-}
-
-func isUsageLimitCode(value string) bool {
-	return reUsageLimitCode.MatchString(value)
 }
 
 func terminalUsageLimitText(output string) bool {

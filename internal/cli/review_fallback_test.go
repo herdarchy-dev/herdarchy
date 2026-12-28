@@ -88,7 +88,7 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 	h, root, code, doc := runReviewFallback(t, func(root string) string {
 		return "\n[review]\nrequire_different_family = true\nprofile_order = [\"same-family\", \"limited\", \"winner\"]\n" +
 			reviewProfile(t, root, "same-family", "claude", reviewFallbackAccept, "", 0) +
-			reviewProfile(t, root, "limited", "agy", "not JSON", "API Error: Rate limit reached", 0) +
+			reviewProfile(t, root, "limited", "agy", `{"status":"ERROR","error":"RESOURCE_EXHAUSTED (code 429): limited"}`, "", 0) +
 			reviewProfile(t, root, "winner", "codex", reviewFallbackAccept, "", 0) +
 			reviewProfile(t, root, "unlisted", "codex", reviewFallbackAccept, "", 0)
 	})
@@ -99,7 +99,8 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 		!wasReviewProfileCalled(t, root, "limited") || !wasReviewProfileCalled(t, root, "winner") {
 		t.Fatal("profile_order or different-family boundary was not respected")
 	}
-	if !strings.Contains(h.stderr.String(), `profile "limited" skipped after usage limit reached; trying next profile "winner"`) {
+	if !strings.Contains(h.stderr.String(), `profile "same-family" skipped: its reviewer family matches`) ||
+		!strings.Contains(h.stderr.String(), `profile "limited" skipped after usage limit reached; trying next profile "winner"`) {
 		t.Fatalf("missing fallback diagnostic: %s", h.stderr.String())
 	}
 }

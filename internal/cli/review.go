@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -298,6 +299,11 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	attemptProfiles := []string{""}
 	if autoProfileOrder {
 		attemptProfiles = reviewProfileOrderCandidates(d.cfg.Review, families)
+		for _, name := range d.cfg.Review.ProfileOrder {
+			if env.Stderr != nil && !slices.Contains(attemptProfiles, name) {
+				_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped: its reviewer family matches an implementer family\n", name)
+			}
+		}
 	}
 	var driverRes review.DriverResult
 	var runErr error
