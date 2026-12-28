@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +45,7 @@ func seedCloseNoticeRole(t *testing.T, h *harness, surface string, collected boo
 		if surface == "tab" {
 			rec.TabID = "tab-fixture"
 		} else if surface == "worktree" || surface == "workspace" {
-			rec.WorkspaceID, rec.WorktreePath, rec.RepoRoot = "workspace-fixture", "/fixture/worktrees/worker", "/fixture/repository"
+			rec.WorkspaceID, rec.WorktreePath, rec.RepoRoot = "workspace-fixture", closeNoticeWorktree(h), "/fixture/repository"
 		}
 		if _, err := tx.RegisterRole(rec); err != nil {
 			return err
@@ -59,12 +61,24 @@ func seedCloseNoticeRole(t *testing.T, h *harness, surface string, collected boo
 	}
 }
 
+// closeNoticeWorktree returns the checkout of worker-fixture, creating it.
+func closeNoticeWorktree(h *harness) string {
+	dir := filepath.Join(filepath.Dir(h.stateHome), "worktree")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	return dir
+}
+
 func setCloseNoticeRunner(h *harness, agents string, notificationErr error) {
 	if agents == "" {
 		agents = `{"result":{"agents":[]}}`
 	}
 	workspaceOpen := true
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if out, err, ok := (prFixture{branchMerged: true}).answer(name, args); ok {
+			return out, err
+		}
 		if name == "git" {
 			return nil, nil
 		}
@@ -94,6 +108,9 @@ func setCloseNoticeRunner(h *harness, agents string, notificationErr error) {
 
 func assertCloseNotice(t *testing.T, h *harness, source, surface, target, role, actor, reason string) {
 	t.Helper()
+	if surface == "worktree" {
+		target = closeNoticeWorktree(h)
+	}
 	rows := storetest.Rows(t, h.storeRoot(), `SELECT sender || '|' || recipient || '|' || kind || '|' || wakes || '|' || body
 		FROM messages WHERE sender='patrol' AND recipient='meta' AND kind='note'`)
 	if len(rows) != 1 || !strings.HasPrefix(rows[0], "patrol|meta|note|0|") {
@@ -173,7 +190,7 @@ func TestCleanupCloseNotices(t *testing.T) {
 		collected, notify                                        bool
 	}{
 		{name: "tracked tab", source: "cleanup", seedSurface: "tab", surface: "tab", target: "tab-fixture", role: "worker-fixture", reason: "collected role still has open tab", args: []string{"cleanup", "--apply"}, collected: true, notify: true},
-		{name: "tracked worktree", source: "cleanup", seedSurface: "worktree", surface: "worktree", target: "/fixture/worktrees/worker", role: "worker-fixture", reason: "collected role has clean worktree", args: []string{"cleanup", "--apply"}, collected: true, notify: true},
+		{name: "tracked worktree", source: "cleanup", seedSurface: "worktree", surface: "worktree", role: "worker-fixture", reason: "collected role has clean worktree", args: []string{"cleanup", "--apply"}, collected: true, notify: true},
 		{name: "auto cleanup", source: "auto-cleanup", seedSurface: "tab", surface: "tab", target: "tab-fixture", role: "worker-fixture", reason: "collected role still has open tab", args: []string{"mail", "sweep", "--auto-cleanup"}, collected: true, notify: true},
 		{name: "dry run", seedSurface: "tab", args: []string{"cleanup", "--dry-run"}, collected: true},
 		{name: "mark closed only", args: []string{"cleanup", "--apply"}, collected: true},
@@ -182,9 +199,7 @@ func TestCleanupCloseNotices(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := closeNoticeHarness(t)
-			if tc.seedSurface != "" || tc.collected {
-				seedCloseNoticeRole(t, h, tc.seedSurface, tc.collected)
-			}
+			seedCloseNoticeRole(t, h, tc.seedSurface, tc.collected)
 			setCloseNoticeRunner(h, tc.agents, tc.notificationErr)
 			if code := h.run(tc.args...); code != ExitOK {
 				t.Fatalf("%v exit=%d stderr=%s", tc.args, code, h.stderr.String())
@@ -210,7 +225,7 @@ func TestWorkerCollectCloseNotices(t *testing.T) {
 		notify                                     bool
 	}{
 		{name: "tab", seedSurface: "tab", surface: "tab", target: "tab-fixture", reason: "collected worker; closed tab", args: []string{"worker", "collect", "worker-fixture"}, notify: true},
-		{name: "worktree", seedSurface: "worktree", surface: "worktree", target: "/fixture/worktrees/worker", reason: "collected worker; removed clean worktree", args: []string{"worker", "collect", "worker-fixture"}, notify: true},
+		{name: "worktree", seedSurface: "worktree", surface: "worktree", reason: "collected worker; removed clean worktree", args: []string{"worker", "collect", "worker-fixture"}, notify: true},
 		{name: "workspace", seedSurface: "workspace", surface: "workspace", target: "workspace-fixture", reason: "collected worker; closed workspace", args: []string{"worker", "collect", "worker-fixture", "--close"}, notify: true},
 		{name: "keep open", seedSurface: "tab", args: []string{"worker", "collect", "worker-fixture", "--keep-open"}},
 		{name: "failed toast", seedSurface: "tab", surface: "tab", target: "tab-fixture", reason: "collected worker; closed tab", args: []string{"worker", "collect", "worker-fixture"}, notificationErr: errors.New("notification failed"), notify: true},

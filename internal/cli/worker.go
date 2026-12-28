@@ -1640,13 +1640,13 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		if err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
-				next:    "Role state was recorded as collected; retry 'herdarchy cleanup --apply' to remove the worktree."}
+				next:    fmt.Sprintf("Role state was recorded as collected; retry 'herdarchy worker collect %s' to remove the worktree.", name)}
 			return report(env, asJSON, r)
 		}
 		if err := verifyWorktreeWorkspaceClosed(ctx, client, updated.WorkspaceID); err != nil {
 			r.failure = &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,
 				message: err.Error(),
-				next:    "Role state was recorded as collected; close the remaining workspace and retry 'herdarchy cleanup --apply'."}
+				next:    fmt.Sprintf("Role state was recorded as collected; close the remaining workspace and retry 'herdarchy worker collect %s'.", name)}
 			return report(env, asJSON, r)
 		}
 		if closedSurface {

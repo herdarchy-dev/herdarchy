@@ -59,6 +59,8 @@ herdarchy cleanup --dry-run
 # Close safe tracked leftover tabs (done, or idle >= 15m since last turn change) and low/medium orphans.
 # Active leads are resident and always kept ("lead (resident)"); close one only with `herdarchy worker collect`.
 # Active workers with no received message/ask are kept ("high" risk) by cleanup --apply and mail sweep --auto-cleanup; close via `worker collect` or `cleanup --apply --force`.
+# Worktrees with an open PR are always kept, even with --force (discard one only with `worker collect`); worktrees not confirmed as merged need --force.
+# A lead cleans only its descendants and its own workspace; --all covers every lead. Workers cannot --apply.
 herdarchy cleanup --apply
 # Opt in to closing untracked done/idle herdr tabs only after confirming with the user
 herdarchy cleanup --apply --include-untracked
@@ -136,7 +138,7 @@ herdarchy service status
 
 `patrol` writes `herdarchy-patrol.json` with generic classifications (`ssh_cert_expired`, `ssh_auth_failed`, `ssh_timeout`, `remote_command_timeout`, `ssh_unreachable`, `herdr_unavailable`, `api_auth_expired`, `api_rate_limit`, `api_quota_limit`, `api_reconnecting`, `api_error`, `enforcer_down`, `due_passed`, `invalid_due`, `stalled`, `blocked`, `leftover_tab`, `untracked_tabs`) and wakes `meta` once per episode via `patrol_notices`. When an infrastructure error occurs (expired SSH cert, network/VPN outage, sign-in expiration, or API quota limit), report it once to the user and pause affected retries until connectivity, auth, or quota recovers.
 
-`patrol` reports only the exact Codex pane output `• Hook failed` followed by `└ plugin contents changed; hook approval required` as `enforcer_down`; restart the session. `mail sweep` reports BLOCKED/QUESTION notes on shown asks as `blocked` (quoting the verdict line) and the same hook error as `hook_failure`, not `silent`. Periodic `mail sweep --auto-cleanup` checks that implementation worktrees have no open PR and their HEAD is merged or on the fetched default branch. It reads the default branch once per repository and checks PR state twice per eligible branch per sweep; GitHub or fetch failures keep the worktree. Explicit `worker collect` and `cleanup --apply` are unchanged.
+`patrol` reports only the exact Codex pane output `• Hook failed` followed by `└ plugin contents changed; hook approval required` as `enforcer_down`; restart the session. `mail sweep` reports BLOCKED/QUESTION notes on shown asks as `blocked` (quoting the verdict line) and the same hook error as `hook_failure`, not `silent`. Periodic `mail sweep --auto-cleanup` checks that implementation worktrees have no open PR and their HEAD is merged or on the fetched default branch. It reads the default branch once per repository and checks PR state twice per eligible branch per sweep; GitHub or fetch failures keep the worktree. `cleanup` applies the same checks; explicit `worker collect` does not.
 
 ## Transactional Handoffs (Meta Rotation & Lead Engine Switching)
 

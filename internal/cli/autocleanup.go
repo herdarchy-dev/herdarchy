@@ -9,6 +9,12 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 )
 
+// Reasons canRemove gives for a confirmed open pull request.
+const (
+	reasonBranchOpenPR = "branch has an open pull request"
+	reasonCommitOpenPR = "commit has an open pull request"
+)
+
 type autoCleanupGuard struct {
 	env   Env
 	repos map[string]*autoCleanupRepo
@@ -47,7 +53,7 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 			return false, "cannot verify open pull requests"
 		}
 		if open != "0" {
-			return false, "branch has an open pull request"
+			return false, reasonBranchOpenPR
 		}
 		merged, err := prs("--head", branch, "--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt", "--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
 		if err != nil {
@@ -66,7 +72,7 @@ func (g *autoCleanupGuard) canRemove(ctx context.Context, role store.RoleRecord)
 		return false, "cannot verify open pull requests"
 	}
 	if openByHead == "true" {
-		return false, "commit has an open pull request"
+		return false, reasonCommitOpenPR
 	}
 	mergedByHead, err := prs("--state", "merged", "--limit", "100", "--json", "headRefOid,mergedAt", "--jq", fmt.Sprintf(`any(.[]; .mergedAt != null and .headRefOid == %q)`, head))
 	if err != nil {

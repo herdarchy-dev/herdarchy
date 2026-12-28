@@ -59,6 +59,9 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 	if name == "profile-setup" {
 		return nil, nil
 	}
+	if out, err, ok := (prFixture{branchMerged: true}).answer(name, args); ok {
+		return out, err
+	}
 	if name == "git" && len(args) == 4 && args[0] == "-C" && args[2] == "worktree" && args[3] == "prune" {
 		return []byte(""), r.pruneError
 	}

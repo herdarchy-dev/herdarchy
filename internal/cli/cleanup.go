@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -46,19 +47,20 @@ type cleanupJSON struct {
 }
 
 func newCleanupCmd(env Env) *cobra.Command {
-	var dryRun, apply, force, includeUntracked, asJSON bool
+	var dryRun, apply, force, includeUntracked, all, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
 		Short: "Audit orphaned roles/worktrees and leftover tabs, and safely clean up eligible resources",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return done(runCleanup(cmd.Context(), env, apply, force, includeUntracked, asJSON))
+			return done(runCleanup(cmd.Context(), env, apply, force, includeUntracked, all, asJSON))
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show planned cleanup actions without changing anything (default)")
 	cmd.Flags().BoolVar(&apply, "apply", false, "execute low- and medium-risk cleanup actions (high-risk requires --force)")
-	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (open asks or active children); a worktree with uncommitted changes is never removed and is reported as kept")
+	cmd.Flags().BoolVar(&force, "force", false, "also apply high-risk items (open asks, active children, or a worktree not confirmed as merged); a worktree with uncommitted changes or an open pull request is never removed and is reported as kept")
 	cmd.Flags().BoolVar(&includeUntracked, "include-untracked", false, "when combined with --apply, also close untracked done/idle herdr tabs not in the herdarchy store")
+	cmd.Flags().BoolVar(&all, "all", false, "cover every role and workspace; by default a lead covers only its descendants and its own workspace")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive("dry-run", "apply")
 	return writesResult(cmd)
@@ -78,14 +80,19 @@ func highRiskReasons(asks, kids int, dirty bool) []string {
 	return parts
 }
 
-func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, asJSON bool) int {
+func runCleanup(ctx context.Context, env Env, apply, force, includeUntracked, all, asJSON bool) int {
 	r := reply{command: "cleanup", outcome: OutcomeError}
 	d, f := loadDeployment(env)
 	if f != nil {
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, apply, force, includeUntracked, false)
+	scope, f := resolveCleanupScope(ctx, env, d, apply, all)
+	if f != nil {
+		r.failure = f
+		return report(env, asJSON, r)
+	}
+	items, failures, cf := executeCleanup(ctx, env, d, scope, apply, force, includeUntracked, false)
 	if cf != nil {
 		r.failure = cf
 		return report(env, asJSON, r)
@@ -138,7 +145,7 @@ func autoCleanupSafeQuiet(ctx context.Context, env Env) {
 	if f != nil {
 		return
 	}
-	items, failures, cf := executeCleanup(ctx, env, d, true, false, false, true)
+	items, failures, cf := executeCleanup(ctx, env, d, cleanupScope{}, true, false, false, true)
 	if cf != nil {
 		if env.Stderr != nil {
 			fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup skipped: %s\n", cf.message)
@@ -161,7 +168,7 @@ func autoCleanupSafeQuiet(ctx context.Context, env Env) {
 	}
 }
 
-func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, includeUntracked, autoCleanup bool) ([]cleanupItem, int, *failure) {
+func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupScope, apply, force, includeUntracked, autoCleanup bool) ([]cleanupItem, int, *failure) {
 	var roles []store.RoleRecord
 	openAsks := map[string]int{}
 	activeKids := map[string]int{}
@@ -227,17 +234,36 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	guard := &autoCleanupGuard{env: env, repos: map[string]*autoCleanupRepo{}}
 	actor := closeNoticeActor(ctx, env, d)
 
+	// planWorktree keeps a worktree that must not be removed. It runs for dry
+	// runs too, so that they report what --apply would do.
+	planWorktree := func(it *cleanupItem, rl store.RoleRecord) {
+		if retainConsultWorktree(it, rl, consult) || it.Action != "remove_worktree" {
+			return
+		}
+		// Without a checkout there are no files to protect, only a stale workspace.
+		if _, err := os.Stat(rl.WorktreePath); !autoCleanup && os.IsNotExist(err) {
+			return
+		}
+		safe, reason := guard.canRemove(ctx, rl)
+		openPR := reason == reasonBranchOpenPR || reason == reasonCommitOpenPR
+		if safe || force && !openPR {
+			return
+		}
+		it.Risk, it.Action = RiskHigh, "keep_worktree"
+		if autoCleanup {
+			it.Reason = "auto-cleanup retained implementation worktree: " + reason
+			return
+		}
+		next := "pass --apply --force to remove it anyway"
+		if openPR {
+			next = fmt.Sprintf("use 'herdarchy worker collect %s' to discard it intentionally", rl.Role)
+		}
+		it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", reason, next, it.Reason)
+	}
+
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
 		if it.Action == "keep_worktree" {
 			return
-		}
-		if autoCleanup && it.Action == "remove_worktree" {
-			if safe, reason := guard.canRemove(ctx, rl); !safe {
-				it.Risk = RiskHigh
-				it.Action = "keep_worktree"
-				it.Reason = "auto-cleanup retained implementation worktree: " + reason
-				return
-			}
 		}
 		var actionErr error
 		var closedSurface bool
@@ -284,7 +310,8 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	}
 
 	// applyHighRisk applies a high-risk item only with --apply --force, and
-	// never removes a dirty worktree: it reports that item as kept instead.
+	// never removes a dirty worktree or one with an open pull request: it
+	// reports that item as kept instead.
 	applyHighRisk := func(it *cleanupItem, rl store.RoleRecord, dirty bool) {
 		if retainConsultWorktree(it, rl, consult) {
 			return
@@ -294,17 +321,27 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 			it.Reason += "; commit or stash the changes before it can be removed"
 			return
 		}
+		if !autoCleanup {
+			planWorktree(it, rl)
+		}
 		if apply && force {
 			applyAction(it, rl, true)
 		}
 	}
 
+	parents := make(map[string]string, len(roles))
+	for _, rl := range roles {
+		parents[rl.Role] = rl.ParentRole
+	}
+	workspaceID := scope.liveWorkspace(agents)
+	// trackedNames covers every role, so that a role outside the scope is not
+	// mistaken for an untracked tab.
 	trackedNames := map[string]bool{}
 	for _, rl := range roles {
 		if rl.State == store.RoleActive || rl.State == store.RoleCollected {
 			trackedNames[rl.Role] = true
 		}
-		if rl.Role == store.Meta || rl.Tier == store.TierMeta {
+		if rl.Role == store.Meta || rl.Tier == store.TierMeta || !scope.coversRole(rl, parents) {
 			continue
 		}
 		agent := liveAgents[rl.Role]
@@ -391,7 +428,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, 0 active children, and clean worktree", state),
 					WorktreePath: rl.WorktreePath,
 				}
-				retainConsultWorktree(&item, rl, consult)
+				planWorktree(&item, rl)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -433,7 +470,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "pane is gone with clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
-				retainConsultWorktree(&item, rl, consult)
+				planWorktree(&item, rl)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -470,7 +507,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 					Reason:       "collected role has clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
-				retainConsultWorktree(&item, rl, consult)
+				planWorktree(&item, rl)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -499,6 +536,9 @@ func executeCleanup(ctx context.Context, env Env, d deployment, apply, force, in
 	// Always surfaced in --dry-run; only closed when --apply --include-untracked is set.
 	for _, a := range cleanupAgents {
 		if a.Name == store.Meta || trackedNames[a.Name] || consult.tabs[a.TabID] {
+			continue
+		}
+		if !scope.global() && (workspaceID == "" || a.WorkspaceID != workspaceID) {
 			continue
 		}
 		st := normalizeAgentState(a.Status)
