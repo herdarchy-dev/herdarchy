@@ -246,6 +246,8 @@ When a `BLOCKED` or `QUESTION` ask is answered with `DONE` or `mail send --re`, 
 
 If the ask held by a turn is no longer open when the turn ends—for example, because the agent already answered it with `mail send --re` or the asker withdrew it—the turn's last message is filed as a non-waking note on that ask.
 
+For review work, an active role with a parent pauses after three consecutive `REJECT` verdicts on one branch; a newer ask or reply from that parent permits another review.
+
 ### What the Stop hook shows
 
 Within the first 8 Stops of a turn that neither holds an ask nor has filed an outcome, the `Stop` hook blocks only when an ask is ready to show or unread waking mail is waiting. When the hook blocks, it presents three items:

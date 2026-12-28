@@ -39,6 +39,8 @@ herdarchy review --pr 42 --pr-body body.md
 herdarchy review check
 ```
 
+After three consecutive `REJECT` reviews on the same branch, an active role with a parent must stop small fixes and end its turn with `QUESTION:` to the parent, giving the repeated findings and another approach. A new parent ask or reply after the latest review is required before another review.
+
 Keep these rules in mind when running or configuring independent reviews:
 
 - For a tracked Worker, the acceptance criteria come from its open ask, and the Worker cannot replace them. In other sessions, supply `--criteria` or `--criteria-text`.

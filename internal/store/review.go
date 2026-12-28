@@ -174,6 +174,82 @@ func (s *Snapshot) LatestReviewForBranch(gitCommonDir, branch string) (ReviewRec
 	return rec, true, nil
 }
 
+// ReviewRejectionStreakForBranch returns the newest consecutive REJECT count
+// and the newest review time for (gitCommonDir, branch).
+func (s *Snapshot) ReviewRejectionStreakForBranch(gitCommonDir, branch string) (int, time.Time, error) {
+	gitCommonDir = strings.TrimSpace(gitCommonDir)
+	branch = strings.TrimSpace(branch)
+	if gitCommonDir == "" || branch == "" {
+		return 0, time.Time{}, nil
+	}
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT verdict, created_at
+		FROM reviews
+		WHERE git_common_dir = ? AND branch = ?
+		ORDER BY created_at DESC, rowid DESC`, gitCommonDir, branch)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("query review rejection streak: %w", err)
+	}
+	defer rows.Close()
+	streak := 0
+	var newest time.Time
+	for rows.Next() {
+		var verdict, createdAt string
+		if err := rows.Scan(&verdict, &createdAt); err != nil {
+			return 0, time.Time{}, fmt.Errorf("scan review rejection streak: %w", err)
+		}
+		created, err := time.Parse(time.RFC3339Nano, createdAt)
+		if err != nil {
+			return 0, time.Time{}, fmt.Errorf("parse review created_at %q: %w", createdAt, err)
+		}
+		if streak == 0 {
+			newest = created.UTC()
+		}
+		if verdict != VerdictReject {
+			break
+		}
+		streak++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, time.Time{}, fmt.Errorf("iterate review rejection streak: %w", err)
+	}
+	return streak, newest, nil
+}
+
+// HasParentAskOrReplyAfter reports whether parent sent role an ask or reply
+// strictly after after. Waiting asks do not count as sent decisions.
+func (s *Snapshot) HasParentAskOrReplyAfter(role, parent string, after time.Time) (bool, error) {
+	role = strings.TrimSpace(role)
+	parent = strings.TrimSpace(parent)
+	if role == "" || parent == "" || after.IsZero() {
+		return false, nil
+	}
+	rows, err := s.tx.QueryContext(s.ctx, `
+		SELECT sent_at FROM messages
+		WHERE sender = ? AND recipient = ? AND kind IN ('ask', 'reply') AND state <> 'waiting'`, parent, role)
+	if err != nil {
+		return false, fmt.Errorf("query parent review decisions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sentAt string
+		if err := rows.Scan(&sentAt); err != nil {
+			return false, fmt.Errorf("scan parent review decision: %w", err)
+		}
+		sent, err := parseTime(sentAt)
+		if err != nil {
+			return false, fmt.Errorf("parse parent review decision time %q: %w", sentAt, err)
+		}
+		if sent.After(after) {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate parent review decisions: %w", err)
+	}
+	return false, nil
+}
+
 // HasAcceptedReview reports whether the latest review for (gitCommonDir, headSHA)
 // exists and has verdict ACCEPT.
 func (s *Snapshot) HasAcceptedReview(gitCommonDir, headSHA string) (bool, ReviewRecord, error) {
