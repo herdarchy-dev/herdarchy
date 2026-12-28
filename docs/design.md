@@ -157,6 +157,8 @@ Normal teardown and orphan recovery are split into two explicit commands with st
 - **Normal completion (`worker collect`)**: Verifies that no open asks, active children, or uncommitted worktree changes remain before closing a finished role.
 - **Orphan and leftover audit (`cleanup`)**: `cleanup --dry-run` (the default) classifies orphaned roles and leftover tabs into `low`, `medium`, and `high` risk tiers. `cleanup --apply` closes safe tracked leftover tabs and `low`/`medium` orphans, `--include-untracked` opts into closing untracked `done`/`idle` tabs, and `high`-risk tracked items (open asks or active children) require `--force`.
 - **Dirty-worktree invariant**: Neither `worker collect --force` nor `cleanup --apply --force` ever removes a worktree with uncommitted changes.
+- **Open-PR invariant**: `cleanup` never removes an implementation worktree with a confirmed open pull request, even with `--force`, and needs `--force` when it cannot confirm the merge. Only an explicit `worker collect` discards such a worktree.
+- **Caller scope**: A Lead's `cleanup` covers only its descendants and its own workspace unless it passes `--all`. Workers cannot apply cleanup. Meta, a shell outside `herdr`, and `mail sweep --auto-cleanup` cover every role.
 
 ### D-6: Where state lives
 

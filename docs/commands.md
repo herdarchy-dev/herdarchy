@@ -8,7 +8,7 @@ Commands marked `[internal]` are invoked by agent hooks or cross-host SSH orches
 
 ```text
 herdarchy
-├── cleanup                   Audit orphaned roles/worktrees and leftover tabs (--dry-run, --apply, --force, --include-untracked)
+├── cleanup                   Audit orphaned roles/worktrees and leftover tabs (--dry-run, --apply, --force, --include-untracked, --all)
 ├── decision                  Register, record, and verify user decisions and HEAD-bound approvals
 │   ├── ask                   Register a question or approval ask (refuses duplicates and unverified merge asks)
 │   ├── check                 Verify an approval exists and strictly matches current HEAD
@@ -108,10 +108,12 @@ Global flags: `-v, --version`, `-h, --help`. Most commands accept `--json` for s
 
 ### Cleanup (`cleanup`)
 
-- `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked]` — Audits orphaned roles, worktrees, finished or long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs by risk tier (`--dry-run` is the default).
+- `herdarchy cleanup [--dry-run | --apply] [--force] [--include-untracked] [--all]` — Audits orphaned roles, worktrees, finished or long-idle tracked leftover tabs, and untracked `done`/`idle` `herdr` tabs by risk tier (`--dry-run` is the default).
   - **Safe tracked leftovers**: `--apply` closes tracked `done` tabs immediately when they have zero open asks and zero active children, and tracked `idle` tabs 15 minutes after their last turn change.
   - **High-risk and untracked items**: Active Workers that have never received a message or ask are classified `high` risk and kept by `cleanup --apply` and `mail sweep --auto-cleanup` (close them with `herdarchy worker collect` or `herdarchy cleanup --apply --force`). High-risk tracked items with open asks or active children require `--apply --force`. Untracked tabs are flagged `high` risk and closed only with explicit `--apply --include-untracked`.
   - **Dirty worktrees**: Never removed, even with `--force`; they are reported as `kept` (`keep_worktree`).
+  - **Open pull requests and unmerged work**: Before `--dry-run` plans or `--apply` performs the removal of an implementation worktree, `cleanup` queries GitHub and the default branch. A worktree whose branch or HEAD has an open pull request is always `kept`, even with `--force`; discard it intentionally with `herdarchy worker collect`. A worktree whose merge cannot be confirmed is `kept` unless `--force` is set. A role whose checkout no longer exists skips these checks.
+  - **Caller scope**: Meta and a shell outside `herdr` cover every role. A Lead covers only its descendants and the untracked tabs in its own workspace; `--all` opts into every role and workspace. A Worker cannot use `--apply` or `--all` (`hierarchy_refused`, exit `2`). A pane with no active role must pass `--all` (otherwise `mail_no_caller`, exit `2`).
   - **Resident Leads**: Active `lead` roles are resident. Neither `cleanup` (with or without `--force`) nor `mail sweep --auto-cleanup` closes their tabs, removes their worktrees, or marks them closed; they appear as `keep` with reason `lead (resident)` and must be closed explicitly with `herdarchy worker collect`.
 
 ### Decision, evidence, and gate (`decision`, `evidence`, `gate`)
@@ -181,7 +183,7 @@ See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, com
 - `herdarchy mail sweep [--every DURATION] [--remotes] [--with-patrol] [--auto-cleanup] [--print-feed]` — Evaluates pending PR dependencies, audits unhandled mail, and writes Inbox findings. A waiting ask with a failed prerequisite appears as `dep_failed`, remains open, and sends one waking note to its sender. GitHub CLI errors leave edges pending, report a warning, and exit `75`.
   - **Findings**: `BLOCKED`/`QUESTION` notes on shown asks produce a `blocked` line, and the exact Codex hook approval failure produces a restart finding instead of `silent`.
   - **Remote and patrol flags**: `--remotes` syncs relays and mirrors enabled remote `herdr` hosts over SSH; `--with-patrol` also refreshes `herdarchy-patrol.json`.
-  - **Auto-cleanup**: `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR exists and HEAD is merged or on the default branch. It fetches GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep, keeping the worktree if any GitHub query or default-branch fetch fails. Explicit `worker collect` and `cleanup --apply` keep their existing behavior.
+  - **Auto-cleanup**: `--auto-cleanup` removes a clean implementation worktree only after confirming no open PR exists and HEAD is merged or on the default branch. It fetches GitHub's default branch once per repository and queries PR state twice per eligible branch per sweep, keeping the worktree if any GitHub query or default-branch fetch fails. It always covers every role, whichever pane runs the sweep. `cleanup` applies the same checks; explicit `worker collect` does not.
 - `herdarchy mail sync-remotes [--machine LABEL]` — Flushes pending outbound SSH relays and pulls unread `meta`-bound mail from remote machines.
 
 ### Patrol (`patrol`)
