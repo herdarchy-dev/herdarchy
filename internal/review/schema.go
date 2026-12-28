@@ -255,7 +255,7 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 		stdout = ""
 	}
 	combined := strings.ToLower(stderr + "\n" + stdout)
-	if code, _, ok := patrol.DetectQuotaOrAPIStop(combined); ok && code == patrol.InfraAPIQuotaLimit {
+	if code, _, ok := patrol.DetectQuotaOrAPIStop(combined); ok && (code == patrol.InfraAPIQuotaLimit || code == patrol.InfraAPIRateLimit) {
 		return TransientClassification{Reason: "usage limit reached", UsageLimit: true}, true
 	}
 	patterns := []struct {
@@ -266,7 +266,7 @@ func ClassifyTransientError(stderr, stdout string) (TransientClassification, boo
 		{"http 429", "HTTP 429 rate limit", true},
 		{"status 429", "HTTP 429 rate limit", true},
 		{"status code 429", "HTTP 429 rate limit", true},
-		{"rate limit exceeded", "rate limit exceeded", true},
+		{"rate limit", "rate limit exceeded", true},
 		{"rate_limit", "rate limit exceeded", true},
 		{"too many requests", "too many requests", true},
 		{"quota exceeded", "quota exhausted", true},

@@ -239,7 +239,7 @@ func runAgy(ctx context.Context, opts RunOptions, timeoutSec int) (DriverResult,
 	resp, err := ParseAgyEnvelope(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("agy-review-failure-", stdout, stderr)
-		if classification, transient := ClassifyTransientError("", stdout); transient {
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
 			res.markTransient(classification)
 			return res, fmt.Errorf("agy review transient failure (%s): %w", classification.Reason, err)
 		}
@@ -378,7 +378,7 @@ func runCodex(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	resp, err := ParseAndValidateResponse(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("codex-review-failure-", stdout, stderr)
-		if classification, transient := ClassifyTransientError("", stdout); transient {
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
 			res.markTransient(classification)
 			return res, fmt.Errorf("codex review transient failure (%s): %w", classification.Reason, err)
 		}
@@ -450,7 +450,7 @@ func runClaude(ctx context.Context, opts RunOptions) (DriverResult, error) {
 	resp, err := ParseClaudeEnvelope(stdout)
 	if err != nil {
 		res.RawLogPath = saveFailureLog("claude-review-failure-", stdout, stderr)
-		if classification, transient := ClassifyTransientError("", stdout); transient {
+		if classification, transient := ClassifyTransientError(stderr, stdout); transient {
 			res.markTransient(classification)
 			return res, fmt.Errorf("claude review transient failure (%s): %w", classification.Reason, err)
 		}

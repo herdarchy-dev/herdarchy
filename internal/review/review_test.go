@@ -661,7 +661,7 @@ if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-com
 
 	// Fake agy returning 429 must classify as Transient and save a 0600 failure log.
 	fakeAgy429 := filepath.Join(tmp, "fake-agy-429")
-	os.WriteFile(fakeAgy429, []byte("#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\nexit 1\n"), 0o755)
+	os.WriteFile(fakeAgy429, []byte("#!/bin/sh\necho 'HTTP 429 rate limit exceeded' >&2\n"), 0o755)
 	res429, err := Run(context.Background(), RunOptions{
 		Backend:  "agy",
 		RepoRoot: repo,
@@ -850,23 +850,22 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 }
 
 func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
-	cases := []struct {
-		name       string
-		stderr     string
-		stdout     string
-		usageLimit bool
+	for _, tc := range []struct {
+		name, stderr, stdout  string
+		transient, usageLimit bool
 	}{
-		{name: "429", stderr: "HTTP 429 rate limit exceeded", usageLimit: true},
-		{name: "Claude session limit envelope", stdout: `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your session limit"}`, usageLimit: true},
-		{name: "budget guard", stderr: "budget guard refused request", usageLimit: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			classification, transient := ClassifyTransientError(tc.stderr, tc.stdout)
-			if !transient || classification.UsageLimit != tc.usageLimit {
-				t.Fatalf("classification=%+v transient=%v, want usageLimit=%v", classification, transient, tc.usageLimit)
-			}
-		})
+		{"429", "HTTP 429 rate limit exceeded", "", true, true},
+		{"API rate limit", "API Error: Rate limit reached", "", true, true},
+		{"stream rate limit", "", "stream disconnected before completion: Rate limit reached for model", true, true},
+		{"Claude session limit", "", `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your session limit"}`, true, true},
+		{"budget guard", "budget guard refused request", "", true, true},
+		{"connection", "connection refused", "", true, false},
+		{"authentication", "HTTP 401 unauthorized", "", true, false},
+	} {
+		classification, transient := ClassifyTransientError(tc.stderr, tc.stdout)
+		if transient != tc.transient || classification.UsageLimit != tc.usageLimit {
+			t.Errorf("%s: classification=%+v transient=%v", tc.name, classification, transient)
+		}
 	}
 	if _, transient := ClassifyTransientError("", `{"type":"result","subtype":"success","is_error":false,"result":"rate limit handling looks fine"}`); transient {
 		t.Fatal("review prose was misclassified as a transient error")

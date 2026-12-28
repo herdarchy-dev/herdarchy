@@ -84,7 +84,7 @@ func markerWasCalled(t *testing.T, path string) bool {
 
 func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 	for _, tc := range []struct{ name, message, reason string }{
-		{"429", "HTTP 429 rate limit exceeded", "HTTP 429 rate limit"},
+		{"API rate limit", "API Error: Rate limit reached", "usage limit reached"},
 		{"usage banner", "You've hit your usage limit.", "usage limit reached"},
 	} {
 		t.Run("fallback respects family and order boundaries: "+tc.name, func(t *testing.T) {
