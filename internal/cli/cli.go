@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/review"
 )
 
 // Exit codes.
@@ -32,6 +33,7 @@ type Env struct {
 	Getenv         func(string) string
 	Runner         command.Runner
 	Now            func() time.Time
+	reviewRun      func(context.Context, review.RunOptions) (review.DriverResult, error)
 }
 
 // exitCode is returned by a command that has written its own output and

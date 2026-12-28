@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -16,6 +20,10 @@ const (
 	rejectLimitCommon = "/repo/.git"
 	rejectLimitBranch = "feature/limit-fixture"
 )
+
+type reviewLimitRecord struct{ common, branch, verdict string }
+
+var threeRejects = []reviewLimitRecord{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}
 
 func newReviewRejectLimitHarness(t *testing.T) *harness {
 	t.Helper()
@@ -72,32 +80,32 @@ func addLimitNote(t *testing.T, h *harness, from, to string) {
 func TestReviewRejectLimitConditions(t *testing.T) {
 	tests := []struct {
 		name        string
-		reviews     []struct{ common, branch, verdict string }
+		reviews     []reviewLimitRecord
 		message     string
 		before      bool
 		caller      string
-		branch      string
+		untracked   bool
 		detached    bool
 		closeCaller bool
 		fourth      bool
 		wantStreak  int
 		wantBlock   bool
 	}{
-		{name: "two rejects", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, wantStreak: 2},
-		{name: "three rejects", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, wantStreak: 3, wantBlock: true},
-		{name: "accept between rejects", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictAccept}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, wantStreak: 1},
-		{name: "other branch", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, "feature/other-fixture", store.VerdictReject}}, wantStreak: 2},
-		{name: "other repository", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {"/other/.git", rejectLimitBranch, store.VerdictReject}}, wantStreak: 2},
-		{name: "parent reply before newest reject", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "reply", before: true, wantStreak: 3, wantBlock: true},
-		{name: "parent reply after newest reject", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "reply", wantStreak: 3},
-		{name: "new parent ask", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "ask", wantStreak: 3},
-		{name: "parent note does not count", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "note", wantStreak: 3, wantBlock: true},
-		{name: "other role message does not count", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "other-ask", wantStreak: 3, wantBlock: true},
-		{name: "untracked caller", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, caller: "untracked-fixture"},
-		{name: "inactive caller", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, closeCaller: true},
-		{name: "role without parent", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, caller: rejectLimitMeta},
-		{name: "detached head", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, detached: true},
-		{name: "new message required after fourth reject", reviews: []struct{ common, branch, verdict string }{{rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}, {rejectLimitCommon, rejectLimitBranch, store.VerdictReject}}, message: "reply", fourth: true, wantStreak: 4, wantBlock: true},
+		{name: "two rejects", reviews: threeRejects[:2], wantStreak: 2},
+		{name: "three rejects", reviews: threeRejects, wantStreak: 3, wantBlock: true},
+		{name: "accept between rejects", reviews: []reviewLimitRecord{threeRejects[0], {rejectLimitCommon, rejectLimitBranch, store.VerdictAccept}, threeRejects[2]}, wantStreak: 1},
+		{name: "other branch", reviews: []reviewLimitRecord{threeRejects[0], threeRejects[1], {rejectLimitCommon, "feature/other-fixture", store.VerdictReject}}, wantStreak: 2},
+		{name: "other repository", reviews: []reviewLimitRecord{threeRejects[0], threeRejects[1], {"/other/.git", rejectLimitBranch, store.VerdictReject}}, wantStreak: 2},
+		{name: "parent reply before newest reject", reviews: threeRejects, message: "reply", before: true, wantStreak: 3, wantBlock: true},
+		{name: "parent reply after newest reject", reviews: threeRejects, message: "reply", wantStreak: 3},
+		{name: "new parent ask", reviews: threeRejects, message: "ask", wantStreak: 3},
+		{name: "parent note does not count", reviews: threeRejects, message: "note", wantStreak: 3, wantBlock: true},
+		{name: "other role message does not count", reviews: threeRejects, message: "other-ask", wantStreak: 3, wantBlock: true},
+		{name: "untracked caller", reviews: threeRejects, untracked: true},
+		{name: "inactive caller", reviews: threeRejects, closeCaller: true},
+		{name: "role without parent", reviews: threeRejects, caller: rejectLimitMeta},
+		{name: "detached head", reviews: threeRejects, detached: true},
+		{name: "new message required after fourth reject", reviews: threeRejects, message: "reply", fourth: true, wantStreak: 4, wantBlock: true},
 	}
 
 	for _, tt := range tests {
@@ -111,9 +119,6 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 				var replyAsk string
 				if tt.message == "reply" {
 					replyAsk = addLimitAsk(t, h, rejectLimitWorker, rejectLimitParent)
-				}
-				if tt.before {
-					h.at = clock.Add(-time.Second)
 				}
 				h.at = clock.Add(time.Minute)
 				if tt.before {
@@ -136,15 +141,15 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 			}
 
 			caller := tt.caller
-			if caller == "" {
+			if caller == "" && !tt.untracked {
 				caller = rejectLimitWorker
 			}
 			if tt.closeCaller {
 				h.closeRoles(caller)
 			}
-			branch := tt.branch
-			if !tt.detached && branch == "" {
-				branch = rejectLimitBranch
+			branch := rejectLimitBranch
+			if tt.detached {
+				branch = ""
 			}
 			streak, refused, err := checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, branch, caller)
 			if err != nil {
@@ -163,5 +168,49 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 				t.Fatalf("streak=%d refused=%v, want streak=%d refused=%v", streak, refused, tt.wantStreak, tt.wantBlock)
 			}
 		})
+	}
+}
+
+func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
+	h := newReviewRejectLimitHarness(t)
+	repo := filepath.Join(filepath.Dir(h.configHome), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, repo, "init", "-b", "topic")
+	runRealGit(t, repo, "config", "user.name", "Test")
+	runRealGit(t, repo, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("fixture\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, repo, "add", "file.txt")
+	runRealGit(t, repo, "commit", "-m", "fixture")
+	common, branch := filepath.Join(repo, ".git"), runRealGit(t, repo, "branch", "--show-current")
+	h.env = map[string]string{"HERDR_PANE_ID": "pane-worker-fixture"}
+	addLimitAsk(t, h, rejectLimitParent, rejectLimitWorker)
+	h.storeWrite(func(tx *store.Tx) error { _, err := tx.Deliver(rejectLimitWorker, "test"); return err })
+	for _, rec := range threeRejects {
+		addLimitReview(t, h, common, branch, rec.verdict)
+	}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "git" {
+			return (command.Exec{}).Run(context.Background(), name, args...)
+		}
+		return nil, nil
+	}
+	called := false
+	h.reviewRun = func(context.Context, review.RunOptions) (review.DriverResult, error) {
+		called = true
+		return review.DriverResult{}, nil
+	}
+	code, doc := h.result("review", "--cwd", repo)
+	assertError(t, code, doc, ExitRefused, store.CodeReviewRejectLimit)
+	info := doc["error"].(map[string]any)
+	if info["message"] != "3 reviews in a row were REJECT on this branch" || info["next_action"] != "Stop making small fixes. End the turn with QUESTION: to your parent, giving the repeated findings and proposing another approach." {
+		t.Fatalf("refusal = %v", info)
+	}
+	reviews, messages := h.rows(`SELECT verdict FROM reviews WHERE git_common_dir=? AND branch=?`, common, branch), h.rows(`SELECT kind FROM messages`)
+	if called || len(reviews) != 3 || len(messages) != 1 {
+		t.Fatalf("review refusal had side effects: reviewer=%v reviews=%v messages=%v", called, reviews, messages)
 	}
 }
