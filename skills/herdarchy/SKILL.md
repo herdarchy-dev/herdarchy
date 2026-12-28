@@ -120,7 +120,7 @@ herdarchy mail sync-remotes
 herdarchy mail sync-remotes --machine <machine-label>
 ```
 
-Remote hosts require zero background daemons. `herdarchy mail send --machine` delivers over hardened SSH (`BatchMode=yes`, `ControlMaster=no`) and queues locally on transient failures for automatic idempotent retry on `mail sync-remotes`.
+Remote hosts require zero background daemons. `herdarchy mail send --machine` delivers over hardened SSH (`BatchMode=yes`, `ControlMaster=no`, `ClearAllForwardings=yes`) and queues locally on transient failures for automatic idempotent retry on `mail sync-remotes`.
 
 ## Patrol and Background Service
 

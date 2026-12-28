@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,6 +129,7 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ControlPersist=no",
+			"-o", "ClearAllForwardings=yes",
 		}
 		if !slices.Equal(call[:sep], wantOpts) {
 			t.Fatalf("ssh opts = %v, want %v", call[:sep], wantOpts)
@@ -192,6 +194,96 @@ func TestMailSweepRemotesMirrorsFeedsAndHardensSSH(t *testing.T) {
 		if !strings.Contains(stderr.String(), wantErr) {
 			t.Fatalf("stderr missing %q:\n%s", wantErr, stderr.String())
 		}
+	}
+}
+
+func TestMailSweepSkipsRemotePhasesWhileLockIsHeld(t *testing.T) {
+	t.Parallel()
+	r := newReplay(t, clock, clock)
+	feedsDir := filepath.Join(r.home(), ".local", "state", "inbox", "feeds")
+	if err := os.MkdirAll(feedsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(r.home(), "herdr.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(r.storeRoot(), "remote-sweep.lock")
+	openLock := func() *os.File {
+		t.Helper()
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	runner := &remoteSweepRunner{machines: `[{"label":"host-a","target":"host-a","enabled":true}]`}
+	runner.sshFn = func(string, string) ([]byte, error) {
+		probe, err := os.Open(lockPath)
+		if err != nil {
+			t.Errorf("open lock during ssh: %v", err)
+			return nil, err
+		}
+		defer probe.Close()
+		if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Errorf("lock during ssh = %v, want EWOULDBLOCK", err)
+		}
+		return nil, &command.ExitError{Name: "ssh", Code: 255, Stderr: "Connection refused"}
+	}
+	sweep := func() (int, string) {
+		t.Helper()
+		feed := filepath.Join(feedsDir, "herdarchy-mail.json")
+		if err := os.Remove(feed); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		runner.sshCalls = nil
+		var stdout, stderr bytes.Buffer
+		paths := map[string]string{"HOME": r.home(), "XDG_CONFIG_HOME": r.configHome, "XDG_STATE_HOME": r.stateHome, "HERDR_SOCKET_PATH": socket}
+		env := Env{Stdout: &stdout, Stderr: &stderr, Runner: runner, Now: func() time.Time { return clock },
+			Getenv: func(k string) string { return paths[k] }}
+		code := Run(context.Background(), []string{"mail", "sweep", "--remotes", "--with-patrol"}, env)
+		if _, err := os.Stat(feed); err != nil {
+			t.Fatalf("local feed: %v", err)
+		}
+		return code, stderr.String()
+	}
+
+	held := openLock()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	code, stderr := sweep()
+	if code != ExitOK || len(runner.sshCalls) != 0 || !strings.Contains(stderr, "another remote sweep is running") {
+		t.Fatalf("held: exit=%d ssh=%v stderr=%s", code, runner.sshCalls, stderr)
+	}
+	held.Close()
+
+	code, stderr = sweep()
+	var cmds strings.Builder
+	for _, call := range runner.sshCalls {
+		cmds.WriteString(call[len(call)-1] + "\n")
+	}
+	if code != ExitOK || strings.Contains(stderr, "skipped") {
+		t.Fatalf("free: exit=%d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{"mail sweep", "patrol --local-snapshot", "workspace sort"} {
+		if !strings.Contains(cmds.String(), want) {
+			t.Errorf("free: no remote %q in:\n%s", want, cmds.String())
+		}
+	}
+	if err := syscall.Flock(int(openLock().Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("lock after sweep: %v", err)
+	}
+
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(socket, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr = sweep(); code != ExitOK || len(runner.sshCalls) != 0 || !strings.Contains(stderr, "remote phases skipped") {
+		t.Fatalf("unusable: exit=%d ssh=%v stderr=%s", code, runner.sshCalls, stderr)
 	}
 }
 

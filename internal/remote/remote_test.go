@@ -51,7 +51,7 @@ func TestRunSSHUsesConfiguredConnectTimeoutAndHardening(t *testing.T) {
 			if _, err := RunSSH(context.Background(), runner, getenv, "host", "true", time.Second); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"-o", "BatchMode=yes", "-o", tc.timeout, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "--", "host", "true"}
+			want := []string{"-o", "BatchMode=yes", "-o", tc.timeout, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "-o", "ClearAllForwardings=yes", "--", "host", "true"}
 			if !slices.Equal(runner.args, want) {
 				t.Fatalf("ssh args = %v, want %v", runner.args, want)
 			}
@@ -109,6 +109,9 @@ func TestListMachinesStrictFiltersUnsafeAndDuplicateEntries(t *testing.T) {
 }
 
 func TestForEachBoundedRespectsLimitAndIndexes(t *testing.T) {
+	if SweepConcurrency != 2 {
+		t.Fatalf("SweepConcurrency = %d, want 2", SweepConcurrency)
+	}
 	items := []int{0, 1, 2, 3, 4}
 	started := make(chan struct{}, len(items))
 	release := make(chan struct{})
@@ -117,7 +120,7 @@ func TestForEachBoundedRespectsLimitAndIndexes(t *testing.T) {
 	seen := make([]bool, len(items))
 	done := make(chan struct{})
 	go func() {
-		ForEachBounded(items, 2, func(index, item int) {
+		ForEachBounded(items, SweepConcurrency, func(index, item int) {
 			active := current.Add(1)
 			for old := maximum.Load(); active > old && !maximum.CompareAndSwap(old, active); old = maximum.Load() {
 			}

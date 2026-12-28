@@ -2,12 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,7 +18,9 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
 const mailSweepLong = `Run one sweep pass: evaluate pending PR dependencies and flush pending relays.
@@ -188,6 +193,15 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 	if opts.autoCleanup {
 		autoCleanupSafeQuiet(ctx, env)
 	}
+	if opts.remotes || opts.withPatrol {
+		unlock, err := lockRemoteSweep(env)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "herdarchy mail sweep: remote phases skipped: %v\n", err)
+			opts.remotes, opts.withPatrol = false, false
+		} else {
+			defer unlock()
+		}
+	}
 	if opts.remotes {
 		sweepRemotes(ctx, env, opts.every)
 	}
@@ -196,6 +210,35 @@ func runMailSweep(ctx context.Context, env Env, opts mailSweepOpts) int {
 	}
 	sortWorkspacesQuiet(ctx, env, opts.remotes)
 	return code
+}
+
+// lockRemoteSweep takes the lock that keeps the remote phases of two sweeps
+// from overlapping. It does not wait. The lock file stays in place on release
+// so that every sweep locks the same inode.
+func lockRemoteSweep(env Env) (func(), error) {
+	d, f := loadDeployment(env)
+	root := d.root
+	if f != nil {
+		var err error
+		if root, err = xdg.StateDir(env.Getenv); err != nil {
+			return nil, err
+		}
+	}
+	if err := safefs.PrivateDir(root); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(filepath.Join(root, "remote-sweep.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another remote sweep is running")
+		}
+		return nil, fmt.Errorf("lock %s: %w", lock.Name(), err)
+	}
+	return func() { lock.Close() }, nil
 }
 
 func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpts inboxfeed.Options) int {

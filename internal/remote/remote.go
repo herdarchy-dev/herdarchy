@@ -21,7 +21,7 @@ const (
 	// PathSetup prepares the remote shell PATH and starts Herdarchy.
 	PathSetup = `PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin${PATH:+:${PATH}}"; export PATH; exec herdarchy`
 	// SweepConcurrency caps concurrent remote operations.
-	SweepConcurrency = 6
+	SweepConcurrency = 2
 )
 
 // ErrConfig marks a local configuration error that stopped an SSH call.
@@ -52,6 +52,7 @@ func RunSSH(ctx context.Context, runner command.Runner, getenv func(string) stri
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
 		"-o", "ControlPersist=no",
+		"-o", "ClearAllForwardings=yes",
 		"--", target, remoteCmd,
 	)
 }

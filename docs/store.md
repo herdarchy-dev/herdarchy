@@ -104,6 +104,7 @@ The state root holds the SQLite database, its WAL sidecar files, and runtime sub
 - `state.sqlite3-wal` and `state.sqlite3-shm`: Sidecar files used by SQLite to coordinate concurrent access in WAL mode.
 - `mail/`: Full text of messages that a hook truncated when showing them to an agent.
 - `waiters/`: Per-session lock files held by `herdarchy mail hook wait`.
+- `remote-sweep.lock`: Lock file held by `mail sweep --remotes` or `--with-patrol` during its remote phases. It stays in place after release; do not delete it while a sweep runs.
 
 SQLite manages the `-wal` and `-shm` sidecars automatically based on active connections:
 
