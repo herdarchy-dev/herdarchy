@@ -9,30 +9,20 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-func leadSessionStartedAt(s *store.Snapshot, role store.RoleRecord) (time.Time, error) {
+func leadSessionStartedAt(role store.RoleRecord) time.Time {
 	var started time.Time
-	if parsed, err := time.Parse(time.RFC3339Nano, role.CreatedAt); err == nil {
-		started = parsed
-	}
-	handoffs, err := s.Handoffs(role.Role, true)
-	if err != nil {
-		return time.Time{}, err
-	}
-	for _, handoff := range handoffs {
-		if handoff.State != store.HandoffCommitted {
-			continue
-		}
-		if parsed, err := time.Parse(time.RFC3339Nano, handoff.UpdatedAt); err == nil && parsed.After(started) {
+	for _, raw := range []string{role.CreatedAt, role.UpdatedAt} {
+		if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil && parsed.After(started) {
 			started = parsed
 		}
 	}
-	return started, nil
+	return started
 }
 
-func leadStaleIssues(machine, machineID string, now time.Time, agents []herdr.Agent, roles []store.RoleRecord, starts map[string]time.Time) []patrolIssue {
+func leadStaleIssues(machine string, now time.Time, agents []herdr.Agent, roles []store.RoleRecord, starts map[string]time.Time) []patrolIssue {
 	var issues []patrolIssue
 	for _, role := range roles {
-		if role.Tier != store.TierLead || role.State != store.RoleActive || role.Machine != machineID {
+		if role.Tier != store.TierLead || role.State != store.RoleActive {
 			continue
 		}
 		live := false

@@ -14,9 +14,9 @@ import (
 func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 	h := newHarness(t)
 	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
-	h.config(soloConfig)
+	h.config(strings.Replace(soloConfig, `machine_id = "local"`, `machine_id = "test-machine"`, 1))
 	h.init("solo")
-	seed := store.Seed{Target: "solo", MachineID: "local"}
+	seed := store.Seed{Target: "solo", MachineID: "test-machine"}
 	h.at = clock.Add(-10 * 24 * time.Hour)
 	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
 		if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "test:p-meta", AgentKind: "codex"}); err != nil {
@@ -26,14 +26,19 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 			{Role: "lead-handoff", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-handoff", AgentKind: "agy"},
 			{Role: "lead-closed", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-closed", AgentKind: "agy"},
 			{Role: "lead-gone", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-gone", AgentKind: "agy"},
+			{Role: "lead-adopted", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-adopt-old", AgentKind: "agy"},
 			{Role: "worker-codex-old", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "test:p-worker", AgentKind: "codex"},
 		} {
 			if _, err := tx.RegisterRole(role); err != nil {
 				return err
 			}
 		}
-		_, err := tx.CollectRole("lead-closed", true, true)
-		return err
+		for _, name := range []string{"lead-closed", "lead-adopted"} {
+			if _, err := tx.CollectRole(name, true, true); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +69,17 @@ func TestPatrolLeadStaleUsesLiveRolesAndHandoffAge(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	h.at = clock.Add(-24 * time.Hour)
+	if err := store.Write(context.Background(), h.storeRoot(), seed, h.now(), func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-adopted", ParentRole: store.Meta, Tier: store.TierLead, Machine: "local", PaneID: "test:p-adopt-new", AgentKind: "agy"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	h.at = clock
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) >= 2 && args[0]+" "+args[1] == "agent list" {
-			return []byte(`{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"test:p-meta","agent_status":"idle"},{"name":"lead-stale","agent":"agy","pane_id":"test:p-stale","agent_status":"idle"},{"name":"lead-handoff","agent":"agy","pane_id":"test:p-new","agent_status":"idle"},{"name":"lead-young","agent":"agy","pane_id":"test:p-young","agent_status":"idle"},{"name":"lead-closed","agent":"agy","pane_id":"test:p-closed","agent_status":"idle"},{"name":"worker-codex-old","agent":"codex","pane_id":"test:p-worker","agent_status":"idle"}]}}`), nil
+			return []byte(`{"result":{"agents":[{"name":"meta","agent":"codex","pane_id":"test:p-meta","agent_status":"idle"},{"name":"lead-stale","agent":"agy","pane_id":"test:p-stale","agent_status":"idle"},{"name":"lead-handoff","agent":"agy","pane_id":"test:p-new","agent_status":"idle"},{"name":"lead-young","agent":"agy","pane_id":"test:p-young","agent_status":"idle"},{"name":"lead-closed","agent":"agy","pane_id":"test:p-closed","agent_status":"idle"},{"name":"lead-adopted","agent":"agy","pane_id":"test:p-adopt-new","agent_status":"idle"},{"name":"worker-codex-old","agent":"codex","pane_id":"test:p-worker","agent_status":"idle"}]}}`), nil
 		}
 		return nil, nil
 	}

@@ -257,11 +257,8 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				activeRoles = append(activeRoles, r)
-				if r.Tier == store.TierLead && r.Machine == d.local.MachineID {
-					startedAt, err := leadSessionStartedAt(s, r)
-					if err != nil {
-						return err
-					}
+				if r.Tier == store.TierLead && (r.Machine == "" || r.Machine == "local" || r.Machine == d.local.MachineID) {
+					startedAt := leadSessionStartedAt(r)
 					if !startedAt.IsZero() {
 						leadSessionStarts[r.Role] = startedAt
 					}
@@ -286,7 +283,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
-			snap.Issues = append(snap.Issues, leadStaleIssues(machineLabel, d.local.MachineID, now, patrolAgents, allRoles, leadSessionStarts)...)
+			snap.Issues = append(snap.Issues, leadStaleIssues(machineLabel, now, patrolAgents, allRoles, leadSessionStarts)...)
 			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
 				if !consultRoles[iss.Subject] {
 					snap.Issues = append(snap.Issues, iss)

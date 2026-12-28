@@ -17,9 +17,9 @@ blocked and leftover_tab findings about an active Worker under an active Lead
 send a quiet note to the Lead first; the next pass sends a waking note to meta
 after 60 minutes or sooner if the Worker/Lead relationship stops qualifying.
 
-Active Lead sessions running for at least 72 hours are reported as lead_stale,
-with an advisory to hand off or refresh the session; Patrol takes no automatic
-handoff, restart, or close action.
+Active Lead sessions whose role record has not been updated for at least 72 hours
+are reported as lead_stale, with advice to hand off or refresh the session.
+Patrol takes no automatic handoff, restart, or close action.
 
 Exit status: 0 done, 1 error (or any finding/host error with --check-clean), 75 local herdr unavailable (with --local-snapshot).`
 
