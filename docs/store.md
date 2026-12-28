@@ -3,7 +3,7 @@
 Each machine maintains a single SQLite database—the local store—inside a directory called the state root. The store records the machine's identity, tracked roles and optional workflow settings, verification gates, and [mail](mail.md) between agents. `herdarchy tree show` combines hierarchy, open asks, derived workflow state, and dependency edges; its Mermaid and DOT formats show prerequisite-to-waiting direction, edge states (including staleness), and transitive bottleneck counts without changing the underlying store.
 
 - `herdarchy store init` is the only command that creates a store.
-- `herdarchy status` reads the local store exclusively: it never calls `herdr`, touches the network, or modifies the database. Passing `--enforcers` also reports local enforcer liveness (`enforcer_events`) and Codex plugin hook trust status.
+- `herdarchy status` reads the local store exclusively: it never calls `herdr`, touches the network, or modifies the database. Passing `--enforcers` also reports local enforcer liveness (`enforcer_events`), Codex plugin hook trust status, and Meta/Lead engine policy drift, which it checks against the live agents from `herdr agent list` when `herdr` is available.
 - The `herdarchy mail` commands and hooks read and write messages in the store.
 
 ## Set up a standalone machine
