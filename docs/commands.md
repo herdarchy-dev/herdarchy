@@ -237,7 +237,7 @@ Inspect live-versus-tracked role alignment and manage the local SQLite store (se
 
 - `herdarchy tree plan [--json]` — Compares live `herdr` agents against tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands while leaving empty shell workspaces untouched.
 - `herdarchy tree show [--format text|mermaid|dot] [--all] [--json]` — Shows the role hierarchy, open asks, dependency edge states, derived workflow stage and rework count, and transitive `blocks=N` counts. Text is the default; Mermaid and DOT render the same graph. `--json` cannot be combined with a diagram format. Live status falls back to store data when `herdr` is unavailable; `--all` includes collected and closed roles.
-- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and active Meta/Lead engine policy drift.
+- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and Meta/Lead engine policy drift, using live `herdr` agents when available and recorded engines otherwise.
 - `herdarchy store init --target TARGET` — Initializes the local SQLite store at the current schema version for the target named in `deployment.local_target`.
 - `herdarchy store migrate` — Creates a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
 

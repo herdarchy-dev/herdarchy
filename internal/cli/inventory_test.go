@@ -508,6 +508,7 @@ func TestStatusText(t *testing.T) {
 func TestStatusEnforcersReportsDisallowedTierEngines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	h.answer("", errors.New("herdr unavailable"))
 	h.config(soloConfig)
 	h.init("solo")
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
@@ -537,6 +538,53 @@ func TestStatusEnforcersReportsDisallowedTierEngines(t *testing.T) {
 	}
 	if code := h.run("status", "--enforcers"); code != ExitOK || !strings.Contains(h.stdout.String(), "disallowed_engine") {
 		t.Fatalf("status --enforcers text exit=%d output=%s", code, h.stdout.String())
+	}
+}
+
+func TestStatusEnforcersChecksLiveTierEngines(t *testing.T) {
+	t.Parallel()
+	offline := errors.New("herdr unavailable")
+	// Adopting only the lead leaves its parent meta as an unbound placeholder.
+	for name, tc := range map[string]struct {
+		metaPane, kind, agents string
+		err                    error
+		want                   []string
+	}{
+		"allowed live engine":        {agents: `,{"name":"lead-demo","agent":"agy","pane_id":"p-lead"}`},
+		"disallowed live engine":     {agents: `,{"name":"lead-demo","agent":"codex","pane_id":"p-lead"}`, want: []string{"lead-demo"}},
+		"live engine without a name": {agents: `,{"name":null,"agent":"codex","pane_id":"p-lead"}`, want: []string{"lead-demo"}},
+		"gone meta and lead":         {metaPane: "p-meta", kind: "codex"},
+		"offline, allowed record":    {kind: "agy", err: offline},
+		"offline, disallowed record": {kind: "codex", err: offline, want: []string{"lead-demo"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.config(soloConfig)
+			h.init("solo")
+			h.answer(`{"result":{"type":"agent_list","agents":[{"name":null,"agent":"codex","pane_id":"p-other"}`+tc.agents+`]}}`, tc.err)
+			if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+				if tc.metaPane != "" {
+					if _, err := tx.AdoptRole(store.RoleRecord{Role: store.Meta, PaneID: tc.metaPane, AgentKind: tc.kind}); err != nil {
+						return err
+					}
+				}
+				_, err := tx.AdoptRole(store.RoleRecord{Role: "lead-demo", ParentRole: store.Meta, Tier: store.TierLead, PaneID: "p-lead", AgentKind: tc.kind})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, doc := h.result("status", "--enforcers")
+			var got []string
+			for _, raw := range doc["data"].(map[string]any)["enforcer_issues"].([]any) {
+				if issue := raw.(map[string]any); issue["kind"] == "disallowed_engine" {
+					got = append(got, issue["subject"].(string))
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("disallowed_engine subjects = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

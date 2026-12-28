@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -15,14 +17,17 @@ import (
 // status shows what the local store records about itself. It reads one
 // snapshot and nothing else: no herdr call, no network and no change to the
 // store. SQLite creates the -wal and -shm files of the WAL database when they
-// are missing.
+// are missing. Only --enforcers also lists the live herdr agents.
 
 const statusLong = `Show what the local store records about itself: its store ID, its machine
 ID and local availability.
 
 It reads one consistent snapshot of the local store and nothing else: no
 herdr call, no network access and no change to the store. When they are
-missing, SQLite creates the store's -wal and -shm files.`
+missing, SQLite creates the store's -wal and -shm files.
+
+With --enforcers, it also asks the local herdr for its live agents to check
+Meta and Lead engines, and uses the recorded engines when herdr is unavailable.`
 
 // readEnrollment opens the local store and reads its enrollment.
 func readEnrollment(ctx context.Context, env Env) (store.Identity, *failure) {
@@ -128,6 +133,7 @@ func runStatus(ctx context.Context, env Env, asJSON, showEnforcers bool) int {
 		EnforcerIssues: make([]enforcerIssueJSON, 0),
 	}
 	if d, df := loadDeployment(env); df == nil {
+		agents, agentsErr := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 		_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			events, err := s.RecentEnforcerEvents(20)
 			if err != nil {
@@ -147,13 +153,19 @@ func runStatus(ctx context.Context, env Env, asJSON, showEnforcers bool) int {
 			if err != nil {
 				return err
 			}
+			live, _ := liveRoleAgents(d.local.MachineID, agents, roles)
 			engineRoles := make([]patrol.TierEngineRole, 0)
 			for _, role := range roles {
 				if role.State != store.RoleActive || (role.Tier != store.TierMeta && role.Tier != store.TierLead) {
 					continue
 				}
+				// Without herdr, only a recorded pane suggests that the role runs.
+				a, ok := live[role.Role]
+				if (agentsErr == nil && !ok) || (agentsErr != nil && role.PaneID == "") {
+					continue
+				}
 				engineRoles = append(engineRoles, patrol.TierEngineRole{
-					Role: role.Role, Tier: role.Tier, Engine: role.AgentKind, PaneID: role.PaneID,
+					Role: role.Role, Tier: role.Tier, Engine: cmp.Or(a.Agent, role.AgentKind), PaneID: cmp.Or(a.PaneID, role.PaneID),
 				})
 			}
 			for _, li := range patrol.CheckTierEnginePolicy(d.cfg.Spawn, engineRoles) {

@@ -16,10 +16,32 @@ import (
 
 type launchValues struct{ engine, model, effort string }
 
+// liveRoleAgents maps each live agent name, and each active role bound to a
+// live pane on machineID, to its agent. It also returns those roles by pane.
+func liveRoleAgents(machineID string, agents []herdr.Agent, roles []store.RoleRecord) (map[string]herdr.Agent, map[string]store.RoleRecord) {
+	live, activeRolesByPane := map[string]herdr.Agent{}, map[string]store.RoleRecord{}
+	for _, a := range agents {
+		if a.Name != "" {
+			live[a.Name] = a
+		}
+	}
+	for _, r := range roles {
+		if r.State == store.RoleActive && r.PaneID != "" && r.Machine == machineID {
+			activeRolesByPane[r.PaneID] = r
+		}
+	}
+	for _, a := range agents {
+		if r, ok := activeRolesByPane[a.PaneID]; ok {
+			live[r.Role] = a
+		}
+	}
+	return live, activeRolesByPane
+}
+
 func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineID string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
-	issues, tracked, live, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]herdr.Agent{}, map[string]store.RoleRecord{}
+	issues, tracked, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]store.RoleRecord{}
 	engineRoles := make([]patrol.TierEngineRole, 0)
-	activeRolesByPane := map[string]store.RoleRecord{}
+	live, activeRolesByPane := liveRoleAgents(machineID, agents, roles)
 	workspaces, _ := client.WorkspaceList(ctx)
 	wsByID := make(map[string]herdr.Workspace, len(workspaces))
 	for _, ws := range workspaces {
@@ -33,23 +55,10 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 	}
 	metaWS := activeMetaWorkspace(agents, roles)
 	mainWSByRepo := repoMainWorkspaces(workspaces)
-	for _, a := range agents {
-		if a.Name != "" {
-			live[a.Name] = a
-		}
-	}
 	for _, r := range roles {
 		rolesByName[r.Role] = r
 		if r.State == store.RoleActive || r.State == store.RoleCollected {
 			tracked[r.Role] = true
-		}
-		if r.State == store.RoleActive && r.PaneID != "" && r.Machine == machineID {
-			activeRolesByPane[r.PaneID] = r
-		}
-	}
-	for _, a := range agents {
-		if r, ok := activeRolesByPane[a.PaneID]; ok {
-			live[r.Role] = a
 		}
 	}
 	for _, a := range agents {
