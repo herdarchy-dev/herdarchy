@@ -117,7 +117,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	reviewConfig, backend, unsetEnv := d.cfg.Review, fl.backend, []string(nil)
 	if !d.cfg.Review.RequireDifferentFamily {
 		var pf *failure
-		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, fl.backendSet, nil)
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, nil)
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
@@ -201,7 +201,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 			return familyRefusal("review_family_unknown", "no implementer family was found from active roles or recognized Co-authored-by trailers", "Add a Co-authored-by trailer using noreply@openai.com, noreply@anthropic.com, noreply@google.com, or antigravity@google.com, or run from the active tracked Worker worktree.")
 		}
 		var pf *failure
-		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, fl.backendSet, families)
+		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, families)
 		if pf != nil {
 			r.failure = pf
 			return report(env, fl.asJSON, r)
@@ -311,7 +311,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	for i, profileName := range attemptProfiles {
 		if i > 0 {
 			var pf *failure
-			reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, profileName, true, "", false, families)
+			reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, profileName, true, "", families)
 			if pf != nil {
 				r.failure = pf
 				return report(env, fl.asJSON, r)
@@ -459,8 +459,8 @@ func checkReviewRejectLimit(ctx context.Context, root string, seed store.Seed, g
 	return streak, refused, err
 }
 
-func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, backendSet bool, families map[string]struct{}) (config.Review, string, []string, *failure) {
-	if !profileSet && !backendSet && strings.TrimSpace(backend) == "" {
+func selectReviewProfile(cfg config.Review, profileName string, profileSet bool, backend string, families map[string]struct{}) (config.Review, string, []string, *failure) {
+	if !profileSet && strings.TrimSpace(backend) == "" {
 		candidates := reviewProfileOrderCandidates(cfg, families)
 		if len(candidates) > 0 {
 			profileName, profileSet = candidates[0], true

@@ -130,29 +130,21 @@ func TestReviewExplicitChoiceDoesNotFallback(t *testing.T) {
 
 func TestReviewNonLimitFailuresDoNotFallback(t *testing.T) {
 	for _, tc := range []struct {
-		name, stdout, stderr, errorCode string
-		exit, wantExit                  int
+		name, backend, stdout, stderr, errorCode string
+		exit, wantExit                           int
 	}{
-		{"connection failure", "", "connection refused", "review_backend_unavailable", 1, ExitTempFail},
-		{"authentication failure", "", "HTTP 401 unauthorized", "review_backend_unavailable", 1, ExitTempFail},
-		{"reject mentions rate limit", reviewFallbackReject, "", store.CodeReviewRejected, 0, ExitRefused},
+		{"connection failure", "claude", "", "connection refused", "review_backend_unavailable", 1, ExitTempFail},
+		{"authentication failure", "claude", "", "HTTP 401 unauthorized", "review_backend_unavailable", 1, ExitTempFail},
+		{"reject mentions rate limit", "codex", reviewFallbackReject, "", store.CodeReviewRejected, 0, ExitRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, root, code, doc := runReviewFallback(t, func(root string) string {
-				backend := "claude"
-				if tc.exit == 0 {
-					backend = "codex"
-				}
 				return "\n[review]\nprofile_order = [\"failed\", \"winner\"]\n" +
-					reviewProfile(t, root, "failed", backend, tc.stdout, tc.stderr, tc.exit) +
+					reviewProfile(t, root, "failed", tc.backend, tc.stdout, tc.stderr, tc.exit) +
 					reviewProfile(t, root, "winner", "codex", reviewFallbackAccept, "", 0)
 			})
-			if tc.wantExit == ExitRefused {
-				if code != ExitRefused || doc["error"].(map[string]any)["code"] != tc.errorCode {
-					t.Fatalf("REJECT result: exit=%d doc=%v", code, doc)
-				}
-			} else {
-				assertError(t, code, doc, tc.wantExit, tc.errorCode)
+			if code != tc.wantExit || doc["error"].(map[string]any)["code"] != tc.errorCode {
+				t.Fatalf("exit=%d doc=%v", code, doc)
 			}
 			if wasReviewProfileCalled(t, root, "winner") {
 				t.Fatal("non-usage failure unexpectedly fell back")

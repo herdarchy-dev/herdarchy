@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -861,25 +862,34 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 	}
 }
 
-func TestClassifyTransientErrorUsageLimitCategory(t *testing.T) {
-	for _, output := range []string{
-		`{"type":"error","error":{"type":"rate_limit_error","message":"limited"}}`,
-		`{"error":{"code":429,"message":"limited","status":"RESOURCE_EXHAUSTED"}}`,
-		`{"error":{"type":"budget_exceeded","code":"429"}}`,
-		`{"event":"result","result":{"status":"ERROR","error":"HTTP 429 rate limit exceeded"}}`,
+func TestClassifyTransientErrorBoundaries(t *testing.T) {
+	const limit, auth, network = "HTTP 429 rate limit exceeded", "HTTP 401 unauthorized", "connection refused"
+	const reject = `{"verdict":"REJECT","deletion_opportunity":"None","findings":[{"severity":"blocker","location":"a.go:2","impact":"rate limit","evidence":"429"}]}`
+	claudeError := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":%q}`
+	for _, tc := range []struct {
+		name, stderr, stdout  string
+		transient, usageLimit bool
+	}{
+		{"agy error envelope", "", `{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED (code 429): limited"}}`, true, true},
+		{"agy numeric code", "", "{\n\"error\": {\"code\": 429, \"status\": \"RESOURCE_EXHAUSTED\"}\n}", true, true},
+		{"agy auth ignores prose", "", `{"status":"ERROR","error":"HTTP 401 unauthorized","response":"HTTP 429"}`, true, false},
+		{"agy escaped reject", "", fmt.Sprintf(`{"status":"SUCCESS","response":%q}`, limit+"\n"+reject), false, false},
+		{"agy prose without verdict", "", `{"status":"SUCCESS","response":"HTTP 429 is mishandled"}`, false, false},
+		{"codex usage limit", "ERROR: You've hit your usage limit.", "", true, true},
+		{"codex budget code", `{"error":{"type":"budget_exceeded","code":"429"}}`, "", true, true},
+		{"codex truncated reject", limit, reject[:60], true, false},
+		{"codex unquoted reject", "", "verdict: REJECT\n" + limit, false, false},
+		{"codex auth after transcript", limit + "\nERROR: " + auth, "", true, false},
+		{"codex network after transcript", limit + "\nERROR: " + network, "", true, false},
+		{"claude generic envelope", limit, fmt.Sprintf(claudeError, "request failed"), true, true},
+		{"claude JSON in result", "", fmt.Sprintf(claudeError, `{"type":"error","error":{"type":"rate_limit_error"}}`), true, true},
+		{"claude status", "", `{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limited"}`, true, true},
+		{"claude reject", "", fmt.Sprintf(`{"type":"result","subtype":"success","result":%q}`, reject), false, false},
+		{"claude auth", "", fmt.Sprintf(claudeError, auth), true, false},
+		{"claude network", network, fmt.Sprintf(claudeError, "request failed"), true, false},
 	} {
-		if transient, _, usageLimit := ClassifyTransientError("", output); !transient || !usageLimit {
-			t.Fatalf("usage limit error was not fallback eligible: %s", output)
-		}
-	}
-	for _, output := range []string{
-		`{"type":"result","subtype":"success","is_error":false,"result":"rate limit handling looks fine"}`,
-		`{"status":"SUCCESS","response":"HTTP 429 rate limit exceeded is mishandled"}`,
-		`{"status":"ERROR","error":"HTTP 401 unauthorized","response":"HTTP 429 rate limit exceeded"}`,
-		`{"verdict":"REJECT","deletion_opportunity":"None","findings":[{"severity":"blocker","location":"app.go:2","impact":"rate limit handling is broken","evidence":"review finding"}]}`,
-	} {
-		if _, _, usageLimit := ClassifyTransientError("", output); usageLimit {
-			t.Fatalf("review output was misclassified as usage limit: %s", output)
+		if transient, reason, usageLimit := ClassifyTransientError(tc.stderr, tc.stdout); transient != tc.transient || usageLimit != tc.usageLimit {
+			t.Errorf("%s: transient=%v usageLimit=%v reason=%q", tc.name, transient, usageLimit, reason)
 		}
 	}
 }
