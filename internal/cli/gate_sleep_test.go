@@ -8,6 +8,7 @@ import (
 
 func TestGateBashSleepRules(t *testing.T) {
 	h := newParseGateHarness(t)
+	h.answer(`{"result":{"agents":[]}}`, nil)
 	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,pane_id,state,created_at,updated_at) VALUES
 		('meta',NULL,'meta','local','sleep-meta','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
 		('lead-sleep-test','meta','lead','local','sleep-lead','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),

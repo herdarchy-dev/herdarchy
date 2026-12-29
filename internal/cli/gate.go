@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -329,7 +330,11 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 	if gatecore.RefusesLongForegroundSleep(cmdText, runInBackground) {
-		tier := gateBashCallerTier(ctx, env)
+		tier, identityErr := gateBashCallerTier(ctx, env)
+		if identityErr != nil {
+			r.failure = callerIdentityFailure(identityErr)
+			return finish()
+		}
 		if tier == store.TierMeta || tier == store.TierLead {
 			msg := "foreground sleep waits totaling at least 60 seconds are refused for Lead and Meta roles"
 			record(false, msg)
@@ -418,12 +423,19 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					next: "Use 'herdarchy role rename OLD NEW' to rename a role atomically."}
 				return finish()
 			}
-			if sub, ok := gatecore.RefusesLeadGitWrite(cmdText); ok && gateBashCallerTier(ctx, env) == store.TierLead {
-				msg := fmt.Sprintf("direct 'git %s' is refused for Lead roles when [hierarchy] mode = enforce; implementation Workers commit and push", sub)
-				record(false, msg)
-				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
-					next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' to give the change to a Worker."}
-				return finish()
+			if sub, ok := gatecore.RefusesLeadGitWrite(cmdText); ok {
+				tier, identityErr := gateBashCallerTier(ctx, env)
+				if identityErr != nil {
+					r.failure = callerIdentityFailure(identityErr)
+					return finish()
+				}
+				if tier == store.TierLead {
+					msg := fmt.Sprintf("direct 'git %s' is refused for Lead roles when [hierarchy] mode = enforce; implementation Workers commit and push", sub)
+					record(false, msg)
+					r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+						next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' to give the change to a Worker."}
+					return finish()
+				}
 			}
 		}
 	}
@@ -710,16 +722,19 @@ func extractGHPRMergeRef(segment string) string {
 	return ""
 }
 
-func gateBashCallerTier(ctx context.Context, env Env) string {
+func gateBashCallerTier(ctx context.Context, env Env) (string, error) {
 	d, f := loadDeployment(env)
 	if f != nil {
-		return ""
+		return "", nil
 	}
 	role, err := resolveCallerByPane(ctx, env, d)
 	if err != nil {
-		return ""
+		if errors.Is(err, errUnresolvedCaller) {
+			return "", nil
+		}
+		return "", err
 	}
-	return role.Tier
+	return role.Tier, nil
 }
 
 func loadGateConfig(env Env) (config.Config, *failure) {

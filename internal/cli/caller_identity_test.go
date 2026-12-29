@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -16,6 +18,16 @@ const (
 func identityEnv(f *nameRestoreFixture, pane, review string) Env {
 	f.envValues["HERDR_PANE_ID"], f.envValues["HERDARCHY_REVIEW"] = pane, review
 	return f.env
+}
+
+func addIdentityRole(f *nameRestoreFixture, role, pane, session string) {
+	f.write(func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: pane, AgentKind: "codex"})
+		if err != nil || session == "" {
+			return err
+		}
+		return tx.SetTurn(role, store.RoleTurn{Session: session, Turn: store.TurnIdle})
+	})
 }
 
 func TestCallerIdentityUsesPaneRoleWhenLiveNameIsBlank(t *testing.T) {
@@ -51,16 +63,12 @@ func TestCallerIdentityUsesPaneRoleWhenLiveNameIsBlank(t *testing.T) {
 	}
 }
 
-func TestCallerIdentityUsesPaneInsteadOfSharedSession(t *testing.T) {
+func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *testing.T) {
 	f := newNameRestoreFixture(t, "codex")
-	f.write(func(tx *store.Tx) error {
-		_, err := tx.RegisterRole(store.RoleRecord{Role: "worker-codex-next", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: identityNextPane, AgentKind: "codex"})
-		return err
-	})
-	session := &herdr.AgentSession{Value: identitySession}
+	addIdentityRole(f, "worker-codex-next", identityNextPane, "")
 	f.setAgents([]herdr.Agent{
-		{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: session},
-		{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: session},
+		{Name: "", Agent: "codex", PaneID: restoreTestPane},
+		{Name: "", Agent: "codex", PaneID: identityNextPane},
 	})
 	for pane, want := range map[string]string{restoreTestPane: restoreTestRole, identityNextPane: "worker-codex-next"} {
 		got, err := resolveCallerByPane(context.Background(), identityEnv(f, pane, ""), f.d)
@@ -82,6 +90,83 @@ func TestCallerIdentityUsesPaneInsteadOfSharedSession(t *testing.T) {
 		if _, err := resolveCallerByPane(context.Background(), identityEnv(f, pane, ""), f.d); err != errUnresolvedCaller {
 			t.Errorf("pane %q error = %v, want unresolved", pane, err)
 		}
+	}
+}
+
+func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, otherRecorded, otherLive, want, localMachine string
+		otherUnpaneledMeta                                 bool
+	}{
+		{name: "live-live", otherLive: identitySession, want: "live pane"},
+		{name: "live-live on enrolled host with local role marker", otherLive: identitySession, want: "live pane", localMachine: "machine-a"},
+		{name: "live with unpaneled active Meta", want: "live pane", otherUnpaneledMeta: true},
+		{name: "live-recorded", otherRecorded: identitySession, want: "recorded role_turns session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNameRestoreFixture(t, "codex")
+			addIdentityRole(f, "role-b", identityNextPane, tc.otherRecorded)
+			agents := []herdr.Agent{{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: &herdr.AgentSession{Value: identitySession}}}
+			if tc.otherLive != "" {
+				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: tc.otherLive}})
+			}
+			if tc.otherUnpaneledMeta {
+				agents = append(agents, herdr.Agent{Name: store.Meta, Agent: "claude", PaneID: "w-demo:p3", AgentSession: &herdr.AgentSession{Value: identitySession}})
+			}
+			f.setAgents(agents)
+			d := f.d
+			if tc.localMachine != "" {
+				d.local.MachineID = tc.localMachine
+			}
+			_, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), d)
+			if !errors.Is(err, errCallerSessionCollision) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("resolveCallerByPane error = %v, want diagnostic collision from %s", err, tc.want)
+			}
+			if strings.Contains(err.Error(), identitySession) {
+				t.Fatalf("collision diagnostic exposed the session value: %v", err)
+			}
+			if tc.otherUnpaneledMeta {
+				if _, err := resolveCallerByPane(context.Background(), identityEnv(f, "w-demo:p3", ""), d); !errors.Is(err, errCallerSessionCollision) {
+					t.Fatalf("Meta bootstrap error = %v, want collision with active role", err)
+				}
+				role := store.RoleRecord{Role: restoreTestRole, Machine: "local", State: store.RoleActive, PaneID: restoreTestPane}
+				if err := rejectCallerSessionCollision(role, restoreTestPane, identitySession, []store.RoleRecord{role}, nil, agents, "machine-a"); !errors.Is(err, errCallerSessionCollision) {
+					t.Fatalf("unseeded Meta collision error = %v, want collision", err)
+				}
+			}
+		})
+	}
+}
+
+func TestCallerIdentityAllowsNonCollidingSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownRecorded, otherRecorded, otherLive string
+		callerLive                                  *herdr.AgentSession
+	}{
+		{name: "distinct live", callerLive: &herdr.AgentSession{Value: "session-a"}, otherLive: "session-b"},
+		{name: "session absent", otherRecorded: identitySession},
+		{name: "session empty", callerLive: &herdr.AgentSession{}, otherRecorded: identitySession},
+		{name: "single role turn", ownRecorded: identitySession, callerLive: &herdr.AgentSession{Value: identitySession}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNameRestoreFixture(t, "codex")
+			if tc.otherRecorded != "" || tc.otherLive != "" {
+				addIdentityRole(f, "role-b", identityNextPane, tc.otherRecorded)
+			}
+			if tc.ownRecorded != "" {
+				f.write(func(tx *store.Tx) error {
+					return tx.SetTurn(restoreTestRole, store.RoleTurn{Session: tc.ownRecorded, Turn: store.TurnIdle})
+				})
+			}
+			agents := []herdr.Agent{{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: tc.callerLive}}
+			if tc.otherLive != "" {
+				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: tc.otherLive}})
+			}
+			f.setAgents(agents)
+			if got, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), f.d); err != nil || got.Role != restoreTestRole {
+				t.Fatalf("resolveCallerByPane = (%q, %v), want caller role", got.Role, err)
+			}
+		})
 	}
 }
 

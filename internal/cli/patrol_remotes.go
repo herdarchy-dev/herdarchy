@@ -71,6 +71,37 @@ type remotePatrolReport struct {
 	Issues       []patrolIssue             `json:"issues"`
 }
 
+func patrolSessionCollisionIssue(machine string, collision roleSessionCollision) patrolIssue {
+	roles := make([]string, 0, len(collision.Refs))
+	descriptions := make([]string, 0, len(collision.Refs))
+	seenRoles, seenDescriptions := map[string]bool{}, map[string]bool{}
+	paneID := ""
+	for _, ref := range collision.Refs {
+		role := patrol.Printable(ref.Role)
+		if !seenRoles[role] {
+			seenRoles[role] = true
+			roles = append(roles, role)
+		}
+		description := patrol.Printable(describeRoleSessionRef(ref))
+		if !seenDescriptions[description] {
+			seenDescriptions[description] = true
+			descriptions = append(descriptions, description)
+		}
+		if paneID == "" && ref.Source == "live pane" {
+			paneID = patrol.Printable(ref.PaneID)
+		}
+	}
+	subject := strings.Join(roles, ", ")
+	return patrolIssue{
+		Machine: machine,
+		Kind:    "agent_session_collision",
+		Subject: subject,
+		PaneID:  paneID,
+		Title:   fmt.Sprintf("[%s] agent_session_collision: %s", machine, subject),
+		Detail:  "The same non-empty agent_session is associated with " + strings.Join(descriptions, "; ") + ". Resolve the duplicate session association between active roles.",
+	}
+}
+
 func normalizeAgentState(raw string) herdr.State {
 	switch herdr.State(raw) {
 	case herdr.Working, herdr.Idle, herdr.Done, herdr.Blocked, herdr.Unknown:
@@ -250,6 +281,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 		lastActivity := map[string]time.Time{}
 		hasReceivedMsg := map[string]bool{}
 		var allRoles []store.RoleRecord
+		turns := make(map[string]store.RoleTurn)
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			roles, err := s.Roles()
 			if err != nil {
@@ -268,6 +300,11 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					continue
 				}
 				activeRoles = append(activeRoles, r)
+				turn, err := s.Turn(r.Role)
+				if err != nil {
+					return err
+				}
+				turns[r.Role] = turn
 				createdAt, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
 				tracked = append(tracked, patrol.TrackedRoleLiveness{
 					Role:      r.Role,
@@ -293,6 +330,9 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {
+			for _, collision := range findRoleSessionCollisions(activeRoleSessionRefs(activeRoles, turns, patrolAgents, d.local.MachineID)) {
+				snap.Issues = append(snap.Issues, patrolSessionCollisionIssue(machineLabel, collision))
+			}
 			for _, iss := range noWaiterIssues(ctx, d.root, machineLabel, now, patrolCfg.NoWaiterAfter) {
 				if !consultRoles[iss.Subject] {
 					snap.Issues = append(snap.Issues, iss)

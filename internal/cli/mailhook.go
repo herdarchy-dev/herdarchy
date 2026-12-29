@@ -334,18 +334,14 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		}
 		return hook{}, f
 	}
-	caller, err := resolveCallerByPane(ctx, env, d)
+	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
 	for attempt := 1; attempt < hookAttempts && isStoreCode(err, store.CodeBusy); attempt++ {
-		caller, err = resolveCallerByPane(ctx, env, d)
+		caller, agents, err = resolveCallerByPaneAndAgents(ctx, env, d)
 	}
 	if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
 		return hook{}, err // wait retries a busy store and restarts for a newer schema.
 	}
 	if err != nil && !errors.Is(err, errUnresolvedCaller) {
-		return hook{}, callerIdentityFailure(err)
-	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
-	if err != nil {
 		return hook{}, callerIdentityFailure(err)
 	}
 	// An active pane role remains authoritative when Herdr's live name is blank.

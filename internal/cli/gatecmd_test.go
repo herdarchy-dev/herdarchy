@@ -207,7 +207,6 @@ func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 
 func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
 	h := newParseGateHarness(t)
-	h.answer(idleLeadList, nil)
 	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,pane_id,state,created_at,updated_at) VALUES
 		('meta',NULL,'meta','local','git-meta','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
 		('lead-git-test','meta','lead','local','git-lead','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
@@ -215,8 +214,10 @@ func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
 	for _, tc := range []struct {
 		mode, pane, command, internal string
 		refused                       string
+		callerSessionCollision        bool
 	}{
 		{mode: "enforce", pane: "git-lead", command: "git commit -m x", refused: "git commit"},
+		{mode: "enforce", pane: "git-lead", command: "git commit -m x", callerSessionCollision: true},
 		{mode: "enforce", pane: "git-lead", command: "cd /repo && git push", refused: "git push"},
 		{mode: "enforce", pane: "git-lead", command: "git status"},
 		{mode: "enforce", pane: "git-lead", command: "git commit -m x", internal: "1"},
@@ -226,9 +227,21 @@ func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
 		{mode: "enforce", command: "git commit -m x"},
 		{mode: "warn", pane: "git-lead", command: "git commit -m x"},
 	} {
+		if tc.callerSessionCollision {
+			h.answer(`{"result":{"agents":[
+				{"name":"lead-git-test","agent":"codex","pane_id":"git-lead","agent_session":{"value":"session-a"}},
+				{"name":"worker-git-test","agent":"codex","pane_id":"git-worker","agent_session":{"value":"session-a"}}
+			]}}`, nil)
+		} else {
+			h.answer(idleLeadList, nil)
+		}
 		h.config(soloConfig + "\n[hierarchy]\nmode = \"" + tc.mode + "\"\n")
 		h.env = map[string]string{"HERDR_PANE_ID": tc.pane, "HERDARCHY_INTERNAL": tc.internal}
 		code, doc := h.result("gate", "bash", "--command", tc.command)
+		if tc.callerSessionCollision {
+			assertError(t, code, doc, ExitRefused, "caller_session_collision")
+			continue
+		}
 		if tc.refused == "" {
 			if code != ExitOK {
 				t.Errorf("%+v: exit=%d, want allowed: %v", tc, code, doc)

@@ -198,6 +198,9 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 		addLimitReview(t, h, common, branch, rec.verdict)
 	}
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) == 2 && args[0] == "agent" && args[1] == "list" {
+			return []byte(`{"result":{"agents":[]}}`), nil
+		}
 		if name == "git" {
 			return (command.Exec{}).Run(context.Background(), name, args...)
 		}
