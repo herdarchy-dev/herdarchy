@@ -92,7 +92,7 @@ The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before ev
 
 The worktree removal guard does not inspect commands embedded in `sh -c` or `eval`, other wrapper programs, aliases, script files, or command names or subcommands assembled at runtime.
 
-By default, `[hierarchy] mode` is set to `"warn"`. Setting `mode = "enforce"` in the `[hierarchy]` table also causes the command gate to refuse direct `herdr` commands that create, rename, or move tabs, workspaces, and agents, requiring `herdarchy tab create`, `role rename`, and `role move` instead.
+By default, `[hierarchy] mode` is set to `"warn"`. Setting `mode = "enforce"` in the `[hierarchy]` table also causes the command gate to refuse direct `herdr` commands that create, rename, or move tabs, workspaces, and agents, requiring `herdarchy tab create`, `role rename`, and `role move` instead. It also refuses `git commit`, `push`, `cherry-pick`, `revert`, and `am` from a Lead, which hands the change to an implementation Worker with `herdarchy worker spawn --implementation`.
 
 ## The push gate
 

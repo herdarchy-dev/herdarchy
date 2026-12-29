@@ -91,3 +91,29 @@ func TestRefusesLongForegroundSleep(t *testing.T) {
 		t.Error("background hook execution was refused")
 	}
 }
+
+func TestRefusesLeadGitWrite(t *testing.T) {
+	for command, want := range map[string]string{
+		"git commit -m x": "commit", "git push origin topic": "push", "git cherry-pick abc123": "cherry-pick",
+		"git revert HEAD": "revert", "git am fix.patch": "am",
+		"git -C /repo commit": "commit", "git -c k=v push": "push", "git --git-dir=/repo/.git commit": "commit",
+		"git --git-dir /repo/.git --no-pager commit": "commit", `git -C "$REPO" -c "k=$V" push`: "push",
+		`git --git-dir="$REPO/.git" commit`: "commit", "/usr/bin/git commit": "commit",
+		"FOO=1 git commit": "commit", "env FOO=1 git commit": "commit", "command git push": "push",
+		"sh -c 'git commit -m x'": "commit", `env bash -lc "sh -c 'git push'"`: "push",
+		"cd /repo && git push": "push", "git status; git add . && git commit -m x": "commit",
+		"(git push) || true": "push", "out=$(git commit -m x)": "commit",
+		"git status": "", "git diff": "", "git log --grep commit": "", "git fetch origin": "", "git show HEAD": "",
+		"git rev-parse HEAD": "", "git merge-base HEAD main": "", "git branch push": "", "git stash push": "",
+		"git -C commit status": "", "git -c alias.x=push status": "", "git": "", "git $SUB commit": "",
+		`echo "git commit"`: "", `rg "git push"`: "", "sh -c 'echo git commit'": "", "command -v git commit": "",
+		`herdarchy mail send --to worker-a --note "git commit"`: "", "gh pr merge 1": "", "chezmoi apply": "",
+	} {
+		if got, refused := RefusesLeadGitWrite(command); got != want || refused != (want != "") {
+			t.Errorf("RefusesLeadGitWrite(%q) = (%q, %t), want %q", command, got, refused, want)
+		}
+	}
+	if got := leadGitWrite("git status", maxShellCommandDepth+1); got == "" {
+		t.Error("a payload nested past the depth limit was allowed")
+	}
+}

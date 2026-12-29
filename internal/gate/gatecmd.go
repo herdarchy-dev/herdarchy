@@ -597,6 +597,67 @@ func foregroundSleepDuration(text string, depth int) time.Duration {
 	return total
 }
 
+// leadGitWrites are the git subcommands that create or publish commits.
+var leadGitWrites = []string{"commit", "push", "cherry-pick", "revert", "am"}
+
+// RefusesLeadGitWrite returns the first git write subcommand that text runs directly,
+// through env or command style wrappers, or in a literal sh -c payload.
+func RefusesLeadGitWrite(text string) (string, bool) {
+	sub := leadGitWrite(text, 0)
+	return sub, sub != ""
+}
+
+func leadGitWrite(text string, depth int) string {
+	if depth > maxShellCommandDepth {
+		return "commit/push" // too deeply nested to inspect: refuse
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return ""
+	}
+	found := ""
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || found != "" {
+			return found == ""
+		}
+		args := unwrapShellWrappers(call.Args)
+		if len(args) == 0 {
+			return true
+		}
+		if name, ok := resolveShellWord(args[0]); ok && filepath.Base(name) == "git" {
+			if sub := gitSubcommand(args[1:]); slices.Contains(leadGitWrites, sub) {
+				found = sub
+			}
+		} else if payload := shellCommandPayload(args); payload != "" {
+			found = leadGitWrite(payload, depth+1)
+		}
+		return found == ""
+	})
+	return found
+}
+
+// gitSubcommand skips git's global options, whose values may be dynamic, and
+// returns the subcommand, or "" when it is missing or not a literal.
+func gitSubcommand(args []*syntax.Word) string {
+	for i := 0; i < len(args); i++ {
+		word, ok := resolveShellWord(args[i])
+		if !ok {
+			word = leadingShellLiteral(args[i])
+		}
+		switch {
+		case ok && slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}, word):
+			i++
+		case strings.HasPrefix(word, "-"):
+		case ok:
+			return word
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
 func parseSleepDuration(value string) (time.Duration, bool) {
 	parts := reSleepDuration.FindStringSubmatch(value)
 	if parts == nil {
