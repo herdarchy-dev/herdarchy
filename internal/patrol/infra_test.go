@@ -130,12 +130,18 @@ func TestClassifyRemoteError(t *testing.T) {
 
 func TestDetectCodexHookApprovalFailure(t *testing.T) {
 	padded := "• Hook failed" + strings.Repeat(" ", 60) + "\r\n  └ plugin contents changed; hook approval required" + strings.Repeat(" ", 40) + "\n"
+	reviewScreen := "Hooks need review\n3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n"
 	for text, want := range map[string]bool{
 		"• Hook failed\n  └ plugin contents changed; hook approval required": true,
 		padded: true,
 		"\x1b[31m• Hook failed\x1b[0m\n  └ plugin contents changed; hook approval required": true,
 		"• Hook failed\n\n  └ plugin contents changed; hook approval required":              false,
 		"• Hook failed\n  └ some other reason":                                              false,
+		reviewScreen: true,
+		"Hooks need review\n  › 2. Trust all and continue": true,
+		"Hooks need review":      false,
+		"Trust all and continue": false,
+		"Hooks need review\nPlease review this later.\nTrust all and continue": false,
 	} {
 		if got := DetectCodexHookApprovalFailure(text); got != want {
 			t.Errorf("DetectCodexHookApprovalFailure(%q) = %v, want %v", text, got, want)

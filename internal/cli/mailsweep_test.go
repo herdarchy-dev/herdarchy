@@ -1079,27 +1079,38 @@ func TestMailSweepBlockedNoteAndHookFailure(t *testing.T) {
 	r.showAsks(leadPane)
 	r.set("lead", "working")
 	r.set("w1", "done")
-	r.hookFailurePane()
+	r.hookFailurePane(codexHookReviewPaneOutput)
 	r.passLines(clock.Add(pass))
 	addBlockedNote(t, r, "lead", leadAsk, "**BLOCKED**: need creds")
 	r.herdrDown()
-	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's session hooks are failing; restart the session"}
+	blocked := []string{"blocked w1 is blocked on meta's ask: BLOCKED: need creds", "blocked lead is blocked on meta's ask: **BLOCKED**: need creds", "hook_failure w1's Codex hooks need approval; approve them and restart the session"}
 	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, blocked) {
 		t.Fatalf("lines with herdr down = %q, want %q", got, blocked)
 	}
 }
 
 func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
-	t.Parallel()
-	r := newReplay(t, clock, clock)
-	r.ask("Write the docs")
-	r.showAsks(workerPane)
-	r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
-	r.set("w1", "blocked")
-	r.hookFailurePane()
-	r.passLines(clock.Add(pass))
-	if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's session hooks are failing; restart the session"}) {
-		t.Fatalf("lines = %q", got)
+	for _, tc := range []struct {
+		name       string
+		paneOutput string
+	}{
+		{name: "review screen", paneOutput: codexHookReviewPaneOutput},
+		{name: "stale approval", paneOutput: "• Hook failed\n  └ plugin contents changed; hook approval required"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReplay(t, clock, clock)
+			r.ask("Write the docs")
+			r.showAsks(workerPane)
+			r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
+			r.set("w1", "blocked")
+			r.hookFailurePane(tc.paneOutput)
+			r.passLines(clock.Add(pass))
+			if got := r.passLines(clock.Add(2 * pass)); !slices.Equal(got, []string{"hook_failure w1's Codex hooks need approval; approve them and restart the session"}) {
+				t.Fatalf("lines = %q", got)
+			}
+		})
 	}
 }
 
@@ -1123,11 +1134,13 @@ func TestMailSweepGoneAndPastDueBeforeBlocked(t *testing.T) {
 	}
 }
 
-func (r *replay) hookFailurePane() {
+const codexHookReviewPaneOutput = "Hooks need review\n  2. Trust all and continue"
+
+func (r *replay) hookFailurePane(paneOutput string) {
 	list := r.runner.Handle
 	r.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) > 1 && args[0] == "pane" && args[1] == "read" {
-			return []byte("• Hook failed\n  └ plugin contents changed; hook approval required"), nil
+			return []byte(paneOutput), nil
 		}
 		return list(name, args)
 	}

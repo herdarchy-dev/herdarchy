@@ -331,6 +331,37 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 	}
 }
 
+func TestPatrolLocalSnapshotDetectsCodexHookReviewScreen(t *testing.T) {
+	t.Parallel()
+	home := realTempDir(t)
+	runner := &patrolRemotesRunner{
+		localAgents: `{"result":{"agents":[{"name":"worker-codex","agent":"codex","pane_id":"w1:p1","agent_status":"idle"}]}}`,
+		panes: map[string]string{
+			"w1:p1": codexHookReviewPaneOutput,
+		},
+	}
+	env := Env{
+		Getenv: func(k string) string {
+			if k == "HOME" {
+				return home
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return clock },
+	}
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false, false)
+	for _, issue := range snap.Issues {
+		if issue.Kind == "enforcer_down" && issue.Subject == "worker-codex" {
+			if !strings.Contains(issue.Title, "hooks need approval") || !strings.Contains(issue.Detail, "restart this session") {
+				t.Fatalf("hook issue is not actionable: %+v", issue)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected enforcer_down for Codex hook review screen, got %+v", snap.Issues)
+}
+
 func TestPatrolLocalSnapshotAuditsRoleDrift(t *testing.T) {
 	h := newHarness(t)
 	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}

@@ -107,6 +107,6 @@ For local `blocked` and `leftover_tab` episodes about an active Worker under an 
 | `blocked`      | The recipient answered a shown ask with `BLOCKED` or `QUESTION`.                  |
 | `unread`       | A waiting role has unread waking mail for two passes in a row.                    |
 | `silent`       | A waiting role has not filed a response the sender can act on.                    |
-| `hook_failure` | A waiting Codex pane shows the exact hook approval failure. Restart that session. |
+| `hook_failure` | A waiting Codex pane needs hook approval. Approve the hooks, then restart it.     |
 
 These commands and sweep causes cover routine mail operations across roles. For the hook state machine, `StopFailure` and `Interrupt` muting, transient disconnect retries, the 8-Stop cap, and the internals of `wait` and the feed, see [Mail Internals](/docs/architecture/mail-internals/).

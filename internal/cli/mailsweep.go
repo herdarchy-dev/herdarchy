@@ -54,14 +54,14 @@ no longer holds.
             an ask that its sender withdrew does not count. With no ask, 15
             minutes after its last turn changed, on the last ask it was
             sent.
-  hook_failure  A waiting Codex role's pane shows the exact hook-approval failure, in place of silent: restart it.
+  hook_failure  A waiting Codex role's pane shows a hook review screen or approval failure, in place of silent: approve the hooks and restart it.
 
 For local blocked and leftover_tab episodes about an active Worker under an
 active Lead, the Lead gets a quiet note first. If one remains open for 60
 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends
 a waking note to meta.
 
-Each task message has one status line; an exact hook failure may add a restart line. herdr
+Each task message has one status line; a detected hook approval issue may add a separate restart line. herdr
 can show a role working long after it stopped, so its state holds back no
 past_due line. A status that herdr does not document counts as unknown, and
 so does a name that herdr lists twice: that role then gets no unread or
@@ -904,7 +904,7 @@ func (p *sweeper) silentWithNoAsk(role string, state herdr.State) error {
 	return nil
 }
 
-// hookFailures says which waiting Codex roles show the hook-approval failure, read before the store is locked.
+// hookFailures says which waiting Codex roles show a hook-approval issue, read before the store is locked.
 func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map[string]bool {
 	roles, failed := herdr.RolesOf(agents), map[string]bool{}
 	for _, a := range agents {
@@ -919,8 +919,8 @@ func hookFailures(ctx context.Context, c herdr.Client, agents []herdr.Agent) map
 
 func (p *sweeper) hookFailure(role string, ask *store.Message) bool {
 	if p.hookFailed[role] {
-		p.add(ask, store.CauseHookFailure, 1, fmt.Sprintf("%s's session hooks are failing; restart the session", role),
-			"Codex showed `Hook failed` / `plugin contents changed; hook approval required`. Restart this session so its hooks can run.")
+		p.add(ask, store.CauseHookFailure, 1, fmt.Sprintf("%s's Codex hooks need approval; approve them and restart the session", role),
+			"Codex showed its hook review screen or an approval failure. Approve the hooks and restart this session so they can run.")
 	}
 	return p.hookFailed[role]
 }
