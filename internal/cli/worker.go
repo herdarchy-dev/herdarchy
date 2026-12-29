@@ -1192,12 +1192,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
-	var shellReady bool
-	if selection.launcher == "" {
-		shellReady, err = startAgent(ctx, client, o.name, o.kind, ref.PaneID, o.timeout, o.extraArgs)
-	} else {
-		shellReady, err = startAgentWithLauncher(ctx, client, o.name, o.kind, ref.PaneID, selection.launcher, o.timeout, o.extraArgs)
-	}
+	shellReady, err := selection.start(ctx, client, o.name, o.kind, ref.PaneID, o.timeout, o.extraArgs)
 	if err != nil {
 		cleanupOnFail()
 		f := &failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail,

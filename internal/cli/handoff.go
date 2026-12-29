@@ -190,12 +190,7 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 	}
 
 	tempName := uniqueHandoffAgentName(id, agents)
-	var shellReady bool
-	if selection.launcher == "" {
-		shellReady, err = startAgent(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
-	} else {
-		shellReady, err = startAgentWithLauncher(ctx, client, tempName, current.TargetKind, ref.PaneID, selection.launcher, timeout, effectiveArgs)
-	}
+	shellReady, err := selection.start(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
 	if err != nil {
 		cleanupOnFail()
 		message := err.Error()
