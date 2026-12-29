@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -339,6 +340,22 @@ func (t *Tx) RecordEnforcerEventOnce(ev EnforcerEvent) (bool, error) {
 	}
 	_, err = t.RecordEnforcerEvent(ev)
 	return err == nil, err
+}
+
+// LastEnforcerEvent returns when enforcer last recorded an event for role, or
+// the zero time when it has recorded none.
+func (s *Snapshot) LastEnforcerEvent(enforcer, role string) (time.Time, error) {
+	var stamp string
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT created_at FROM enforcer_events WHERE enforcer = ? AND role = ?
+		ORDER BY created_at DESC LIMIT 1`, enforcer, role).Scan(&stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("query last enforcer_event: %w", err)
+	}
+	return parseTime(stamp)
 }
 
 // EnforcerSeenRoles returns the set of roles that have recorded at least one
