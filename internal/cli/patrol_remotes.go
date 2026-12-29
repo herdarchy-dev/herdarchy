@@ -199,7 +199,11 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					Detail:  "The pane shows a hook failure referencing a missing or deleted hook script (can't open file / No such file or directory). Restart this session so it loads the current hooks.",
 				})
 			}
-			if code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw); hit {
+			code, excerpt, hit := patrol.DetectQuotaOrAPIStop(raw)
+			if !hit && a.Agent == "codex" && a.AgentSession != nil && a.AgentSession.Value != "" {
+				code, excerpt, hit = patrol.DetectCodexRolloutAPIStop(env.Getenv("HOME"), env.Getenv("CODEX_HOME"), a.AgentSession.Value, now)
+			}
+			if hit {
 				subject := patrol.Printable(a.Name)
 				if subject == "" {
 					subject = "pane:" + patrol.Printable(a.PaneID)
