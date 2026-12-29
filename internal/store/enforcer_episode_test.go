@@ -91,9 +91,11 @@ func TestSyncPatrolEpisodeRules(t *testing.T) {
 func TestSyncPatrolNoticesLeadFirstAndEscalatesOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix, kind, key string
+		wakes                   bool
 	}{
 		{name: "blocked sweep", prefix: "sweep:", kind: "blocked", key: "sweep:ask-fixture/blocked"},
 		{name: "leftover tab patrol", prefix: "patrol:", kind: "leftover_tab", key: "patrol:local:worker-fixture/leftover_tab"},
+		{name: "past due sweep", prefix: "sweep:", kind: "past_due", key: "sweep:ask-fixture/past_due", wakes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, seed, base := initPatrolLeadFixture(t)
@@ -102,8 +104,8 @@ func TestSyncPatrolNoticesLeadFirstAndEscalatesOnce(t *testing.T) {
 			}}
 
 			sent := syncEpisodeAt(t, root, seed, base, tc.prefix, active)
-			if len(sent) != 1 || sent[0].To != "lead-fixture" || sent[0].Wakes {
-				t.Fatalf("initial notice = %+v; want one quiet note to the Lead", sent)
+			if len(sent) != 1 || sent[0].To != "lead-fixture" || sent[0].Wakes != tc.wakes {
+				t.Fatalf("initial notice = %+v; want one note to the Lead with wakes %v", sent, tc.wakes)
 			}
 			if sent = syncEpisodeAt(t, root, seed, base.Add(59*time.Minute), tc.prefix, active); len(sent) != 0 {
 				t.Fatalf("notice before 60 minutes = %+v; want none", sent)
@@ -114,9 +116,22 @@ func TestSyncPatrolNoticesLeadFirstAndEscalatesOnce(t *testing.T) {
 			if sent = syncEpisodeAt(t, root, seed, base.Add(61*time.Minute), tc.prefix, active); len(sent) != 0 {
 				t.Fatalf("notice after escalation = %+v; want none", sent)
 			}
+			first := "lead-fixture|0"
+			if tc.wakes {
+				first = "lead-fixture|1"
+			}
 			got := storetest.Rows(t, root, `SELECT recipient || '|' || wakes FROM messages WHERE sender='patrol' ORDER BY seq`)
-			if !slices.Equal(got, []string{"lead-fixture|0", "meta|1"}) {
+			if !slices.Equal(got, []string{first, "meta|1"}) {
 				t.Fatalf("notice recipients = %v", got)
+			}
+			if sent = syncEpisodeAt(t, root, seed, base.Add(62*time.Minute), tc.prefix, nil); len(sent) != 0 {
+				t.Fatalf("cleared episode sent notices: %+v", sent)
+			}
+			if open := storetest.Rows(t, root, `SELECT episode_key FROM patrol_notices WHERE resolved_at=''`); len(open) != 0 {
+				t.Fatalf("open episodes after clearing = %v", open)
+			}
+			if sent = syncEpisodeAt(t, root, seed, base.Add(63*time.Minute), tc.prefix, active); len(sent) != 1 || sent[0].To != "lead-fixture" || sent[0].Wakes != tc.wakes {
+				t.Fatalf("recurring notice = %+v; want one note to the Lead with wakes %v", sent, tc.wakes)
 			}
 		})
 	}
@@ -144,16 +159,19 @@ func TestSyncPatrolNoticesResolveAndRecurAtLead(t *testing.T) {
 
 func TestSyncPatrolNoticesEscalatesWhenRoutingStopsQualifying(t *testing.T) {
 	for _, tc := range []struct {
-		name, change string
+		name, change, kind string
 	}{
-		{name: "Lead collected", change: "lead"},
-		{name: "Worker collected", change: "worker"},
-		{name: "parent changed to Meta", change: "parent"},
+		{name: "Lead collected", change: "lead", kind: "leftover_tab"},
+		{name: "Worker collected", change: "worker", kind: "leftover_tab"},
+		{name: "parent changed to Meta", change: "parent", kind: "leftover_tab"},
+		{name: "past due, Lead collected", change: "lead", kind: "past_due"},
+		{name: "past due, Worker collected", change: "worker", kind: "past_due"},
+		{name: "past due, parent changed to Meta", change: "parent", kind: "past_due"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, seed, base := initPatrolLeadFixture(t)
 			active := []store.PatrolNoticeInput{{
-				EpisodeKey: "patrol:local:worker-fixture/leftover_tab", Machine: "local", Kind: "leftover_tab", Subject: "worker-fixture", Body: "fixture finding",
+				EpisodeKey: "patrol:local:worker-fixture/" + tc.kind, Machine: "local", Kind: tc.kind, Subject: "worker-fixture", Body: "fixture finding",
 			}}
 			if sent := syncEpisodeAt(t, root, seed, base, "patrol:", active); len(sent) != 1 || sent[0].To != "lead-fixture" {
 				t.Fatalf("initial notice = %+v; want a Lead notice", sent)
@@ -177,6 +195,17 @@ func TestSyncPatrolNoticesEscalatesWhenRoutingStopsQualifying(t *testing.T) {
 				t.Fatalf("notice after relationship change = %+v; want immediate waking note to Meta", sent)
 			}
 		})
+	}
+}
+
+func TestPatrolCannotWakeAWorker(t *testing.T) {
+	root, seed, base := initPatrolLeadFixture(t)
+	err := store.Write(context.Background(), root, seed, base, func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: store.Patrol, To: "worker-fixture", Kind: store.KindNote, Body: "x", Wakes: true}, store.Patrol)
+		return err
+	})
+	if err == nil {
+		t.Fatal("patrol woke a Worker")
 	}
 }
 
@@ -208,9 +237,11 @@ func TestSyncPatrolNoticesKeepsOtherEpisodesOnMeta(t *testing.T) {
 		{EpisodeKey: "patrol:local:lead-fixture/blocked", Machine: "local", Kind: "blocked", Subject: "lead-fixture", Body: "Lead finding"},
 		{EpisodeKey: "patrol:local:worker-fixture/api_error", Machine: "local", Kind: "api_error", Subject: "worker-fixture", Body: "other kind"},
 		{EpisodeKey: "patrol:gpu-cedar:worker-fixture/leftover_tab", Machine: "gpu-cedar", Kind: "leftover_tab", Subject: "worker-fixture", Body: "remote finding"},
+		{EpisodeKey: "patrol:local:lead-fixture/past_due", Machine: "local", Kind: "past_due", Subject: "lead-fixture", Body: "Lead past due"},
+		{EpisodeKey: "patrol:gpu-cedar:worker-fixture/past_due", Machine: "gpu-cedar", Kind: "past_due", Subject: "worker-fixture", Body: "remote past due"},
 	}
-	if sent := syncEpisodeAt(t, root, seed, base, "patrol:", active); len(sent) != 4 {
-		t.Fatalf("initial notices = %+v; want four Meta notices", sent)
+	if sent := syncEpisodeAt(t, root, seed, base, "patrol:", active); len(sent) != len(active) {
+		t.Fatalf("initial notices = %+v; want %d Meta notices", sent, len(active))
 	} else {
 		for _, msg := range sent {
 			if msg.To != store.Meta || !msg.Wakes {

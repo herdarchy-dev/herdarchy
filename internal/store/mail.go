@@ -139,8 +139,15 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			aliased, m.To = to, to
 		}
 	}
-	patrolNotice := m.From == Patrol && m.Kind == KindNote && actor == Patrol &&
-		(m.To == Meta || (m.To != User && !m.Wakes))
+	patrolNotice := m.From == Patrol && m.Kind == KindNote && actor == Patrol && m.To != User
+	if patrolNotice && m.Wakes && m.To != Meta {
+		// Besides meta, patrol wakes only an active Lead.
+		lead, ok, err := t.Role(m.To)
+		if err != nil {
+			return Message{}, err
+		}
+		patrolNotice = ok && lead.Tier == TierLead && lead.State == RoleActive
+	}
 	if !(m.From == User && m.To == Meta && m.Kind == KindReply) && !patrolNotice {
 		if err := ValidRole(m.From); err != nil {
 			return Message{}, err
