@@ -331,6 +331,43 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 	}
 }
 
+func TestPatrolLocalSnapshotDetectsStalledCodexRollout(t *testing.T) {
+	t.Parallel()
+	home, codexHome := realTempDir(t), realTempDir(t)
+	dir := filepath.Join(codexHome, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := clock.Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano)
+	rollout := `{"timestamp":"` + stamp + `","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"API check failed: https://api.example.test/v1/responses HTTP 4xx (429)"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-01-02T03-04-05-session-test-1.jsonl"), []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{
+		Getenv: func(k string) string { return map[string]string{"HOME": home, "CODEX_HOME": codexHome}[k] },
+		Runner: &patrolRemotesRunner{
+			localAgents: `{"result":{"agents":[
+				{"name":"w-stuck","agent":"codex","pane_id":"w1:p1","agent_status":"working","agent_session":{"agent":"codex","kind":"id","source":"hook","value":"session-test-1"}},
+				{"name":"w-other","agent":"codex","pane_id":"w1:p2","agent_status":"working","agent_session":{"agent":"codex","kind":"id","source":"hook","value":"session-test-2"}}
+			]}}`,
+			panes: map[string]string{
+				"w1:p1": "• Working (3m 0s • esc to interrupt)\n\n› \n  Context 0% used · 1 warning\n",
+				"w1:p2": "• Working (3m 0s • esc to interrupt)\n",
+			},
+		},
+		Now: func() time.Time { return clock },
+	}
+	var got []patrolIssue
+	for _, issue := range collectLocalPatrolSnapshot(context.Background(), env, "local", false, false).Issues {
+		if strings.HasPrefix(issue.Kind, "api_") {
+			got = append(got, issue)
+		}
+	}
+	if len(got) != 1 || got[0].Kind != "api_rate_limit" || got[0].Subject != "w-stuck" || got[0].PaneID != "w1:p1" || !strings.Contains(got[0].Detail, "(429)") {
+		t.Fatalf("api issues = %+v, want one api_rate_limit for w-stuck", got)
+	}
+}
+
 func TestPatrolLocalSnapshotDetectsCodexHookReviewScreen(t *testing.T) {
 	t.Parallel()
 	home := realTempDir(t)
