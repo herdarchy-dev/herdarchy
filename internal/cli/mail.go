@@ -601,13 +601,13 @@ func callerRole(ctx context.Context, env Env) (string, *failure) {
 }
 
 func callerRoleAndAgents(ctx context.Context, env Env) (string, []herdr.Agent, *failure) {
-	name, f := callerRole(ctx, env)
+	d, f := loadDeployment(env)
 	if f != nil {
 		return "", nil, f
 	}
-	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
 	if err != nil {
 		return "", nil, callerIdentityFailure(err)
 	}
-	return name, agents, nil
+	return caller.Role, agents, nil
 }

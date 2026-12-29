@@ -66,6 +66,8 @@ func TestWorkflowBoundWakesParentOnce(t *testing.T) {
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
+		case name == "herdr" && joined == "agent list":
+			return []byte(`{"result":{"agents":[]}}`), nil
 		case name == "git" && strings.Contains(joined, "rev-parse HEAD"):
 			return []byte("head-one\n"), nil
 		case name == "git" && strings.Contains(joined, "--git-common-dir"):

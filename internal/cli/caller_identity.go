@@ -14,13 +14,18 @@ var errCallerSessionCollision = errors.New("caller agent session collides with a
 
 // resolveCallerByPane uses the active role for this pane, except for exact Meta bootstrap.
 func resolveCallerByPane(ctx context.Context, env Env, d deployment) (store.RoleRecord, error) {
+	role, _, err := resolveCallerByPaneAndAgents(ctx, env, d)
+	return role, err
+}
+
+func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (store.RoleRecord, []herdr.Agent, error) {
 	paneID := env.Getenv("HERDR_PANE_ID")
 	if paneID == "" {
-		return store.RoleRecord{}, errUnresolvedCaller
+		return store.RoleRecord{}, nil, errUnresolvedCaller
 	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
-		return store.RoleRecord{}, err
+		return store.RoleRecord{}, nil, err
 	}
 	session := liveAgentSessionForPane(paneID, agents)
 	var role store.RoleRecord
@@ -49,24 +54,24 @@ func resolveCallerByPane(ctx context.Context, env Env, d deployment) (store.Role
 		}
 		return nil
 	}); err != nil {
-		return store.RoleRecord{}, err
+		return store.RoleRecord{}, agents, err
 	}
 	if found {
 		if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-			return store.RoleRecord{}, err
+			return store.RoleRecord{}, agents, err
 		}
-		return role, nil
+		return role, agents, nil
 	}
 	for _, agent := range agents {
 		if agent.PaneID == paneID && agent.Name == store.Meta {
 			role := store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
 			if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-				return store.RoleRecord{}, err
+				return store.RoleRecord{}, agents, err
 			}
-			return role, nil
+			return role, agents, nil
 		}
 	}
-	return store.RoleRecord{}, errUnresolvedCaller
+	return store.RoleRecord{}, agents, errUnresolvedCaller
 }
 
 func liveAgentSessionForPane(paneID string, agents []herdr.Agent) string {
