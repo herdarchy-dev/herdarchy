@@ -38,11 +38,11 @@ func TestPlanTOMLAndValidation(t *testing.T) {
 func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	h := newDepWakeHarness(t)
 	file := filepath.Join(t.TempDir(), "plan.toml")
-	write := func(body string) error {
-		return os.WriteFile(file, []byte("plan_id='phase1'\n[[steps]]\nid='gated'\nto='w1'\nafter=['decision:gate']\nbody='"+body+"'\n[[steps]]\nid='direct'\nto='consumer'\nbody='FYI'\n"), 0600)
+	write := func(body, due string) error {
+		return os.WriteFile(file, []byte("plan_id='phase1'\n[[steps]]\nid='gated'\nto='w1'\nafter=['decision:gate']\nbody='"+body+"'\n[[steps]]\nid='direct'\nto='consumer'\ndue='"+due+"'\nbody='FYI'\n"), 0600)
 	}
 	for _, args := range [][]string{{"--dry-run"}, {"--dry-run", "--json"}} {
-		planRequire(t, write("work") == nil, "write manifest")
+		planRequire(t, write("work", "+30m") == nil, "write manifest")
 		planRequire(t, h.run(append([]string{"plan", "apply", "--file", file}, args...)...) == ExitOK, "dry-run")
 	}
 	check := func(q, want string) { planRequire(t, strings.Join(h.rows(q), ",") == want, q) }
@@ -60,9 +60,12 @@ func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	planRequire(t, code == ExitOK && doc["data"].(map[string]any)["idempotent"] == true, "idempotent reapply")
 	check("SELECT count(*) FROM messages", "3")
 	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "idempotent reapply woke")
-	planRequire(t, write("changed") == nil, "change manifest")
+	planRequire(t, write("changed", "+30m") == nil, "change manifest")
 	code, doc = h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "conflict refused")
+	planRequire(t, write("work", "+45m") == nil, "change due")
+	code, doc = h.result("plan", "apply", "--file", file)
+	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "due conflict refused")
 	check("SELECT count(*) FROM messages", "3")
 	planRequire(t, os.WriteFile(file, []byte("plan_id='p'\n[[steps]]\nid='a'\nto='missing'\nbody='x'\n"), 0600) == nil, "write missing role plan")
 	code, doc = h.result("plan", "apply", "--file", file, "--dry-run")

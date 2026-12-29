@@ -31,6 +31,8 @@ type planStep struct {
 	providers []string
 	dueAt     *time.Time
 	dueAfter  int64
+	dueOffset time.Duration
+	dueFixed  bool
 }
 
 var errPlanConflict, errPlanNoop, errPlanInvalid = errors.New("plan_conflict"), errors.New("plan_noop"), errors.New("plan_invalid")
@@ -169,6 +171,11 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 		}
 		if len(s.After) == 0 {
 			s.dueAt = &at
+			if strings.HasPrefix(due, "+") {
+				s.dueOffset = at.Sub(now)
+			} else {
+				s.dueFixed = true
+			}
 		} else {
 			s.dueAfter = dueAfterSeconds(at, now)
 		}
@@ -231,6 +238,30 @@ type planStateReader interface {
 }
 
 func checkPlanState(s planStateReader, id string, steps []planStep) (bool, error) {
+	got, err := s.PlanMessages(id)
+	if err != nil {
+		return false, err
+	}
+	if len(got) > 0 {
+		if len(got) != len(steps) {
+			return false, errPlanConflict
+		}
+		byTask := make(map[string]store.PlanMessage, len(got))
+		for _, p := range got {
+			byTask[p.TaskID] = p
+		}
+		for _, s := range steps {
+			p, ok := byTask[s.taskID]
+			dueMatches := p.DueAfterSec == s.dueAfter
+			if s.dueAt != nil {
+				dueMatches = dueMatches && p.Due != nil && (s.dueFixed && p.Due.Equal(*s.dueAt) || !s.dueFixed && p.Due.Sub(p.SentAt) == s.dueOffset)
+			}
+			if !ok || p.To != s.To || p.Kind != s.Kind || p.Body != s.Body || !dueMatches || !slices.Equal(p.Providers, s.providers) {
+				return false, errPlanConflict
+			}
+		}
+		return true, nil
+	}
 	for _, p := range steps {
 		r, ok, err := s.Role(p.To)
 		if err != nil {
@@ -240,27 +271,7 @@ func checkPlanState(s planStateReader, id string, steps []planStep) (bool, error
 			return false, fmt.Errorf("%w: recipient %q is unavailable", errPlanInvalid, p.To)
 		}
 	}
-	got, err := s.PlanMessages(id)
-	if err != nil {
-		return false, err
-	}
-	if len(got) == 0 {
-		return false, nil
-	}
-	if len(got) != len(steps) {
-		return false, errPlanConflict
-	}
-	byTask := make(map[string]store.PlanMessage, len(got))
-	for _, p := range got {
-		byTask[p.TaskID] = p
-	}
-	for _, s := range steps {
-		p, ok := byTask[s.taskID]
-		if !ok || p.To != s.To || p.Kind != s.Kind || p.Body != s.Body || p.DueAfterSec != s.dueAfter || !slices.Equal(p.Providers, s.providers) {
-			return false, errPlanConflict
-		}
-	}
-	return true, nil
+	return false, nil
 }
 
 func planFailure(code, msg string) *failure {
