@@ -1,6 +1,7 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -24,6 +26,11 @@ type Response struct {
 const ResponseJSONSchema = `{"type":"object","additionalProperties":false,"required":["verdict","deletion_opportunity","findings"],"properties":{"verdict":{"type":"string","enum":["ACCEPT","REJECT"]},"deletion_opportunity":{"type":"string","minLength":1},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","location","impact","evidence"],"properties":{"severity":{"type":"string","enum":["blocker","advisory"]},"location":{"type":"string","minLength":1},"impact":{"type":"string","minLength":1},"evidence":{"type":"string","minLength":1}}}}}}`
 
 var reTruncatedMarker = regexp.MustCompile(`(?i)<\s*truncated\b`)
+
+// reReviewerText marks reviewer output, including malformed or escaped verdicts and successful agy envelopes.
+var reReviewerText = regexp.MustCompile(`(?i:verdict\W{0,8}(?:accept|reject)\b|deletion_opportunity|"status"\s*:\s*"success")|\b(?:ACCEPT|REJECT)\b`)
+var reTerminalUsageLimit = regexp.MustCompile(`(?i)^\s*(?:(?:api )?error:?\s*429\b|(?:(?:api )?error:?\s*)?(?:http 429\b|resource_exhausted\b|status(?: code)? 429\b|429 too many requests\b|too many requests\b|rate limit (?:reached|exceeded)\b|rate_limit(?:_error|_exceeded)?\b|quota exceeded\b|insufficient_quota\b|spend_limit_exceeded\b|budget exceeded\b|credits exhausted\b|usage limit exceeded\b|stream disconnected[^\n]*rate limit))`)
+var reUsageLimitCode = regexp.MustCompile(`(?i)(\b429\b|resource[_-]?exhausted|budget[_-]?exceeded|rate[_-]?limit|too[_-]?many[_-]?requests|usage[_-]?limit|quota|spend[_-]?limit|credit[_-]?balance)`)
 
 // ContainsTruncationMarker reports whether transport/tool output contains a
 // truncation sentinel such as `<truncated ...>`.
@@ -110,6 +117,11 @@ type agyStreamEvent struct {
 	Result *agyEnvelope `json:"result"`
 }
 
+// agyFailure is the CLI's own error text from a failed agy envelope.
+type agyFailure string
+
+func (e agyFailure) Error() string { return string(e) }
+
 // ParseAgyEnvelope extracts and validates the reviewer Response from either
 // `agy --output-format stream-json` NDJSON lines (extracting the final
 // `{"event":"result","result":{...}}` line) or a single-object `agy --output-format json` envelope.
@@ -145,11 +157,10 @@ func ParseAgyEnvelope(stdout string) (Response, error) {
 	}
 
 	if !strings.EqualFold(strings.TrimSpace(env.Status), "SUCCESS") {
-		msg := strings.TrimSpace(env.Error)
-		if msg == "" {
-			msg = fmt.Sprintf("status=%q", env.Status)
+		if msg := strings.TrimSpace(env.Error); msg != "" {
+			return Response{}, fmt.Errorf("agy review did not succeed: %w", agyFailure(msg))
 		}
-		return Response{}, fmt.Errorf("agy review did not succeed: %s", msg)
+		return Response{}, fmt.Errorf("agy review did not succeed: status=%q", env.Status)
 	}
 	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
 		return ParseAndValidateResponse(string(env.StructuredOutput))
@@ -165,6 +176,7 @@ type claudeEnvelope struct {
 	Type             string          `json:"type"`
 	Subtype          string          `json:"subtype"`
 	IsError          bool            `json:"is_error"`
+	APIErrorStatus   int             `json:"api_error_status"`
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
 }
@@ -230,21 +242,11 @@ func extractJSONObject(text string) (string, bool) {
 }
 
 // ClassifyTransientError identifies infrastructure, Gateway, rate-limit, quota,
-// budget-guard, or timeout failures that must exit 75 instead of triggering
-// automatic model fallback or recording a REJECT verdict.
-func ClassifyTransientError(stderr, stdout string) (bool, string) {
-	// Inspect stderr primarily; include stdout only when it does not look like a
-	// normal review verdict payload so prose discussing e.g. diff_budget or line
-	// numbers never misclassifies a schema error as a transient outage.
-	combined := strings.ToLower(stderr)
-	trimmedOut := strings.TrimSpace(stdout)
-	if trimmedOut != "" && !strings.Contains(trimmedOut, `"deletion_opportunity"`) {
-		combined += "\n" + strings.ToLower(trimmedOut)
-	}
-	patterns := []struct {
-		needle string
-		reason string
-	}{
+// budget-guard, or timeout failures. Only usage limits may trigger automatic
+// fallback across review.profile_order; other transient failures remain terminal.
+func ClassifyTransientError(stderr, stdout string) (transient bool, reason string, usageLimit bool) {
+	type pattern struct{ needle, reason string }
+	limits := []pattern{
 		{"http 429", "HTTP 429 rate limit"},
 		{"status 429", "HTTP 429 rate limit"},
 		{"status code 429", "HTTP 429 rate limit"},
@@ -256,6 +258,8 @@ func ClassifyTransientError(stderr, stdout string) (bool, string) {
 		{"budget guard", "budget guard refused request"},
 		{"budget exceeded", "budget exhausted"},
 		{"credits exhausted", "credits exhausted"},
+	}
+	others := []pattern{
 		{"connection refused", "gateway/relay connection refused"},
 		{"connection reset", "gateway/relay connection reset"},
 		{"no such host", "network/DNS unreachable"},
@@ -271,10 +275,76 @@ func ClassifyTransientError(stderr, stdout string) (bool, string) {
 		{"http 401", "gateway authentication failed"},
 		{"401 unauthorized", "gateway authentication failed"},
 	}
-	for _, p := range patterns {
-		if strings.Contains(combined, p.needle) {
-			return true, p.reason
+	cliError, reviewed := splitCLIError(stderr, stdout)
+	// The most recent CLI error decides; a reviewer that answered did not hit a limit.
+	lines := strings.Split(cliError, "\n")
+	for i := len(lines) - 1; i >= 0 && !reviewed; i-- {
+		if isUsageLimitLine(lines[i]) {
+			return true, "usage limit reached", true
+		}
+		for _, p := range others {
+			if strings.Contains(strings.ToLower(lines[i]), p.needle) {
+				return true, p.reason, false
+			}
 		}
 	}
-	return false, ""
+	for _, p := range append(limits, others...) {
+		if strings.Contains(strings.ToLower(cliError), p.needle) {
+			return true, p.reason, false
+		}
+	}
+	return false, "", false
+}
+
+// splitCLIError is the only place that separates CLI error text from reviewer
+// text. It drops reviewer text and reports whether the reviewer answered.
+func splitCLIError(stderr, stdout string) (cliError string, reviewed bool) {
+	var failed agyFailure
+	var claude claudeEnvelope
+	if _, err := ParseAgyEnvelope(stdout); errors.As(err, &failed) {
+		stdout = string(failed)
+	} else if json.Unmarshal([]byte(stdout), &claude) == nil && claude.Type == "result" {
+		stdout = claude.Result
+		isError := claude.IsError || claude.APIErrorStatus == 429 || (claude.Subtype != "" && claude.Subtype != "success")
+		reviewed = !isError || reReviewerText.MatchString(stdout)
+		if claude.APIErrorStatus == 429 {
+			stdout += "\nHTTP 429"
+		}
+	} else {
+		reviewed = reReviewerText.MatchString(stdout)
+	}
+	if reviewed {
+		stdout = ""
+	}
+	return patrol.StripANSI(compactJSON(stderr) + "\n" + compactJSON(stdout)), reviewed
+}
+
+// compactJSON puts a pretty-printed JSON error on one line and keeps other text.
+func compactJSON(text string) string {
+	var compact bytes.Buffer
+	if json.Compact(&compact, []byte(text)) != nil {
+		return text
+	}
+	return compact.String()
+}
+
+func isUsageLimitLine(line string) bool {
+	var document struct {
+		Type         string
+		Code, Status any
+		Error        struct {
+			Type           string
+			Code, Status   any
+			ErrorCode      string `json:"error_code"`
+			CodexErrorInfo any    `json:"codexErrorInfo"`
+			Details        any
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(line), &document) == nil {
+		err := document.Error
+		details, _ := err.Details.(map[string]any)
+		return reUsageLimitCode.MatchString(fmt.Sprintln(document.Type, document.Code, document.Status, err.Type, err.Code, err.Status, err.ErrorCode, err.CodexErrorInfo, details["error_code"]))
+	}
+	code, _, _ := patrol.DetectQuotaOrAPIStop(line)
+	return code == patrol.InfraAPIQuotaLimit || code == patrol.InfraAPIRateLimit || reTerminalUsageLimit.MatchString(line)
 }

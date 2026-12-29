@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -676,7 +677,7 @@ if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-com
 			},
 		},
 	})
-	if err == nil || !res429.Transient {
+	if err == nil || !res429.Transient || !res429.UsageLimit {
 		t.Fatalf("expected transient error on 429, got res=%+v err=%v", res429, err)
 	}
 	if res429.RawLogPath != "" {
@@ -685,6 +686,18 @@ if [ "$PROFILE_MODE" != "fixture" ]; then echo 'profile env missing from pre-com
 		if serr != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("expected 0600 failure log, got fi=%v err=%v", fi, serr)
 		}
+	}
+
+	pre429 := filepath.Join(tmp, "pre-429")
+	if err := os.WriteFile(pre429, []byte("#!/bin/sh\necho 'API Error: Rate limit reached' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Run(context.Background(), RunOptions{
+		Backend: "agy", RepoRoot: repo, Prompt: "review this", BaseEnv: []string{"PATH=/usr/bin:/bin", "HOME=" + tmp},
+		Config: config.Review{TimeoutSeconds: 30, Agy: config.ReviewAgyConfig{Command: fakeAgy, PreCommand: []string{pre429}}},
+	})
+	if err == nil || !res.Transient || !res.UsageLimit {
+		t.Fatalf("pre_command: expected transient usage-limit error, got res=%+v err=%v", res, err)
 	}
 }
 
@@ -838,13 +851,46 @@ func TestRunClaudeDriverAndTransient429(t *testing.T) {
 			Claude:         config.ReviewClaudeConfig{Command: fakeClaude429, Model: "claude-opus-5-5"},
 		},
 	})
-	if err == nil || !res429.Transient || res429.Model != "claude-opus-5-5" {
+	if err == nil || !res429.Transient || !res429.UsageLimit || res429.Model != "claude-opus-5-5" {
 		t.Fatalf("expected transient 429, got res=%+v err=%v", res429, err)
 	}
 	if res429.RawLogPath != "" {
 		defer os.Remove(res429.RawLogPath)
 		if fi, serr := os.Stat(res429.RawLogPath); serr != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("expected 0600 failure log, got fi=%v err=%v", fi, serr)
+		}
+	}
+}
+
+func TestClassifyTransientErrorBoundaries(t *testing.T) {
+	const limit, auth, network = "HTTP 429 rate limit exceeded", "HTTP 401 unauthorized", "connection refused"
+	const reject = `{"verdict":"REJECT","deletion_opportunity":"None","findings":[{"severity":"blocker","location":"a.go:2","impact":"rate limit","evidence":"429"}]}`
+	claudeError := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":%q}`
+	for _, tc := range []struct {
+		name, stderr, stdout  string
+		transient, usageLimit bool
+	}{
+		{"agy error envelope", "", `{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED (code 429): limited"}}`, true, true},
+		{"agy numeric code", "", "{\n\"error\": {\"code\": 429, \"status\": \"RESOURCE_EXHAUSTED\"}\n}", true, true},
+		{"agy auth ignores prose", "", `{"status":"ERROR","error":"HTTP 401 unauthorized","response":"HTTP 429"}`, true, false},
+		{"agy escaped reject", "", fmt.Sprintf(`{"status":"SUCCESS","response":%q}`, limit+"\n"+reject), false, false},
+		{"agy prose without verdict", "", `{"status":"SUCCESS","response":"HTTP 429 is mishandled"}`, false, false},
+		{"codex usage limit", "ERROR: You've hit your usage limit.", "", true, true},
+		{"codex budget code", `{"error":{"type":"budget_exceeded","code":"429"}}`, "", true, true},
+		{"codex truncated reject", limit, reject[:60], true, false},
+		{"codex unquoted reject", "", "verdict: REJECT\n" + limit, false, false},
+		{"codex auth after transcript", limit + "\nERROR: " + auth, "", true, false},
+		{"codex network after transcript", limit + "\nERROR: " + network, "", true, false},
+		{"claude generic envelope", limit, fmt.Sprintf(claudeError, "request failed"), true, true},
+		{"claude JSON in result", "", fmt.Sprintf(claudeError, `{"type":"error","error":{"type":"rate_limit_error"}}`), true, true},
+		{"claude bare code", "API Error: 429 {\"error\":{\"code\":429}}", "", true, true},
+		{"claude status", "", `{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limited"}`, true, true},
+		{"claude reject", "", fmt.Sprintf(`{"type":"result","subtype":"success","result":%q}`, reject), false, false},
+		{"claude auth", "", fmt.Sprintf(claudeError, auth), true, false},
+		{"claude network", network, fmt.Sprintf(claudeError, "request failed"), true, false},
+	} {
+		if transient, reason, usageLimit := ClassifyTransientError(tc.stderr, tc.stdout); transient != tc.transient || usageLimit != tc.usageLimit {
+			t.Errorf("%s: transient=%v usageLimit=%v reason=%q", tc.name, transient, usageLimit, reason)
 		}
 	}
 }
