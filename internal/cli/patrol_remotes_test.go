@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -365,6 +366,42 @@ func TestPatrolLocalSnapshotDetectsStalledCodexRollout(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Kind != "api_rate_limit" || got[0].Subject != "w-stuck" || got[0].PaneID != "w1:p1" || !strings.Contains(got[0].Detail, "(429)") {
 		t.Fatalf("api issues = %+v, want one api_rate_limit for w-stuck", got)
+	}
+}
+
+func TestPatrolReportsActiveRoleSessionCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, otherRecorded, want string
+		otherLive                 bool
+	}{
+		{name: "live-live", otherLive: true, want: "live pane"},
+		{name: "live-recorded", otherRecorded: "session-a", want: "recorded role_turns session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNameRestoreFixture(t, "codex")
+			addIdentityRole(f, "role-b", identityNextPane, tc.otherRecorded)
+			agents := []herdr.Agent{{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: &herdr.AgentSession{Value: "session-a"}}}
+			if tc.otherLive {
+				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: "session-a"}})
+			}
+			f.setAgents(agents)
+			snap := collectLocalPatrolSnapshot(context.Background(), f.env, "local", false, false)
+			var issue *patrolIssue
+			for i := range snap.Issues {
+				if snap.Issues[i].Kind == "agent_session_collision" {
+					if issue != nil {
+						t.Fatalf("multiple session collision findings: %+v", snap.Issues)
+					}
+					issue = &snap.Issues[i]
+				}
+			}
+			if issue == nil || !strings.Contains(issue.Detail, tc.want) {
+				t.Fatalf("session collision finding = %+v, want source %s", issue, tc.want)
+			}
+			if strings.Contains(issue.Detail, "session-a") {
+				t.Fatalf("session collision finding exposed the session value: %+v", issue)
+			}
+		})
 	}
 }
 

@@ -249,6 +249,29 @@ func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
 	}
 }
 
+func TestGateBashRefusesRoleSensitiveWriteWhenCallerSessionCollides(t *testing.T) {
+	h := newParseGateHarness(t)
+	h.answer(idleLeadList, nil)
+	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,pane_id,state,created_at,updated_at) VALUES
+		('meta',NULL,'meta','local','git-meta','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
+		('lead-git-test','meta','lead','local','git-lead','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
+		('worker-git-test','lead-git-test','worker','local','git-worker','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')`)
+	originalHandle := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) == 2 && args[0] == "agent" && args[1] == "list" {
+			return []byte(`{"result":{"agents":[
+				{"name":"lead-git-test","agent":"codex","pane_id":"git-lead","agent_session":{"value":"session-a"}},
+				{"name":"worker-git-test","agent":"codex","pane_id":"git-worker","agent_session":{"value":"session-a"}}
+			]}}`), nil
+		}
+		return originalHandle(name, args)
+	}
+	h.config(soloConfig + "\n[hierarchy]\nmode = \"enforce\"\n")
+	h.env = map[string]string{"HERDR_PANE_ID": "git-lead"}
+	code, doc := h.result("gate", "bash", "--command", "git commit -m x")
+	assertError(t, code, doc, ExitRefused, "caller_session_collision")
+}
+
 func TestMatchHeadArgReadsTopLevelWords(t *testing.T) {
 	t.Parallel()
 	for cmd, want := range map[string]string{
