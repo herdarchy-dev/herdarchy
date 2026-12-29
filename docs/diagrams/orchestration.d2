@@ -26,6 +26,8 @@ classes: {
     }
   }
   link: {
+    source-arrowhead.shape: none
+    target-arrowhead.shape: none
     style: {
       stroke: "#64748B"
       stroke-width: 2
@@ -78,38 +80,50 @@ steps: {
   request: {
     phase.label: "You brief Meta"
     (user <-> meta)[0].style.stroke: "#A78BFA"
+    (user <-> meta)[0].target-arrowhead.shape: triangle
     (user <-> meta)[0].icon.style.animated: 1500ms
   }
   delegate: {
     phase.label: "Meta delegates to leads"
     (user <-> meta)[0].style.stroke: "#64748B"
-    (user <-> meta)[0].icon.style.animated: 0/s
+    (user <-> meta)[0].target-arrowhead.shape: none
+    (user <-> meta)[0].icon.style.animated: false
     (meta <-> lead-a)[0].style.stroke: "#60A5FA"
+    (meta <-> lead-a)[0].target-arrowhead.shape: triangle
     (meta <-> lead-a)[0].icon.style.animated: 1500ms
     (meta <-> lead-b)[0].style.stroke: "#60A5FA"
+    (meta <-> lead-b)[0].target-arrowhead.shape: triangle
     (meta <-> lead-b)[0].icon.style.animated: 1500ms
   }
   assign: {
     phase.label: "Leads assign scoped tasks"
     (meta <-> lead-a)[0].style.stroke: "#64748B"
-    (meta <-> lead-a)[0].icon.style.animated: 0/s
+    (meta <-> lead-a)[0].target-arrowhead.shape: none
+    (meta <-> lead-a)[0].icon.style.animated: false
     (meta <-> lead-b)[0].style.stroke: "#64748B"
-    (meta <-> lead-b)[0].icon.style.animated: 0/s
+    (meta <-> lead-b)[0].target-arrowhead.shape: none
+    (meta <-> lead-b)[0].icon.style.animated: false
     (lead-a <-> worker-a)[0].style.stroke: "#60A5FA"
+    (lead-a <-> worker-a)[0].target-arrowhead.shape: triangle
     (lead-a <-> worker-a)[0].icon.style.animated: 1500ms
     (lead-a <-> worker-b)[0].style.stroke: "#60A5FA"
+    (lead-a <-> worker-b)[0].target-arrowhead.shape: triangle
     (lead-a <-> worker-b)[0].icon.style.animated: 1500ms
     (lead-b <-> worker-c)[0].style.stroke: "#60A5FA"
+    (lead-b <-> worker-c)[0].target-arrowhead.shape: triangle
     (lead-b <-> worker-c)[0].icon.style.animated: 1500ms
   }
   execute: {
     phase.label: "Workers execute in parallel"
     (lead-a <-> worker-a)[0].style.stroke: "#64748B"
-    (lead-a <-> worker-a)[0].icon.style.animated: 0/s
+    (lead-a <-> worker-a)[0].target-arrowhead.shape: none
+    (lead-a <-> worker-a)[0].icon.style.animated: false
     (lead-a <-> worker-b)[0].style.stroke: "#64748B"
-    (lead-a <-> worker-b)[0].icon.style.animated: 0/s
+    (lead-a <-> worker-b)[0].target-arrowhead.shape: none
+    (lead-a <-> worker-b)[0].icon.style.animated: false
     (lead-b <-> worker-c)[0].style.stroke: "#64748B"
-    (lead-b <-> worker-c)[0].icon.style.animated: 0/s
+    (lead-b <-> worker-c)[0].target-arrowhead.shape: none
+    (lead-b <-> worker-c)[0].icon.style.animated: false
     worker-a.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
     worker-b.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
     worker-c.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
@@ -126,21 +140,43 @@ steps: {
     worker-b.label: "Worker\nDONE"
     worker-c.label: "Worker\nDONE"
     (lead-a <-> worker-a)[0].style.stroke: "#4ADE80"
+    (lead-a <-> worker-a)[0].source-arrowhead.shape: triangle
+    (lead-a <-> worker-a)[0].icon.style.animated: 1500ms
     (lead-a <-> worker-b)[0].style.stroke: "#4ADE80"
+    (lead-a <-> worker-b)[0].source-arrowhead.shape: triangle
+    (lead-a <-> worker-b)[0].icon.style.animated: 1500ms
     (lead-b <-> worker-c)[0].style.stroke: "#4ADE80"
+    (lead-b <-> worker-c)[0].source-arrowhead.shape: triangle
+    (lead-b <-> worker-c)[0].icon.style.animated: 1500ms
   }
   report: {
     phase.label: "Leads report to Meta"
     (lead-a <-> worker-a)[0].style.stroke: "#64748B"
+    (lead-a <-> worker-a)[0].source-arrowhead.shape: none
+    (lead-a <-> worker-a)[0].icon.style.animated: false
     (lead-a <-> worker-b)[0].style.stroke: "#64748B"
+    (lead-a <-> worker-b)[0].source-arrowhead.shape: none
+    (lead-a <-> worker-b)[0].icon.style.animated: false
     (lead-b <-> worker-c)[0].style.stroke: "#64748B"
+    (lead-b <-> worker-c)[0].source-arrowhead.shape: none
+    (lead-b <-> worker-c)[0].icon.style.animated: false
     (meta <-> lead-a)[0].style.stroke: "#4ADE80"
+    (meta <-> lead-a)[0].source-arrowhead.shape: triangle
+    (meta <-> lead-a)[0].icon.style.animated: 1500ms
     (meta <-> lead-b)[0].style.stroke: "#4ADE80"
+    (meta <-> lead-b)[0].source-arrowhead.shape: triangle
+    (meta <-> lead-b)[0].icon.style.animated: 1500ms
   }
   complete: {
     phase.label: "Meta reports to you"
     (meta <-> lead-a)[0].style.stroke: "#64748B"
+    (meta <-> lead-a)[0].source-arrowhead.shape: none
+    (meta <-> lead-a)[0].icon.style.animated: false
     (meta <-> lead-b)[0].style.stroke: "#64748B"
+    (meta <-> lead-b)[0].source-arrowhead.shape: none
+    (meta <-> lead-b)[0].icon.style.animated: false
     (user <-> meta)[0].style.stroke: "#4ADE80"
+    (user <-> meta)[0].source-arrowhead.shape: triangle
+    (user <-> meta)[0].icon.style.animated: 1500ms
   }
 }
