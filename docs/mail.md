@@ -64,7 +64,7 @@ herdarchy mail send --to lead-a --note "The API moved to v2."
 herdarchy mail send --re 0c8042d8-9497-45f7-b7b9-b112a9edf6c2 "Use the main branch."
 ```
 
-A marked consultation pane can hand work to `meta` or an active tracked role with `herdarchy tab consult handoff`. It derives a stable `consult-<hash>` sender from the pane ID without adding that sender to `roles`. Handoff asks and notes both wake their recipient:
+A marked consultation pane can hand work to `meta` or an active tracked role with `herdarchy tab consult handoff`. It derives a stable `consult-<hash>` sender from the pane ID without adding that sender to `roles`. Handoff asks and notes both wake their recipient, and an ask takes the same repeatable `--after REF` as `mail send`:
 
 ```sh
 herdarchy tab consult handoff --to meta --note "Please review the plan."
