@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
+	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
 )
 
 const parseGateHead = "aaaa111122223333"
@@ -199,6 +201,50 @@ func TestGateBashRefusesRawManagedWorktreeRemove(t *testing.T) {
 		next, _ := errInfo["next_action"].(string)
 		if !ok || errInfo["code"] != "policy_refused" || !strings.Contains(next, "absolute path") || !strings.Contains(next, "herdarchy worker collect") || !strings.Contains(next, "herdarchy cleanup") {
 			t.Errorf("refusal = %v, want policy_refused and recovery guidance", doc)
+		}
+	}
+}
+
+func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
+	h := newParseGateHarness(t)
+	h.answer(idleLeadList, nil)
+	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,pane_id,state,created_at,updated_at) VALUES
+		('meta',NULL,'meta','local','git-meta','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
+		('lead-git-test','meta','lead','local','git-lead','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
+		('worker-git-test','lead-git-test','worker','local','git-worker','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')`)
+	for _, tc := range []struct {
+		mode, pane, command, internal string
+		refused                       string
+	}{
+		{mode: "enforce", pane: "git-lead", command: "git commit -m x", refused: "git commit"},
+		{mode: "enforce", pane: "git-lead", command: "cd /repo && git push", refused: "git push"},
+		{mode: "enforce", pane: "git-lead", command: "git status"},
+		{mode: "enforce", pane: "git-lead", command: "git commit -m x", internal: "1"},
+		{mode: "enforce", pane: "git-worker", command: "git commit -m x"},
+		{mode: "enforce", pane: "git-meta", command: "git commit -m x"},
+		{mode: "enforce", pane: "w1:p2", command: "git commit -m x"},
+		{mode: "enforce", command: "git commit -m x"},
+		{mode: "warn", pane: "git-lead", command: "git commit -m x"},
+	} {
+		h.config(soloConfig + "\n[hierarchy]\nmode = \"" + tc.mode + "\"\n")
+		h.env = map[string]string{"HERDR_PANE_ID": tc.pane, "HERDARCHY_INTERNAL": tc.internal}
+		code, doc := h.result("gate", "bash", "--command", tc.command)
+		if tc.refused == "" {
+			if code != ExitOK {
+				t.Errorf("%+v: exit=%d, want allowed: %v", tc, code, doc)
+			}
+			continue
+		}
+		assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+		errInfo := doc["error"].(map[string]any)
+		if msg := errInfo["message"].(string); !strings.Contains(msg, "'"+tc.refused+"'") {
+			t.Errorf("message = %q, want it to name %q", msg, tc.refused)
+		}
+		if next := errInfo["next_action"].(string); !strings.Contains(next, "herdarchy worker spawn --implementation --repo PATH --branch BRANCH") {
+			t.Errorf("next action = %q", next)
+		}
+		if got := h.rows(`SELECT role || '|' || decision || '|' || detail FROM enforcer_events WHERE enforcer='gate_bash' ORDER BY rowid DESC LIMIT 1`); len(got) != 1 || !strings.HasPrefix(got[0], "lead-git-test|refuse|direct '"+tc.refused+"'") {
+			t.Errorf("gate_bash refusal event = %v", got)
 		}
 	}
 }

@@ -418,6 +418,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					next: "Use 'herdarchy role rename OLD NEW' to rename a role atomically."}
 				return finish()
 			}
+			if sub, ok := gatecore.RefusesLeadGitWrite(cmdText); ok && gateBashCallerTier(ctx, env) == store.TierLead {
+				msg := fmt.Sprintf("direct 'git %s' is refused for Lead roles when [hierarchy] mode = enforce; implementation Workers commit and push", sub)
+				record(false, msg)
+				r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+					next: "Use 'herdarchy worker spawn --implementation --repo PATH --branch BRANCH' to give the change to a Worker."}
+				return finish()
+			}
 		}
 	}
 
