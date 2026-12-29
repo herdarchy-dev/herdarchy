@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
-	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1038,7 +1036,7 @@ type PlanMessage struct {
 }
 
 func (s *Snapshot) PlanMessages(planID string) ([]PlanMessage, error) {
-	messages, err := s.messages(`WHERE substr(task_id,1,?)=? ORDER BY seq`, utf8.RuneCountInString(planID)+1, planID+"/")
+	messages, err := s.messages(`WHERE substr(task_id,1,?)=? AND re IS NULL ORDER BY seq`, utf8.RuneCountInString(planID)+1, planID+"/")
 	if err != nil {
 		return nil, err
 	}
@@ -1048,18 +1046,17 @@ func (s *Snapshot) PlanMessages(planID string) ([]PlanMessage, error) {
 		out[i].Message = m
 		byRef["ask:"+m.ID] = i
 	}
-	rows, err := s.tx.QueryContext(s.ctx, `SELECT consumer_ref,group_concat(provider_ref,char(31)) FROM (SELECT consumer_ref,provider_ref FROM dep_edges WHERE consumer_ref IN (SELECT 'ask:'||message_id FROM messages WHERE substr(task_id,1,?)=?) ORDER BY consumer_ref,provider_ref) GROUP BY consumer_ref`, utf8.RuneCountInString(planID)+1, planID+"/")
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT consumer_ref,provider_ref FROM dep_edges WHERE consumer_ref IN (SELECT 'ask:'||message_id FROM messages WHERE substr(task_id,1,?)=? AND re IS NULL) ORDER BY consumer_ref,provider_ref`, utf8.RuneCountInString(planID)+1, planID+"/")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var consumer, providers string
-		if err := rows.Scan(&consumer, &providers); err != nil {
+		var consumer, provider string
+		if err := rows.Scan(&consumer, &provider); err != nil {
 			return nil, err
 		}
-		out[byRef[consumer]].Providers = strings.Split(providers, string(rune(31)))
-		sort.Strings(out[byRef[consumer]].Providers)
+		out[byRef[consumer]].Providers = append(out[byRef[consumer]].Providers, provider)
 	}
 	return out, rows.Err()
 }

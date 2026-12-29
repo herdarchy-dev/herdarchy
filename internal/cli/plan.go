@@ -63,20 +63,21 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 		return fail(f)
 	}
 	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
+	now := env.Now()
 	if err != nil {
 		return fail(callerIdentityFailure(err))
 	}
-	steps, err := normalizePlan(m, caller.Role, env.Now())
+	steps, err := normalizePlan(m, caller.Role, now)
 	if err != nil {
 		return fail(planFailure("plan_invalid", err.Error()))
 	}
 	var same bool
 	if dry {
-		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) { same, e = checkPlanState(s, m.PlanID, steps, caller.Role); return })
+		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) { same, e = checkPlanState(s, m.PlanID, steps); return })
 	} else {
-		err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
+		err = writeAndWake(ctx, env, d, now, wakeOpts{agents: agents}, func(tx *store.Tx) error {
 			var e error
-			same, e = checkPlanState(tx, m.PlanID, steps, caller.Role)
+			same, e = checkPlanState(tx, m.PlanID, steps)
 			if e != nil {
 				return e
 			}
@@ -101,7 +102,7 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 			f = planFailure("plan_conflict", "existing messages differ from this plan")
 		}
 		if errors.Is(err, errPlanInvalid) {
-			f = planFailure("plan_invalid", "recipient is unavailable")
+			f = planFailure("plan_invalid", strings.TrimPrefix(err.Error(), errPlanInvalid.Error()+": "))
 		}
 		return fail(f)
 	}
@@ -188,8 +189,9 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 				}
 				ref = "task:" + m.Steps[j].taskID
 			}
-			if ref == "task:"+s.taskID || slices.Contains(s.providers, ref) {
-				return nil, fmt.Errorf("self or duplicate dependency in step %q", s.ID)
+			id, planRef := strings.CutPrefix(ref, "task:"+m.PlanID+"/")
+			if ref == "task:"+s.taskID || slices.Contains(s.providers, ref) || planRef && index[id] > 0 && m.Steps[index[id]-1].Kind == store.KindNote {
+				return nil, fmt.Errorf("invalid prerequisite in step %q", s.ID)
 			}
 			s.providers = append(s.providers, ref)
 		}
@@ -228,13 +230,13 @@ type planStateReader interface {
 	PlanMessages(string) ([]store.PlanMessage, error)
 }
 
-func checkPlanState(s planStateReader, id string, steps []planStep, caller string) (bool, error) {
+func checkPlanState(s planStateReader, id string, steps []planStep) (bool, error) {
 	for _, p := range steps {
 		r, ok, err := s.Role(p.To)
 		if err != nil {
 			return false, err
 		}
-		if p.To != store.Meta && (!ok || r.State != store.RoleActive) || p.To == caller {
+		if p.To != store.Meta && (!ok || r.State != store.RoleActive) {
 			return false, fmt.Errorf("%w: recipient %q is unavailable", errPlanInvalid, p.To)
 		}
 	}

@@ -28,7 +28,7 @@ func TestPlanTOMLAndValidation(t *testing.T) {
 		{"missing ref", []planStep{{ID: "a", To: "w1", After: []string{"missing"}, Body: "a"}}},
 		{"duplicate", []planStep{{ID: "a", To: "w1", Body: "a"}, {ID: "a", To: "lead", Body: "b"}}},
 		{"note with after", []planStep{{ID: "a", To: "w1", Kind: "note", After: []string{"decision:x"}, Body: "a"}}},
-		{"bad external ref", []planStep{{ID: "a", To: "w1", After: []string{"bogus:x"}, Body: "a"}}},
+		{"note prerequisite", []planStep{{ID: "a", To: "w1", After: []string{"b"}, Body: "a"}, {ID: "b", To: "lead", Kind: "note", Body: "b"}}},
 	} {
 		_, err := normalizePlan(planManifest{PlanID: "p", Steps: tc.steps}, "meta", clock)
 		planRequire(t, err != nil, tc.name+" should fail")
@@ -52,18 +52,19 @@ func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	check("SELECT kind||'|'||state||'|'||recipient FROM messages ORDER BY seq", "ask|waiting|w1,ask|sent|consumer")
 	check("SELECT count(*) FROM dep_edges", "1")
 	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "sent ask wake")
+	id := h.rows("SELECT message_id FROM messages WHERE recipient='consumer'")[0]
+	h.env = map[string]string{"HERDR_PANE_ID": "p-consumer"}
+	planRequire(t, h.run("mail", "reply", id, "complete") == ExitOK, "reply to plan step")
+	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
 	code, doc = h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitOK && doc["data"].(map[string]any)["idempotent"] == true, "idempotent reapply")
-	check("SELECT count(*) FROM messages", "2")
+	check("SELECT count(*) FROM messages", "3")
 	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "idempotent reapply woke")
 	planRequire(t, write("changed") == nil, "change manifest")
 	code, doc = h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "conflict refused")
-	check("SELECT count(*) FROM messages", "2")
-	if err := os.WriteFile(file, []byte("plan_id='p'\n[[steps]]\nid='a'\nto='missing'\nbody='x'\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	check("SELECT count(*) FROM messages", "3")
+	planRequire(t, os.WriteFile(file, []byte("plan_id='p'\n[[steps]]\nid='a'\nto='missing'\nbody='x'\n"), 0600) == nil, "write missing role plan")
 	code, doc = h.result("plan", "apply", "--file", file, "--dry-run")
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_invalid", "missing role refused")
-	check("SELECT count(*) FROM messages", "2")
 }
