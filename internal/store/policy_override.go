@@ -39,7 +39,7 @@ type PolicyOverrideEvent struct {
 func ValidOverrideKeyValue(key, value string) error {
 	kindValue := value == "claude" || value == "codex" || value == "agy"
 	valid := (key == OverrideWorkerKind || key == OverrideReviewBackend) && kindValue
-	if strings.HasPrefix(key, OverrideMaxConcurrentPrefix) && validOverrideKey(key) {
+	if strings.HasPrefix(key, OverrideMaxConcurrentPrefix) && ValidOverrideKey(key) {
 		n, err := strconv.Atoi(value)
 		valid = value != "" && strings.Trim(value, "0123456789") == "" && err == nil && n >= 0
 	}
@@ -49,7 +49,8 @@ func ValidOverrideKeyValue(key, value string) error {
 	return nil
 }
 
-func validOverrideKey(key string) bool {
+// ValidOverrideKey reports whether key names a policy override.
+func ValidOverrideKey(key string) bool {
 	return key == OverrideWorkerKind || key == OverrideReviewBackend ||
 		key == OverrideMaxConcurrentPrefix+"claude" || key == OverrideMaxConcurrentPrefix+"codex" || key == OverrideMaxConcurrentPrefix+"agy"
 }
@@ -131,7 +132,7 @@ func policyOverridesAt(list []PolicyOverride, now time.Time, expired bool) ([]Po
 
 // ClearPolicyOverride removes one existing override and records the action.
 func (tx *Tx) ClearPolicyOverride(key, reason, actor string) (bool, error) {
-	if !validOverrideKey(key) {
+	if !ValidOverrideKey(key) {
 		return false, newError(CodePolicyRefused, "invalid policy override key %q", key)
 	}
 	list, err := tx.clearPolicyOverrides(`SELECT `+policyOverrideColumns+` FROM policy_overrides WHERE override_key=?`, "clear", reason, actor, nil, key)
@@ -217,6 +218,26 @@ func (s *Snapshot) ListPolicyOverrideEvents(limit int) ([]PolicyOverrideEvent, e
 			e.ExpiresAt = &expires.String
 		}
 		out = append(out, e)
+	}
+	return out, classify(rows.Err())
+}
+
+// QuotaBlockedLeads returns the active local Leads that have an unresolved
+// local api_quota_limit patrol episode.
+func (s *Snapshot) QuotaBlockedLeads() ([]string, error) {
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT role FROM roles WHERE tier=? AND state=? AND machine IN ('local',(SELECT machine_id FROM store WHERE singleton=1))
+		AND role IN (SELECT subject FROM patrol_notices WHERE machine='local' AND kind='api_quota_limit' AND resolved_at='') ORDER BY role`, TierLead, RoleActive)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var role string
+		if err := rows.Scan(&role); err != nil {
+			return nil, classify(err)
+		}
+		out = append(out, role)
 	}
 	return out, classify(rows.Err())
 }

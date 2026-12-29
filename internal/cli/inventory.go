@@ -22,6 +22,8 @@ import (
 const statusLong = `Show what the local store records about itself: its store ID, its machine
 ID and local availability.
 
+It also lists the active policy overrides, if there are any.
+
 It reads one consistent snapshot of the local store and nothing else: no
 herdr call, no network access and no change to the store. When they are
 missing, SQLite creates the store's -wal and -shm files.
@@ -29,20 +31,25 @@ missing, SQLite creates the store's -wal and -shm files.
 With --enforcers, it also asks the local herdr for its live agents to check
 Meta and Lead engines, and uses the recorded engines when herdr is unavailable.`
 
-// readEnrollment opens the local store and reads its enrollment.
-func readEnrollment(ctx context.Context, env Env) (store.Identity, *failure) {
+// readIdentity opens the local store and reads its enrollment and active
+// policy overrides.
+func readIdentity(ctx context.Context, env Env) (identity, *failure) {
 	d, f := loadDeployment(env)
 	if f != nil {
-		return store.Identity{}, f
+		return identity{}, f
 	}
-	var id store.Identity
+	var id identity
 	err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		var err error
-		id, err = s.Enrollment(d.seed())
+		enrolled, err := s.Enrollment(d.seed())
+		if err != nil {
+			return err
+		}
+		id = newIdentity(enrolled)
+		id.PolicyOverrides, err = s.ActivePolicyOverrides(env.Now())
 		return err
 	})
 	if err != nil {
-		return store.Identity{}, storeFailure(err)
+		return identity{}, storeFailure(err)
 	}
 	return id, nil
 }
@@ -52,6 +59,8 @@ type identity struct {
 	StoreID   string       `json:"store_id"`
 	MachineID string       `json:"machine_id"`
 	Coverage  coverageJSON `json:"coverage"`
+
+	PolicyOverrides []store.PolicyOverride `json:"policy_overrides,omitempty"`
 }
 
 type coverageJSON struct {
@@ -113,11 +122,10 @@ type statusWithEnforcers struct {
 
 // runStatus reports the local store's identity and availability.
 func runStatus(ctx context.Context, env Env, asJSON, showEnforcers bool) int {
-	enrolled, f := readEnrollment(ctx, env)
+	id, f := readIdentity(ctx, env)
 	if f != nil {
 		return report(env, asJSON, reply{command: "status", outcome: OutcomeError, failure: f})
 	}
-	id := newIdentity(enrolled)
 	if !showEnforcers {
 		r := reply{
 			command: "status",
@@ -224,5 +232,8 @@ func writeStatus(w io.Writer, d identity) error {
 	fmt.Fprintf(tw, "store\t%s\n", d.StoreID)
 	fmt.Fprintf(tw, "machine\t%s\n", d.MachineID)
 	fmt.Fprintf(tw, "coverage\tlocal %s\n", d.Coverage.Local.Status)
+	for _, o := range d.PolicyOverrides {
+		fmt.Fprintf(tw, "policy_override\t%s reason=%q\n", policyOverrideSummary(o), o.Reason)
+	}
 	return tw.Flush()
 }
