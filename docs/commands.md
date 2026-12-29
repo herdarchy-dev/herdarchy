@@ -57,7 +57,7 @@ herdarchy
 │   ├── send                  Send an ask (--due <= 4h), note, or --re reply/close (local or --machine SSH)
 │   ├── sweep                 Write unhandled mail to Inbox feeds (--remotes, --with-patrol, --auto-cleanup)
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
-├── patrol                    Check local and remote hosts and refresh the patrol Inbox feed
+├── patrol                    Check local and remote hosts, including long-running Leads, and refresh the patrol Inbox feed
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
 ├── policy                    Manage timed local policy overrides
 │   └── override              Set, inspect, or clear worker/review/concurrency overrides

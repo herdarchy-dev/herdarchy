@@ -27,6 +27,7 @@ const (
 	maxPaneReadsPerHost   = 64
 	maxRemoteIssues       = 100
 	remotePatrolTimeout   = 15 * time.Second
+	leadStaleAfter        = 72 * time.Hour
 )
 
 // patrolIssue is one actionable observation across local or remote hosts.
@@ -272,6 +273,11 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				}
 				lastActivity[r.Role] = roleLastActivity(s, r)
 			}
+			leadIssues, err := leadStaleIssues(s, machineLabel, d.local.MachineID, now, patrolAgents, allRoles)
+			if err != nil {
+				return err
+			}
+			snap.Issues = append(snap.Issues, leadIssues...)
 			seen, err = s.EnforcerSeenRoles(time.Time{})
 			return err
 		}); err == nil {

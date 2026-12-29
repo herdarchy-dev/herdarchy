@@ -16,6 +16,7 @@ meta according to each episode's escalation rule unless --notify-meta=false is p
 blocked and leftover_tab findings about an active Worker under an active Lead
 send a quiet note to the Lead first; the next pass sends a waking note to meta
 after 60 minutes or sooner if the Worker/Lead relationship stops qualifying.
+Active Lead sessions reaching 72 hours since role creation, re-spawn, or latest committed handoff emit lead_stale; Patrol advises a handoff or re-spawn, either of which resets the age, without acting automatically.
 
 Exit status: 0 done, 1 error (or any finding/host error with --check-clean), 75 local herdr unavailable (with --local-snapshot).`
 

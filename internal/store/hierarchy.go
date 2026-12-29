@@ -614,6 +614,7 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			state = excluded.state,
 			paused_until = NULL,
 			pause_reason = '',
+			created_at = CASE WHEN excluded.tier = 'lead' THEN excluded.created_at ELSE roles.created_at END,
 			workflow = excluded.workflow, max_rework = excluded.max_rework,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,

@@ -111,6 +111,21 @@ func (s *Snapshot) Handoffs(role string, includeClosed bool) ([]HandoffRecord, e
 	return out, nil
 }
 
+// LastHandoffCommit returns when role's latest handoff was committed, or "" if none was.
+// It follows applied renames and skips handoffs that a name's previous owner committed.
+func (s *Snapshot) LastHandoffCommit(role, paneID string) (string, error) {
+	var at string
+	err := s.tx.QueryRowContext(s.ctx, `
+		WITH names(name, left_at) AS (
+			SELECT old_role, created_at FROM role_renames WHERE new_role = ? AND state = 'applied'
+			UNION ALL SELECT ?, '9999')
+		SELECT COALESCE(MAX(h.updated_at), '') FROM handoffs h JOIN names n ON n.name = h.role
+		WHERE h.state = 'committed' AND (h.to_pane_id = ?
+			OR h.updated_at >= COALESCE((SELECT MAX(p.left_at) FROM names p WHERE p.left_at < n.left_at), ''))`,
+		role, role, paneID).Scan(&at)
+	return at, classify(err)
+}
+
 // OpenAsksForRole returns open asks/forwards addressed to role, oldest first.
 func (s *Snapshot) OpenAsksForRole(role string) ([]Message, error) {
 	return s.messages(`WHERE recipient = ? AND `+unsettledMessageStatePredicate("state")+` AND kind IN ('ask', 'forward') ORDER BY seq`, role)
