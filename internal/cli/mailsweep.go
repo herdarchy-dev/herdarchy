@@ -56,10 +56,11 @@ no longer holds.
             sent.
   hook_failure  A waiting Codex role's pane shows a hook review screen or approval failure, in place of silent: approve the hooks and restart it.
 
-For local blocked and leftover_tab episodes about an active Worker under an
-active Lead, the Lead gets a quiet note first. If one remains open for 60
-minutes, or the Worker/Lead relationship stops qualifying, the next pass sends
-a waking note to meta.
+For local blocked, leftover_tab and past_due episodes about an active Worker
+under an active Lead, the Lead gets a note first: a waking one for past_due, a
+quiet one for the others. If one remains open for 60 minutes, or the
+Worker/Lead relationship stops qualifying, the next pass sends a waking note
+to meta.
 
 Each task message has one status line; a detected hook approval issue may add a separate restart line. herdr
 can show a role working long after it stopped, so its state holds back no
@@ -119,7 +120,7 @@ func newMailSweepCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&withPatrol, "with-patrol", false,
 		"also run cross-host patrol and refresh the herdarchy-patrol Inbox feed")
 	cmd.Flags().BoolVar(&notifyMeta, "notify-meta", false,
-		"notify meta of unhandled episodes; eligible local blocked/leftover Workers go to their Lead first (enabled with --with-patrol)")
+		"notify meta of unhandled episodes; eligible local blocked/leftover/past-due Workers go to their Lead first (enabled with --with-patrol)")
 	cmd.Flags().BoolVar(&autoCleanup, "auto-cleanup", false,
 		"also run safe low/medium-risk tracked-role cleanup (never touches meta, untracked tabs, dirty worktrees, open asks, or active children)")
 	cmd.Flags().DurationVar(&every, "every", 0,
@@ -341,6 +342,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 					Body:       body,
 				})
 			}
+			// The nudge of every waiting role after the commit covers these notes.
 			if _, serr := tx.SyncPatrolNotices("sweep:", sweepNotices, nil); serr != nil {
 				return serr
 			}

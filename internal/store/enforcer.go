@@ -208,7 +208,8 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 				return nil, err
 			}
 			if lead != "" {
-				to, wakes = lead, false
+				// A missed deadline wakes the Lead; the other kinds wait for its next turn.
+				to, wakes = lead, in.Kind == "past_due"
 			}
 		}
 		groupKey := "episode:" + key
@@ -262,7 +263,12 @@ func (t *Tx) SyncPatrolNotices(keyPrefix string, active []PatrolNoticeInput, sco
 }
 
 func patrolNoticeLeadRecipient(t *Tx, in PatrolNoticeInput) (string, error) {
-	if in.Machine != "local" || (in.Kind != "blocked" && in.Kind != "leftover_tab") {
+	if in.Machine != "local" {
+		return "", nil
+	}
+	switch in.Kind {
+	case "blocked", "leftover_tab", "past_due":
+	default:
 		return "", nil
 	}
 	worker, ok, err := t.Role(in.Subject)

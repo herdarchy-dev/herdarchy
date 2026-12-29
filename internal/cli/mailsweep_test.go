@@ -1134,6 +1134,31 @@ func TestMailSweepGoneAndPastDueBeforeBlocked(t *testing.T) {
 	}
 }
 
+// A past-due Worker ask wakes the parent Lead, not meta, and prompts it once.
+func TestMailSweepPastDueWakesTheLeadFirst(t *testing.T) {
+	t.Parallel()
+	r := newReplay(t, clock, clock)
+	r.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.MoveRole("w1", "", "", "", "lead")
+		return err
+	})
+	r.ask("Write the docs")
+	r.showAsks(workerPane)
+	r.set("w1", "working")
+	r.set("lead", "idle")
+	r.hookFailurePane(testCodexIdlePane)
+	r.at = clock.Add(time.Hour + pass)
+	if code, doc := r.sweep("--notify-meta"); code != ExitOK || doc["outcome"] != "ok" {
+		t.Fatalf("mail sweep: exit %d, %v", code, doc)
+	}
+	if got := r.rows(`SELECT recipient || '|' || wakes FROM messages WHERE sender = 'patrol'`); !slices.Equal(got, []string{"lead|1"}) {
+		t.Fatalf("notices = %v, want one waking note to the Lead", got)
+	}
+	if got := promptedPanes(r.harness); !slices.Equal(got, []string{leadPane}) {
+		t.Fatalf("prompted panes = %v, want the Lead's pane once", got)
+	}
+}
+
 const codexHookReviewPaneOutput = "Hooks need review\n  2. Trust all and continue"
 
 func (r *replay) hookFailurePane(paneOutput string) {
