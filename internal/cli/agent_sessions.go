@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -28,12 +28,11 @@ func describeRoleSessionRef(ref roleSessionRef) string {
 	return fmt.Sprintf("role %q's %s on pane %q", ref.Role, ref.Source, ref.PaneID)
 }
 
-// activeRoleSessionRefs joins live pane sessions to active local roles by pane
-// ID or, for roles without a recorded pane, by the live Herdr role name. It
-// includes recorded sessions for every active role.
+// activeRoleSessionRefs matches live sessions by pane ID or by name when the
+// role has no pane, and includes recorded sessions for active roles.
 func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) []roleSessionRef {
 	rolesByPane := make(map[string][]string)
-	rolesByName := make(map[string]string)
+	rolesByName := make(map[string]bool)
 	refs := make([]roleSessionRef, 0, len(roles)*2)
 	for _, role := range roles {
 		if role.State != store.RoleActive {
@@ -42,11 +41,11 @@ func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.Role
 		if turn := turns[role.Role]; turn.Session != "" {
 			refs = append(refs, roleSessionRef{Role: role.Role, PaneID: role.PaneID, Session: turn.Session, Source: "recorded role_turns session"})
 		}
-		if !roleIsLocalToMachine(role, localMachine) {
+		if role.Machine != "" && role.Machine != "local" && localMachine != "" && role.Machine != localMachine {
 			continue
 		}
 		if role.PaneID == "" {
-			rolesByName[role.Role] = role.Role
+			rolesByName[role.Role] = true
 			continue
 		}
 		rolesByPane[role.PaneID] = append(rolesByPane[role.PaneID], role.Role)
@@ -56,9 +55,13 @@ func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.Role
 			continue
 		}
 		roleNames := rolesByPane[agent.PaneID]
-		if len(roleNames) == 0 {
-			if role, ok := rolesByName[agent.Name]; ok {
-				roleNames = []string{role}
+		if len(roleNames) == 0 && rolesByName[agent.Name] {
+			roleNames = []string{agent.Name}
+		}
+		// Meta can identify a bootstrap session before its role row exists.
+		if agent.Name == store.Meta {
+			if !slices.Contains(roleNames, store.Meta) {
+				roleNames = append(roleNames, store.Meta)
 			}
 		}
 		for _, role := range roleNames {
@@ -66,10 +69,6 @@ func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.Role
 		}
 	}
 	return refs
-}
-
-func roleIsLocalToMachine(role store.RoleRecord, localMachine string) bool {
-	return role.Machine == "" || role.Machine == "local" || localMachine == "" || role.Machine == localMachine
 }
 
 func findRoleSessionCollisions(refs []roleSessionRef) []roleSessionCollision {
@@ -91,16 +90,10 @@ func findRoleSessionCollisions(refs []roleSessionRef) []roleSessionCollision {
 			continue
 		}
 		slices.SortFunc(sessionRefs, func(a, b roleSessionRef) int {
-			if a.Role != b.Role {
-				return strings.Compare(a.Role, b.Role)
-			}
-			if a.Source != b.Source {
-				return strings.Compare(a.Source, b.Source)
-			}
-			return strings.Compare(a.PaneID, b.PaneID)
+			return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.Source, b.Source), cmp.Compare(a.PaneID, b.PaneID))
 		})
 		out = append(out, roleSessionCollision{Session: session, Refs: sessionRefs})
 	}
-	slices.SortFunc(out, func(a, b roleSessionCollision) int { return strings.Compare(a.Session, b.Session) })
+	slices.SortFunc(out, func(a, b roleSessionCollision) int { return cmp.Compare(a.Session, b.Session) })
 	return out
 }

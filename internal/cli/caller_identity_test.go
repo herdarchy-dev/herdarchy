@@ -22,11 +22,9 @@ func identityEnv(f *nameRestoreFixture, pane, review string) Env {
 
 func addIdentityRole(f *nameRestoreFixture, role, pane, session string) {
 	f.write(func(tx *store.Tx) error {
-		if _, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: pane, AgentKind: "codex"}); err != nil {
+		_, err := tx.RegisterRole(store.RoleRecord{Role: role, ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: pane, AgentKind: "codex"})
+		if err != nil || session == "" {
 			return err
-		}
-		if session == "" {
-			return nil
 		}
 		return tx.SetTurn(role, store.RoleTurn{Session: session, Turn: store.TurnIdle})
 	})
@@ -96,9 +94,13 @@ func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *test
 }
 
 func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
-	for _, tc := range []struct{ name, otherRecorded, otherLive, want, localMachine string }{
+	for _, tc := range []struct {
+		name, otherRecorded, otherLive, want, localMachine string
+		otherUnpaneledMeta                                 bool
+	}{
 		{name: "live-live", otherLive: identitySession, want: "live pane"},
 		{name: "live-live on enrolled host with local role marker", otherLive: identitySession, want: "live pane", localMachine: "machine-a"},
+		{name: "live with unpaneled active Meta", want: "live pane", otherUnpaneledMeta: true},
 		{name: "live-recorded", otherRecorded: identitySession, want: "recorded role_turns session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +109,9 @@ func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
 			agents := []herdr.Agent{{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: &herdr.AgentSession{Value: identitySession}}}
 			if tc.otherLive != "" {
 				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: tc.otherLive}})
+			}
+			if tc.otherUnpaneledMeta {
+				agents = append(agents, herdr.Agent{Name: store.Meta, Agent: "claude", PaneID: "w-demo:p3", AgentSession: &herdr.AgentSession{Value: identitySession}})
 			}
 			f.setAgents(agents)
 			d := f.d
@@ -120,23 +125,16 @@ func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
 			if strings.Contains(err.Error(), identitySession) {
 				t.Fatalf("collision diagnostic exposed the session value: %v", err)
 			}
+			if tc.otherUnpaneledMeta {
+				if _, err := resolveCallerByPane(context.Background(), identityEnv(f, "w-demo:p3", ""), d); !errors.Is(err, errCallerSessionCollision) {
+					t.Fatalf("Meta bootstrap error = %v, want collision with active role", err)
+				}
+				role := store.RoleRecord{Role: restoreTestRole, Machine: "local", State: store.RoleActive, PaneID: restoreTestPane}
+				if err := rejectCallerSessionCollision(role, restoreTestPane, identitySession, []store.RoleRecord{role}, nil, agents, "machine-a"); !errors.Is(err, errCallerSessionCollision) {
+					t.Fatalf("unseeded Meta collision error = %v, want collision", err)
+				}
+			}
 		})
-	}
-}
-
-func TestCallerIdentityRejectsCollisionWithUnpaneledActiveRole(t *testing.T) {
-	f := newNameRestoreFixture(t, "codex")
-	sharedSession := &herdr.AgentSession{Value: identitySession}
-	f.setAgents([]herdr.Agent{
-		{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: sharedSession},
-		{Name: store.Meta, Agent: "claude", PaneID: "w-demo:p3", AgentSession: sharedSession},
-	})
-	if _, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), f.d); !errors.Is(err, errCallerSessionCollision) {
-		t.Fatalf("caller identity error = %v, want collision with unpaneled active role", err)
-	}
-
-	if _, err := resolveCallerByPane(context.Background(), identityEnv(f, "w-demo:p3", ""), f.d); !errors.Is(err, errCallerSessionCollision) {
-		t.Fatalf("bootstrap identity error = %v, want collision with active role", err)
 	}
 }
 

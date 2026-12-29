@@ -27,12 +27,17 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	if err != nil {
 		return store.RoleRecord{}, nil, err
 	}
-	session := liveAgentSessionForPane(paneID, agents)
+	var session string
 	metaBootstrap := false
 	for _, agent := range agents {
-		if agent.PaneID == paneID && agent.Name == store.Meta {
+		if agent.PaneID != paneID {
+			continue
+		}
+		if session == "" && agent.AgentSession != nil {
+			session = agent.AgentSession.Value
+		}
+		if agent.Name == store.Meta {
 			metaBootstrap = true
-			break
 		}
 	}
 	var role store.RoleRecord
@@ -63,29 +68,16 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	}); err != nil {
 		return store.RoleRecord{}, agents, err
 	}
-	if found {
-		if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-			return store.RoleRecord{}, agents, err
+	if !found {
+		if !metaBootstrap {
+			return store.RoleRecord{}, agents, errUnresolvedCaller
 		}
-		return role, agents, nil
+		role = store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
 	}
-	if metaBootstrap {
-		role := store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
-		if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-			return store.RoleRecord{}, agents, err
-		}
-		return role, agents, nil
+	if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
+		return store.RoleRecord{}, agents, err
 	}
-	return store.RoleRecord{}, agents, errUnresolvedCaller
-}
-
-func liveAgentSessionForPane(paneID string, agents []herdr.Agent) string {
-	for _, agent := range agents {
-		if agent.PaneID == paneID && agent.AgentSession != nil && agent.AgentSession.Value != "" {
-			return agent.AgentSession.Value
-		}
-	}
-	return ""
+	return role, agents, nil
 }
 
 func rejectCallerSessionCollision(caller store.RoleRecord, paneID, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) error {

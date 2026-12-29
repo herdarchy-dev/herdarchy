@@ -91,8 +91,6 @@ func patrolSessionCollisionIssue(machine string, collision roleSessionCollision)
 			paneID = patrol.Printable(ref.PaneID)
 		}
 	}
-	slices.Sort(roles)
-	slices.Sort(descriptions)
 	subject := strings.Join(roles, ", ")
 	return patrolIssue{
 		Machine: machine,
