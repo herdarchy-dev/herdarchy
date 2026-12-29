@@ -131,7 +131,7 @@ Initialization enforces six invariants:
 
 ## `herdarchy status`
 
-`herdarchy status` reads a single consistent snapshot of the store and prints its store ID, machine ID, and local coverage:
+`herdarchy status` reads a single consistent snapshot of the store and prints its store ID, machine ID, and local coverage, followed by any active policy overrides:
 
 ```console
 $ herdarchy status

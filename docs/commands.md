@@ -59,11 +59,11 @@ herdarchy
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
 ├── patrol                    Check local and remote hosts, including long-running Leads, and refresh the patrol Inbox feed
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
-├── policy                    Manage timed local policy overrides
+├── policy                    Manage timed policy overrides on local and remote hosts
 │   └── override              Set, inspect, or clear worker/review/concurrency overrides
-│       ├── clear             Clear one or all overrides (--key, --all, --reason)
-│       ├── set               Set overrides (--worker-kind, --review-backend, --max-concurrent, --until, --reason)
-│       └── status            Show active overrides (--include-expired)
+│       ├── clear             Clear one or all overrides (--key, --all, --reason, --machine, --remotes)
+│       ├── set               Set overrides (--worker-kind, --review-backend, --max-concurrent, --until, --reason, --resume-blocked, --machine, --remotes)
+│       └── status            Show active overrides (--include-expired, --machine, --remotes)
 ├── review                    Run isolated read-only independent reviews (agy|codex|claude) and check verdicts
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]
@@ -201,6 +201,9 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
 ### Policy overrides (`policy override`)
 
 - `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N ...] --until T --reason TEXT [--json]`, `status [--include-expired] [--json]`, and `clear (--key KEY | --all) --reason TEXT [--json]` manage timed overrides and their audit events.
+  - **Hosts**: Each command acts on the local host. `--machine LABEL` acts only on that enabled remote `herdr` machine, and `--remotes` acts on the local host and every enabled remote machine, as in `patrol` and `mail sweep`. Both use SSH and exclude each other. `set` resolves a relative `--until` once, so every host gets the same UTC expiry.
+  - **Results**: With a host flag, `--json` reports `data.hosts`, with `machine`, `ok`, and either `data` or `error_code` and `error` for each host. A failed host does not stop the others; the command then exits `75` with outcome `partial` and can be rerun safely.
+  - **Blocked Leads**: `set --resume-blocked` also sends one waking note to each active local Lead with an unresolved `api_quota_limit` patrol episode. It never replays a failed command, does not notify Leads on remote hosts, and cannot be combined with `--machine`.
 
 ### Review (`review`)
 
@@ -240,7 +243,7 @@ Inspect live-versus-tracked role alignment and manage the local SQLite store (se
 
 - `herdarchy tree plan [--json]` — Compares live `herdr` agents against tracked roles and prints proposed adopt, rename, or `herdarchy role move` placement-drift fix commands while leaving empty shell workspaces untouched.
 - `herdarchy tree show [--format text|mermaid|dot] [--all] [--json]` — Shows the role hierarchy, open asks, dependency edge states, derived workflow stage and rework count, and transitive `blocks=N` counts. Text is the default; Mermaid and DOT render the same graph. `--json` cannot be combined with a diagram format. Live status falls back to store data when `herdr` is unavailable; `--all` includes collected and closed roles.
-- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and Meta/Lead engine policy drift, using live `herdr` agents when available and recorded engines otherwise.
+- `herdarchy status [--enforcers]` — Reads the local store without calling `herdr` or the network, and lists active policy overrides. With `--enforcers`, also prints recent hook/gate liveness events, Codex plugin hook trust, and Meta/Lead engine policy drift, using live `herdr` agents when available and recorded engines otherwise.
 - `herdarchy store init --target TARGET` — Initializes the local SQLite store at the current schema version for the target named in `deployment.local_target`.
 - `herdarchy store migrate` — Creates a mode-`0600` backup of an older enrolled store and upgrades it in place to the current schema version.
 

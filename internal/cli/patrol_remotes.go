@@ -47,6 +47,8 @@ type localPatrolSnapshot struct {
 	AgentCount int           `json:"agent_count"`
 	Issues     []patrolIssue `json:"issues"`
 	Error      string        `json:"error,omitempty"`
+	// PolicyOverrides summarizes each unexpired override; it is not a finding.
+	PolicyOverrides []string `json:"policy_overrides,omitempty"`
 }
 
 type remotePatrolHostSummary struct {
@@ -56,6 +58,8 @@ type remotePatrolHostSummary struct {
 	IssueCount int    `json:"issue_count"`
 	ErrorCode  string `json:"error_code,omitempty"`
 	Error      string `json:"error,omitempty"`
+
+	PolicyOverrides []string `json:"policy_overrides,omitempty"`
 }
 
 type remotePatrolReport struct {
@@ -81,6 +85,10 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	snap := localPatrolSnapshot{
 		CheckedAt: now.Format(patrol.DueLayout),
 		Issues:    make([]patrolIssue, 0),
+	}
+	id, _ := readIdentity(ctx, env)
+	for _, o := range id.PolicyOverrides {
+		snap.PolicyOverrides = append(snap.PolicyOverrides, policyOverrideSummary(o))
 	}
 
 	patrolCfg := config.Default().Patrol
@@ -424,6 +432,8 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		AgentCount: localSnap.AgentCount,
 		IssueCount: len(localSnap.Issues),
 		Error:      localSnap.Error,
+
+		PolicyOverrides: localSnap.PolicyOverrides,
 	}
 	if localSnap.Error != "" {
 		localHost.ErrorCode = "herdr_unavailable"
@@ -566,6 +576,11 @@ func runPatrolRemotes(ctx context.Context, env Env, every time.Duration, dryRun,
 		return ExitOK
 	}
 
+	for _, h := range rep.Hosts {
+		for _, o := range h.PolicyOverrides {
+			fmt.Fprintf(env.Stdout, "%-24s %-18s %s\n", h.Machine, "policy_override", o)
+		}
+	}
 	if checkClean {
 		for _, h := range rep.Hosts {
 			status := "ok"
@@ -656,6 +671,9 @@ func inspectRemoteHost(ctx context.Context, env Env, rm remote.Machine, dryRun b
 	summary.AgentCount = agentCount
 	summary.IssueCount = len(issues)
 	summary.Error = snapErr
+	for _, o := range snap.PolicyOverrides[:min(len(snap.PolicyOverrides), maxRemoteIssues)] {
+		summary.PolicyOverrides = append(summary.PolicyOverrides, patrol.Printable(o))
+	}
 	if snapErr != "" {
 		summary.ErrorCode = "herdr_unavailable"
 	}

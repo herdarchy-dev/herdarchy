@@ -57,7 +57,7 @@ herdarchy store migrate
 
 Before modifying the database, `herdarchy store migrate` writes a backup of the store with mode `0600`. If a build reports `schema_too_new`, the binary is older than the store; upgrade to a build that supports the store's schema rather than migrating with the older build.
 
-Timed policy overrides are available through `herdarchy policy override`. The store keeps active values in `policy_overrides` and appends set, clear, and expiry actions to `policy_override_events`; local `mail sweep` lazily records expired overrides with actor `sweep`.
+Timed policy overrides are available through `herdarchy policy override`; add `--machine LABEL` for one remote host or `--remotes` for the local host and every enabled remote. The store keeps active values in `policy_overrides` and appends set, clear, and expiry actions to `policy_override_events`; local `mail sweep` lazily records expired overrides with actor `sweep`.
 
 ## File permissions
 
