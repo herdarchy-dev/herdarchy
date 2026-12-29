@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .goreleaser.yaml
+      - .github/workflows/release.yml
+      - go.mod
+      - cmd/herdarchy/**
+
+permissions:
+  contents: read
+
+# All publish runs share one slot, including main and tag releases. Pull request
+# runs are grouped by ref and can be replaced by a newer run for that ref.
+concurrency:
+  group: release-${{ github.repository }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: check
+      - name: Build snapshot archives
+        run: goreleaser release --snapshot --clean
+
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build main snapshot
+        if: github.ref == 'refs/heads/main'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish rolling main prerelease
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/main-latest" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/main-latest" \
+              --field "sha=${GITHUB_SHA}" --field force=true
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              --field ref=refs/tags/main-latest --field "sha=${GITHUB_SHA}"
+          fi
+
+          if gh release view main-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit main-latest --repo "$GITHUB_REPOSITORY" \
+              --title "Latest main build" --notes "Snapshot build from main at ${GITHUB_SHA}." \
+              --prerelease
+          else
+            gh release create main-latest --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --prerelease --title "Latest main build" \
+              --notes "Snapshot build from main at ${GITHUB_SHA}."
+          fi
+
+          gh release upload main-latest --repo "$GITHUB_REPOSITORY" \
+            dist/*.tar.gz dist/checksums.txt --clobber
+      - name: Attest release archives
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: ./dist/checksums.txt
+      - name: Attest checksum manifest
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ./dist/checksums.txt

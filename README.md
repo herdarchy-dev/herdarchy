@@ -54,6 +54,14 @@ bin/herdarchy --help
 bin/herdarchy patrol --dry-run
 ```
 
+### Prebuilt releases
+
+GitHub releases include static binaries for macOS and Linux on `arm64` and `amd64`, plus `checksums.txt`. Verify the checksum manifest's build provenance with:
+
+```sh
+gh attestation verify checksums.txt --repo herdarchy-dev/herdarchy
+```
+
 ### Herdr plugin
 
 Install the Herdr plugin for automatic tab labels and workspace sorting:

@@ -1,0 +1,33 @@
+version: 2
+project_name: herdarchy
+
+# Keep rolling main release asset names stable so each push replaces the prior
+# snapshot's archives instead of accumulating old versions.
+snapshot:
+  version_template: main
+
+builds:
+  - id: herdarchy
+    main: ./cmd/herdarchy
+    binary: herdarchy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+
+archives:
+  - ids:
+      - herdarchy
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
