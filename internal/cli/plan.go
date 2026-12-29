@@ -33,6 +33,7 @@ type planStep struct {
 	dueAfter  int64
 	dueOffset time.Duration
 	dueFixed  bool
+	fixedAt   *time.Time
 }
 
 var errPlanConflict, errPlanNoop, errPlanInvalid = errors.New("plan_conflict"), errors.New("plan_noop"), errors.New("plan_invalid")
@@ -75,11 +76,11 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 	}
 	var same bool
 	if dry {
-		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) { same, e = checkPlanState(s, m.PlanID, steps); return })
+		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) { same, e = checkPlanState(s, m.PlanID, caller.Role, steps); return })
 	} else {
 		err = writeAndWake(ctx, env, d, now, wakeOpts{agents: agents}, func(tx *store.Tx) error {
 			var e error
-			same, e = checkPlanState(tx, m.PlanID, steps)
+			same, e = checkPlanState(tx.Snapshot, m.PlanID, caller.Role, steps)
 			if e != nil {
 				return e
 			}
@@ -178,6 +179,9 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 			}
 		} else {
 			s.dueAfter = dueAfterSeconds(at, now)
+			if !strings.HasPrefix(due, "+") {
+				s.fixedAt = &at
+			}
 		}
 	}
 	for i := range m.Steps {
@@ -232,12 +236,7 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 	return m.Steps, nil
 }
 
-type planStateReader interface {
-	Role(string) (store.RoleRecord, bool, error)
-	PlanMessages(string) ([]store.PlanMessage, error)
-}
-
-func checkPlanState(s planStateReader, id string, steps []planStep) (bool, error) {
+func checkPlanState(s *store.Snapshot, id, caller string, steps []planStep) (bool, error) {
 	got, err := s.PlanMessages(id)
 	if err != nil {
 		return false, err
@@ -253,10 +252,12 @@ func checkPlanState(s planStateReader, id string, steps []planStep) (bool, error
 		for _, s := range steps {
 			p, ok := byTask[s.taskID]
 			dueMatches := p.DueAfterSec == s.dueAfter
-			if s.dueAt != nil {
+			if s.fixedAt != nil {
+				dueMatches = p.DueAfterSec == dueAfterSeconds(*s.fixedAt, p.SentAt)
+			} else if s.dueAt != nil {
 				dueMatches = dueMatches && p.Due != nil && (s.dueFixed && p.Due.Equal(*s.dueAt) || !s.dueFixed && p.Due.Sub(p.SentAt) == s.dueOffset)
 			}
-			if !ok || p.To != s.To || p.Kind != s.Kind || p.Body != s.Body || !dueMatches || !slices.Equal(p.Providers, s.providers) {
+			if !ok || p.From != caller || p.To != s.To || p.Kind != s.Kind || p.Body != s.Body || !dueMatches || !slices.Equal(p.Providers, s.providers) {
 				return false, errPlanConflict
 			}
 		}
