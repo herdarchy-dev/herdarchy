@@ -59,6 +59,8 @@ herdarchy
 │   └── sync-remotes          Flush outbound relays and pull meta-bound mail over SSH
 ├── patrol                    Check local and remote hosts, including long-running Leads, and refresh the patrol Inbox feed
 │                             (--remotes, --local-only, --dry-run, --every, --notify-meta; --local-snapshot [internal])
+├── plan                      Validate and apply a task plan
+│   └── apply                 Validate or atomically apply a TOML plan (--file, --dry-run, --json)
 ├── policy                    Manage timed policy overrides on local and remote hosts
 │   └── override              Set, inspect, or clear worker/review/concurrency overrides
 │       ├── clear             Clear one or all overrides (--key, --all, --reason, --machine, --remotes)

@@ -54,7 +54,7 @@ Every ask carries a due time (except asks addressed to `user`). A reply carries 
 
 ## Send mail
 
-Use `herdarchy mail send` to create asks, notes, or direct replies and closures on existing messages.
+Use `herdarchy mail send` for asks, notes, direct replies, and closures; `herdarchy plan apply` validates a full manifest and stores messages and prerequisite edges atomically.
 
 ```sh
 herdarchy mail send --to worker-a --ask --due +30m "Build the parser."

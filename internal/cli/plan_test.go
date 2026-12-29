@@ -1,0 +1,69 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func planRequire(t *testing.T, ok bool, msg string) {
+	t.Helper()
+	if !ok {
+		t.Fatal(msg)
+	}
+}
+
+func TestPlanTOMLAndValidation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "plan.toml")
+	planRequire(t, os.WriteFile(p, []byte("plan_id='p'\nextra=1\n[[steps]]\nid='a'\nto='w1'\nbody='x'"), 0600) == nil, "write TOML")
+	_, err := readPlan(p)
+	planRequire(t, err != nil, "unknown TOML key")
+	for _, tc := range []struct {
+		name  string
+		steps []planStep
+	}{
+		{"cycle", []planStep{{ID: "a", To: "w1", After: []string{"b"}, Body: "a"}, {ID: "b", To: "lead", After: []string{"a"}, Body: "b"}}},
+		{"self", []planStep{{ID: "a", To: "w1", After: []string{"a"}, Body: "a"}}},
+		{"missing ref", []planStep{{ID: "a", To: "w1", After: []string{"missing"}, Body: "a"}}},
+		{"duplicate", []planStep{{ID: "a", To: "w1", Body: "a"}, {ID: "a", To: "lead", Body: "b"}}},
+		{"note with after", []planStep{{ID: "a", To: "w1", Kind: "note", After: []string{"decision:x"}, Body: "a"}}},
+		{"bad external ref", []planStep{{ID: "a", To: "w1", After: []string{"bogus:x"}, Body: "a"}}},
+	} {
+		_, err := normalizePlan(planManifest{PlanID: "p", Steps: tc.steps}, "meta", clock)
+		planRequire(t, err != nil, tc.name+" should fail")
+	}
+}
+
+func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
+	h := newDepWakeHarness(t)
+	file := filepath.Join(t.TempDir(), "plan.toml")
+	write := func(body string) error {
+		return os.WriteFile(file, []byte("plan_id='phase1'\n[[steps]]\nid='gated'\nto='w1'\nafter=['decision:gate']\nbody='"+body+"'\n[[steps]]\nid='direct'\nto='consumer'\nbody='FYI'\n"), 0600)
+	}
+	for _, args := range [][]string{{"--dry-run"}, {"--dry-run", "--json"}} {
+		planRequire(t, write("work") == nil, "write manifest")
+		planRequire(t, h.run(append([]string{"plan", "apply", "--file", file}, args...)...) == ExitOK, "dry-run")
+	}
+	check := func(q, want string) { planRequire(t, strings.Join(h.rows(q), ",") == want, q) }
+	check("SELECT count(*) FROM messages", "0")
+	code, doc := h.result("plan", "apply", "--file", file)
+	planRequire(t, code == ExitOK && doc["outcome"] == "ok", "apply")
+	check("SELECT kind||'|'||state||'|'||recipient FROM messages ORDER BY seq", "ask|waiting|w1,ask|sent|consumer")
+	check("SELECT count(*) FROM dep_edges", "1")
+	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "sent ask wake")
+	code, doc = h.result("plan", "apply", "--file", file)
+	planRequire(t, code == ExitOK && doc["data"].(map[string]any)["idempotent"] == true, "idempotent reapply")
+	check("SELECT count(*) FROM messages", "2")
+	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "idempotent reapply woke")
+	planRequire(t, write("changed") == nil, "change manifest")
+	code, doc = h.result("plan", "apply", "--file", file)
+	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "conflict refused")
+	check("SELECT count(*) FROM messages", "2")
+	if err := os.WriteFile(file, []byte("plan_id='p'\n[[steps]]\nid='a'\nto='missing'\nbody='x'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, doc = h.result("plan", "apply", "--file", file, "--dry-run")
+	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_invalid", "missing role refused")
+	check("SELECT count(*) FROM messages", "2")
+}

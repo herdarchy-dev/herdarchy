@@ -164,6 +164,7 @@ func newRoot(env Env) *cobra.Command {
 		newEvidenceCmd(env),
 		newDecisionCmd(env),
 		newDepCmd(env),
+		newParent("plan", "Validate and apply declarative task plans", newPlanApplyCmd(env)),
 		newPolicyCmd(env),
 		newReviewCmd(env),
 		newGateCmd(env),
