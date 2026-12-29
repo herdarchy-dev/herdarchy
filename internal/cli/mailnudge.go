@@ -12,7 +12,8 @@ import (
 )
 
 // nudgeText is the fixed new-mail wake prompt used by idle Codex or
-// Antigravity panes with an empty input box.
+// Antigravity panes with an empty input box, and by Claude Code panes that
+// nudgeClaudeNoWaiter finds without a waiter.
 // It begins with "📥 Herdarchy:" so isUserPrompt does not mistake it for human input,
 // and explains that this prompt only makes room for the mail shown by Stop,
 // which the agent should then carry out normally, using tools as needed.
@@ -31,7 +32,8 @@ type stuckCandidate struct {
 // with unread waking mail and an empty input box. It also recovers active
 // Codex/Antigravity roles whose turn stayed busy past stuckBusyGrace while
 // herdr reports idle/done with an empty input box. Claude Code uses asyncRewake
-// and is never nudged. All failures are ignored because mail is stored and sweep retries.
+// and is never nudged here; see nudgeClaudeNoWaiter. All failures are ignored
+// because mail is stored and sweep retries.
 func nudgeWaiting(
 	ctx context.Context,
 	env Env,
@@ -121,6 +123,88 @@ func nudgeWaiting(
 		}
 		_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
 	}
+}
+
+const (
+	// claudeNudgeEnforcer names the enforcer events of nudgeClaudeNoWaiter.
+	claudeNudgeEnforcer = "claude_no_waiter_nudge"
+	// claudeNudgeMinCooldown is the least time between two such nudges of a role.
+	claudeNudgeMinCooldown = 10 * time.Minute
+)
+
+// nudgeClaudeNoWaiter is the fallback of mail sweep for idle Claude Code roles
+// that asyncRewake cannot wake because their session has no live waiter. Each
+// nudge is recorded before it is sent, so a role gets at most one per cooldown.
+// Any fault leaves the role out.
+func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []herdr.Agent) {
+	counts := map[string]int{}
+	for _, a := range agents {
+		counts[a.Name]++
+	}
+	now := env.Now()
+	client := herdr.Client{Runner: env.Runner}
+	for _, a := range agents {
+		st := herdr.State(a.Status)
+		if a.Agent != "claude" || counts[a.Name] != 1 || a.PaneID == "" || store.ValidRole(a.Name) != nil ||
+			(st != herdr.Idle && st != herdr.Done) {
+			continue
+		}
+		var due bool
+		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			var err error
+			_, due, err = claudeNudgeDue(s, d, a, now)
+			return err
+		}); err != nil || !due {
+			continue
+		}
+		pane, err := client.PaneRead(ctx, a.PaneID)
+		if err != nil || !herdr.EmptyInputForRetry(a.Agent, pane) {
+			continue
+		}
+		// Check again in the transaction that claims the cooldown: the role may
+		// have woken, or another sweep may have nudged it, since the read.
+		if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+			var session string
+			var err error
+			if session, due, err = claudeNudgeDue(tx.Snapshot, d, a, now); err != nil || !due {
+				return err
+			}
+			_, err = tx.RecordEnforcerEvent(store.EnforcerEvent{
+				Enforcer: claudeNudgeEnforcer, Role: a.Name, SessionID: session, Decision: "allow",
+			})
+			return err
+		}); err != nil || !due {
+			continue
+		}
+		_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
+	}
+}
+
+// claudeNudgeDue reports whether the store and the waiter lock allow a fallback
+// nudge of a at now, and the recorded session of its role. A role with no
+// recorded session is left out: none of its hooks has run, so a nudge would
+// show no mail, and its event would hide that from patrol's hook check. So is
+// a role with a pending transient retry, which prompts the pane itself.
+func claudeNudgeDue(s *store.Snapshot, d deployment, a herdr.Agent, now time.Time) (string, bool, error) {
+	rec, ok, err := s.Role(a.Name)
+	if err != nil || !ok || rec.State != store.RoleActive || rec.IsPausedAt(now) || rec.AgentKind != "claude" {
+		return "", false, err
+	}
+	rt, err := s.Turn(a.Name)
+	if err != nil || rt.Turn == store.TurnBusy || rt.Session == "" || rt.RetryAfter != "" ||
+		(a.AgentSession != nil && a.AgentSession.Value != rt.Session) {
+		return "", false, err
+	}
+	grace := d.cfg.Patrol.NoWaiterAfter
+	since, err := s.OldestLocalWaking(a.Name, rt.WakeAfterEvent)
+	if err != nil || since.IsZero() || now.Sub(since) < grace {
+		return "", false, err
+	}
+	last, err := s.LastEnforcerEvent(claudeNudgeEnforcer, a.Name)
+	if err != nil || (!last.IsZero() && now.Sub(last) < max(grace, claudeNudgeMinCooldown)) {
+		return "", false, err
+	}
+	return rt.Session, probeWaiter(d.root, rt.Session) == waiterNone, nil
 }
 
 func notifyUnblockedTasks(ctx context.Context, env Env, taskCommand string, asks []store.Message) {

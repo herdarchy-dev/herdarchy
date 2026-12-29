@@ -723,6 +723,28 @@ func (s *Snapshot) wakingMail(role, cmp string, event int64) (bool, error) {
 	return n > 0, err
 }
 
+// OldestLocalWaking returns when the oldest unread mail that wakes role, that
+// became unread after the message event after and that is not relayed to
+// another machine, became unread. It returns the zero time when there is none.
+func (s *Snapshot) OldestLocalWaking(role string, after int64) (time.Time, error) {
+	var stamp string
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT e.at FROM messages m JOIN message_events e ON e.event_id = (
+			SELECT max(event_id) FROM message_events
+			WHERE message_id = m.message_id AND state = 'sent')
+		WHERE m.recipient = ? AND m.state = 'sent' AND m.wakes = 1 AND e.event_id > ?
+		AND NOT EXISTS (SELECT 1 FROM remote_relays r
+			WHERE r.local_message_id = m.message_id AND r.direction = ?)
+		ORDER BY e.event_id LIMIT 1`, role, after, RelayOutbound).Scan(&stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseTime(stamp)
+}
+
 // LastEvent returns the ID of the last message event, or 0.
 func (s *Snapshot) LastEvent() (int64, error) {
 	var id int64

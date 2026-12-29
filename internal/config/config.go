@@ -298,7 +298,8 @@ type Patrol struct {
 	// DueToken is the pane metadata token that holds a Lead's next due time.
 	DueToken string `toml:"due_token"`
 	// NoWaiterAfter is how long mail that wakes a role may stay unread
-	// with no live waiter for the role's session before patrol reports it.
+	// with no live waiter for the role's session before patrol reports it and
+	// mail sweep nudges the role.
 	NoWaiterAfter time.Duration `toml:"no_waiter_after"`
 }
 
