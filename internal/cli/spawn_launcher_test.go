@@ -172,6 +172,7 @@ codex = ["--tier-opt", "tier value"]
 kind = "codex"
 launcher = %q
 pre_command = ["profile-setup", "prepare"]
+unset_env = ["TEST_LAUNCHER"]
 env = { PROFILE_MODE = "selected" }
 extra_args = ["--profile-opt", "profile value"]
 `, launcher)
@@ -197,6 +198,10 @@ extra_args = ["--profile-opt", "profile value"]
 		case slices.Equal(call, []string{"profile-setup", "prepare"}):
 			foundPreCommand = true
 		}
+	}
+	paneRuns := slices.DeleteFunc(slices.Clone(runner.calls), func(call []string) bool { return len(call) < 3 || call[1] != "pane" || call[2] != "run" })
+	if len(paneRuns) != 2 || paneRuns[0][4] != "unset TEST_LAUNCHER || exit 1" {
+		t.Fatalf("unset_env did not run before the launcher: %v", paneRuns)
 	}
 	if !foundPaneRun || !foundRename || !foundClear || !foundEnv || !foundPreCommand || spawnState(t, h, id) != store.HandoffStaged {
 		t.Fatalf("launcher handoff pane/rename/clear/env/pre/state=%v/%v/%v/%v/%v/%s; calls=%v", foundPaneRun, foundRename, foundClear, foundEnv, foundPreCommand, spawnState(t, h, id), runner.calls)

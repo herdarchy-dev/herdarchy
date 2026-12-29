@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -58,7 +60,7 @@ func spawnLaunchHarness(t *testing.T, config string, failPre *bool) *harness {
 			return []byte(`{"result":{"process_info":{"pane_id":"x","shell_pid":100,"foreground_process_group_id":100,"foreground_processes":[{"pid":100,"name":"zsh"}]},"type":"pane_process_info"}}`), nil
 		case "pane read":
 			return []byte("› Ask Codex to do anything\n"), nil
-		case "agent start", "tab close", "worktree remove":
+		case "agent start", "pane run", "tab close", "worktree remove":
 			return []byte(`{"result":{"type":"ok"}}`), nil
 		}
 		return nil, errors.New("unexpected herdr command: " + strings.Join(args, " "))
@@ -250,4 +252,50 @@ func lastAgentStart(h *harness) string {
 		}
 	}
 	return ""
+}
+
+func TestWorkerSpawnProfileUnsetsEnvBeforeAgentStart(t *testing.T) {
+	impl := []string{"--implementation", "--repo", "/repo", "--branch", "feat/x"}
+	for _, tc := range []struct {
+		name, settings, pane string
+		args                 []string
+		wantUnset            bool
+	}{
+		{"tab", `unset_env = ["TEST_LAUNCHER", "EXAMPLE_PROXY_URL"]`, "w1:p2", nil, true},
+		{"implementation", `unset_env = ["TEST_LAUNCHER", "EXAMPLE_PROXY_URL"]`, "w99:p1", impl, true},
+		{"implementation with env", "env = { EXAMPLE_A = \"1\" }\nunset_env = [\"TEST_LAUNCHER\", \"EXAMPLE_PROXY_URL\"]", "w99:p2", impl, true},
+		{"tab without unset", `unset_env = []`, "w1:p2", nil, false},
+		{"implementation without unset", ``, "w99:p1", impl, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failPre := false
+			h := spawnLaunchHarness(t, soloConfig+"\n[naming.engines]\n\"*\" = \"agy\"\n[spawn.profiles.example-alt]\nkind = \"agy\"\n"+tc.settings+"\n", &failPre)
+			args := append([]string{"worker-agy-unset", "--profile", "example-alt", "--task", "unset", "--engine", "agy"}, tc.args...)
+			if code, doc := spawnResult(h, args...); code != ExitOK {
+				t.Fatalf("spawn: exit=%d doc=%v", code, doc)
+			}
+			var got []string
+			for _, c := range h.commands() {
+				if strings.HasPrefix(c, "herdr pane run") || strings.HasPrefix(c, "herdr agent start") {
+					got = append(got, c)
+				}
+			}
+			want := []string{"herdr agent start worker-agy-unset --kind agy --pane " + tc.pane + " --timeout 60000"}
+			if tc.wantUnset {
+				want = append([]string{"herdr pane run " + tc.pane + " unset TEST_LAUNCHER EXAMPLE_PROXY_URL || exit 1"}, want...)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestUnsetEnvCommandRemovesInheritedVariables(t *testing.T) {
+	cmd := exec.Command("sh", "-c", unsetEnvCommand([]string{"TEST_LAUNCHER", "TEST_ABSENT"})+"; env")
+	cmd.Env = append(os.Environ(), "TEST_LAUNCHER=inherited", "TEST_KEPT=kept")
+	out, err := cmd.Output()
+	if err != nil || strings.Contains(string(out), "TEST_LAUNCHER=") || !strings.Contains(string(out), "TEST_KEPT=kept") {
+		t.Fatalf("unset failed: err=%v", err)
+	}
 }

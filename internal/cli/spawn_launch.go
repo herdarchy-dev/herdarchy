@@ -9,6 +9,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -123,4 +124,32 @@ func spawnPaneEnv(launch config.SpawnLaunch) []string {
 	}
 	slices.Sort(env)
 	return env
+}
+
+// start removes the launch's unset_env variables from the shell of paneID,
+// then starts the agent there. shellReady is false when the shell never
+// became available.
+func (s resolvedSpawnLaunch) start(ctx context.Context, client herdr.Client, name, kind, paneID string, timeout time.Duration, args []string) (shellReady bool, err error) {
+	if len(s.launch.UnsetEnv) > 0 {
+		shellCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := client.WaitShellAvailable(shellCtx, paneID, shellPollInterval); err != nil {
+			return false, err
+		}
+		if err := client.PaneRun(shellCtx, paneID, unsetEnvCommand(s.launch.UnsetEnv)); err != nil {
+			return true, err
+		}
+	}
+	if s.launcher != "" {
+		return startAgentWithLauncher(ctx, client, name, kind, paneID, s.launcher, timeout, args)
+	}
+	return startAgent(ctx, client, name, kind, paneID, timeout, args)
+}
+
+// unsetEnvCommand runs after the shell's startup files, so it also removes
+// what they export. herdr can only set variables on a new tab, not remove
+// them. A shell that cannot unset a name exits, so no agent starts with it.
+// Config validation limits names to letters, digits and underscores.
+func unsetEnvCommand(names []string) string {
+	return "unset " + strings.Join(names, " ") + " || exit 1"
 }

@@ -214,6 +214,7 @@ codex = ["--role", "{role}"]
 kind = "codex"
 launcher = "/opt/example/bin/agent wrapper"
 pre_command = ["/bin/prepare"]
+unset_env = ["TEST_LAUNCHER", "EXAMPLE_PROXY_URL"]
 env = { EXAMPLE_MODE = "alternate" }
 extra_args = ["--model", "model-alt"]
 skip_tier_args = true
@@ -238,7 +239,7 @@ skip_tier_args = true
 	}
 	profile, ok := cfg.Spawn.Profile("example-alt")
 	if !ok || profile.Kind != "codex" || profile.Launcher == nil || *profile.Launcher != "/opt/example/bin/agent wrapper" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
-		PreCommand: []string{"/bin/prepare"}, Env: map[string]string{"EXAMPLE_MODE": "alternate"}, ExtraArgs: []string{"--model", "model-alt"},
+		PreCommand: []string{"/bin/prepare"}, UnsetEnv: []string{"TEST_LAUNCHER", "EXAMPLE_PROXY_URL"}, Env: map[string]string{"EXAMPLE_MODE": "alternate"}, ExtraArgs: []string{"--model", "model-alt"},
 	}) {
 		t.Fatalf("spawn profile = %+v, found=%v", profile, ok)
 	}
@@ -274,6 +275,10 @@ skip_tier_args = true
 		"profile empty launcher":    {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"\"\n", "launcher"},
 		"profile relative launcher": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"bin/agent\"\n", "launcher"},
 		"profile control launcher":  {"[spawn.profiles.example-alt]\nkind = \"codex\"\nlauncher = \"/opt/example/bin/agent\\u0007wrapper\"\n", "launcher"},
+		"profile unset empty":       {"[spawn.profiles.example-alt]\nkind = \"codex\"\nunset_env = [\"\"]\n", "unset_env has invalid variable name"},
+		"profile unset invalid":     {"[spawn.profiles.example-alt]\nkind = \"codex\"\nunset_env = [\"A;B\"]\n", "unset_env has invalid variable name"},
+		"profile unset overlap":     {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { A = \"x\" }\nunset_env = [\"A\"]\n", "both env and unset_env"},
+		"kind unset env":            {"[spawn.codex]\nunset_env = [\"A\"]\n", "unknown keys: spawn.codex.unset_env"},
 		"kind launcher":             {"[spawn.codex]\nlauncher = \"/opt/example/bin/agent-wrapper\"\n", "unknown keys: spawn.codex.launcher"},
 	}
 	for name, tc := range cases {

@@ -140,10 +140,12 @@ type SpawnConfig struct {
 
 // SpawnLaunch configures how one agent kind is started. PreCommand runs
 // before the pane is created and must succeed. Env is set in the new pane's
-// shell, so the agent inherits it. ExtraArgs come first in the agent's
+// shell, so the agent inherits it. UnsetEnv, set only by a profile, is removed
+// from that shell before the agent starts. ExtraArgs come first in the agent's
 // arguments, before the caller's AGENT_ARGS.
 type SpawnLaunch struct {
 	PreCommand []string          `toml:"pre_command"`
+	UnsetEnv   []string          `toml:"-"`
 	Env        map[string]string `toml:"env"`
 	ExtraArgs  []string          `toml:"extra_args"`
 }
@@ -153,6 +155,7 @@ type SpawnProfile struct {
 	Kind         string            `toml:"kind"`
 	Launcher     *string           `toml:"launcher"`
 	PreCommand   []string          `toml:"pre_command"`
+	UnsetEnv     []string          `toml:"unset_env"`
 	Env          map[string]string `toml:"env"`
 	ExtraArgs    []string          `toml:"extra_args"`
 	SkipTierArgs bool              `toml:"skip_tier_args"`
@@ -160,7 +163,7 @@ type SpawnProfile struct {
 
 // Launch returns the profile's launch settings.
 func (p SpawnProfile) Launch() SpawnLaunch {
-	return SpawnLaunch{PreCommand: p.PreCommand, Env: p.Env, ExtraArgs: p.ExtraArgs}
+	return SpawnLaunch{PreCommand: p.PreCommand, UnsetEnv: p.UnsetEnv, Env: p.Env, ExtraArgs: p.ExtraArgs}
 }
 
 // Profile returns the named launch profile, if configured.
@@ -210,6 +213,9 @@ func (l SpawnLaunch) validate(path string) error {
 		if k == "" || strings.HasPrefix(k, "-") || strings.ContainsAny(k, "= ") || hasControl(k) || hasControl(v) {
 			return fmt.Errorf("%s.env: invalid variable %q", path, k)
 		}
+	}
+	if err := validateUnsetEnv(path, l.UnsetEnv, l.Env); err != nil {
+		return err
 	}
 	for _, a := range append(append([]string(nil), l.PreCommand...), l.ExtraArgs...) {
 		if hasControl(a) {
@@ -650,16 +656,25 @@ func validateReviewProfiles(profiles map[string]ReviewProfile, order []string) e
 				return fmt.Errorf("review.profiles.%s.env has invalid variable name %q", name, key)
 			}
 		}
+		if err := validateUnsetEnv("review.profiles."+name, profile.UnsetEnv, profile.Env); err != nil {
+			return err
+		}
 		for _, key := range profile.UnsetEnv {
-			if !validEnvironmentName(key) {
-				return fmt.Errorf("review.profiles.%s.unset_env has invalid variable name %q", name, key)
-			}
-			if _, ok := profile.Env[key]; ok {
-				return fmt.Errorf("review.profiles.%s variable %q is set in both env and unset_env", name, key)
-			}
 			if key == "HERDARCHY_REVIEW" || backend == "agy" && (key == "HOME" || key == "XDG_CONFIG_HOME" || key == "XDG_STATE_HOME") {
 				return fmt.Errorf("review.profiles.%s.unset_env cannot remove %s required for review isolation", name, key)
 			}
+		}
+	}
+	return nil
+}
+
+func validateUnsetEnv(path string, unset []string, env map[string]string) error {
+	for _, key := range unset {
+		if !validEnvironmentName(key) {
+			return fmt.Errorf("%s.unset_env has invalid variable name %q", path, key)
+		}
+		if _, ok := env[key]; ok {
+			return fmt.Errorf("%s variable %q is set in both env and unset_env", path, key)
 		}
 	}
 	return nil
