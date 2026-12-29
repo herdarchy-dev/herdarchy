@@ -201,7 +201,7 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 				ref = "task:" + m.Steps[j].taskID
 			}
 			id, planRef := strings.CutPrefix(ref, "task:"+m.PlanID+"/")
-			if ref == "task:"+s.taskID || slices.Contains(s.providers, ref) || planRef && index[id] > 0 && m.Steps[index[id]-1].Kind == store.KindNote {
+			if ref == "task:"+s.taskID || slices.Contains(s.providers, ref) || planRef && (index[id] == 0 || m.Steps[index[id]-1].Kind == store.KindNote) {
 				return nil, fmt.Errorf("invalid prerequisite in step %q", s.ID)
 			}
 			s.providers = append(s.providers, ref)
