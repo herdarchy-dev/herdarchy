@@ -373,16 +373,31 @@ func TestPatrolReportsActiveRoleSessionCollisions(t *testing.T) {
 	for _, tc := range []struct {
 		name, otherRecorded, want string
 		otherLive                 bool
+		enrolledHost              bool
+		unpaneledRole             bool
 	}{
 		{name: "live-live", otherLive: true, want: "live pane"},
+		{name: "live-live on enrolled host with local role marker", otherLive: true, enrolledHost: true, want: "live pane"},
+		{name: "live session with unpaneled active role", unpaneledRole: true, want: "live pane"},
 		{name: "live-recorded", otherRecorded: "session-a", want: "recorded role_turns session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newNameRestoreFixture(t, "codex")
 			addIdentityRole(f, "role-b", identityNextPane, tc.otherRecorded)
+			if tc.enrolledHost {
+				f.h.config(strings.Replace(soloConfig, `machine_id = "local"`, `machine_id = "machine-a"`, 1))
+				var loadFailure *failure
+				f.d, loadFailure = loadDeployment(f.env)
+				if loadFailure != nil {
+					t.Fatalf("load enrolled deployment: %v", loadFailure)
+				}
+			}
 			agents := []herdr.Agent{{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: &herdr.AgentSession{Value: "session-a"}}}
 			if tc.otherLive {
 				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: "session-a"}})
+			}
+			if tc.unpaneledRole {
+				agents = append(agents, herdr.Agent{Name: store.Meta, Agent: "claude", PaneID: "w-demo:p3", AgentSession: &herdr.AgentSession{Value: "session-a"}})
 			}
 			f.setAgents(agents)
 			snap := collectLocalPatrolSnapshot(context.Background(), f.env, "local", false, false)

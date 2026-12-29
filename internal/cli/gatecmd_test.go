@@ -251,7 +251,6 @@ func TestGateBashRefusesLeadGitWritesUnderEnforce(t *testing.T) {
 
 func TestGateBashRefusesRoleSensitiveWriteWhenCallerSessionCollides(t *testing.T) {
 	h := newParseGateHarness(t)
-	h.answer(idleLeadList, nil)
 	storetest.Exec(t, h.storeRoot(), `INSERT INTO roles(role,parent_role,tier,machine,pane_id,state,created_at,updated_at) VALUES
 		('meta',NULL,'meta','local','git-meta','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),
 		('lead-git-test','meta','lead','local','git-lead','active','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z'),

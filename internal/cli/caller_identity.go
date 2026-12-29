@@ -28,6 +28,13 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 		return store.RoleRecord{}, nil, err
 	}
 	session := liveAgentSessionForPane(paneID, agents)
+	metaBootstrap := false
+	for _, agent := range agents {
+		if agent.PaneID == paneID && agent.Name == store.Meta {
+			metaBootstrap = true
+			break
+		}
+	}
 	var role store.RoleRecord
 	var found bool
 	var roles []store.RoleRecord
@@ -35,7 +42,7 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		var err error
 		role, found, err = s.RoleByPane(paneID)
-		if err != nil || session == "" {
+		if err != nil || session == "" || (!found && !metaBootstrap) {
 			return err
 		}
 		roles, err = s.Roles()
@@ -62,14 +69,12 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 		}
 		return role, agents, nil
 	}
-	for _, agent := range agents {
-		if agent.PaneID == paneID && agent.Name == store.Meta {
-			role := store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
-			if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-				return store.RoleRecord{}, agents, err
-			}
-			return role, agents, nil
+	if metaBootstrap {
+		role := store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
+		if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
+			return store.RoleRecord{}, agents, err
 		}
+		return role, agents, nil
 	}
 	return store.RoleRecord{}, agents, errUnresolvedCaller
 }

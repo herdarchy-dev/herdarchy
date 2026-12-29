@@ -96,8 +96,9 @@ func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *test
 }
 
 func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
-	for _, tc := range []struct{ name, otherRecorded, otherLive, want string }{
+	for _, tc := range []struct{ name, otherRecorded, otherLive, want, localMachine string }{
 		{name: "live-live", otherLive: identitySession, want: "live pane"},
+		{name: "live-live on enrolled host with local role marker", otherLive: identitySession, want: "live pane", localMachine: "machine-a"},
 		{name: "live-recorded", otherRecorded: identitySession, want: "recorded role_turns session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +109,11 @@ func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
 				agents = append(agents, herdr.Agent{Name: "", Agent: "codex", PaneID: identityNextPane, AgentSession: &herdr.AgentSession{Value: tc.otherLive}})
 			}
 			f.setAgents(agents)
-			_, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), f.d)
+			d := f.d
+			if tc.localMachine != "" {
+				d.local.MachineID = tc.localMachine
+			}
+			_, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), d)
 			if !errors.Is(err, errCallerSessionCollision) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("resolveCallerByPane error = %v, want diagnostic collision from %s", err, tc.want)
 			}
@@ -116,6 +121,22 @@ func TestCallerIdentityRejectsCrossRoleSessionCollisions(t *testing.T) {
 				t.Fatalf("collision diagnostic exposed the session value: %v", err)
 			}
 		})
+	}
+}
+
+func TestCallerIdentityRejectsCollisionWithUnpaneledActiveRole(t *testing.T) {
+	f := newNameRestoreFixture(t, "codex")
+	sharedSession := &herdr.AgentSession{Value: identitySession}
+	f.setAgents([]herdr.Agent{
+		{Name: "", Agent: "codex", PaneID: restoreTestPane, AgentSession: sharedSession},
+		{Name: store.Meta, Agent: "claude", PaneID: "w-demo:p3", AgentSession: sharedSession},
+	})
+	if _, err := resolveCallerByPane(context.Background(), identityEnv(f, restoreTestPane, ""), f.d); !errors.Is(err, errCallerSessionCollision) {
+		t.Fatalf("caller identity error = %v, want collision with unpaneled active role", err)
+	}
+
+	if _, err := resolveCallerByPane(context.Background(), identityEnv(f, "w-demo:p3", ""), f.d); !errors.Is(err, errCallerSessionCollision) {
+		t.Fatalf("bootstrap identity error = %v, want collision with active role", err)
 	}
 }
 

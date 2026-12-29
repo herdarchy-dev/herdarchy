@@ -29,9 +29,11 @@ func describeRoleSessionRef(ref roleSessionRef) string {
 }
 
 // activeRoleSessionRefs joins live pane sessions to active local roles by pane
-// ID and includes recorded sessions for every active role.
+// ID or, for roles without a recorded pane, by the live Herdr role name. It
+// includes recorded sessions for every active role.
 func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) []roleSessionRef {
 	rolesByPane := make(map[string][]string)
+	rolesByName := make(map[string]string)
 	refs := make([]roleSessionRef, 0, len(roles)*2)
 	for _, role := range roles {
 		if role.State != store.RoleActive {
@@ -40,7 +42,11 @@ func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.Role
 		if turn := turns[role.Role]; turn.Session != "" {
 			refs = append(refs, roleSessionRef{Role: role.Role, PaneID: role.PaneID, Session: turn.Session, Source: "recorded role_turns session"})
 		}
-		if role.PaneID == "" || (role.Machine != "" && localMachine != "" && role.Machine != localMachine) {
+		if !roleIsLocalToMachine(role, localMachine) {
+			continue
+		}
+		if role.PaneID == "" {
+			rolesByName[role.Role] = role.Role
 			continue
 		}
 		rolesByPane[role.PaneID] = append(rolesByPane[role.PaneID], role.Role)
@@ -49,11 +55,21 @@ func activeRoleSessionRefs(roles []store.RoleRecord, turns map[string]store.Role
 		if agent.PaneID == "" || agent.AgentSession == nil || agent.AgentSession.Value == "" {
 			continue
 		}
-		for _, role := range rolesByPane[agent.PaneID] {
+		roleNames := rolesByPane[agent.PaneID]
+		if len(roleNames) == 0 {
+			if role, ok := rolesByName[agent.Name]; ok {
+				roleNames = []string{role}
+			}
+		}
+		for _, role := range roleNames {
 			refs = append(refs, roleSessionRef{Role: role, PaneID: agent.PaneID, Session: agent.AgentSession.Value, Source: "live pane"})
 		}
 	}
 	return refs
+}
+
+func roleIsLocalToMachine(role store.RoleRecord, localMachine string) bool {
+	return role.Machine == "" || role.Machine == "local" || localMachine == "" || role.Machine == localMachine
 }
 
 func findRoleSessionCollisions(refs []roleSessionRef) []roleSessionCollision {
