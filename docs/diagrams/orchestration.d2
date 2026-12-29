@@ -1,0 +1,146 @@
+# Render with D2 v0.12.1: d2 orchestration.d2 orchestration.svg
+vars: {
+  d2-config: {
+    animate-interval: 2400ms
+    animate-duration: 0ms
+    animate-progress: false
+    pad: 20
+    title: Herdarchy orchestration
+    description: A user asks Meta, which delegates to Task Leads. Leads assign scoped tasks to Workers, check the results and report back to Meta.
+  }
+}
+direction: right
+style.fill: "#0D1117"
+
+classes: {
+  role: {
+    width: 142
+    height: 64
+    style: {
+      fill: "#1B2331"
+      stroke: "#64748B"
+      font-color: "#E6EDF3"
+      border-radius: 10
+      font-size: 17
+      stroke-width: 2
+    }
+  }
+  link: {
+    style: {
+      stroke: "#64748B"
+      stroke-width: 2
+    }
+  }
+}
+
+user: You {
+  class: role
+  style: {fill: "#1B2331"; stroke: "#94A3B8"; bold: true}
+}
+meta: Meta {
+  class: role
+  style: {fill: "#292347"; stroke: "#A78BFA"; bold: true}
+}
+lead-a: "Task Lead A" {
+  class: role
+  style: {fill: "#172D49"; stroke: "#60A5FA"; bold: true}
+}
+lead-b: "Task Lead B" {
+  class: role
+  style: {fill: "#172D49"; stroke: "#60A5FA"; bold: true}
+}
+worker-a: Worker {
+  class: role
+}
+worker-b: Worker {
+  class: role
+}
+worker-c: Worker {
+  class: role
+}
+user <-> meta: {class: link}
+meta <-> lead-a: {class: link}
+meta <-> lead-b: {class: link}
+lead-a <-> worker-a: {class: link}
+lead-a <-> worker-b: {class: link}
+lead-b <-> worker-c: {class: link}
+
+phase: "One coordinated team" {
+  shape: rectangle
+  near: bottom-center
+  label.near: center-center
+  width: 500
+  height: 30
+  style: {fill: transparent; stroke-width: 0; font-color: "#E6EDF3"; font-size: 19; bold: true}
+}
+
+steps: {
+  request: {
+    phase.label: "You brief Meta"
+    (user <-> meta)[0].style.stroke: "#A78BFA"
+    (user <-> meta)[0].icon.style.animated: 1500ms
+  }
+  delegate: {
+    phase.label: "Meta delegates to leads"
+    (user <-> meta)[0].style.stroke: "#64748B"
+    (user <-> meta)[0].icon.style.animated: 0/s
+    (meta <-> lead-a)[0].style.stroke: "#60A5FA"
+    (meta <-> lead-a)[0].icon.style.animated: 1500ms
+    (meta <-> lead-b)[0].style.stroke: "#60A5FA"
+    (meta <-> lead-b)[0].icon.style.animated: 1500ms
+  }
+  assign: {
+    phase.label: "Leads assign scoped tasks"
+    (meta <-> lead-a)[0].style.stroke: "#64748B"
+    (meta <-> lead-a)[0].icon.style.animated: 0/s
+    (meta <-> lead-b)[0].style.stroke: "#64748B"
+    (meta <-> lead-b)[0].icon.style.animated: 0/s
+    (lead-a <-> worker-a)[0].style.stroke: "#60A5FA"
+    (lead-a <-> worker-a)[0].icon.style.animated: 1500ms
+    (lead-a <-> worker-b)[0].style.stroke: "#60A5FA"
+    (lead-a <-> worker-b)[0].icon.style.animated: 1500ms
+    (lead-b <-> worker-c)[0].style.stroke: "#60A5FA"
+    (lead-b <-> worker-c)[0].icon.style.animated: 1500ms
+  }
+  execute: {
+    phase.label: "Workers execute in parallel"
+    (lead-a <-> worker-a)[0].style.stroke: "#64748B"
+    (lead-a <-> worker-a)[0].icon.style.animated: 0/s
+    (lead-a <-> worker-b)[0].style.stroke: "#64748B"
+    (lead-a <-> worker-b)[0].icon.style.animated: 0/s
+    (lead-b <-> worker-c)[0].style.stroke: "#64748B"
+    (lead-b <-> worker-c)[0].icon.style.animated: 0/s
+    worker-a.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    worker-b.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    worker-c.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    worker-a.label: "Worker\nWorking"
+    worker-b.label: "Worker\nWorking"
+    worker-c.label: "Worker\nWorking"
+  }
+  results: {
+    phase.label: "Leads check worker results"
+    worker-a.style: {fill: "#153626"; stroke: "#4ADE80"}
+    worker-b.style: {fill: "#153626"; stroke: "#4ADE80"}
+    worker-c.style: {fill: "#153626"; stroke: "#4ADE80"}
+    worker-a.label: "Worker\nDONE"
+    worker-b.label: "Worker\nDONE"
+    worker-c.label: "Worker\nDONE"
+    (lead-a <-> worker-a)[0].style.stroke: "#4ADE80"
+    (lead-a <-> worker-b)[0].style.stroke: "#4ADE80"
+    (lead-b <-> worker-c)[0].style.stroke: "#4ADE80"
+  }
+  report: {
+    phase.label: "Leads report to Meta"
+    (lead-a <-> worker-a)[0].style.stroke: "#64748B"
+    (lead-a <-> worker-b)[0].style.stroke: "#64748B"
+    (lead-b <-> worker-c)[0].style.stroke: "#64748B"
+    (meta <-> lead-a)[0].style.stroke: "#4ADE80"
+    (meta <-> lead-b)[0].style.stroke: "#4ADE80"
+  }
+  complete: {
+    phase.label: "Meta reports to you"
+    (meta <-> lead-a)[0].style.stroke: "#64748B"
+    (meta <-> lead-b)[0].style.stroke: "#64748B"
+    (user <-> meta)[0].style.stroke: "#4ADE80"
+  }
+}
