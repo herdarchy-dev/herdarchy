@@ -21,13 +21,14 @@ const (
 
 var depPR = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
 var depEvidenceKind = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var depProfileName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // DepRef is a validated reference to a dependency provider or consumer.
 type DepRef struct{ Kind, Value string }
 
 func (r DepRef) String() string { return r.Kind + ":" + r.Value }
 
-// ParseDepRef validates ask, task, PR, decision, and evidence references.
+// ParseDepRef validates dependency references.
 func ParseDepRef(s string) (DepRef, error) {
 	parts := strings.SplitN(s, ":", 2)
 	bad := func() (DepRef, error) {
@@ -54,6 +55,13 @@ func ParseDepRef(s string) (DepRef, error) {
 			}
 		} else if !depEvidenceKind.MatchString(p[0]) || ValidTaskID(p[1]) != nil {
 			return bad()
+		}
+	case "slot":
+		if r.Value != "claude" && r.Value != "codex" && r.Value != "agy" {
+			name, ok := strings.CutPrefix(r.Value, "profile:")
+			if !ok || !depProfileName.MatchString(name) {
+				return bad()
+			}
 		}
 	default:
 		return bad()
@@ -82,6 +90,9 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	p, err := ParseDepRef(e.Provider.String())
 	if err != nil {
 		return DepEdge{}, err
+	}
+	if c.Kind == "slot" {
+		return DepEdge{}, newError(CodeDepInvalid, "slot references cannot be dependency consumers")
 	}
 	if e.Condition != "complete" || strings.TrimSpace(e.CreatedBy) == "" {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency condition must be complete and creator must be non-empty")
@@ -251,7 +262,7 @@ func (t *Tx) UnblockedAsks() []Message {
 
 func (t *Tx) evaluateLocalProvider(ref, actor string) error {
 	p, err := ParseDepRef(ref)
-	if err != nil || p.Kind == "pr" { // Only ObserveDepProvider knows whether a pull request merged.
+	if err != nil || p.Kind == "pr" || p.Kind == "slot" { // Slot edges are released by EvaluateSlots.
 		return nil
 	}
 	satisfied, fingerprint, err := t.ProviderFingerprint(p)

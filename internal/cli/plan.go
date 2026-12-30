@@ -28,6 +28,7 @@ type planStep struct {
 	To        string   `toml:"to" json:"to"`
 	Kind      string   `toml:"kind" json:"kind"`
 	Due       string   `toml:"due" json:"due"`
+	Resource  string   `toml:"resource" json:"resource"`
 	After     []string `toml:"after" json:"after"`
 	Body      string   `toml:"body" json:"body"`
 	BodyFile  string   `toml:"body_file" json:"body_file"`
@@ -199,7 +200,7 @@ func expandPlanPresets(m planManifest) (planManifest, error) {
 		approveID := step.ID + "-approve-merge"
 		collectID := step.ID + "-merge-and-collect"
 		generated := []planStep{
-			planStep{ID: implID, To: step.To, Kind: store.KindAsk, Due: step.Due, After: slices.Clone(step.After),
+			planStep{ID: implID, To: step.To, Kind: store.KindAsk, Due: step.Due, Resource: step.Resource, After: slices.Clone(step.After),
 				Body: "Implement this brief:\n\n" + brief + "\n\nProvide local evidence and request an independent review."},
 			planStep{ID: approveID, To: gateTo, Kind: store.KindAsk, Due: step.Due, After: []string{implID},
 				Body: "Request approval to merge under " + decision + "."},
@@ -336,6 +337,15 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 		}
 		if s.Kind != store.KindAsk && s.Kind != store.KindNote {
 			return nil, fmt.Errorf("invalid kind in step %q", s.ID)
+		}
+		if s.Resource != "" {
+			slot := "slot:" + s.Resource
+			if _, err := store.ParseDepRef(slot); err != nil {
+				return nil, fmt.Errorf("invalid resource in step %q: %w", s.ID, err)
+			}
+			if !slices.Contains(s.After, slot) {
+				s.After = append(s.After, slot)
+			}
 		}
 		if strings.TrimSpace(s.BodyFile) != "" {
 			return nil, fmt.Errorf("body_file for step %q was not resolved", s.ID)

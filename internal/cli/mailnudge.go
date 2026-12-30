@@ -236,9 +236,14 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 	var unblocked []store.Message
 	var waking []string
 	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		err := fn(tx)
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := tx.EvaluateSlots(staticProfileCaps(d), "slot evaluation"); err != nil {
+			return err
+		}
 		unblocked, waking = tx.UnblockedAsks(), tx.WakingRecipients()
-		return err
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -263,6 +268,19 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 	}
 	nudgeRoles(ctx, env, d, o.agents, targets)
 	return nil
+}
+
+func staticProfileCaps(d deployment) map[string]int {
+	if len(d.cfg.Spawn.Profiles) == 0 {
+		return nil
+	}
+	caps := make(map[string]int)
+	for name, profile := range d.cfg.Spawn.Profiles {
+		if profile.MaxConcurrent != nil {
+			caps[name] = *profile.MaxConcurrent
+		}
+	}
+	return caps
 }
 
 // nudgeRoles is nudgeWaiting for targets, if any, listing the agents when

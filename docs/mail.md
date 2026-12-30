@@ -19,11 +19,11 @@ A caller's role is the active local SQLite role whose `pane_id` matches `HERDR_P
 
 Herdarchy supports four message kinds, each with distinct wake behavior.
 
-| Kind      | Means                                                                  | Wakes the recipient        |
-| --------- | ---------------------------------------------------------------------- | -------------------------- |
-| `ask`     | Needs an answer by its due time (no due time when addressed to `user`) | Yes                        |
-| `forward` | Forwards an open ask or forward up the chain; answering it relays down | Yes                        |
-| `reply`   | Answers an ask or forward                                              | Yes                        |
+| Kind      | Means                                                                  | Wakes the recipient         |
+| --------- | ---------------------------------------------------------------------- | --------------------------- |
+| `ask`     | Needs an answer by its due time (no due time when addressed to `user`) | Yes                         |
+| `forward` | Forwards an open ask or forward up the chain; answering it relays down | Yes                         |
+| `reply`   | Answers an ask or forward                                              | Yes                         |
 | `note`    | Informational message requiring no answer                              | Only listed exceptions wake |
 
 Each message kind is created by specific commands or hook events:
@@ -42,6 +42,7 @@ Most notes are passive, but these notes wake their recipient:
 Idle agents wake for waking mail as described in [`wait`](#wait).
 
 Messages can be in these states and are never deleted:
+
 - `waiting`: A dependency-gated ask withheld until its prerequisites are satisfied. It does not wake the recipient.
 - `sent`: Unread by the recipient.
 - `delivered`: Shown to the recipient. An ask that was shown and is no longer held by a running turn is _set aside_.
@@ -76,7 +77,7 @@ The body can also come from inline arguments or `--file PATH`. The recipient's n
 Flags determine the message kind, deadline, and threading:
 
 - `--to ROLE --ask --due T`: Sends an ask. `T` is a relative duration (`+30m`, `+2h`) or an RFC 3339 timestamp that must be in the future and at most 4 hours ahead (`MaxAskDue = 4h`; longer deadlines fail with `mail_invalid_due`). Relayed asks and forwards from remote machines enforce the same cap; if clock skew causes a temporary rejection, the sending machine keeps the relay queued and retries on the next `mail sync-remotes` until the deadline falls within 4 hours.
-- `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, and `--to user` cannot be combined with it. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. `dep eval` and `mail sweep` evaluate PR refs. With `--machine LABEL`, `meta` holds the ask locally and relays it over SSH when ready.
+- `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, and `--to user` cannot be combined with it. Valid refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, `pr:OWNER/REPO#N`, and provider-only slots `slot:claude`, `slot:codex`, `slot:agy`, or `slot:profile:NAME`. Slot asks join a shared FIFO queue and release when the matching concurrency cap has room; zero pauses the queue. A runtime profile override takes precedence over its static cap. `dep eval` and `mail sweep` evaluate PR refs and `mail sweep` also releases eligible slots. With `--machine LABEL`, `meta` holds the ask locally and relays it over SSH when ready.
 - A `waiting` ask has no active `due` timestamp. Its `--due` duration is held until every prerequisite is satisfied, then starts from the time it is unblocked.
 - `--to ROLE --note`: Sends a note (no `--due` allowed).
 - `--task ID`: Links the message and every reply, forward, or note in its thread to an external task ID (1–128 characters, with no whitespace or control characters). The ID appears in hook headers as `, task ID` and in `--json` output as `task_id`. A `task:ID` prerequisite waits for all root asks with that ID: it satisfies after at least one answer and no open asks remain, and fails only when all root asks are closed without an answer.
@@ -177,6 +178,7 @@ Once `[deployment]` names a local target, the machine is enrolled for mail. A mi
 Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy` and use tailored event adapters and wake strategies:
 
 - **Codex (`--host codex`)**: Maps `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`), mapping `turn_id` to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
+
   - Codex worker and handoff spawns append `--no-daemon` unless caller arguments explicitly select daemon or remote mode. Hook caller identity comes from the active local role bound to `HERDR_PANE_ID`; a stale pane ID does not fall back to session or working-directory matching.
   - The repository ships a hook-only Codex plugin in [`plugins/codex/`](../plugins/codex/), indexed by `.agents/plugins/marketplace.json`, with hooks in [`hooks.json`](../plugins/codex/hooks.json) (referenced by `"hooks": "./hooks.json"`):
 
@@ -188,6 +190,7 @@ Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy
     Remove any manual `herdarchy mail hook` entries from `~/.codex/hooks.json` so hooks do not run twice for one event. Codex installs only `plugins/codex/` and prompts for re-approval only when those hook files change; edits to `skills/herdarchy/SKILL.md` or elsewhere in the repository leave approvals intact.
 
 - **Antigravity (`--host agy`)**: Maps `SessionStart` (`start`), `PreInvocation` (`prompt`), and `Stop` (`stop`), reading camelCase payloads (`conversationId`, `transcriptPath`, `lastUserInput`, `invocationNum`, `initialNumSteps`, `terminationReason`, `continuationActive`). `PreInvocation` is a fast no-op when `invocationNum > 0`. `start` and `prompt` emit strict protojson `injectSteps` (or `{}`), while `stop` emits `{"decision":"continue","reason":"..."}` (or `{"decision":"allow"}`), reading the last `PLANNER_RESPONSE` from `transcriptPath` and routing `ERROR` and `USER_CANCELED` through `stopfailure` and `interrupt`.
+
   - The repository ships a hook-only native Antigravity plugin in [`plugins/antigravity/`](../plugins/antigravity/) (`.antigravity-plugin/plugin.json` and [`hooks.json`](../plugins/antigravity/hooks.json)):
 
     ```sh
@@ -233,12 +236,12 @@ If a separate `Stop` hook keeps a turn running after Herdarchy has already filed
 
 Herdarchy extracts a turn's verdict from the first word of the last or first non-empty line of the turn's final message, ignoring leading Markdown markers such as bold emphasis or heading prefixes. If both lines begin with a verdict keyword, the last line takes precedence.
 
-| Verdict or ending       | What Herdarchy files                                                                                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DONE`                  | A reply answering the ask. The reply stays open until its recipient closes it with `mail send --re` or `mail close`.                                                                                                                 |
-| `BLOCKED` or `QUESTION` | A follow-up ask to the sender of the shown ask, linked via `re`. The shown ask is set aside.                                                                                                                                         |
+| Verdict or ending       | What Herdarchy files                                                                                                                                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DONE`                  | A reply answering the ask. The reply stays open until its recipient closes it with `mail send --re` or `mail close`.                                                                                                                               |
+| `BLOCKED` or `QUESTION` | A follow-up ask to the sender of the shown ask, linked via `re`. The shown ask is set aside.                                                                                                                                                       |
 | Any other text          | A note to the asker. On the first verdict-less ending for an ask, the hook blocks to request a verdict and records the request in `verdict_requests`. If the turn still ends without a verdict, the ask is set aside and the note wakes the asker. |
-| No text                 | The placeholder message `(The turn ended with no text.)`.                                                                                                                                                                            |
+| No text                 | The placeholder message `(The turn ended with no text.)`.                                                                                                                                                                                          |
 
 Replies and follow-up asks created by a verdict carry a 15-minute due time so the original asker responds promptly; the only exception is a reply to an ask that was itself filed on `BLOCKED` or `QUESTION`, which carries no due time. For tracked implementation roles running in a linked worktree, filing `DONE` via the `Stop` hook, `mail reply`, or `mail send --re` requires passing evidence bound to the exact current HEAD (or an explicit evidence waiver), or Herdarchy refuses the verdict. For every role, `DONE` on an ask is also refused while a prerequisite of the ask or its task is unsatisfied or has changed; an answer to an ask filed on `BLOCKED` or `QUESTION` is not.
 
@@ -279,11 +282,11 @@ Before detailing the mute rules, note the waiter lifetime: `herdarchy mail hook 
 
 To enforce these rules across hooks, the store tracks each role's Claude Code session ID, whether a turn is currently running, the `prompt_id` of its last `Stop`, its Stop count, any ask held or filed by that turn, and its wake mute mark.
 
-| Event                                            | Mail muted from automatic wakes                                                                | Notification note and waiter-timeout behavior                                                                                                                                                                                                                                |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `StopFailure` (API error)                        | Mail unread at the recorded start of the failed turn (or at the failure time if unrecorded)    | First `StopFailure` since the last normal `Stop` or session start sends a waking note with the API error, optional structured details, last assistant message, and retry-exhausted count if applicable. Subsequent `StopFailure` events before a normal `Stop` send non-waking notes. At the `--for` waiter limit, one turn may wake for the muted mail, and the note explains this exception. |
-| `Interrupt` (user `Esc`)                         | Mail unread when the turn ended                                                                | Sends a non-waking note recording the interruption's source, reason, and `via` value when provided. At the `--for` waiter limit, the timeout-started turn sees none of the muted mail and keeps the mute mark; the note explains that only newer mail or a new session wakes the role. |
-| First blocking `Stop` without a recorded start   | Sets the turn's start timestamp to that `Stop` time                                            | Establishes a start boundary so a subsequent `StopFailure` mutes the right mail window.                                                                                                                                                                                      |
+| Event                                          | Mail muted from automatic wakes                                                             | Notification note and waiter-timeout behavior                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `StopFailure` (API error)                      | Mail unread at the recorded start of the failed turn (or at the failure time if unrecorded) | First `StopFailure` since the last normal `Stop` or session start sends a waking note with the API error, optional structured details, last assistant message, and retry-exhausted count if applicable. Subsequent `StopFailure` events before a normal `Stop` send non-waking notes. At the `--for` waiter limit, one turn may wake for the muted mail, and the note explains this exception. |
+| `Interrupt` (user `Esc`)                       | Mail unread when the turn ended                                                             | Sends a non-waking note recording the interruption's source, reason, and `via` value when provided. At the `--for` waiter limit, the timeout-started turn sees none of the muted mail and keeps the mute mark; the note explains that only newer mail or a new session wakes the role.                                                                                                         |
+| First blocking `Stop` without a recorded start | Sets the turn's start timestamp to that `Stop` time                                         | Establishes a start boundary so a subsequent `StopFailure` mutes the right mail window.                                                                                                                                                                                                                                                                                                        |
 
 Mute marks and notifications follow four rules:
 
@@ -399,15 +402,15 @@ $ herdarchy mail sweep
 
 Each finding is assigned a cause that determines when it appears in the Inbox feed.
 
-| Cause          | Holds when                                                                                 | Line shows                             |
-| -------------- | ------------------------------------------------------------------------------------------ | -------------------------------------- |
-| `user_ask`     | An open ask or forward is addressed to `user`                                              | At once, even if `herdr` does not answer |
-| `gone`         | An open ask is addressed to an agent that `herdr` does not list                            | At once                                |
-| `past_due`     | An open message is past its due time                                                       | At once                                |
-| `blocked`      | Recipient filed a `BLOCKED` or `QUESTION` note after the ask was shown                     | At once, quoting the verdict line      |
-| `unread`       | A waiting agent has unread waking mail that is not past due                                | On the 2nd consecutive pass            |
+| Cause          | Holds when                                                                                                                  | Line shows                                     |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `user_ask`     | An open ask or forward is addressed to `user`                                                                               | At once, even if `herdr` does not answer       |
+| `gone`         | An open ask is addressed to an agent that `herdr` does not list                                                             | At once                                        |
+| `past_due`     | An open message is past its due time                                                                                        | At once                                        |
+| `blocked`      | Recipient filed a `BLOCKED` or `QUESTION` note after the ask was shown                                                      | At once, quoting the verdict line              |
+| `unread`       | A waiting agent has unread waking mail that is not past due                                                                 | On the 2nd consecutive pass                    |
 | `hook_failure` | A waiting (`idle`, `done`, or `blocked`) Codex session shows the hook review screen or the existing plugin approval failure | At once; approve hooks and restart the session |
-| `silent`       | A waiting agent has filed nothing its asker can act on                                     | As described below                     |
+| `silent`       | A waiting agent has filed nothing its asker can act on                                                                      | As described below                             |
 
 An agent counts as _waiting_ when `herdr` reports its state as `idle`, `done`, or `blocked`. Each task message produces at most one status row, though a detected hook approval issue can add a separate approval-and-restart finding.
 
@@ -478,25 +481,25 @@ With `--json`, `data` contains `feed` (the feed path) and `lines`, where each en
 
 Mail commands use standard Herdarchy exit codes to distinguish success, errors, deterministic refusals, and temporary dependency failures.
 
-| Code | `mail send`, `mail close`             | `mail sweep`                                                |
-| ---- | ------------------------------------- | ----------------------------------------------------------- |
-| 0    | Sent or closed                        | The pass completed                                          |
-| 1    | Error                                 | Error, or `feed_unwritable`                                 |
-| 2    | Mail refused (a `mail_*` code)        | —                                                           |
-| 75   | `store_busy` or `herdr_unavailable`   | `store_busy`, or `herdr_unavailable` after a `partial` pass |
+| Code | `mail send`, `mail close`           | `mail sweep`                                                |
+| ---- | ----------------------------------- | ----------------------------------------------------------- |
+| 0    | Sent or closed                      | The pass completed                                          |
+| 1    | Error                               | Error, or `feed_unwritable`                                 |
+| 2    | Mail refused (a `mail_*` code)      | —                                                           |
+| 75   | `store_busy` or `herdr_unavailable` | `store_busy`, or `herdr_unavailable` after a `partial` pass |
 
 Store and configuration errors match those documented in [store.md](store.md). Unparseable command lines or disallowed flag values—including a `--due` value that is neither `+DURATION` nor an RFC 3339 timestamp—return `invalid_invocation` with exit `1`.
 
-| Error code          | Cause                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `mail_no_caller`    | No `HERDR_PANE_ID` or no active role is registered to that pane                       |
-| `mail_invalid_role` | A role name that is malformed or reserved                                                |
-| `mail_to_self`      | The recipient is the same as the sender                                                  |
-| `mail_empty_body`   | The message body or close reason is empty                                                |
-| `mail_invalid_due`  | The due time is not in the future, or exceeds the 4-hour maximum (`4h`)                  |
-| `mail_invalid_re`   | `--re` does not match an open ask or reply addressed to the caller                       |
-| `mail_cannot_close` | `mail close` does not match an open message, or the caller is not allowed to close it    |
-| `mail_invalid_task` | `--task` is empty, longer than 128 characters, or contains whitespace or control chars   |
-| `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, returned with a `partial` outcome           |
-| `input_unreadable`  | The message body or close reason could not be read from standard input                   |
-| `feed_unwritable`   | `HOME` is not an absolute path, or the feed directory or file cannot be written safely   |
+| Error code          | Cause                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| `mail_no_caller`    | No `HERDR_PANE_ID` or no active role is registered to that pane                        |
+| `mail_invalid_role` | A role name that is malformed or reserved                                              |
+| `mail_to_self`      | The recipient is the same as the sender                                                |
+| `mail_empty_body`   | The message body or close reason is empty                                              |
+| `mail_invalid_due`  | The due time is not in the future, or exceeds the 4-hour maximum (`4h`)                |
+| `mail_invalid_re`   | `--re` does not match an open ask or reply addressed to the caller                     |
+| `mail_cannot_close` | `mail close` does not match an open message, or the caller is not allowed to close it  |
+| `mail_invalid_task` | `--task` is empty, longer than 128 characters, or contains whitespace or control chars |
+| `herdr_unavailable` | `herdr agent list` failed; for `mail sweep`, returned with a `partial` outcome         |
+| `input_unreadable`  | The message body or close reason could not be read from standard input                 |
+| `feed_unwritable`   | `HOME` is not an absolute path, or the feed directory or file cannot be written safely |

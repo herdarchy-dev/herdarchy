@@ -91,6 +91,53 @@ func TestWorkerSpawnProfileReplacesLaunchAndChecksCallerPolicy(t *testing.T) {
 	}
 }
 
+func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
+	setup := func(t *testing.T, cap string) *harness {
+		h := newHarness(t)
+		h.config(soloConfig + "\n[spawn.profiles.profile-a]\nkind = \"codex\"\nmax_concurrent = " + cap + "\n")
+		h.init("solo")
+		return h
+	}
+	queue := func(h *harness, slot string) {
+		h.storeWrite(func(tx *store.Tx) error {
+			if _, err := tx.RegisterRole(store.RoleRecord{Role: "worker-profile", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "profile-a"}); err != nil {
+				return err
+			}
+			if _, err := tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?"}); err != nil {
+				return err
+			}
+			for i, lead := range []string{"lead-a", "lead-b", "lead-c"} {
+				after := []string{slot}
+				if i == 2 {
+					after = append(after, "decision:gate")
+				}
+				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: after}, "test"); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	clear := setup(t, "2")
+	clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "fixture")
+	queue(clear, "slot:profile:profile-a")
+	if code := clear.run("policy", "override", "clear", "--key", "max_concurrent:profile:profile-a", "--reason", "resume"); code != ExitOK {
+		t.Fatalf("clear profile override: %d %s", code, clear.stderr.String())
+	}
+	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting,lead-c|waiting" {
+		t.Fatalf("clear promotion = %s, want FIFO release of one eligible ask", got)
+	}
+	collect := setup(t, "1")
+	collect.run("policy", "override", "set", "--max-concurrent", "codex=1", "--until", "+10m", "--reason", "fixture")
+	queue(collect, "slot:codex")
+	if code := collect.run("worker", "collect", "worker-profile", "--keep-open"); code != ExitOK {
+		t.Fatalf("worker collect: %d %s", code, collect.stderr.String())
+	}
+	if got := strings.Join(collect.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting,lead-c|waiting" {
+		t.Fatalf("collect promotion = %s, want FIFO release of one eligible ask", got)
+	}
+}
+
 func TestWorkerSpawnProfileInfersKindAndRefusesBeforeSideEffects(t *testing.T) {
 	configText := soloConfig + "\n[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\"profile-setup\"]\n"
 	for _, tc := range []struct {

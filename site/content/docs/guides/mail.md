@@ -14,11 +14,11 @@ Each hook delivery folds older eligible notes from the same sender and non-empty
 
 Herdarchy supports four message kinds, each with distinct routing and wake behavior:
 
-| Kind      | Use                                             | Effect                                                      |
-| --------- | ----------------------------------------------- | ----------------------------------------------------------- |
-| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                        |
-| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                  |
-| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                          |
+| Kind      | Use                                             | Effect                                                                               |
+| --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                                                 |
+| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                                           |
+| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                                                   |
 | `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system and consultation handoff notes do. |
 
 ## Send an ask or note
@@ -39,7 +39,7 @@ herdarchy tab consult handoff --to worker-example --ask --due +30m --file brief.
 
 Handoff bodies can come from inline arguments, standard input (`-`), or `--file PATH`.
 
-Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Failed prerequisites surface as `dep_failed` and keep asks waiting; a prerequisite that changes after it was satisfied becomes stale. Valid refs are `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, and `pr:OWNER/REPO#N`. The `dep eval` command and `mail sweep` evaluate PR refs and flush pending relays. With `--machine LABEL`, a held ask stays on the coordinator until ready; Stop hooks queue its relay without waiting for SSH. Inspect waits and transitive blockers with `herdarchy tree show`; inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`. Use `herdarchy tree show --format mermaid` or `--format dot` to render the same dependencies and workflow state.
+Every `ask` requires a future `--due` value written as `+DURATION` or an RFC 3339 timestamp. Herdarchy refuses deadlines more than four hours ahead with `mail_invalid_due`, and notes do not accept `--due`. Repeat `--after REF` on an ask to hold it until prerequisites are satisfied; waiting asks do not wake recipients. Failed prerequisites surface as `dep_failed` and keep asks waiting; a prerequisite that changes after it was satisfied becomes stale. Valid refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, `pr:OWNER/REPO#N`, and provider-only slots `slot:claude`, `slot:codex`, `slot:agy`, or `slot:profile:NAME`. Slot asks release FIFO across Leads up to active engine/profile capacity; zero pauses promotion without dropping queued asks. The `dep eval` command and `mail sweep` evaluate PR refs; `mail sweep` also releases eligible slots. With `--machine LABEL`, a held ask stays on the coordinator until ready; Stop hooks queue its relay without waiting for SSH. Inspect waits and transitive blockers with `herdarchy tree show`; inspect edges with `herdarchy dep list`, add or remove them with `herdarchy dep add` and `herdarchy dep rm`. Use `herdarchy tree show --format mermaid` or `--format dot` to render the same dependencies and workflow state.
 
 For example, a Mermaid view can show an ask waiting on a task prerequisite:
 
@@ -99,14 +99,14 @@ On macOS, `herdarchy service install --every 2m` installs a background LaunchAge
 
 For local `blocked`, `leftover_tab`, and `past_due` episodes about an active Worker under an active Lead, the Lead gets a note first: a waking one for `past_due`, a quiet one for the others. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta. Patrol sends Meta one note per `lead_stale` episode when an active Lead session reaches 72 hours since role creation, re-spawn, or handoff. It advises a handoff or re-spawn, either of which resets the age.
 
-| Cause          | What it reports                                                                   |
-| -------------- | --------------------------------------------------------------------------------- |
-| `user_ask`     | An open ask or forward addressed to you.                                          |
-| `gone`         | An open ask is assigned to a role Herdr no longer lists.                          |
-| `past_due`     | An ask is unanswered or a reply is still open past its due time.                  |
-| `blocked`      | The recipient answered a shown ask with `BLOCKED` or `QUESTION`.                  |
-| `unread`       | A waiting role has unread waking mail for two passes in a row.                    |
-| `silent`       | A waiting role has not filed a response the sender can act on.                    |
-| `hook_failure` | A waiting Codex pane needs hook approval. Approve the hooks, then restart it.     |
+| Cause          | What it reports                                                               |
+| -------------- | ----------------------------------------------------------------------------- |
+| `user_ask`     | An open ask or forward addressed to you.                                      |
+| `gone`         | An open ask is assigned to a role Herdr no longer lists.                      |
+| `past_due`     | An ask is unanswered or a reply is still open past its due time.              |
+| `blocked`      | The recipient answered a shown ask with `BLOCKED` or `QUESTION`.              |
+| `unread`       | A waiting role has unread waking mail for two passes in a row.                |
+| `silent`       | A waiting role has not filed a response the sender can act on.                |
+| `hook_failure` | A waiting Codex pane needs hook approval. Approve the hooks, then restart it. |
 
 These commands and sweep causes cover routine mail operations across roles. For the hook state machine, `StopFailure` and `Interrupt` muting, transient disconnect retries, the 8-Stop cap, and the internals of `wait` and the feed, see [Mail Internals](/docs/architecture/mail-internals/).

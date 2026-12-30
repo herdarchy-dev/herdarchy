@@ -184,7 +184,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	manifestPath := filepath.Join(root, "plan.json")
 	manifest := planManifest{PlanID: "format-plan", Steps: []planStep{
 		{ID: "b", To: "consumer", After: []string{"a"}, Body: "review"},
-		{ID: "a", To: "consumer", After: []string{"pr:example/repo#12"}, BodyFile: "work.md"},
+		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12", "slot:codex"}, BodyFile: "work.md"},
 	}}
 	writePlanJSON(t, manifestPath, manifest)
 
@@ -208,7 +208,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 			}
 		})
 	}
-	if !strings.HasPrefix(mermaid, "flowchart LR\n") || !strings.Contains(mermaid, `prerequisite#58; pr#58;example/repo#35;12`) || !strings.Contains(mermaid, "step0 --> step1") || !strings.Contains(mermaid, "prereq0 --> step0") {
+	if !strings.HasPrefix(mermaid, "flowchart LR\n") || !strings.Contains(mermaid, `prerequisite#58; pr#58;example/repo#35;12`) || !strings.Contains(mermaid, `prerequisite#58; slot#58;codex`) || !strings.Contains(mermaid, "step0 --> step1") || !strings.Contains(mermaid, "prereq0 --> step0") {
 		t.Fatalf("Mermaid graph missing expected nodes or edges: %s", mermaid)
 	}
 	if code := h.run("plan", "apply", "--file", manifestPath, "--dry-run", "--format", "mermaid"); code != ExitOK || h.stdout.String() != mermaid {
@@ -220,6 +220,16 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 
 	if data["plan_id"] != "format-plan" || data["dry_run"] != true || len(data["message_ids"].([]any)) != 0 || len(data["steps"].([]any)) != 2 {
 		t.Fatalf("JSON format dry-run: data=%v", data)
+	}
+	var after []any
+	for _, raw := range data["steps"].([]any) {
+		step := raw.(map[string]any)
+		if step["id"] == "a" {
+			after = step["after"].([]any)
+		}
+	}
+	if len(after) != 2 || after[1] != "slot:codex" {
+		t.Fatalf("JSON resource normalization: after=%v", after)
 	}
 	code, doc := h.result("plan", "apply", "--file", manifestPath, "--dry-run", "--format", "mermaid")
 	data = doc["data"].(map[string]any)
@@ -233,7 +243,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	code, doc = h.result("plan", "apply", "--file", manifestPath)
 	data = doc["data"].(map[string]any)
 	ids := data["message_ids"].([]any)
-	if code != ExitOK || len(ids) != 2 || data["idempotent"] != false || h.rows("SELECT body FROM messages WHERE task_id='format-plan/a'")[0] != "implement this" {
+	if code != ExitOK || len(ids) != 2 || data["idempotent"] != false || h.rows("SELECT body FROM messages WHERE task_id='format-plan/a'")[0] != "implement this" || strings.Join(h.rows("SELECT provider_ref||'|'||state FROM dep_edges WHERE provider_ref='slot:codex'"), ",") != "slot:codex|pending" {
 		t.Fatalf("JSON body_file apply: code=%d doc=%v rows=%v", code, doc, h.rows("SELECT body FROM messages"))
 	}
 	code, again := h.result("plan", "apply", "--file", manifestPath)
@@ -319,7 +329,7 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 	}
 
 	manifest = planManifest{PlanID: "p", Steps: []planStep{
-		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: planString("consumer"), Body: "brief"},
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: planString("consumer"), Resource: "codex", Body: "brief"},
 		{ID: "follow", To: "consumer", After: []string{"ship"}, Body: "follow up"},
 	}}
 	expanded, err = expandPlanPresets(manifest)
@@ -330,7 +340,7 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if steps[0].dueAt == nil || steps[0].dueOffset != 30*60*1e9 || steps[1].dueAfter != 1800 || !strings.Contains(steps[0].Body, "brief") || !strings.Contains(steps[0].Body, "local evidence") || !strings.Contains(steps[0].Body, "independent review") {
+	if steps[0].dueAt != nil || steps[0].dueAfter != 1800 || steps[1].dueAfter != 1800 || !strings.Contains(steps[0].Body, "brief") || !strings.Contains(steps[0].Body, "local evidence") || !strings.Contains(steps[0].Body, "independent review") || !slices.Contains(steps[0].providers, "slot:codex") {
 		t.Fatalf("preset implementation step lost its brief, evidence, review, or default due: %#v", steps[0])
 	}
 	if !slices.Contains(steps[4].providers, "task:p/ship-rollout") {

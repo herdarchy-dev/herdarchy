@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,13 +15,42 @@ import (
 )
 
 func TestDepRefs(t *testing.T) {
-	for _, s := range []string{"ask:a", "task:t/1", "pr:owner/repo#12", "decision:key", "evidence:id", "evidence:pr:owner/repo#12"} {
+	for _, s := range []string{"ask:a", "task:t/1", "pr:owner/repo#12", "decision:key", "evidence:id", "evidence:pr:owner/repo#12", "slot:claude", "slot:codex", "slot:agy", "slot:profile:test-prof"} {
 		if _, err := ParseDepRef(s); err != nil {
 			t.Errorf("%q: %v", s, err)
 		}
 	}
-	if _, err := ParseDepRef("other:x"); err == nil {
-		t.Fatal("accepted invalid ref")
+	for _, s := range []string{"other:x", "slot:", "slot:bad", "slot:profile:", "slot:profile:bad/name", "slot:profile:" + strings.Repeat("a", 65)} {
+		if _, err := ParseDepRef(s); err == nil {
+			t.Errorf("accepted invalid ref %q", s)
+		}
+	}
+	consumer, _ := ParseDepRef("slot:codex")
+	provider, _ := ParseDepRef("ask:missing")
+	_, err := (&Tx{}).AddDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: "test"})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeDepInvalid {
+		t.Fatalf("slot consumer error = %v", err)
+	}
+}
+
+func TestSlotMigration21To22(t *testing.T) {
+	db, provider := openAt(t, filepath.Join(t.TempDir(), FileName), 21)
+	defer db.Close()
+	_, err := db.Exec(`INSERT INTO dep_edges VALUES('keep','ask','ask:one','ask','ask:two','complete','pending',NULL,'test','t','t')`)
+	check(t, err)
+	_, err = provider.UpTo(context.Background(), 22)
+	check(t, err)
+	if got := scalar(t, db, `SELECT count(*) FROM dep_edges WHERE edge_id='keep'`); got != 1 {
+		t.Fatalf("migration kept %d old edges", got)
+	}
+	_, err = db.Exec(`INSERT INTO dep_edges VALUES('slot','ask','ask:one','slot','slot:codex','complete','pending',NULL,'test','t','t')`)
+	check(t, err)
+	if _, err := db.Exec(`INSERT INTO dep_edges VALUES('bad','slot','slot:codex','ask','ask:two','complete','pending',NULL,'test','t','t')`); err == nil {
+		t.Fatal("schema accepted a slot consumer")
+	}
+	if got := scalar(t, db, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='dep_edges_provider'`); got != 1 {
+		t.Fatalf("provider index count = %d", got)
 	}
 }
 func TestMigrationAndDepStore(t *testing.T) {

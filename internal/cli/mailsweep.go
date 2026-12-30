@@ -347,6 +347,9 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 				return serr
 			}
 		}
+		if err := tx.EvaluateSlots(staticProfileCaps(d), "mail sweep"); err != nil {
+			return err
+		}
 		// The feed is written last, so that a failed write leaves the
 		// counts as they were. A commit that fails after it leaves the
 		// feed one pass ahead of the counts, until the next pass.

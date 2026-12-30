@@ -299,6 +299,9 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 		return depFailure(env, "dep eval", asJSON, f)
 	}
 	result, wake, err := evaluatePendingPRs(ctx, env, d, "dep eval")
+	if err == nil {
+		err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(*store.Tx) error { return nil })
+	}
 	nudgeRoles(ctx, env, d, nil, wake)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))

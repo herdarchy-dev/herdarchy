@@ -189,26 +189,26 @@ When `--json` is parsed successfully, command-line parse errors return the `inva
 
 The `mail` commands return the same store and configuration errors with identical exit codes, alongside mail-specific codes such as `herdr_unavailable` (exit `75`) and `mail_*` refusals (exit `2`); see [mail.md](mail.md).
 
-| Error code                  | Cause                                                                                |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| `invalid_invocation`        | The command line cannot be parsed                                                    |
-| `config_missing`            | No `private.toml`, no `[deployment]` table, or no config directory                   |
-| `config_invalid`            | Malformed TOML, an unknown key, or an invalid value                                  |
-| `config_unprotected`        | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused  |
-| `config_target_mismatch`    | `store init --target` names a target other than `deployment.local_target`            |
-| `store_missing`             | No state root, or no store in it                                                     |
-| `store_unenrolled`          | The store has no local enrollment                                                    |
-| `store_enrollment_mismatch` | The store is enrolled for another machine or target                                  |
-| `schema_unsupported`        | The store has no schema version record or uses an older schema                       |
-| `schema_too_new`            | The store schema is newer than this build supports                                   |
-| `store_corrupt`             | The store cannot be read as a valid store                                            |
-| `store_busy`                | The store stayed locked longer than the wait limit, or the operation was interrupted |
-| `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode     |
-| `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                         |
-| `workflow_order_refused`    | A workflow role requested review before recording current-HEAD verification          |
-| `workflow_bound_exceeded`   | A workflow role reached its configured REJECT review limit                           |
+| Error code                  | Cause                                                                                                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_invocation`        | The command line cannot be parsed                                                                                                                                     |
+| `config_missing`            | No `private.toml`, no `[deployment]` table, or no config directory                                                                                                    |
+| `config_invalid`            | Malformed TOML, an unknown key, or an invalid value                                                                                                                   |
+| `config_unprotected`        | `private.toml` is unprotected or unreadable, or reading `herdarchy.toml` is refused                                                                                   |
+| `config_target_mismatch`    | `store init --target` names a target other than `deployment.local_target`                                                                                             |
+| `store_missing`             | No state root, or no store in it                                                                                                                                      |
+| `store_unenrolled`          | The store has no local enrollment                                                                                                                                     |
+| `store_enrollment_mismatch` | The store is enrolled for another machine or target                                                                                                                   |
+| `schema_unsupported`        | The store has no schema version record or uses an older schema                                                                                                        |
+| `schema_too_new`            | The store schema is newer than this build supports                                                                                                                    |
+| `store_corrupt`             | The store cannot be read as a valid store                                                                                                                             |
+| `store_busy`                | The store stayed locked longer than the wait limit, or the operation was interrupted                                                                                  |
+| `store_unsafe_path`         | An unsafe path, leftover sidecars of a removed store, or a store out of WAL mode                                                                                      |
+| `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                                                                                                          |
+| `workflow_order_refused`    | A workflow role requested review before recording current-HEAD verification                                                                                           |
+| `workflow_bound_exceeded`   | A workflow role reached its configured REJECT review limit                                                                                                            |
 | `review_reject_limit`       | Three consecutive REJECTs pause review until the parent sends an ask or reply; workflow roles also retain their configured limit, and the first reached limit applies |
-| `workflow_incomplete`       | A workflow role requested merge approval or `DONE` before its required stage         |
+| `workflow_incomplete`       | A workflow role requested merge approval or `DONE` before its required stage                                                                                          |
 
 ### `invalid_invocation`
 
@@ -331,10 +331,10 @@ Consultation handoff messages use a stable sender derived from the pane ID. That
 `handoff commit` records the replacement pane and tab in `roles`, then closes the outgoing Herdr pane unless `--keep-old` is set. A close-verification error is reported after the store transaction has committed.
 Role-tab arrangement records each selected role's live tab and workspace from Herdr. It matches active local Meta and Lead pane IDs against the live pane list, then reorders whole tabs to put Meta and Leads first while preserving tab IDs and relative order within the Lead and non-role groups. A handoff counts the incoming pane for its role and excludes the outgoing pane.
 
-The current SQLite schema is version 21 (`SchemaVersion = 21`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store. Schema 20 adds `deps_fingerprint` to `evidence`, `reviews`, and `decisions` for a snapshot of upstream prerequisites, plus `workflow` and `max_rework` to `roles`. Schema 21 adds `roles.spawn_profile` and permits profile-scoped concurrency override keys while preserving existing override and audit rows. Existing roles default to an empty spawn profile. An edge in `dep_edges` records its provider's fingerprint when it becomes satisfied, so a later upstream change is found by comparison and never by rewriting recorded rows. An edge satisfied before schema 20 has no fingerprint and counts as unchanged; `dep list --stale` excludes these legacy edges.
+The current SQLite schema is version 22 (`SchemaVersion = 22`). Run `herdarchy store migrate` to create a mode-`0600` backup and upgrade an older enrolled store. Schema 20 adds `deps_fingerprint` to `evidence`, `reviews`, and `decisions` for a snapshot of upstream prerequisites, plus `workflow` and `max_rework` to `roles`. Schema 21 adds `roles.spawn_profile` and permits profile-scoped concurrency override keys while preserving existing override and audit rows. Schema 22 allows `slot` dependency providers while keeping consumers restricted to work references; the migration preserves existing edges and their provider index. Existing roles default to an empty spawn profile. An edge in `dep_edges` records its provider's fingerprint when it becomes satisfied, so a later upstream change is found by comparison and never by rewriting recorded rows. An edge satisfied before schema 20 has no fingerprint and counts as unchanged; `dep list --stale` excludes these legacy edges.
 
 Workflow stages are derived without writes from role-owned, non-stale evidence and accepted reviews for the current HEAD; a new HEAD rewinds to `implement`. The `merge_approval` stage requires an answered approval decision with a non-stale upstream snapshot and an affirmative answer (`yes`, `approve`, `approved`, `accept`, or `accepted`).
 
 `herdarchy policy override set` validates and writes all supplied values in one transaction. Overrides expire within 24 hours; local `mail sweep` best-effort clears expired rows and appends `expired` events with actor `sweep`. `status --include-expired` shows the 50 newest audit events.
 
-Use `--max-concurrent profile:NAME=N` to set a timed profile cap. It overrides the matching static `[spawn.profiles.NAME].max_concurrent`; the engine cap and profile cap are both enforced on spawn. `herdarchy status` and `policy override status` show profile override keys with their full names.
+Use `--max-concurrent profile:NAME=N` to set a timed profile cap. It overrides the matching static `[spawn.profiles.NAME].max_concurrent`; the engine cap and profile cap are both enforced on spawn and on FIFO `slot:` ask release. A zero cap pauses slot promotion while keeping its queue. `herdarchy status` and `policy override status` show profile override keys with their full names.
