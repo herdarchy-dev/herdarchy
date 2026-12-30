@@ -91,6 +91,33 @@ func TestWorkerSpawnProfileReplacesLaunchAndChecksCallerPolicy(t *testing.T) {
 	}
 }
 
+func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
+	for _, tc := range []struct{ name, cap, limit, slot, clearKey string }{
+		{"clear", "2", "profile:profile-a=0", "slot:profile:profile-a", "max_concurrent:profile:profile-a"}, {"collect", "1", "codex=1", "slot:codex", ""},
+	} {
+		h := newHarness(t)
+		h.config(soloConfig + "\n[spawn.profiles.profile-a]\nkind = \"codex\"\nmax_concurrent = " + tc.cap + "\n")
+		h.init("solo")
+		h.run("policy", "override", "set", "--max-concurrent", tc.limit, "--until", "+10m", "--reason", "fixture")
+		h.storeWrite(func(tx *store.Tx) error {
+			if _, err := tx.RegisterRole(store.RoleRecord{Role: "worker-profile", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "profile-a"}); err != nil {
+				return err
+			}
+			for _, lead := range []string{"lead-a", "lead-b"} {
+				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{tc.slot}}, "test"); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		args := []string{"worker", "collect", "worker-profile", "--keep-open"}
+		if tc.clearKey != "" {
+			args = []string{"policy", "override", "clear", "--key", tc.clearKey, "--reason", "resume"}
+		}
+		depCheckCLI(t, h.run(args...) == ExitOK && strings.Join(h.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ",") == "lead-a|sent,lead-b|waiting", "%s did not promote one waiter", tc.name)
+	}
+}
+
 func TestWorkerSpawnProfileInfersKindAndRefusesBeforeSideEffects(t *testing.T) {
 	configText := soloConfig + "\n[spawn.profiles.example-alt]\nkind = \"codex\"\npre_command = [\"profile-setup\"]\n"
 	for _, tc := range []struct {

@@ -71,6 +71,8 @@ func (s *Snapshot) ProviderFingerprint(ref DepRef) (satisfied bool, fp string, e
 			` AND status IN ('pass','waived') ORDER BY created_at DESC, rowid DESC LIMIT 1`
 	case "pr":
 		q, args = `SELECT fingerprint FROM dep_observations WHERE provider_ref=? AND observed=1 AND fingerprint<>''`, []any{ref.String()}
+	case "slot":
+		q, args = `SELECT provider_ref FROM dep_edges WHERE provider_ref=? AND state='satisfied' LIMIT 1`, []any{ref.String()}
 	default:
 		return false, "", newError(CodeDepInvalid, "invalid dependency reference %q", ref)
 	}

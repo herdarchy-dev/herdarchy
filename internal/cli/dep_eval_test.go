@@ -48,3 +48,26 @@ func TestDepEvalPRLifecycleAndFailedSweep(t *testing.T) {
 		})
 	}
 }
+
+func TestDepEvalPromotesSlotWaitersInGlobalFIFOOrder(t *testing.T) {
+	h := newDepWakeHarness(t)
+	h.storeWrite(func(tx *store.Tx) error {
+		if _, err := tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"profile:profile-a", "1", h.now().Add(time.Hour), "limit queue", "test"); err != nil {
+			return err
+		}
+		for _, ref := range []string{"pr:z-example/project#1", "pr:a-example/project#1"} {
+			if _, err := tx.Send(store.Message{From: store.Meta, To: "consumer", Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{"slot:profile:profile-a", ref}}, "test"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	prior := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "gh" {
+			return []byte(`{"state":"MERGED","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`), nil
+		}
+		return prior(name, args)
+	}
+	depCheckCLI(t, h.run("dep", "eval") == ExitOK && strings.Join(h.rows(`SELECT state FROM messages WHERE kind='ask' ORDER BY seq`), ",") == "sent,waiting", "reverse PR observation changed FIFO: %v", h.rows(`SELECT state FROM messages WHERE kind='ask' ORDER BY seq`))
+}

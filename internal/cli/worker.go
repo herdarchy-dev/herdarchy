@@ -1660,7 +1660,7 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 
 	// Step 1: mark role as collected first (never closed before herdr teardown succeeds).
 	var updated store.RoleRecord
-	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+	if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
 		var err error
 		updated, err = tx.CollectRole(name, false, force)
 		return err

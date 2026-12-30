@@ -150,9 +150,9 @@ func TestStoreMigrateV20ToV21PreservesPolicyRows(t *testing.T) {
 	})
 	storetest.Exec(t, root,
 		`ALTER TABLE roles DROP COLUMN spawn_profile`,
-		`DELETE FROM goose_db_version WHERE version_id=21`)
+		`DELETE FROM goose_db_version WHERE version_id>=21`)
 	result, err := store.Migrate(ctx, root, seed, now.Add(time.Minute))
-	requirePolicy(t, err == nil && result.FromVersion == 20 && result.ToVersion == 21 && !result.AlreadyUp, "migration = %+v, %v", result, err)
+	requirePolicy(t, err == nil && result.FromVersion == 20 && result.ToVersion == store.SchemaVersion && !result.AlreadyUp, "migration = %+v, %v", result, err)
 	info, err := os.Stat(result.BackupPath)
 	requirePolicy(t, err == nil && info.Mode().Perm() == 0o600, "backup = %v, %v", info, err)
 	if err := store.Read(ctx, root, func(s *store.Snapshot) error {

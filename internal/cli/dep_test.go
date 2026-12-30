@@ -190,6 +190,7 @@ func newDepWakeHarness(t *testing.T) *harness {
 	}
 	return h
 }
+
 func TestMailSendAfterWaitsAndRejectsUnsupportedModes(t *testing.T) {
 	h := newDepWakeHarness(t)
 	args := []string{"--to", "consumer", "--ask", "--due", "+30m", "--after", "task:missing", "work"}

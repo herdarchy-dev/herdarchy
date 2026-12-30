@@ -252,11 +252,6 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 				return m, err
 			}
 		}
-		updated, err := t.Message(m.ID)
-		if err != nil {
-			return m, err
-		}
-		m.State, m.Due = updated.State, updated.Due
 	}
 	if err := t.relayBack(m); err != nil {
 		return m, err
@@ -268,6 +263,14 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 		}
 		if _, err := t.send(Message{From: from, To: m.From, Kind: KindNote, Re: &m.ID, Body: "redirected to " + aliased}, actor, false); err != nil {
 			return m, err
+		}
+	}
+	if m.State == StateWaiting {
+		for _, updated := range t.unblockedAsks {
+			if updated.ID == m.ID {
+				m.State, m.Due = updated.State, updated.Due
+				break
+			}
 		}
 	}
 	return m, nil

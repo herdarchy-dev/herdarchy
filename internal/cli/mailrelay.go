@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,8 +212,11 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	}
 
 	var sent store.Message
+	var unblockedAsks []store.Message
+	var waking []string
 	var relay store.RelayRecord
 	var taskStatus string
+	caps := staticProfileCaps(d)
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		var werr error
 		sent, werr = tx.Send(m, "mail send")
@@ -223,14 +227,34 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		if werr != nil {
 			return werr
 		}
+		if err := tx.EvaluateSlots("mail send", caps); err != nil {
+			return err
+		}
+		updated, werr := tx.Message(sent.ID)
+		if werr != nil {
+			return werr
+		}
+		sent.State, sent.Due = updated.State, updated.Due
 		if sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
+		unblockedAsks = tx.UnblockedAsks()
+		waking = tx.WakingRecipients()
 		return nil
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
+	}
+	unblockedAsks = slices.DeleteFunc(unblockedAsks, func(ask store.Message) bool { return ask.ID == sent.ID })
+	if len(unblockedAsks) > 0 {
+		notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
+		targets := make(map[string]bool, len(waking))
+		for _, role := range waking {
+			targets[role] = true
+		}
+		nudgeRoles(ctx, env, d, nil, targets)
+		flushOutboundRelays(ctx, env, d, unblockedAsks)
 	}
 	if sent.State == store.StateWaiting {
 		r.outcome, r.data = OutcomeOK, remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
@@ -810,7 +834,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		var dup bool
 		var unblockedAsks []store.Message
 		storeMu.Lock()
-		ierr := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
+		ierr := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake, unblocked: &unblockedAsks}, func(tx *store.Tx) error {
 			var err error
 			_, dup, err = tx.ReceiveInboundRelay(store.InboundRelayInput{
 				RemoteMachine:   rm.Label,
@@ -823,7 +847,6 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 				Body:            em.Body,
 				Due:             due,
 			}, "mail sync-remotes")
-			unblockedAsks = tx.UnblockedAsks()
 			return err
 		})
 		storeMu.Unlock()

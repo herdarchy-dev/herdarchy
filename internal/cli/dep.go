@@ -49,7 +49,7 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON b
 		createdBy = role
 	}
 	var edge store.DepEdge
-	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{afterSlots: func(tx *store.Tx) error { return tx.RefreshDepEdge(&edge) }}, func(tx *store.Tx) error {
 		edge, err = tx.AddDepEdge(store.DepEdge{Consumer: c, Provider: p, Condition: "complete", CreatedBy: createdBy})
 		return err
 	})
@@ -275,7 +275,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 				result.Warnings = append(result.Warnings, ref+": unexpected PR state "+view.State)
 			}
 		}
-		if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
+		if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake, deferSlots: true}, func(tx *store.Tx) error {
 			n, err := tx.ObserveDepProvider(ref, state, observed, fingerprint, detail, actor)
 			result.Updated += n
 			return err
@@ -299,6 +299,9 @@ func runDepEval(ctx context.Context, env Env, asJSON bool) int {
 		return depFailure(env, "dep eval", asJSON, f)
 	}
 	result, wake, err := evaluatePendingPRs(ctx, env, d, "dep eval")
+	if err == nil {
+		err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(*store.Tx) error { return nil })
+	}
 	nudgeRoles(ctx, env, d, nil, wake)
 	if err != nil {
 		return depFailure(env, "dep eval", asJSON, storeFailure(err))

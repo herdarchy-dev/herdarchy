@@ -43,9 +43,11 @@ func TestPlanTOMLAndValidation(t *testing.T) {
 
 func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	h := newDepWakeHarness(t)
+	h.bindRole("consumer", "p-consumer")
+	planRequire(t, h.run("policy", "override", "set", "--max-concurrent", "codex=1", "--until", "+10m", "--reason", "limit queue") == ExitOK, "set slot cap")
 	file := filepath.Join(t.TempDir(), "plan.toml")
 	write := func(body, due, gatedDue string) error {
-		return os.WriteFile(file, []byte("plan_id='phase1'\n[[steps]]\nid='gated'\nto='w1'\nafter=['decision:gate']\ndue='"+gatedDue+"'\nbody='"+body+"'\n[[steps]]\nid='direct'\nto='consumer'\ndue='"+due+"'\nbody='FYI'\n"), 0600)
+		return os.WriteFile(file, []byte("plan_id='phase1'\n[[steps]]\nid='gated'\nto='w1'\nafter=['decision:gate']\ndue='"+gatedDue+"'\nbody='"+body+"'\n[[steps]]\nid='direct'\nto='consumer'\ndue='"+due+"'\nresource='codex'\nbody='FYI'\n[[steps]]\nid='direct2'\nto='consumer'\ndue='"+due+"'\nresource='codex'\nbody='FYI second'\n"), 0600)
 	}
 	for _, args := range [][]string{{"--dry-run"}, {"--dry-run", "--json"}} {
 		planRequire(t, write("work", "+30m", "2030-01-01T09:30:00Z") == nil, "write manifest")
@@ -54,16 +56,17 @@ func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	check := func(q, want string) { planRequire(t, strings.Join(h.rows(q), ",") == want, q) }
 	check("SELECT count(*) FROM messages", "0")
 	h.run("plan", "apply", "--file", file)
-	check("SELECT kind||'|'||state||'|'||recipient FROM messages ORDER BY seq", "ask|waiting|w1,ask|sent|consumer")
-	check("SELECT count(*) FROM dep_edges", "1")
+	check("SELECT kind||'|'||state||'|'||recipient FROM messages ORDER BY seq", "ask|waiting|w1,ask|sent|consumer,ask|waiting|consumer")
+	check("SELECT count(*) FROM dep_edges", "3")
 	id := h.rows("SELECT message_id FROM messages WHERE recipient='consumer'")[0]
 	h.env = map[string]string{"HERDR_PANE_ID": "p-consumer"}
 	planRequire(t, h.run("mail", "reply", id, "complete") == ExitOK, "reply to plan step")
 	h.env = map[string]string{"HERDR_PANE_ID": metaPane}
 	h.at = clock.Add(1e9)
+	promptCount := len(promptedPanes(h))
 	code, doc := h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitOK && doc["data"].(map[string]any)["idempotent"] == true, "idempotent reapply")
-	planRequire(t, strings.Join(promptedPanes(h), ",") == "p-consumer", "idempotent reapply woke")
+	planRequire(t, len(promptedPanes(h)) == promptCount, "idempotent reapply woke")
 	h.env = map[string]string{"HERDR_PANE_ID": leadPane}
 	code, doc = h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "different caller conflict: "+h.stderr.String())
@@ -71,7 +74,7 @@ func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	planRequire(t, write("work", "+45m", "2030-01-01T09:30:00Z") == nil, "change due")
 	code, doc = h.result("plan", "apply", "--file", file)
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_conflict", "due conflict refused")
-	check("SELECT count(*) FROM messages", "3")
+	check("SELECT count(*) FROM messages", "4")
 	planRequire(t, os.WriteFile(file, []byte("plan_id='p'\n[[steps]]\nid='a'\nto='missing'\nbody='x'\n"), 0600) == nil, "write missing role plan")
 	code, doc = h.result("plan", "apply", "--file", file, "--dry-run")
 	planRequire(t, code == ExitRefused && doc["error"].(map[string]any)["code"] == "plan_invalid", "missing role refused")
@@ -184,7 +187,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	manifestPath := filepath.Join(root, "plan.json")
 	manifest := planManifest{PlanID: "format-plan", Steps: []planStep{
 		{ID: "b", To: "consumer", After: []string{"a"}, Body: "review"},
-		{ID: "a", To: "consumer", After: []string{"pr:example/repo#12"}, BodyFile: "work.md"},
+		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12", "slot:codex"}, BodyFile: "work.md"},
 	}}
 	writePlanJSON(t, manifestPath, manifest)
 
@@ -208,7 +211,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 			}
 		})
 	}
-	if !strings.HasPrefix(mermaid, "flowchart LR\n") || !strings.Contains(mermaid, `prerequisite#58; pr#58;example/repo#35;12`) || !strings.Contains(mermaid, "step0 --> step1") || !strings.Contains(mermaid, "prereq0 --> step0") {
+	if !strings.HasPrefix(mermaid, "flowchart LR\n") || !strings.Contains(mermaid, `prerequisite#58; pr#58;example/repo#35;12`) || !strings.Contains(mermaid, `prerequisite#58; slot#58;codex`) || !strings.Contains(mermaid, "step0 --> step1") || !strings.Contains(mermaid, "prereq0 --> step0") {
 		t.Fatalf("Mermaid graph missing expected nodes or edges: %s", mermaid)
 	}
 	if code := h.run("plan", "apply", "--file", manifestPath, "--dry-run", "--format", "mermaid"); code != ExitOK || h.stdout.String() != mermaid {
@@ -221,6 +224,8 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	if data["plan_id"] != "format-plan" || data["dry_run"] != true || len(data["message_ids"].([]any)) != 0 || len(data["steps"].([]any)) != 2 {
 		t.Fatalf("JSON format dry-run: data=%v", data)
 	}
+	after := data["steps"].([]any)[1].(map[string]any)["after"].([]any)
+	planRequire(t, strings.Join([]string{after[0].(string), after[1].(string)}, ",") == "pr:example/repo#12,slot:codex", "JSON resource normalization")
 	code, doc := h.result("plan", "apply", "--file", manifestPath, "--dry-run", "--format", "mermaid")
 	data = doc["data"].(map[string]any)
 	if code != ExitOK || data["preview"] != mermaid {
@@ -233,7 +238,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	code, doc = h.result("plan", "apply", "--file", manifestPath)
 	data = doc["data"].(map[string]any)
 	ids := data["message_ids"].([]any)
-	if code != ExitOK || len(ids) != 2 || data["idempotent"] != false || h.rows("SELECT body FROM messages WHERE task_id='format-plan/a'")[0] != "implement this" {
+	if code != ExitOK || len(ids) != 2 || data["idempotent"] != false || h.rows("SELECT body FROM messages WHERE task_id='format-plan/a'")[0] != "implement this" || strings.Join(h.rows("SELECT provider_ref||'|'||state FROM dep_edges WHERE provider_ref='slot:codex'"), ",") != "slot:codex|pending" {
 		t.Fatalf("JSON body_file apply: code=%d doc=%v rows=%v", code, doc, h.rows("SELECT body FROM messages"))
 	}
 	code, again := h.result("plan", "apply", "--file", manifestPath)

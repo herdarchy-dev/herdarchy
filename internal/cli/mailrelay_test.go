@@ -176,6 +176,7 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	}
 
 	// 2. Mac meta sends an ask to lead-remote@worker-box over SSH.
+	sshBefore := len(pair.sshCalls)
 	code, out, errOut := pair.runLocal(pair.mac, "w1:p1", pair.macAgents,
 		"mail", "send", "--machine", "worker-box", "--to", "lead-remote",
 		"--ask", "--due", "+30m", "--task", "T-7", "--json", "Run GPU eval")
@@ -191,6 +192,9 @@ func TestCrossHostMailRelayEndToEnd(t *testing.T) {
 	}
 	if !sendResp.Data.Delivered || sendResp.Data.RemoteMessageID == "" || sendResp.Data.Machine != "worker-box" {
 		t.Fatalf("unexpected remoteSendJSON: %+v", sendResp.Data)
+	}
+	if got := len(pair.sshCalls) - sshBefore; got != 1 {
+		t.Fatalf("remote send made %d SSH calls, want one delivery", got)
 	}
 
 	// 3. Mac mail sweep must NOT flag lead-remote as gone!
