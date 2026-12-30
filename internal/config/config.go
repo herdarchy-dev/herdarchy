@@ -12,7 +12,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -60,6 +62,111 @@ type Briefs struct {
 // Gate configures pre-action checks that depend on local command wrappers.
 type Gate struct {
 	ChezmoiSources map[string]string `toml:"chezmoi_sources"`
+	AutoMerge      AutoMergeGate     `toml:"auto_merge"`
+}
+
+// AutoMergeGate opts repositories into the guarded pull request merge path.
+type AutoMergeGate struct {
+	Repos                      []string `toml:"repos"`
+	DenyPaths                  []string `toml:"deny_paths"`
+	MaxChangedLines            int      `toml:"max_changed_lines"`
+	RequireLiveEvidenceForCode *bool    `toml:"require_live_evidence_for_code"`
+}
+
+func (g AutoMergeGate) validate() error {
+	if g.MaxChangedLines < 0 {
+		return fmt.Errorf("gate.auto_merge.max_changed_lines must be >= 0, got %d", g.MaxChangedLines)
+	}
+	for _, repo := range g.Repos {
+		if !validOwnerRepo(repo) {
+			return fmt.Errorf("gate.auto_merge.repos: expected OWNER/REPO, got %q", repo)
+		}
+	}
+	for _, pattern := range g.DenyPaths {
+		if err := validateAutoMergePattern(pattern); err != nil {
+			return fmt.Errorf("gate.auto_merge.deny_paths: %q: %w", pattern, err)
+		}
+	}
+	return nil
+}
+
+func validOwnerRepo(repo string) bool {
+	if !ownerRepoPattern.MatchString(repo) {
+		return false
+	}
+	for _, part := range strings.Split(repo, "/") {
+		if strings.Trim(part, ".-") == "" {
+			return false
+		}
+	}
+	return true
+}
+
+var ownerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+func validateAutoMergePattern(pattern string) error {
+	if pattern == "" || strings.TrimSpace(pattern) != pattern || strings.ContainsRune(pattern, '\\') || hasControl(pattern) ||
+		path.IsAbs(pattern) || path.Clean(pattern) != pattern {
+		return errors.New("expected a clean repo-relative slash path glob")
+	}
+	if _, err := path.Match(pattern, ""); err != nil {
+		return fmt.Errorf("invalid glob: %w", err)
+	}
+	for _, segment := range strings.Split(pattern, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return errors.New("empty, dot, and parent path segments are not allowed")
+		}
+	}
+	return nil
+}
+
+// DeniesPath reports whether a clean repo-relative path matches a deny glob.
+// A complete segment of ** matches zero or more path segments; other segments
+// use path.Match syntax.
+func (g AutoMergeGate) DeniesPath(name string) (bool, error) {
+	if name == "" || strings.ContainsRune(name, '\\') || hasControl(name) || path.IsAbs(name) || path.Clean(name) != name {
+		return false, errors.New("changed path is not a clean repo-relative slash path")
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "." || segment == ".." {
+			return false, errors.New("changed path contains a dot or parent segment")
+		}
+	}
+	for _, pattern := range g.DenyPaths {
+		matched, err := matchAutoMergePath(pattern, name)
+		if err != nil {
+			return false, err
+		}
+		if matched {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func matchAutoMergePath(pattern, name string) (bool, error) {
+	p, n := strings.Split(pattern, "/"), strings.Split(name, "/")
+	prev := make([]bool, len(n)+1)
+	prev[0] = true
+	for _, segment := range p {
+		next := make([]bool, len(n)+1)
+		if segment == "**" {
+			next[0] = prev[0]
+			for j := 1; j <= len(n); j++ {
+				next[j] = prev[j] || next[j-1]
+			}
+		} else {
+			for j := 1; j <= len(n); j++ {
+				matched, err := path.Match(segment, n[j-1])
+				if err != nil {
+					return false, err
+				}
+				next[j] = prev[j-1] && matched
+			}
+		}
+		prev = next
+	}
+	return prev[len(n)], nil
 }
 
 // Review configures `herdarchy review` and `herdarchy gate pre-push`.
@@ -291,6 +398,8 @@ func (m Mail) EffectiveTransientRetryCooldown() time.Duration {
 
 func intPointer(v int) *int { return &v }
 
+func boolPointer(v bool) *bool { return &v }
+
 // Patrol configures `herdarchy patrol`.
 type Patrol struct {
 	// Leads are the agent names whose due time and stalls patrol checks.
@@ -323,6 +432,9 @@ func Default() Config {
 		Worker: Worker{
 			DiffBudget: 400,
 		},
+		Gate: Gate{AutoMerge: AutoMergeGate{
+			Repos: []string{}, DenyPaths: []string{}, MaxChangedLines: 400, RequireLiveEvidenceForCode: boolPointer(true),
+		}},
 		Remote: Remote{
 			ConnectTimeoutSeconds: 15,
 		},
@@ -482,6 +594,9 @@ func (c Config) validate() error {
 		if strings.TrimSpace(dir) == "" {
 			return fmt.Errorf("gate.chezmoi_sources.%s must not be empty", name)
 		}
+	}
+	if err := c.Gate.AutoMerge.validate(); err != nil {
+		return err
 	}
 	p := c.Patrol
 	for _, name := range p.Leads {

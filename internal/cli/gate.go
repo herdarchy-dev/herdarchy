@@ -20,6 +20,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
+	"github.com/herdarchy-dev/herdarchy/internal/vcs"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
 )
 
@@ -519,6 +520,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				}
 				gop.approvalKey = key
 			}
+			var autoMeta mergePRMetadata
+			autoMetaFound := false
+			autoMetaFailure := "PR number cannot be determined"
 			// For `gh pr merge`, require EVERY `gh pr merge` segment in cmdText to carry
 			// `--match-head-commit <HEAD_SHA>` to prevent remote TOCTOU and chained bypasses.
 			if gop.op == "merge" {
@@ -549,19 +553,28 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 						return finish()
 					}
 					branchOverride := ""
-					if prRef := extractGHPRMergeRef(seg); prRef != "" {
-						if meta, err := fetchPRHeadMetadata(ctx, env.Runner, gop.dir, prRef); err == nil {
+					prRef := extractGHPRMergeRef(seg)
+					currentSegment := strings.TrimSpace(seg) == strings.TrimSpace(gop.command)
+					if prRef != "" {
+						repoRef, _, _ := strings.Cut(gop.approvalKey, ":pr-")
+						meta, err := fetchMergePRMetadata(ctx, env.Runner, gop.dir, prRef, repoRef)
+						if err != nil {
+							if currentSegment {
+								autoMetaFailure = "live PR metadata is unavailable: " + err.Error()
+							}
+						} else {
 							if meta.HeadRefOid != headSHA {
 								msg := fmt.Sprintf("gh pr merge refused: PR headRefOid %q does not match current HEAD %s", meta.HeadRefOid, headSHA)
 								record(false, msg)
-								r.failure = &failure{
-									code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused,
-									message: msg,
-									next:    "Check out the exact PR head commit before merging.",
-								}
+								r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+									next: "Check out the exact PR head commit before merging."}
 								return finish()
 							}
 							branchOverride = meta.HeadRefName
+							if currentSegment {
+								autoMeta, autoMetaFound = meta, true
+								autoMetaFailure = ""
+							}
 						}
 					}
 					reviewBranches = append(reviewBranches, branchOverride)
@@ -610,6 +623,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				}
 			}
 			var checkErr error
+			autoMergeAudit := ""
 			if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 				if _, err := s.Enrollment(d.seed()); err != nil {
 					return err
@@ -619,6 +633,32 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					key = gop.approvalKey
 				}
 				_, checkErr = gatecore.CheckOperationApproval(s, key, approvalKey, gop.op, headSHA, gop.op == "merge")
+				if checkErr != nil && gop.op == "merge" &&
+					(strings.TrimSpace(approvalKey) == "" || strings.TrimSpace(approvalKey) == gop.approvalKey) {
+					var se *store.Error
+					if errors.As(checkErr, &se) && (se.Code == store.CodeApprovalRequired || se.Code == store.CodeApprovalStaleHead) {
+						rec, found, err := s.GetDecision(gop.approvalKey)
+						if err != nil {
+							return err
+						}
+						answered := found && rec.Kind == store.DecisionApproval && rec.Status == store.DecisionAnswered && rec.HeadSHA == headSHA
+						if answered {
+							checkErr = &store.Error{Code: se.Code, Err: fmt.Errorf("%s; auto-merge will not override an answered decision for this HEAD", checkErr), Next: se.Next}
+						} else {
+							repo, _, _ := strings.Cut(gop.approvalKey, ":pr-")
+							var reason string
+							autoMergeAudit, reason = autoMergeDecision(s, cfg.Gate.AutoMerge, repo, extractGHPRMergeRef(gop.command), headSHA, autoMeta, autoMetaFound)
+							if autoMergeAudit == "" {
+								if !autoMetaFound && autoMetaFailure != "" {
+									reason = autoMetaFailure
+								}
+								checkErr = &store.Error{Code: se.Code, Err: fmt.Errorf("%s; auto-merge not applied: %s", checkErr, reason), Next: se.Next}
+							} else {
+								checkErr = nil
+							}
+						}
+					}
+				}
 				return nil
 			}); err != nil {
 				r.failure = storeFailure(err)
@@ -628,6 +668,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				record(false, checkErr.Error())
 				r.failure = storeFailure(checkErr)
 				return finish()
+			}
+			if autoMergeAudit != "" {
+				recordGateEventBestEffort(ctx, env, "auto_merge", true, autoMergeAudit)
 			}
 		}
 	}
@@ -720,6 +763,97 @@ func extractGHPRMergeRef(segment string) string {
 		}
 	}
 	return ""
+}
+
+type mergePRMetadata struct {
+	HeadRefName  string `json:"headRefName"`
+	HeadRefOid   string `json:"headRefOid"`
+	URL          string `json:"url"`
+	Additions    *int64 `json:"additions"`
+	Deletions    *int64 `json:"deletions"`
+	ChangedFiles *int   `json:"changedFiles"`
+	Files        []struct {
+		Path string `json:"path"`
+	} `json:"files"`
+}
+
+func fetchMergePRMetadata(ctx context.Context, runner command.Runner, cwd, prRef, repo string) (mergePRMetadata, error) {
+	fields := "additions,changedFiles,deletions,files,headRefName,headRefOid,url"
+	out, err := vcs.PRView(ctx, runner, cwd, prRef, repo, fields)
+	if err != nil {
+		return mergePRMetadata{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
+	}
+	var meta mergePRMetadata
+	if err := json.Unmarshal(out, &meta); err != nil {
+		return mergePRMetadata{}, fmt.Errorf("parse gh pr view JSON: %w", err)
+	}
+	return meta, nil
+}
+
+func autoMergeDecision(s *store.Snapshot, policy config.AutoMergeGate, repo, pr, head string, meta mergePRMetadata, metadataFound bool) (string, string) {
+	_, repo = review.NormalizeRepoRef(repo)
+	listed := false
+	for _, candidate := range policy.Repos {
+		if _, candidate = review.NormalizeRepoRef(candidate); candidate == repo {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		return "", "repository is not listed in gate.auto_merge.repos"
+	}
+	if !metadataFound {
+		return "", "live PR metadata is unavailable"
+	}
+	if meta.HeadRefOid != head || meta.URL == "" || meta.Additions == nil || meta.Deletions == nil || meta.ChangedFiles == nil {
+		return "", "live PR metadata is incomplete or does not match HEAD"
+	}
+	if *meta.Additions < 0 || *meta.Deletions < 0 || *meta.Additions > int64(^uint64(0)>>1)-*meta.Deletions {
+		return "", "changed-line count is invalid"
+	}
+	changedLines := *meta.Additions + *meta.Deletions
+	if *meta.ChangedFiles <= 0 || len(meta.Files) != *meta.ChangedFiles {
+		return "", "changed-file list is incomplete"
+	}
+	if policy.MaxChangedLines > 0 && changedLines > int64(policy.MaxChangedLines) {
+		return "", fmt.Sprintf("changed lines %d exceed max_changed_lines %d", changedLines, policy.MaxChangedLines)
+	}
+	docsOnly := true
+	for _, file := range meta.Files {
+		denied, err := policy.DeniesPath(file.Path)
+		if err != nil {
+			return "", fmt.Sprintf("cannot determine policy for changed path: %v", err)
+		}
+		if denied {
+			return "", fmt.Sprintf("changed path %q matches gate.auto_merge.deny_paths", file.Path)
+		}
+		lower := strings.ToLower(file.Path)
+		if !(strings.HasPrefix(lower, "docs/") || strings.HasPrefix(lower, "site/") || strings.HasSuffix(lower, ".md")) {
+			docsOnly = false
+		}
+	}
+	requireRun := policy.RequireLiveEvidenceForCode == nil || *policy.RequireLiveEvidenceForCode
+	if !docsOnly && requireRun {
+		ok, err := s.HasPassingEvidence(store.EvidenceRun, head)
+		if err != nil {
+			return "", fmt.Sprintf("cannot query run evidence: %v", err)
+		}
+		if !ok {
+			return "", "no passing run evidence exists for this HEAD"
+		}
+	}
+	ok, _, err := s.HasFreshPREvidence(meta.URL, head)
+	if err != nil {
+		return "", fmt.Sprintf("cannot query PR evidence: %v", err)
+	}
+	if !ok {
+		return "", "no fresh passing PR evidence exists for this PR and HEAD"
+	}
+	checks := "pr_evidence,review,files,paths,line_limit"
+	if !docsOnly && requireRun {
+		checks += ",run_evidence"
+	}
+	return fmt.Sprintf("auto_merge repo=%s pr=%s head=%s lines=%d conditions=%s", repo, pr, head, changedLines, checks), ""
 }
 
 func gateBashCallerTier(ctx context.Context, env Env) (string, error) {
@@ -828,8 +962,12 @@ func recordGateEventForHostBestEffort(ctx context.Context, env Env, host, enforc
 	if !allowed {
 		dec = "refuse"
 	}
-	if r := []rune(detail); len(r) > 200 {
-		detail = string(r[:200])
+	limit := 200
+	if enforcer == "auto_merge" {
+		limit = 512
+	}
+	if r := []rune(detail); len(r) > limit {
+		detail = string(r[:limit])
 	}
 	_ = store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
