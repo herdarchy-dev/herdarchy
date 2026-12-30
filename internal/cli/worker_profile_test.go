@@ -346,6 +346,9 @@ kind = "claude"
 
 func TestLeadSpawnUsesLeadProfileOrderAndInfersKind(t *testing.T) {
 	rep := newReplay(t, clock, clock)
+	if err := updateProfileCooldown(rep.storeRoot(), "profile-a", &profileCooldown{Until: clock.Add(time.Hour)}, clock); err != nil {
+		t.Fatal(err)
+	}
 	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
 	configText := soloConfig + `
 [spawn]
@@ -354,7 +357,6 @@ lead_profile_order = ["profile-a", "profile-b"]
 
 [spawn.profiles.profile-a]
 kind = "codex"
-require_explicit = true
 
 [spawn.profiles.profile-b]
 kind = "claude"
@@ -363,6 +365,9 @@ kind = "claude"
 		"worker", "spawn", "lead-sample", "--as", "lead", "--repo", "/synthetic/repository")
 	if code != ExitOK {
 		t.Fatalf("lead spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, `lead profile "profile-a" skipped: paused until`) {
+		t.Fatalf("lead profile cooldown notice = %q", errOut)
 	}
 	startedClaude := false
 	for _, call := range runner.calls {

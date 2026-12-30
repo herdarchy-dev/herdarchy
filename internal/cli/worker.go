@@ -782,6 +782,13 @@ func spawnProfileOrder(spawn config.SpawnConfig, tier string) []string {
 	}
 }
 
+func spawnProfileTierName(tier string) string {
+	if tier == store.TierLead {
+		return "lead"
+	}
+	return "worker"
+}
+
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
 	reject := func(message, next string) int {
@@ -1005,13 +1012,13 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			profile := d.cfg.Spawn.Profiles[name]
 			if profile.RequireExplicit {
 				if env.Stderr != nil {
-					_, _ = fmt.Fprintf(env.Stderr, "worker profile %q skipped: require_explicit is true; pass --profile to select it explicitly\n", name)
+					_, _ = fmt.Fprintf(env.Stderr, "%s profile %q skipped: require_explicit is true; pass --profile to select it explicitly\n", spawnProfileTierName(o.tier), name)
 				}
 				continue
 			}
 			if entry := cooldowns[name]; entry.Until.After(selectionTime) {
 				if env.Stderr != nil {
-					_, _ = fmt.Fprintf(env.Stderr, "worker profile %q skipped: paused until %s\n", name, entry.Until.Format(time.RFC3339))
+					_, _ = fmt.Fprintf(env.Stderr, "%s profile %q skipped: paused until %s\n", spawnProfileTierName(o.tier), name, entry.Until.Format(time.RFC3339))
 				}
 				continue
 			}
@@ -1031,7 +1038,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return report(env, o.asJSON, r)
 	}
 	if explicitProfile && cooldowns[o.profile].Until.After(selectionTime) && env.Stderr != nil {
-		_, _ = fmt.Fprintf(env.Stderr, "worker profile %q is paused until %s; continuing because it was explicitly selected\n", o.profile, cooldowns[o.profile].Until.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(env.Stderr, "%s profile %q is paused until %s; continuing because it was explicitly selected\n", spawnProfileTierName(o.tier), o.profile, cooldowns[o.profile].Until.Format(time.RFC3339))
 	}
 	if selection.launcher != "" {
 		if launcherFailure := validateLauncherExecutable(selection.path, selection.launcher); launcherFailure != nil {
