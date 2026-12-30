@@ -3,6 +3,7 @@
 [![CI](https://github.com/herdarchy-dev/herdarchy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/herdarchy-dev/herdarchy/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/herdarchy-dev/herdarchy)](go.mod)
 [![License](https://img.shields.io/github/license/herdarchy-dev/herdarchy)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-read-blue)](https://herdarchy-dev.github.io/herdarchy/docs/)
 
 _Herd your herds._
 
