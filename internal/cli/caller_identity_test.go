@@ -76,8 +76,8 @@ func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *test
 			t.Errorf("pane %q resolves to (%q, %v), want %q", pane, got.Role, err, want)
 		}
 	}
-	if _, err := resolveHook(context.Background(), identityEnv(f, "pane-stale", ""), identitySession); err != errNoHook {
-		t.Fatalf("stale pane resolveHook error = %v, want errNoHook", err)
+	if _, err := resolveHook(context.Background(), identityEnv(f, "pane-stale", ""), identitySession); !errors.Is(err, errUnresolvedCaller) {
+		t.Fatalf("stale pane resolveHook error = %v, want unresolved caller", err)
 	}
 	f.write(func(tx *store.Tx) error {
 		if _, err := tx.CollectRole(restoreTestRole, false, true); err != nil {
@@ -180,5 +180,75 @@ func TestCallerIdentityAllowsExactMetaBootstrapOnly(t *testing.T) {
 	f.setAgents([]herdr.Agent{{Name: store.Meta, Agent: "claude", PaneID: "pane-other"}, {Name: " meta ", PaneID: "w-demo:p3"}})
 	if _, err := resolveCallerByPane(context.Background(), env, f.d); err != errUnresolvedCaller {
 		t.Errorf("unexpected meta bootstrap error = %v", err)
+	}
+}
+
+func staleHookFixture(t *testing.T) (*nameRestoreFixture, Env, string) {
+	f := newNameRestoreFixture(t, "codex")
+	livePane := "w-demo:p2"
+	f.write(func(tx *store.Tx) error {
+		return tx.RebindRolePane(restoreTestRole, livePane, "w-demo:t2", "w-demo", "codex")
+	})
+	return f, identityEnv(f, "w-demo:p9", ""), livePane
+}
+
+func TestHookStalePaneFallsBackToUniqueLiveSession(t *testing.T) {
+	f, env, livePane := staleHookFixture(t)
+	f.setAgents([]herdr.Agent{{Name: restoreTestRole, Agent: "codex", PaneID: livePane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
+	f.envValues["CODEX_THREAD_ID"] = identitySession
+	got, err := resolveHook(context.Background(), env, "")
+	if err != nil || got.role != restoreTestRole || got.paneID != livePane {
+		t.Fatalf("resolveHook = (%q, %q, %v), want role on live pane", got.role, got.paneID, err)
+	}
+	if rows := f.h.rows(`SELECT enforcer, role, decision FROM enforcer_events WHERE enforcer = 'stale_pane_id_fallback'`); len(rows) != 1 || rows[0] != "stale_pane_id_fallback|"+restoreTestRole+"|allow" {
+		t.Fatalf("fallback events = %v", rows)
+	}
+}
+
+func TestHookStalePaneRejectsDuplicateLiveSessionMatches(t *testing.T) {
+	f, env, livePane := staleHookFixture(t)
+	session := &herdr.AgentSession{Value: identitySession}
+	f.setAgents([]herdr.Agent{
+		{Name: restoreTestRole, Agent: "codex", PaneID: livePane, AgentSession: session},
+		{Name: "worker-demo-extra", Agent: "codex", PaneID: "w-demo:p3", AgentSession: session},
+	})
+	if _, err := resolveHook(context.Background(), env, identitySession); !errors.Is(err, errCallerSessionCollision) {
+		t.Fatalf("resolveHook error = %v, want session collision", err)
+	}
+}
+
+func TestHookStalePaneStillRejectsRecordedSessionCollision(t *testing.T) {
+	f, env, livePane := staleHookFixture(t)
+	f.write(func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: "worker-demo-other", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-demo:p3", AgentKind: "codex"}); err != nil {
+			return err
+		}
+		return tx.SetTurn("worker-demo-other", store.RoleTurn{Session: identitySession, Turn: store.TurnIdle})
+	})
+	f.setAgents([]herdr.Agent{{Name: restoreTestRole, Agent: "codex", PaneID: livePane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
+	if _, err := resolveHook(context.Background(), env, identitySession); !errors.Is(err, errCallerSessionCollision) {
+		t.Fatalf("resolveHook error = %v, want recorded session collision", err)
+	}
+}
+
+func TestHookLivePaneDoesNotUseStaleFallback(t *testing.T) {
+	f := newNameRestoreFixture(t, "codex")
+	f.setAgents([]herdr.Agent{{Name: restoreTestRole, Agent: "codex", PaneID: restoreTestPane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
+	if got, err := resolveHook(context.Background(), identityEnv(f, restoreTestPane, ""), identitySession); err != nil || got.role != restoreTestRole {
+		t.Fatalf("resolveHook = (%q, %v), want live role", got.role, err)
+	}
+	if rows := f.h.rows(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'stale_pane_id_fallback'`); len(rows) != 1 || rows[0] != "0" {
+		t.Fatalf("fallback event count = %v, want 0", rows)
+	}
+}
+
+func TestHookStalePaneAllowsExactMetaBootstrap(t *testing.T) {
+	f := newNameRestoreFixture(t, "codex")
+	livePane := "w-demo:p4"
+	f.setAgents([]herdr.Agent{{Name: store.Meta, Agent: "claude", PaneID: livePane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
+	f.envValues["ANTIGRAVITY_CONVERSATION_ID"] = identitySession
+	got, err := resolveHook(context.Background(), identityEnv(f, "w-demo:p9", ""), "")
+	if err != nil || got.role != store.Meta || got.paneID != livePane {
+		t.Fatalf("resolveHook = (%q, %q, %v), want exact meta bootstrap", got.role, got.paneID, err)
 	}
 }

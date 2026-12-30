@@ -8,7 +8,7 @@ Each hook delivery folds older eligible notes from the same sender and non-empty
 
 ## Roles
 
-A caller's role is the active local SQLite role whose `pane_id` matches `HERDR_PANE_ID`; no CLI flag overrides this identity. A blank live agent name does not affect caller resolution. When no active role is bound to the pane, Herdarchy resolves `meta` only if `herdr` lists that same pane with the exact name `meta`. Caller resolution does not use session IDs or working directories.
+A caller's role is the active local SQLite role whose `pane_id` matches `HERDR_PANE_ID`; no CLI flag overrides this identity. A blank live agent name does not affect caller resolution. When no active role is bound to the pane, Herdarchy resolves `meta` only if `herdr` lists that same pane with the exact name `meta`. A mail hook may recover only a genuinely stale pane through an exact, unique match between its hook session ID and a live agent's `agent_session.value`; collisions fail closed, and neither name nor working directory is used to guess the caller.
 
 - Role names are 1 to 64 characters consisting of letters, digits, `.`, `_`, or `-`, starting with a letter or digit.
 - `user` and `patrol` are reserved names and never represent an agent.
@@ -168,7 +168,7 @@ Each supported host has a symmetric hook-only plugin directory (`plugins/claude/
 
 Remove any manual `herdarchy mail hook` entries from your Claude Code settings after enabling the plugin. Registering the same hook in both settings and the plugin runs it twice per event, causing duplicate `stop` executions to file a turn's last message twice.
 
-Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or the pane has neither an active role row nor the exact Meta bootstrap identity. A blank live agent name does not prevent an active SQLite role from running its hook. In `warn` mode, a named but unregistered agent in the exact pane can still run with a warning. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
+Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or an unregistered live pane does not have the exact Meta bootstrap identity. A genuinely stale pane instead requires a unique exact session match; a missing or ambiguous match is an unresolved-caller fault. A blank live agent name does not prevent an active SQLite role from running its hook. In `warn` mode, a named but unregistered agent in the exact pane can still run with a warning. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
 
 Once `[deployment]` names a local target, the machine is enrolled for mail. A missing store or an invalid agent name (such as `user` or `patrol`) then becomes a fault: the hook exits `1` and prints the required next action as described in [Faults](#faults).
 
@@ -177,7 +177,7 @@ Once `[deployment]` names a local target, the machine is enrolled for mail. A mi
 Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy` and use tailored event adapters and wake strategies:
 
 - **Codex (`--host codex`)**: Maps `SessionStart` (`start`), `UserPromptSubmit` (`prompt`), `Stop` (`stop`), `Interrupt` (`interrupt`), and `PostModelRequest` (`model-request`), mapping `turn_id` to `prompt_id`. When `PostModelRequest` reports `status == "failed"`, `model-request` files at most one non-waking note per turn without ending the turn.
-  - Codex worker and handoff spawns append `--no-daemon` unless caller arguments explicitly select daemon or remote mode. Hook caller identity comes from the active local role bound to `HERDR_PANE_ID`; a stale pane ID does not fall back to session or working-directory matching.
+  - Codex worker and handoff spawns append `--no-daemon` unless caller arguments explicitly select daemon or remote mode. Hook caller identity normally comes from the active local role bound to `HERDR_PANE_ID`; a stale pane ID can use the exact, unique live-session fallback described under [Roles](#roles).
   - The repository ships a hook-only Codex plugin in [`plugins/codex/`](../plugins/codex/), indexed by `.agents/plugins/marketplace.json`, with hooks in [`hooks.json`](../plugins/codex/hooks.json) (referenced by `"hooks": "./hooks.json"`):
 
     ```sh
@@ -197,7 +197,7 @@ Non-Claude hosts invoke `herdarchy mail hook` with `--host codex` or `--host agy
 
     Remove any manual `herdarchy-mail` entry from `~/.gemini/config/hooks.json` so hooks do not run twice for one event.
 
-- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). A command or hook that commits waking mail, such as an ask, a reply, a `dep_failed` note, or an API-error note, then nudges each recipient's idle or done `codex` or `agy` pane; a write that rolls back nudges nobody. `mail sweep` retries for mail that is still unread. One exception: the note that reports a recovered stuck turn wakes its recipient at the next sweep. These nudges use a fixed prompt ("📥 Herdarchy: new mail is waiting; this prompt only makes room for it. The Stop hook will show the mail next; carry it out normally, using tools as needed.") and are sent **only** after `herdr pane read` confirms the input box is empty (no typed text, multiline draft, picker, or dialog). The `Stop` hook delivers the actual mail body. Claude Code panes are nudged only by the `mail sweep` fallback for a session with no live waiter, described in [No waiter](patrol.md#no-waiter).
+- **Waking idle sessions**: Neither Codex nor Antigravity supports `asyncRewake` (`wait` is Claude-only). A command or hook that commits waking mail nudges each recipient's idle or done pane, and `mail sweep` retries for mail that remains unread. A recovered-stuck-turn note wakes its recipient at the next sweep. The same oldest unread waking message can receive three nudges; a fourth is blocked and opens a circuit that sends one waking `enforcer_down` notice to `meta`. Nudging resumes when that message is collected or a newer one becomes oldest. Nudges go only to panes whose input box is empty; the `Stop` hook delivers the mail body. Claude Code panes are nudged only by the `mail sweep` fallback for a session with no live waiter, described in [No waiter](patrol.md#no-waiter).
 
 ### How the mail is shown
 
@@ -489,7 +489,7 @@ Store and configuration errors match those documented in [store.md](store.md). U
 
 | Error code          | Cause                                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------- |
-| `mail_no_caller`    | No `HERDR_PANE_ID` or no active role is registered to that pane                       |
+| `mail_no_caller`    | No active role for the pane and no unique live-session match                       |
 | `mail_invalid_role` | A role name that is malformed or reserved                                                |
 | `mail_to_self`      | The recipient is the same as the sender                                                  |
 | `mail_empty_body`   | The message body or close reason is empty                                                |
