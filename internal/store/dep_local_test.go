@@ -32,11 +32,6 @@ func depCheck(t *testing.T, ok bool, got any) {
 		t.Fatalf("dependency assertion: %#v", got)
 	}
 }
-func depSlots(t *testing.T, tx *store.Tx, caps map[string]int) {
-	if err := tx.EvaluateSlots("test", caps); err != nil {
-		t.Fatal(err)
-	}
-}
 func TestLocalDependenciesSatisfiedAtSend(t *testing.T) {
 	root := mailStore(t)
 	var p, waiting store.Message
@@ -178,23 +173,17 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		second = depValue(tx.Send(depWait("slot:codex"), "test"))
 		third = depValue(tx.Send(depWait("slot:codex"), "test"))
 		profileWait = depValue(tx.Send(depWait("slot:profile:profile-a"), "test"))
-		depSlots(t, tx, caps)
-		depSlots(t, tx, caps)
+		depCheck(t, tx.EvaluateSlots("test", caps) == nil && tx.EvaluateSlots("test", caps) == nil, "repeated slot eval")
 		first, second, third, profileWait = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID)), *depValue(tx.Message(profileWait.ID))
-		depCheck(t, first.State == store.StateWaiting, first)
-		depCheck(t, second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)), second)
-		depCheck(t, third.State == store.StateWaiting, third)
-		depCheck(t, profileWait.State == store.StateWaiting, profileWait)
+		depCheck(t, first.State == store.StateWaiting && second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)) && third.State == store.StateWaiting && profileWait.State == store.StateWaiting, []store.Message{first, second, third, profileWait})
 	})
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
 		_ = depValue(tx.Reply("worker", parent.ID, "done", "test"))
 		_ = depValue(tx.ClearPolicyOverride(key, "resume", "test"))
 		_ = depValue(tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "2", mailClock.Add(time.Hour), "resume engine queue", "test"))
 		_ = depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
-		depSlots(t, tx, caps)
-		depSlots(t, tx, caps)
-		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
-		profileWait = *depValue(tx.Message(profileWait.ID))
+		depCheck(t, tx.EvaluateSlots("test", caps) == nil && tx.EvaluateSlots("test", caps) == nil, "repeated slot eval")
+		first, second, third, profileWait = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID)), *depValue(tx.Message(profileWait.ID))
 	})
 	depCheck(t, first.State == store.StateSent && second.State == store.StateSent && third.State == store.StateWaiting && profileWait.State == store.StateSent, []store.Message{first, second, third, profileWait})
 }

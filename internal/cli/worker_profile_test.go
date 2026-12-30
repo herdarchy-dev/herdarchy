@@ -93,8 +93,7 @@ func TestWorkerSpawnProfileReplacesLaunchAndChecksCallerPolicy(t *testing.T) {
 
 func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 	for _, tc := range []struct{ name, cap, limit, slot, clearKey string }{
-		{"clear", "2", "profile:profile-a=0", "slot:profile:profile-a", "max_concurrent:profile:profile-a"},
-		{"collect", "1", "codex=1", "slot:codex", ""},
+		{"clear", "2", "profile:profile-a=0", "slot:profile:profile-a", "max_concurrent:profile:profile-a"}, {"collect", "1", "codex=1", "slot:codex", ""},
 	} {
 		h := newHarness(t)
 		h.config(soloConfig + "\n[spawn.profiles.profile-a]\nkind = \"codex\"\nmax_concurrent = " + tc.cap + "\n")
@@ -111,13 +110,11 @@ func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 			}
 			return nil
 		})
-		var code int
+		args := []string{"worker", "collect", "worker-profile", "--keep-open"}
 		if tc.clearKey != "" {
-			code = h.run("policy", "override", "clear", "--key", tc.clearKey, "--reason", "resume")
-		} else {
-			code = h.run("worker", "collect", "worker-profile", "--keep-open")
+			args = []string{"policy", "override", "clear", "--key", tc.clearKey, "--reason", "resume"}
 		}
-		depCheckCLI(t, code == ExitOK && strings.Join(h.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ",") == "lead-a|sent,lead-b|waiting", "%s did not promote one waiter", tc.name)
+		depCheckCLI(t, h.run(args...) == ExitOK && strings.Join(h.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ",") == "lead-a|sent,lead-b|waiting", "%s did not promote one waiter", tc.name)
 	}
 }
 

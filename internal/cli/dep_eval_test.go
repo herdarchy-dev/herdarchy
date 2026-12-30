@@ -56,8 +56,7 @@ func TestDepEvalPromotesSlotWaitersInGlobalFIFOOrder(t *testing.T) {
 			return err
 		}
 		for _, ref := range []string{"pr:z-example/project#1", "pr:a-example/project#1"} {
-			_, err := tx.Send(store.Message{From: store.Meta, To: "consumer", Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{"slot:profile:profile-a", ref}}, "test")
-			if err != nil {
+			if _, err := tx.Send(store.Message{From: store.Meta, To: "consumer", Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{"slot:profile:profile-a", ref}}, "test"); err != nil {
 				return err
 			}
 		}

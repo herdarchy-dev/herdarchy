@@ -213,6 +213,7 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 
 	var sent store.Message
 	var unblockedAsks []store.Message
+	var waking []string
 	var relay store.RelayRecord
 	var taskStatus string
 	caps := staticProfileCaps(d)
@@ -238,6 +239,7 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 			taskStatus = taskStatusWorking
 		}
 		unblockedAsks = tx.UnblockedAsks()
+		waking = tx.WakingRecipients()
 		return nil
 	})
 	if err != nil {
@@ -245,7 +247,15 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		return report(env, asJSON, r)
 	}
 	unblockedAsks = slices.DeleteFunc(unblockedAsks, func(ask store.Message) bool { return ask.ID == sent.ID })
-	flushOutboundRelays(ctx, env, d, unblockedAsks)
+	if len(unblockedAsks) > 0 {
+		notifyUnblockedTasks(ctx, env, d.taskCommand, unblockedAsks)
+		targets := make(map[string]bool, len(waking))
+		for _, role := range waking {
+			targets[role] = true
+		}
+		nudgeRoles(ctx, env, d, nil, targets)
+		flushOutboundRelays(ctx, env, d, unblockedAsks)
+	}
 	if sent.State == store.StateWaiting {
 		r.outcome, r.data = OutcomeOK, remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
 		r.human = func(w io.Writer) error {

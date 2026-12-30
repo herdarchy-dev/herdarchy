@@ -43,7 +43,7 @@ func TestPlanTOMLAndValidation(t *testing.T) {
 
 func TestPlanApplyDryRunAtomicIdempotentConflict(t *testing.T) {
 	h := newDepWakeHarness(t)
-	setConsumerAgentKind(t, h, "claude")
+	h.bindRole("consumer", "p-consumer")
 	planRequire(t, h.run("policy", "override", "set", "--max-concurrent", "codex=1", "--until", "+10m", "--reason", "limit queue") == ExitOK, "set slot cap")
 	file := filepath.Join(t.TempDir(), "plan.toml")
 	write := func(body, due, gatedDue string) error {
@@ -186,8 +186,8 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	}
 	manifestPath := filepath.Join(root, "plan.json")
 	manifest := planManifest{PlanID: "format-plan", Steps: []planStep{
-		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12", "slot:codex"}, BodyFile: "work.md"},
 		{ID: "b", To: "consumer", After: []string{"a"}, Body: "review"},
+		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12", "slot:codex"}, BodyFile: "work.md"},
 	}}
 	writePlanJSON(t, manifestPath, manifest)
 
@@ -224,7 +224,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	if data["plan_id"] != "format-plan" || data["dry_run"] != true || len(data["message_ids"].([]any)) != 0 || len(data["steps"].([]any)) != 2 {
 		t.Fatalf("JSON format dry-run: data=%v", data)
 	}
-	after := data["steps"].([]any)[0].(map[string]any)["after"].([]any)
+	after := data["steps"].([]any)[1].(map[string]any)["after"].([]any)
 	planRequire(t, strings.Join([]string{after[0].(string), after[1].(string)}, ",") == "pr:example/repo#12,slot:codex", "JSON resource normalization")
 	code, doc := h.result("plan", "apply", "--file", manifestPath, "--dry-run", "--format", "mermaid")
 	data = doc["data"].(map[string]any)
