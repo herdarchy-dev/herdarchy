@@ -1030,6 +1030,37 @@ func (s *Snapshot) Message(id string) (*Message, error) {
 	return &msgs[0], nil
 }
 
+type PlanMessage struct {
+	Message
+	Providers []string
+}
+
+func (s *Snapshot) PlanMessages(planID string) ([]PlanMessage, error) {
+	messages, err := s.messages(`WHERE substr(task_id,1,?)=? AND re IS NULL ORDER BY seq`, utf8.RuneCountInString(planID)+1, planID+"/")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlanMessage, len(messages))
+	byRef := make(map[string]int, len(messages))
+	for i, m := range messages {
+		out[i].Message = m
+		byRef["ask:"+m.ID] = i
+	}
+	rows, err := s.tx.QueryContext(s.ctx, `SELECT consumer_ref,provider_ref FROM dep_edges WHERE consumer_ref IN (SELECT 'ask:'||message_id FROM messages WHERE substr(task_id,1,?)=? AND re IS NULL) ORDER BY consumer_ref,provider_ref`, utf8.RuneCountInString(planID)+1, planID+"/")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var consumer, provider string
+		if err := rows.Scan(&consumer, &provider); err != nil {
+			return nil, err
+		}
+		out[byRef[consumer]].Providers = append(out[byRef[consumer]].Providers, provider)
+	}
+	return out, rows.Err()
+}
+
 // messages returns the messages selected by where, which follows FROM.
 func (s *Snapshot) messages(where string, args ...any) ([]Message, error) {
 	rows, err := s.tx.QueryContext(s.ctx, `

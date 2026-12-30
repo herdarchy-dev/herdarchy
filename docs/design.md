@@ -106,7 +106,7 @@ Herdarchy enforces operational rules through deterministic CLI gates backed by S
 
 ## CLI shape
 
-Commands follow the structure `herdarchy <resource> <action>` and accept `--json` for machine-readable output. Invoking `--help` or triggering an argument error never writes files, databases, or queues.
+Commands follow `herdarchy <resource> <action>` and accept `--json`; `plan apply` validates the DAG first and stores messages and edges in one transaction without a schema migration. Help and argument errors never write files, databases, or queues.
 
 | Exit code | Meaning                                                               | Caller's response                                             |
 | --------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
