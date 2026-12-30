@@ -121,6 +121,12 @@ func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 	clear := setup(t, "2")
 	clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "fixture")
 	queue(clear, "slot:profile:profile-a")
+	if code := clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "still paused"); code != ExitOK {
+		t.Fatalf("reapply zero profile cap: %d %s", code, clear.stderr.String())
+	}
+	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|waiting,lead-b|waiting,lead-c|waiting" {
+		t.Fatalf("zero-cap queue = %s, want all asks waiting", got)
+	}
 	if code := clear.run("policy", "override", "clear", "--key", "max_concurrent:profile:profile-a", "--reason", "resume"); code != ExitOK {
 		t.Fatalf("clear profile override: %d %s", code, clear.stderr.String())
 	}

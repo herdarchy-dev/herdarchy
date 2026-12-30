@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -157,6 +158,64 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 		depCheck(t, a3.State == store.StateSent, a3)
 	})
 	depCheck(t, storetest.Rows(t, root, `SELECT state||'|'||due FROM messages WHERE message_id=?`, closed.ID)[0] == "closed|"+store.Stamp(mailClock.Add(time.Second)), closed.ID)
+}
+
+func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) {
+	root := mailStore(t)
+	var first, second store.Message
+	key := store.OverrideMaxConcurrentPrefix + "profile:profile-a"
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		_ = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-one", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "claude", SpawnProfile: "profile-a"}))
+		_ = depValue(tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "1", mailClock.Add(time.Hour), "limit engine", "test"))
+		_ = depValue(tx.SetPolicyOverride(key, "0", mailClock.Add(time.Hour), "pause queue", "test"))
+		first = depValue(tx.Send(depWait("slot:codex", "slot:profile:profile-a"), "test"))
+		second = depValue(tx.Send(depWait("slot:codex"), "test"))
+		if err := tx.EvaluateSlots(map[string]int{"profile-a": 2}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := storetest.Rows(t, root, `SELECT state FROM messages ORDER BY seq`); !reflect.DeepEqual(got, []string{store.StateWaiting, store.StateSent}) {
+		t.Fatalf("runtime zero-cap queue = %v", got)
+	}
+	if got := storetest.Rows(t, root, `SELECT provider_ref||'|'||state||'|'||count(*) FROM dep_edges GROUP BY provider_ref,state ORDER BY provider_ref,state`); !reflect.DeepEqual(got, []string{"slot:codex|pending|1", "slot:codex|satisfied|1", "slot:profile:profile-a|pending|1"}) {
+		t.Fatalf("partial slot reservation = %v", got)
+	}
+	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
+		if _, err := tx.ClearPolicyOverride(key, "resume", "test"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.EvaluateSlots(map[string]int{"profile-a": 2}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		first, second = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID))
+	})
+	if first.State != store.StateSent || second.State != store.StateSent {
+		t.Fatalf("FIFO release after resume = %s, %s", first.State, second.State)
+	}
+}
+
+func TestSlotPromotionWaitsForNonSlotPrerequisite(t *testing.T) {
+	root := mailStore(t)
+	var waiting store.Message
+	depDo(t, root, mailClock, func(tx *store.Tx) {
+		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?"}))
+		waiting = depValue(tx.Send(depWait("slot:codex", "decision:gate"), "test"))
+		if err := tx.EvaluateSlots(nil, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id=?`, waiting.ID); !reflect.DeepEqual(got, []string{store.StateWaiting}) {
+		t.Fatalf("ask with open decision = %v", got)
+	}
+	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
+		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes"}))
+		if err := tx.EvaluateSlots(nil, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id=?`, waiting.ID); !reflect.DeepEqual(got, []string{store.StateSent}) {
+		t.Fatalf("ask after decision = %v", got)
+	}
 }
 
 func TestLocalTaskDependencyStaysPendingUntilEveryRootAskSettles(t *testing.T) {

@@ -329,7 +329,7 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 	}
 
 	manifest = planManifest{PlanID: "p", Steps: []planStep{
-		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: planString("consumer"), Resource: "codex", Body: "brief"},
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: planString("consumer"), Body: "brief"},
 		{ID: "follow", To: "consumer", After: []string{"ship"}, Body: "follow up"},
 	}}
 	expanded, err = expandPlanPresets(manifest)
@@ -340,7 +340,7 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if steps[0].dueAt != nil || steps[0].dueAfter != 1800 || steps[1].dueAfter != 1800 || !strings.Contains(steps[0].Body, "brief") || !strings.Contains(steps[0].Body, "local evidence") || !strings.Contains(steps[0].Body, "independent review") || !slices.Contains(steps[0].providers, "slot:codex") {
+	if steps[0].dueAt == nil || steps[0].dueOffset != 30*60*1e9 || steps[1].dueAfter != 1800 || !strings.Contains(steps[0].Body, "brief") || !strings.Contains(steps[0].Body, "local evidence") || !strings.Contains(steps[0].Body, "independent review") {
 		t.Fatalf("preset implementation step lost its brief, evidence, review, or default due: %#v", steps[0])
 	}
 	if !slices.Contains(steps[4].providers, "task:p/ship-rollout") {
