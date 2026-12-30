@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -48,7 +49,7 @@ func newRoleResumeCmd(env Env) *cobra.Command {
 	return writesResult(cmd)
 }
 
-func resolveRoleForPause(s *store.Snapshot, env Env, roleArg string) (string, error) {
+func resolveRoleForPause(s *store.Snapshot, env Env, roleArg, localMachine string) (string, error) {
 	if role := strings.TrimSpace(roleArg); role != "" {
 		if err := store.ValidRole(role); err != nil {
 			return "", err
@@ -59,11 +60,11 @@ func resolveRoleForPause(s *store.Snapshot, env Env, roleArg string) (string, er
 	if paneID == "" {
 		return "", &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("--role not set and HERDR_PANE_ID is empty"), Next: "Pass --role <ROLE> or run inside a tracked role pane."}
 	}
-	rec, ok, err := s.RoleByPane(paneID)
-	if err != nil || !ok {
+	resolved, _, _, err := resolveActorInSnapshot(s, actor.ResolveInput{PaneID: paneID, LocalMachine: localMachine})
+	if err != nil || resolved.Record == nil {
 		return "", cmp.Or[error](err, &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("no active role found for pane %q", paneID), Next: "Pass --role <ROLE> or run inside a tracked role pane."})
 	}
-	return rec.Role, nil
+	return resolved.Record.Role, nil
 }
 
 func runRolePause(ctx context.Context, env Env, roleArg, untilStr, reason string, asJSON bool) int {
@@ -81,7 +82,7 @@ func runRolePause(ctx context.Context, env Env, roleArg, untilStr, reason string
 	}
 	var updated store.RoleRecord
 	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		roleName, err := resolveRoleForPause(tx.Snapshot, env, roleArg)
+		roleName, err := resolveRoleForPause(tx.Snapshot, env, roleArg, d.local.MachineID)
 		if err != nil {
 			return err
 		}
@@ -109,7 +110,7 @@ func runRoleResume(ctx context.Context, env Env, roleArg string, asJSON bool) in
 	var roleName string
 	if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 		var err error
-		if roleName, err = resolveRoleForPause(tx.Snapshot, env, roleArg); err != nil {
+		if roleName, err = resolveRoleForPause(tx.Snapshot, env, roleArg, d.local.MachineID); err != nil {
 			return err
 		}
 		return tx.ResumeRole(roleName)

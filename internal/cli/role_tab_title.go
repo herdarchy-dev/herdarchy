@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
@@ -74,7 +75,8 @@ func runTabTitleHook(ctx context.Context, env Env) {
 	if payload.ToolName == "" {
 		payload.ToolName = payload.ToolCall.Name
 	}
-	if payload.AgentID != "" || payload.SessionID == "" {
+	identity, identityErr := actor.Resolve(actor.ResolveInput{HookAgentID: payload.AgentID, HookSessionID: payload.SessionID})
+	if identityErr != nil || actorIsSubagent(identity) || payload.SessionID == "" {
 		return
 	}
 	if payload.HookEventName == "PreInvocation" && payload.InvocationNum > 0 {
@@ -93,7 +95,15 @@ func runTabTitleHook(ctx context.Context, env Env) {
 		return
 	}
 	pane, err := (herdr.Client{Runner: env.Runner}).PaneCurrent(ctx)
-	if err != nil || pane.AgentSession == nil || pane.AgentSession.Value != payload.SessionID {
+	if err != nil || pane.AgentSession == nil || pane.AgentSession.Value == "" {
+		return
+	}
+	live := herdr.Agent{PaneID: pane.PaneID, AgentSession: pane.AgentSession}
+	identity, identityErr = actor.Resolve(actor.ResolveInput{
+		PaneID: pane.PaneID, HookAgentID: payload.AgentID, HookSessionID: payload.SessionID,
+		Agents: []herdr.Agent{live},
+	})
+	if identityErr != nil || actorIsSubagent(identity) {
 		return
 	}
 	syncPaneTabTitle(ctx, env, pane.PaneID)

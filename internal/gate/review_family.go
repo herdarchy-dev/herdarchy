@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/vcs"
@@ -46,8 +47,17 @@ func ResolveReviewFamilies(ctx context.Context, runner command.Runner, root stri
 			return err
 		}
 		roles, err = s.Roles()
-		if err == nil && strings.TrimSpace(callerPane) != "" {
-			caller, callerFound, err = s.RoleByPane(callerPane)
+		if err != nil || strings.TrimSpace(callerPane) == "" {
+			return err
+		}
+		resolved, resolveErr := actor.Resolve(actor.ResolveInput{
+			PaneID: callerPane, LocalMachine: seed.MachineID, Roles: roles,
+		})
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if resolved.Record != nil {
+			caller, callerFound = *resolved.Record, true
 		}
 		return err
 	}); err != nil {

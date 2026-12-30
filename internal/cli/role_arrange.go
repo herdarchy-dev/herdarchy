@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -75,7 +76,13 @@ func runRoleArrange(ctx context.Context, env Env, roleArg string, all, labelSet 
 			if paneID == "" {
 				return &store.Error{Code: store.CodeRoleNotFound, Err: fmt.Errorf("pass a role name or run from a tracked Meta or Lead pane")}
 			}
-			role, ok, err = s.RoleByPane(paneID)
+			resolved, _, _, resolveErr := resolveActorInSnapshot(s, actor.ResolveInput{PaneID: paneID, LocalMachine: d.local.MachineID})
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if resolved.Record != nil {
+				role, ok = *resolved.Record, true
+			}
 		} else {
 			role, ok, err = s.Role(roleArg)
 		}

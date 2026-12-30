@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -24,18 +25,18 @@ func closeNoticeActor(ctx context.Context, env Env, d deployment) string {
 	if paneID == "" {
 		return ""
 	}
-	var actor string
+	var roleName string
 	_ = store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		rec, ok, err := s.RoleByPane(paneID)
+		resolved, _, _, err := resolveActorInSnapshot(s, actor.ResolveInput{PaneID: paneID, LocalMachine: d.local.MachineID})
 		if err != nil {
 			return err
 		}
-		if ok {
-			actor = rec.Role
+		if resolved.Record != nil {
+			roleName = resolved.Record.Role
 		}
 		return nil
 	})
-	return actor
+	return roleName
 }
 
 func notifySurfaceCloseBestEffort(ctx context.Context, env Env, d deployment, client herdr.Client, n surfaceCloseNotice) {
