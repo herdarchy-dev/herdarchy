@@ -11,6 +11,8 @@ SVG_NS = "http://www.w3.org/2000/svg"
 NS = {"svg": SVG_NS}
 ICON_SIZE = 24
 ICON_GAP = 4
+LOGO_SIZE = 22
+LOGO_GAP = 7
 
 
 def layout_spinner(node, moving, image, icon):
@@ -71,6 +73,28 @@ def center_user(board):
     user.set("height", f"{height:g}")
 
 
+def add_herdr_logo(board, logo_uri):
+    """Attach the official logo to the runtime boundary's heading."""
+    encoded = base64.b64encode(b"herdr").decode()
+    group = board.find(f"svg:g[@class='{encoded}']", NS)
+    rect = group.find("svg:g[@class='shape']/svg:rect", NS)
+    label = group.find("svg:text", NS)
+    x = float(rect.get("x")) + 9
+    y = float(label.get("y")) - LOGO_SIZE / 2 - 6
+    label.set("x", f"{float(label.get('x')) + LOGO_SIZE + LOGO_GAP + 3:g}")
+    ET.SubElement(
+        group,
+        f"{{{SVG_NS}}}image",
+        {
+            "href": logo_uri,
+            "x": f"{x:g}",
+            "y": f"{y:g}",
+            "width": str(LOGO_SIZE),
+            "height": str(LOGO_SIZE),
+        },
+    )
+
+
 def main():
     version = subprocess.check_output(["d2", "--version"], text=True).strip()
     if version != "v0.12.1":
@@ -78,6 +102,8 @@ def main():
 
     icon = (DIRECTORY / "working-spinner.svg").read_bytes()
     icon_uri = "data:image/svg+xml;base64," + base64.b64encode(icon).decode()
+    logo = (DIRECTORY / "herdr-logo.svg").read_bytes()
+    logo_uri = "data:image/svg+xml;base64," + base64.b64encode(logo).decode()
     ET.register_namespace("", SVG_NS)
     ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
@@ -89,6 +115,7 @@ def main():
         tree = ET.parse(output)
         for board in tree.getroot().find("svg:svg", NS).findall("svg:g", NS):
             center_user(board)
+            add_herdr_logo(board, logo_uri)
         count = 0
         for node in tree.findall(".//svg:g", NS):
             moving = node.find("svg:g[@data-d2-moving]", NS)
