@@ -285,6 +285,7 @@ func TestAdoptRoleEdgeCases(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	hierarchyExec(t, root, seed, now.Add(3*time.Second), `UPDATE roles SET spawn_profile='profile-a' WHERE role='w-closed'`)
 	hierarchyExec(t, root, seed, now.Add(4*time.Second), `UPDATE roles SET paused_until='2030-01-01T10:00:00Z',pause_reason='stale' WHERE role IN ('w-1','w-closed')`)
 	if err := Write(ctx, root, seed, now.Add(4*time.Second), func(tx *Tx) error {
 		if err := tx.CanAdopt(RoleRecord{Role: "w-new", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p2", AgentKind: "codex"}); err != nil {
@@ -301,7 +302,7 @@ func TestAdoptRoleEdgeCases(t *testing.T) {
 			return err
 		}
 		rec, err = tx.AdoptRole(RoleRecord{Role: "w-closed", ParentRole: "orch-lead", Tier: TierWorker, PaneID: "w1:p10", AgentKind: "codex"})
-		if err == nil && (rec.State != RoleActive || rec.PausedUntil != "" || rec.PauseReason != "") {
+		if err == nil && (rec.State != RoleActive || rec.PausedUntil != "" || rec.PauseReason != "" || rec.SpawnProfile != "") {
 			t.Fatalf("re-adopted closed role retained old state: %+v", rec)
 		}
 		return err

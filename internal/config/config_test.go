@@ -289,7 +289,7 @@ skip_tier_args = true
 		"profile unset overlap":     {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { A = \"x\" }\nunset_env = [\"A\"]\n", "both env and unset_env"},
 		"kind unset env":            {"[spawn.codex]\nunset_env = [\"A\"]\n", "unknown keys: spawn.codex.unset_env"},
 		"kind launcher":             {"[spawn.codex]\nlauncher = \"/opt/example/bin/agent-wrapper\"\n", "unknown keys: spawn.codex.launcher"},
-		"profile negative concurrency": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nmax_concurrent = -1\n", "max_concurrent must be >= 0"},
+		"negative profile cap":      {"[spawn.profiles.example-alt]\nkind = \"codex\"\nmax_concurrent = -1\n", "max_concurrent must be >= 0"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

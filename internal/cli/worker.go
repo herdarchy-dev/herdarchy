@@ -1269,6 +1269,9 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		return nil
 	}
 	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{committed: committed}, func(tx *store.Tx) error {
+		if err := checkWorkerSpawnConcurrency(tx, env.Now(), selection, o.kind); err != nil {
+			return err
+		}
 		var werr error
 		saved, werr = tx.RegisterRole(store.RoleRecord{
 			Role:         o.name,

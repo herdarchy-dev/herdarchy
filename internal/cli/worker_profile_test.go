@@ -205,6 +205,36 @@ func TestWorkerSpawnProfileConcurrencyCaps(t *testing.T) {
 	}
 }
 
+func TestWorkerSpawnProfileConcurrencyRecheckedAtRegistration(t *testing.T) {
+	defer func(d time.Duration) { shellPollInterval = d }(shellPollInterval)
+	shellPollInterval = time.Millisecond
+	rep := newReplay(t, clock, clock)
+	base := &workerFlowRunner{wtDir: t.TempDir(), agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`}
+	base.onAgentStart = func() {
+		rep.storeWrite(func(tx *store.Tx) error {
+			_, err := tx.RegisterRole(store.RoleRecord{Role: "worker-competing", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "example-alt"})
+			return err
+		})
+	}
+	configText := soloConfig + "\n[spawn.profiles.example-alt]\nkind = \"codex\"\nmax_concurrent = 1\n\n[naming.engines]\n\"*\" = \"codex\"\n"
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, base, "w1:p1", configText,
+		"worker", "spawn", "worker-codex-profile-race", "--profile", "example-alt", "--task", "profile-race", "--engine", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/profile-race")
+	if code != ExitRefused || !strings.Contains(errOut, "max_concurrent:profile:example-alt") {
+		t.Fatalf("spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if err := store.Read(context.Background(), rep.storeRoot(), func(s *store.Snapshot) error {
+		if _, ok, err := s.Role("worker-codex-profile-race"); err != nil || ok {
+			t.Fatalf("refused role found=%v, err=%v", ok, err)
+		}
+		if _, ok, err := s.Role("worker-competing"); err != nil || !ok {
+			t.Fatalf("competing role found=%v, err=%v", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkerSpawnProfileInfersLeadKindAndChecksAllowlist(t *testing.T) {
 	configText := soloConfig + "\n[spawn]\n" +
 		"lead_allowed_kinds = [\"claude\", \"codex\"]\nlead_default_kind = \"claude\"\n\n" +
