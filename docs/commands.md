@@ -177,7 +177,7 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
 See the [Mail guide](../site/content/docs/guides/mail.md) for message kinds, commands, and verdicts, and [Mail Internals](mail.md) for hooks, retries, and Inbox feeds.
 
 - `herdarchy mail ack-relay` — Internal entry point for SSH relay acknowledgment.
-- `herdarchy mail close ID REASON|-` — Withdraws or closes an open message with a reason.
+- `herdarchy mail close ID REASON|-` — Withdraws your open ask, including a consultation handoff ask, or closes a reply or note sent to you.
 - `herdarchy mail export-relay` — Internal entry point for exporting unread `meta`-bound mail over SSH.
 - `herdarchy mail forward ID --to ROLE [BODY|-]` — Forwards an open ask or forward up the chain.
 - `herdarchy mail hook ...` — Internal entry point for agent lifecycle hooks (`--host claude|codex|agy`).

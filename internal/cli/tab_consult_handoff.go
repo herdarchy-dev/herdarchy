@@ -96,22 +96,15 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 	if paneID == "" {
 		return refuse("HERDR_PANE_ID is required for a consultation handoff")
 	}
-	client := herdr.Client{Runner: env.Runner}
-	panes, err := client.PaneList(ctx, "")
+	marked, err := isConsultPane(ctx, env, paneID)
 	if err != nil {
 		r.failure = tabConsultHerdrFailure("sender verification", err)
 		return report(env, o.asJSON, r)
 	}
-	marked := false
-	for _, pane := range panes {
-		if pane.PaneID == paneID && pane.Tokens[consultToken] == "1" {
-			marked = true
-			break
-		}
-	}
 	if !marked {
 		return refuse("the HERDR_PANE_ID pane is not marked as a consultation pane")
 	}
+	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)
 	if err != nil {
 		r.failure = tabConsultHerdrFailure("agent list", err)
@@ -194,4 +187,20 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		return err
 	}
 	return report(env, o.asJSON, r)
+}
+
+func isConsultPane(ctx context.Context, env Env, paneID string) (bool, error) {
+	if strings.TrimSpace(paneID) == "" {
+		return false, nil
+	}
+	panes, err := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
+	if err != nil {
+		return false, err
+	}
+	for _, pane := range panes {
+		if pane.PaneID == paneID && pane.Tokens[consultToken] == "1" {
+			return true, nil
+		}
+	}
+	return false, nil
 }

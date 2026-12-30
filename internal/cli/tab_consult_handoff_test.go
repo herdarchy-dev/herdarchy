@@ -13,6 +13,10 @@ import (
 const handoffPaneID = "w9:p99"
 
 func newConsultHandoffHarness(t *testing.T, marked bool) *harness {
+	return newConsultHandoffHarnessWithTrackedMarker(t, marked, false)
+}
+
+func newConsultHandoffHarnessWithTrackedMarker(t *testing.T, marked, trackedMarker bool) *harness {
 	t.Helper()
 	h := newMailHarness(t)
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
@@ -35,7 +39,11 @@ func newConsultHandoffHarness(t *testing.T, marked bool) *harness {
 			if marked {
 				tokens = `,"tokens":{"herdarchy-consult":"1"}`
 			}
-			return []byte(`{"result":{"panes":[{"pane_id":"` + handoffPaneID + `"` + tokens + `}]}}`), nil
+			panes := `{"pane_id":"` + handoffPaneID + `"` + tokens + `}`
+			if trackedMarker {
+				panes += `,{"pane_id":"w1:p88","tokens":{"herdarchy-consult":"1"}}`
+			}
+			return []byte(`{"result":{"panes":[` + panes + `]}}`), nil
 		case "agent list":
 			return []byte(`{"result":{"agents":[
  {"name":"meta","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},
