@@ -4,6 +4,8 @@
 
 The local `mail sweep` pass also clears expired policy overrides, records their expiry events, and releases eligible FIFO slot asks under the resulting caps; this maintenance runs whether or not patrol is enabled. Patrol lists active overrides, including profile-scoped concurrency keys, as `policy_overrides` in its JSON report and as `policy_override` lines in its text output; they are not findings.
 
+Review profile cooldowns are maintained separately in the local state root. Patrol does not report them as findings or use them to change agent launch policy.
+
 ## Findings
 
 Patrol reports actionable symptoms across SSH transport, host health, agent panes, and workspace hygiene:

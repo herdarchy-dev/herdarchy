@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -99,6 +100,27 @@ func TestReviewProfileOrderUsageLimitFallback(t *testing.T) {
 	if !strings.Contains(h.stderr.String(), `profile "same-family" skipped: its reviewer family matches`) ||
 		!strings.Contains(h.stderr.String(), `profile "limited" skipped after usage limit reached; trying next profile "winner"`) {
 		t.Fatalf("missing fallback diagnostic: %s", h.stderr.String())
+	}
+	entries, err := readProfileCooldowns(filepath.Join(h.stateHome, "herdarchy"), clock)
+	if err != nil || !entries["limited"].Until.Equal(clock.Add(defaultProfileCooldown)) {
+		t.Fatalf("usage limit cooldown=%v err=%v", entries, err)
+	}
+}
+
+func TestReviewSkipsPausedAutomaticProfile(t *testing.T) {
+	h, repo, root := newReviewFallbackHarness(t, func(root string) string {
+		return "\n[review]\nprofile_order = [\"profile-a\", \"profile-b\"]\n" +
+			reviewProfile(t, root, "profile-a", "codex", reviewFallbackAccept, "", 0) +
+			reviewProfile(t, root, "profile-b", "codex", reviewFallbackAccept, "", 0)
+	})
+	stateRoot := filepath.Join(h.stateHome, "herdarchy")
+	if err := updateProfileCooldown(stateRoot, "profile-a", &profileCooldown{Until: clock.Add(time.Hour)}, clock); err != nil {
+		t.Fatal(err)
+	}
+	code, doc := h.result("review", "--cwd", repo, "--base", "main", "--criteria-text", "Review the committed change")
+	if code != ExitOK || doc["data"].(map[string]any)["review"].(map[string]any)["backend"] != "codex" ||
+		wasReviewProfileCalled(t, root, "profile-a") || !wasReviewProfileCalled(t, root, "profile-b") || !strings.Contains(h.stderr.String(), `profile "profile-a" skipped: paused until`) {
+		t.Fatalf("paused profile selection: exit=%d doc=%v stderr=%s", code, doc, h.stderr.String())
 	}
 }
 
