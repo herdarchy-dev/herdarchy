@@ -6,24 +6,20 @@ import (
 )
 
 func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decision {
-	d := Decision{CleanupAction: CleanupNoop, NextRoleState: role, Sweep: SweepPolicy{Eligible: role == RoleActive}}
+	d := Decision{CleanupAction: CleanupNoop, CleanupRisk: RiskNone, NextRoleState: role, Sweep: SweepPolicy{Eligible: role == RoleActive}}
 	if role == RoleActive {
 		d.Sweep.Causes = append(d.Sweep.Causes, "past_due")
 		switch live {
 		case LiveAbsent:
 			d.Sweep.Causes = append(d.Sweep.Causes, "gone")
 		case LiveIdle, LiveDone, LiveBlocked:
-			cause := "silent"
 			if f.HasReceivedMsg {
-				cause = "unread"
+				d.Sweep.Causes = append(d.Sweep.Causes, "unread", "silent")
 			}
-			d.Sweep.Causes = append(d.Sweep.Causes, cause)
 			if live == LiveBlocked {
 				d.Sweep.Causes = append(d.Sweep.Causes, "blocked")
 			}
 		}
-	}
-	if role == RoleActive {
 		if f.Tier == store.TierMeta || f.Tier == store.TierLead {
 			switch {
 			case f.Tier == store.TierLead && live == LiveAbsent:
@@ -76,27 +72,27 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 		case LiveUnknown:
 			d.PatrolKind = "live_state_unknown"
 		}
-	} else if role == RoleCollected {
+	} else if role == RoleCollected || role == RoleClosed {
 		if live == LiveAbsent {
-			d.PatrolKind = "collected_unclosed"
-			switch wt {
-			case WorktreeNone:
-				d.CleanupAction, d.NextRoleState, d.CleanupRisk = CleanupMarkClosed, RoleClosed, RiskLow
-			case WorktreeCleanMerged:
-				d.CleanupAction, d.NextRoleState, d.CleanupRisk = CleanupRemoveWorktree, RoleClosed, RiskMedium
-			default:
-				d.CleanupAction, d.NextRoleState, d.CleanupRisk = CleanupKeepWorktree, RoleCollected, RiskHigh
+			if role == RoleCollected {
+				if wt == WorktreeNone || wt == WorktreeCleanMerged {
+					d.PatrolKind = "collected_unclosed"
+				}
+				d = teardown(d, wt)
 			}
 		} else {
-			d.PatrolKind, d.CleanupAction, d.CleanupRisk = "collected_live_pane", CleanupRemoveWorktree, collectionRisk(wt, live)
+			d = teardown(d, wt)
+			if role == RoleCollected {
+				d.PatrolKind = "collected_live_pane"
+				if live == LiveWorking {
+					d.CleanupRisk = RiskHigh
+				}
+			} else {
+				d.PatrolKind, d.CleanupRisk = "closed_live_pane", RiskHigh
+			}
 			if live == LiveWorking {
 				d.PatrolSeverity = "high"
 			}
-		}
-	} else if role == RoleClosed && live != LiveAbsent {
-		d.PatrolKind, d.CleanupAction, d.CleanupRisk = "closed_live_pane", CleanupRemoveWorktree, RiskHigh
-		if live == LiveWorking {
-			d.PatrolSeverity = "high"
 		}
 	}
 	return ApplyWorktree(d, role, live, wt, f.Force)
@@ -105,26 +101,25 @@ func ApplyWorktree(d Decision, role RoleState, live LiveState, wt WorktreeState,
 	if d.CleanupAction != CleanupRemoveWorktree {
 		return d
 	}
-	_ = force
-	if wt == WorktreeNone {
+	switch wt {
+	case WorktreeNone:
 		if live == LiveAbsent {
 			d.CleanupAction = CleanupMarkClosed
 		} else {
 			d.CleanupAction = CleanupCloseTab
 		}
-		d.NextRoleState = RoleClosed
-	} else if wt == WorktreeCleanMerged {
-		d.NextRoleState = RoleClosed
-	} else {
+	case WorktreeCleanMerged:
+	default:
 		if live == LiveAbsent {
 			d.CleanupAction = CleanupKeepWorktree
 		} else {
 			d.CleanupAction = CleanupClosePaneKeepWorktree
 		}
-		d.NextRoleState = RoleCollected
 	}
-	if role == RoleClosed {
+	if role == RoleClosed || wt == WorktreeNone || wt == WorktreeCleanMerged {
 		d.NextRoleState = RoleClosed
+	} else {
+		d.NextRoleState = RoleCollected
 	}
 	return d
 }
@@ -137,15 +132,6 @@ func teardown(d Decision, wt WorktreeState) Decision {
 		d.CleanupRisk = RiskHigh
 	}
 	return d
-}
-func collectionRisk(wt WorktreeState, live LiveState) Risk {
-	if wt == WorktreeCleanOpenPR || wt == WorktreeDirty || live == LiveWorking {
-		return RiskHigh
-	}
-	if wt == WorktreeCleanMerged {
-		return RiskMedium
-	}
-	return RiskLow
 }
 func unknownKind(f RoleFacts) string {
 	if f.DuplicateName {

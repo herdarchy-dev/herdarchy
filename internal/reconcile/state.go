@@ -21,16 +21,17 @@ func AllRoleStates() []RoleState {
 }
 func (s RoleState) String() string { return string(s) }
 func NormalizeRoleState(r store.RoleRecord, now time.Time) RoleState {
-	if r.State == store.RoleActive {
+	switch r.State {
+	case store.RoleActive:
 		if r.IsPausedAt(now) {
 			return RolePaused
 		}
 		return RoleActive
-	}
-	if r.State == store.RoleCollected {
+	case store.RoleCollected:
 		return RoleCollected
+	default:
+		return RoleClosed
 	}
-	return RoleClosed
 }
 
 type LiveState string
@@ -55,9 +56,15 @@ func NormalizeLiveState(status string, present, duplicate bool) LiveState {
 	if duplicate {
 		return LiveUnknown
 	}
-	s := LiveState(herdr.State(status))
-	if s == LiveIdle || s == LiveDone || s == LiveWorking || s == LiveBlocked {
-		return s
+	switch herdr.State(status) {
+	case herdr.Idle:
+		return LiveIdle
+	case herdr.Done:
+		return LiveDone
+	case herdr.Working:
+		return LiveWorking
+	case herdr.Blocked:
+		return LiveBlocked
 	}
 	return LiveUnknown
 }
