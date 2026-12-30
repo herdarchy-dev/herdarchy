@@ -113,7 +113,7 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		r.failure = tabConsultHerdrFailure("sender verification", err)
 		return report(env, o.asJSON, r)
 	}
-	resolved, err := resolveCallerActorByPaneAndLive(ctx, env, d, agents, panes)
+	resolved, err := resolveActorForPane(ctx, d, paneID, agents, panes)
 	if err != nil {
 		r.failure = callerIdentityFailure(err)
 		return report(env, o.asJSON, r)

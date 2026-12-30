@@ -44,6 +44,14 @@ func resolveCallerActorByPaneAndAgents(ctx context.Context, env Env, d deploymen
 		return actor.Actor{}, nil, err
 	}
 	resolved, err := resolveActorForPane(ctx, d, paneID, agents, nil)
+	if err != nil || resolved.Kind != actor.KindUntracked {
+		return resolved, agents, err
+	}
+	panes, err := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
+	if err != nil {
+		return actor.Actor{}, agents, err
+	}
+	resolved, err = resolveActorForPane(ctx, d, paneID, agents, panes)
 	return resolved, agents, err
 }
 
@@ -89,14 +97,6 @@ func resolveActorForPane(ctx context.Context, d deployment, paneID string, agent
 		return actor.Actor{}, resolveErr
 	}
 	return resolved, nil
-}
-
-func resolveCallerActorByPaneAndLive(ctx context.Context, env Env, d deployment, agents []herdr.Agent, panes []herdr.Pane) (actor.Actor, error) {
-	paneID := env.Getenv("HERDR_PANE_ID")
-	if paneID == "" {
-		return actor.Actor{Kind: actor.KindExternalCLI}, nil
-	}
-	return resolveActorForPane(ctx, d, paneID, agents, panes)
 }
 
 func callerRecord(resolved actor.Actor) (store.RoleRecord, error) {

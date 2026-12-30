@@ -364,32 +364,12 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
 	}
-	if resolved.Kind == actor.KindUntracked {
-		panes, paneErr := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
-		if paneErr != nil {
-			r.failure = callerIdentityFailure(paneErr)
-			return report(env, asJSON, r)
-		}
-		resolved, err = resolveCallerActorByPaneAndLive(ctx, env, d, agents, panes)
-		if err != nil {
-			r.failure = callerIdentityFailure(err)
-			return report(env, asJSON, r)
-		}
-	}
 	capabilities := actor.CapabilitiesOf(resolved.Kind)
 	consultSender := capabilities.MailSend == actor.MailSendHandoffOnly
 	role := resolved.Role
 	if capabilities.MailClose == actor.MailCloseNone || role == "" {
 		r.failure = callerIdentityFailure(errUnresolvedCaller)
 		return report(env, asJSON, r)
-	}
-	if !consultSender {
-		caller, recordErr := callerRecord(resolved)
-		if recordErr != nil {
-			r.failure = callerIdentityFailure(recordErr)
-			return report(env, asJSON, r)
-		}
-		role = caller.Role
 	}
 	reason, f := readBody(env, args)
 	if f != nil {

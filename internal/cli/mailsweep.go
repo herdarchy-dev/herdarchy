@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
@@ -268,16 +267,9 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	depEval, _, evalErr := evaluatePendingPRs(ctx, env, d, "mail sweep")
 	agents, herdrErr := herdr.Client{Runner: env.Runner}.AgentList(ctx)
 	var hookFailed map[string]bool
-	var sweepPanes []herdr.Pane
 	if herdrErr == nil {
 		syncIdleWorkerModelNames(ctx, env, d, agents)
 		hookFailed = hookFailures(ctx, herdr.Client{Runner: env.Runner}, agents)
-		for _, a := range agents {
-			if a.PaneID != "" && (a.Name == actor.ConsultRoleName(a.PaneID) || a.Name == "") {
-				sweepPanes, _ = (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
-				break
-			}
-		}
 	}
 	if evalErr != nil {
 		r.failure = storeFailure(evalErr)
@@ -299,7 +291,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		var lines []sweepLineJSON
 		var err error
 		if herdrErr == nil {
-			lines, err = sweepPass(tx, sweepRolesForActors(d, tx.Snapshot, agents, sweepPanes), hookFailed, now)
+			lines, err = sweepPass(tx, herdr.RolesOf(agents), hookFailed, now)
 		} else {
 			lines, err = pastDuePass(tx, dir, feedOpts.EffectiveSource(), now)
 		}
@@ -418,35 +410,6 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		return nil
 	}
 	return report(env, asJSON, r)
-}
-
-func sweepRolesForActors(d deployment, s *store.Snapshot, agents []herdr.Agent, panes []herdr.Pane) herdr.Roles {
-	roles := herdr.RolesOf(agents)
-	seen := map[string]bool{}
-	for _, agent := range agents {
-		if agent.PaneID == "" || (agent.Name != "" && agent.Name != actor.ConsultRoleName(agent.PaneID)) {
-			continue
-		}
-		if agent.Name != "" && seen[agent.Name] {
-			continue
-		}
-		seen[agent.Name] = true
-		resolved, _, _, err := resolveActorInSnapshot(s, actor.ResolveInput{
-			PaneID: agent.PaneID, LocalMachine: d.local.MachineID, Agents: agents, Panes: panes,
-		})
-		if err != nil || resolved.Kind != actor.KindConsult || !actor.CapabilitiesOf(resolved.Kind).MailSweep {
-			if agent.Name != "" {
-				delete(roles, agent.Name)
-			}
-			continue
-		}
-		state := herdr.State(agent.Status)
-		if agent.Name != "" {
-			state = roles[agent.Name]
-		}
-		roles[resolved.Role] = state
-	}
-	return roles
 }
 
 func syncIdleWorkerModelNames(ctx context.Context, env Env, d deployment, agents []herdr.Agent) {
