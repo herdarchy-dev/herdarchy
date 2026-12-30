@@ -23,6 +23,10 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
    - Register user questions and approvals via `herdarchy decision ask|record|check` (refuses re-asking already-answered decisions unless `--supersede`, refuses merge asks without passing `evidence pr`, and binds approvals to the exact HEAD SHA).
    - Never run `herdr server stop` or close workspaces/tabs not created by your role.
 
+## Human Consultation Panes
+
+Open or relaunch a consultation pane with exactly one of `--prompt <text>`, `--prompt-file <path>`, or `--blank`. Prompt text is delivered after the agent is ready; `--blank` explicitly opens an empty pane. The same choice is required with `--pane <pane>`. `--mark` rejects all three flags. Only a user shell or Meta may open or relaunch a pane; Leads and Workers cannot.
+
 ## Spawn, Inspect, Collect, and Clean Up
 
 ```bash

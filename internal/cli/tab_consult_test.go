@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,6 +66,200 @@ func assertConsultCall(t *testing.T, calls []commandtest.Call, index int, want .
 	}
 }
 
+func TestTabConsultRequiresExactlyOneContextBeforeSideEffects(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "missing context", args: []string{"--cwd", "/workspace/repo", "--kind", "agy"}, want: "requires exactly one"},
+		{name: "multiple context flags", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", "synthetic", "--blank"}, want: "choose exactly one"},
+		{name: "empty prompt", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", " \t\n"}, want: "non-whitespace"},
+		{name: "missing prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "/missing/synthetic-prompt"}, want: "read --prompt-file"},
+		{name: "blank prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", ""}, want: "requires a path"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTabConsultHarness(t)
+			args := append([]string{"tab", "consult"}, tc.args...)
+			if code := h.run(args...); code != ExitError {
+				t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+			}
+			if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), tc.want) {
+				t.Fatalf("validation must fail before side effects; stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
+			}
+		})
+	}
+
+	t.Run("whitespace prompt file", func(t *testing.T) {
+		h := newTabConsultHarness(t)
+		path := filepath.Join(t.TempDir(), "prompt.txt")
+		if err := os.WriteFile(path, []byte(" \t\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code := h.run("tab", "consult", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", path); code != ExitError {
+			t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+		}
+		if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), "non-whitespace") {
+			t.Fatalf("validation must fail before side effects; stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
+		}
+	})
+	t.Run("unreadable prompt file", func(t *testing.T) {
+		h := newTabConsultHarness(t)
+		if code := h.run("tab", "consult", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", t.TempDir()); code != ExitError {
+			t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+		}
+		if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), "read --prompt-file") {
+			t.Fatalf("unreadable prompt file must fail before side effects: stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
+		}
+	})
+}
+
+func TestTabConsultMarkRejectsContextFlags(t *testing.T) {
+	for _, flag := range [][]string{{"--prompt", "synthetic"}, {"--prompt-file", "prompt.txt"}, {"--blank"}} {
+		t.Run(strings.Join(flag, "="), func(t *testing.T) {
+			h := newTabConsultHarness(t)
+			args := append([]string{"tab", "consult", "--mark", "w-demo:p8"}, flag...)
+			if code := h.run(args...); code != ExitError {
+				t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+			}
+			if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), "cannot be combined") {
+				t.Fatalf("mark context was not rejected before side effects: stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
+			}
+		})
+	}
+}
+
+func TestTabConsultPromptAndPromptFileDeliverExactText(t *testing.T) {
+	prompt := "- first item\n\tsecond line\n  final line"
+	promptFile := filepath.Join(t.TempDir(), "synthetic-prompt.txt")
+	if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		base   []string
+		flags  []string
+		paneID string
+	}{
+		{name: "inline", base: []string{"--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "agy"}, flags: []string{"--prompt", prompt}, paneID: "w-demo:p1"},
+		{name: "file", base: []string{"--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "agy"}, flags: []string{"--prompt-file", promptFile}, paneID: "w-demo:p1"},
+		{name: "relaunch", base: []string{"--pane", "w-demo:p8", "--kind", "agy"}, flags: []string{"--prompt", prompt}, paneID: "w-demo:p8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTabConsultHarness(t)
+			var promptCall []string
+			h.runner.Handle = func(name string, args []string) ([]byte, error) {
+				if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "prompt" {
+					promptCall = slices.Clone(args)
+				}
+				return newTabConsultHarnessResult(name, args)
+			}
+			args := append([]string{"tab", "consult"}, tc.base...)
+			args = append(args, tc.flags...)
+			if code := h.run(args...); code != ExitOK {
+				t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+			}
+			if !slices.Equal(promptCall, []string{"agent", "prompt", "--", tc.paneID, prompt}) {
+				t.Fatalf("prompt call = %q", promptCall)
+			}
+		})
+	}
+}
+
+func TestTabConsultLauncherWaitsForReadyAgentBeforePrompt(t *testing.T) {
+	h := newTabConsultHarness(t)
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
+			return []byte(`{"result":{"agents":[{"agent":"claude","pane_id":"w-demo:p1","agent_status":"idle"}]}}`), nil
+		}
+		return newTabConsultHarnessResult(name, args)
+	}
+	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "claude", "--launcher", "/synthetic/launcher", "--prompt", "synthetic prompt"); code != ExitOK {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	var readyAt, promptAt = -1, -1
+	for i, call := range h.runner.Calls() {
+		if call.Name != "herdr" || len(call.Args) < 2 {
+			continue
+		}
+		if slices.Equal(call.Args, []string{"agent", "list"}) {
+			readyAt = i
+		}
+		if slices.Equal(call.Args, []string{"agent", "prompt", "w-demo:p1", "synthetic prompt"}) {
+			promptAt = i
+		}
+	}
+	if readyAt < 0 || promptAt <= readyAt {
+		t.Fatalf("launcher prompt must follow idle readiness check: calls=%+v", h.runner.Calls())
+	}
+}
+
+func TestTabConsultBlankDoesNotPrompt(t *testing.T) {
+	h := newTabConsultHarness(t)
+	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "agy", "--blank"); code != ExitOK {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	for _, call := range h.runner.Calls() {
+		if call.Name == "herdr" && len(call.Args) > 1 && call.Args[0] == "agent" && call.Args[1] == "prompt" {
+			t.Fatalf("--blank must not send a prompt: %+v", call)
+		}
+	}
+}
+
+func TestTabConsultPromptFailureNamesPaneAndRollsBackTab(t *testing.T) {
+	h := newTabConsultHarness(t)
+	var closed []string
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 {
+			switch args[0] + " " + args[1] {
+			case "workspace list":
+				return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
+			case "tab create":
+				return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
+			case "agent prompt":
+				return nil, errors.New("synthetic prompt delivery failure")
+			case "tab close":
+				closed = append(closed, args[len(args)-1])
+			}
+		}
+		return newTabConsultHarnessResult(name, args)
+	}
+	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt", "synthetic prompt"); code != ExitTempFail {
+		t.Fatalf("exit=%d, want delivery failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "w-demo:p1") || !strings.Contains(h.stderr.String(), "synthetic prompt delivery failure") || !slices.Equal(closed, []string{"w-demo:t1"}) {
+		t.Fatalf("delivery error or rollback missing: stderr=%s closed=%v calls=%+v", h.stderr.String(), closed, h.runner.Calls())
+	}
+}
+
+func newTabConsultHarnessResult(name string, args []string) ([]byte, error) {
+	if name == "prepare" {
+		return nil, nil
+	}
+	if name != "herdr" || len(args) < 2 {
+		return nil, nil
+	}
+	switch args[0] + " " + args[1] {
+	case "agent list":
+		return []byte(`{"result":{"agents":[]}}`), nil
+	case "pane list":
+		return []byte(`{"result":{"panes":[]}}`), nil
+	case "workspace list":
+		return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"},{"workspace_id":"w-other","label":"Other"}]}}`), nil
+	case "tab create":
+		return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
+	case "pane report-metadata", "agent start", "pane run", "agent prompt", "tab close":
+		return []byte(`{"result":{"ok":true}}`), nil
+	case "pane process-info":
+		return []byte(consultShellReady), nil
+	case "tab get":
+		return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","label":""}}}`), nil
+	default:
+		return nil, nil
+	}
+}
+
 func TestTabConsultResolvesWorkspaceByIDAndLabelOrEnvironment(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -84,7 +279,7 @@ func TestTabConsultResolvesWorkspaceByIDAndLabelOrEnvironment(t *testing.T) {
 			if tc.requested != "" {
 				args = append(args, "--workspace", tc.requested)
 			}
-			args = append(args, "--cwd", "/workspace/repo", "--kind", "agy", "--json")
+			args = append(args, "--cwd", "/workspace/repo", "--kind", "agy", "--blank", "--json")
 			if code := h.run(args...); code != ExitOK {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 			}
@@ -141,7 +336,7 @@ func TestTabConsultUsesSpawnSettingsForNewLaunch(t *testing.T) {
 			return nil, nil
 		}
 	}
-	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex", "--label", "consultation", "--json", "--", "--user-flag", "hello world"); code != ExitOK {
+	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex", "--label", "consultation", "--blank", "--json", "--", "--user-flag", "hello world"); code != ExitOK {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	calls := h.runner.Calls()
@@ -161,7 +356,7 @@ func TestTabConsultUsesSpawnSettingsForNewLaunch(t *testing.T) {
 
 func TestTabConsultExplicitLauncherSkipsSpawnDefaultsAndQuotesArgs(t *testing.T) {
 	h := newTabConsultHarness(t)
-	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "claude", "--launcher", "/opt/consult launcher", "--", "--feature", "two words", "a'b"); code != ExitOK {
+	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "claude", "--launcher", "/opt/consult launcher", "--blank", "--", "--feature", "two words", "a'b"); code != ExitOK {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	calls := h.runner.Calls()
@@ -177,7 +372,7 @@ func TestTabConsultExplicitLauncherSkipsSpawnDefaultsAndQuotesArgs(t *testing.T)
 
 func TestTabConsultPaneRelaunchPreservesMarkAndMarkClearCommands(t *testing.T) {
 	h := newTabConsultHarness(t)
-	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex"); code != ExitOK {
+	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--blank"); code != ExitOK {
 		t.Fatalf("relaunch exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	calls := h.runner.Calls()
@@ -259,7 +454,7 @@ func TestTabConsultMarkSetsTitleAndSyncsManagedLabel(t *testing.T) {
 	if label != "💬 💤 Planning room" || tokens[consultToken] != "1" || tokens[consultTitleToken] != "Planning room" {
 		t.Fatalf("label=%q tokens=%v", label, tokens)
 	}
-	if err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
+	if _, _, err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
 		t.Fatal("--mark --label --clear should be rejected")
 	}
 }
@@ -298,7 +493,7 @@ func TestTabConsultRelaunchFailureRollsBackNewMark(t *testing.T) {
 					return nil, nil
 				}
 			}
-			if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex"); code != ExitTempFail {
+			if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--blank"); code != ExitTempFail {
 				t.Fatalf("exit=%d, want agent start failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 			}
 			if len(metadataCalls) == 0 || !slices.Equal(metadataCalls[0], []string{"pane", "report-metadata", "w-demo:p8", "--source", "herdarchy", "--token", "herdarchy-consult=1"}) {
@@ -317,7 +512,7 @@ func TestTabConsultRelaunchFailureRollsBackNewMark(t *testing.T) {
 
 func TestTabConsultRejectsAgentArgsWithoutDoubleDash(t *testing.T) {
 	h := newTabConsultHarness(t)
-	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "resume"); code != ExitError {
+	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--blank", "resume"); code != ExitError {
 		t.Fatalf("exit=%d, want invalid-argument refusal; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	if !strings.Contains(h.stderr.String(), "agent arguments must follow --") || len(h.runner.Calls()) != 0 {
@@ -330,7 +525,7 @@ func TestTabConsultRejectsAmbiguousConfiguredArgumentBoundary(t *testing.T) {
 	h.config(`[spawn.codex]
 extra_args = ["--remote-control"]
 `)
-	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--", "resume"); code != ExitError {
+	if code := h.run("tab", "consult", "--pane", "w-demo:p8", "--kind", "codex", "--blank", "--", "resume"); code != ExitError {
 		t.Fatalf("exit=%d, want ambiguous argument refusal; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	if !strings.Contains(h.stderr.String(), "could take agent argument") || len(h.runner.Calls()) != 0 {
@@ -366,7 +561,7 @@ func TestTabConsultClosesNewTabWhenAgentStartFails(t *testing.T) {
 			return nil, nil
 		}
 	}
-	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex"); code != ExitTempFail {
+	if code := h.run("tab", "consult", "--workspace", "Team", "--cwd", "/workspace/repo", "--kind", "codex", "--blank"); code != ExitTempFail {
 		t.Fatalf("exit=%d, want startup failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	if !slices.Equal(closed, []string{"w-demo:t1"}) {

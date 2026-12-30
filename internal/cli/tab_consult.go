@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,18 +25,24 @@ import (
 const consultStartupTimeout = 60 * time.Second
 
 type tabConsultOptions struct {
-	workspace   string
-	cwd         string
-	kind        string
-	label       string
-	launcher    string
-	launcherSet bool
-	pane        string
-	mark        string
-	clear       bool
-	asJSON      bool
-	extraArgs   []string
-	parseError  string
+	workspace     string
+	cwd           string
+	kind          string
+	label         string
+	launcher      string
+	launcherSet   bool
+	prompt        string
+	promptSet     bool
+	promptFile    string
+	promptFileSet bool
+	blank         bool
+	blankSet      bool
+	pane          string
+	mark          string
+	clear         bool
+	asJSON        bool
+	extraArgs     []string
+	parseError    string
 }
 
 type tabConsultJSON struct {
@@ -49,11 +56,14 @@ type tabConsultJSON struct {
 func newTabConsultCmd(env Env) *cobra.Command {
 	var o tabConsultOptions
 	cmd := &cobra.Command{
-		Use:   "consult [--workspace ID|LABEL --cwd DIR --kind KIND] [--pane PANE_ID] [--mark PANE_ID [--label TITLE] [--clear]] [--launcher PATH] [-- AGENT_ARGS...]",
-		Short: "Open, relaunch, mark, or clear a human-facing consultation pane",
+		Use:   "consult --workspace ID|LABEL --cwd DIR --kind KIND (--prompt TEXT | --prompt-file PATH | --blank) [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...] | --pane PANE_ID --kind KIND (--prompt TEXT | --prompt-file PATH | --blank) [--launcher PATH] [-- AGENT_ARGS...] | --mark PANE_ID [--label TITLE] [--clear]",
+		Short: "Open or relaunch a consultation pane with context, or mark a pane without launching",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.launcherSet = cmd.Flags().Changed("launcher")
+			o.promptSet = cmd.Flags().Changed("prompt")
+			o.promptFileSet = cmd.Flags().Changed("prompt-file")
+			o.blankSet = cmd.Flags().Changed("blank")
 			if dashAt := cmd.Flags().ArgsLenAtDash(); dashAt > 0 {
 				o.parseError = "agent arguments must follow --"
 			} else if dashAt < 0 && len(args) > 0 {
@@ -69,6 +79,9 @@ func newTabConsultCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&o.kind, "kind", "", "agent kind: agy, claude, or codex")
 	cmd.Flags().StringVar(&o.label, "label", "", "optional tab title")
 	cmd.Flags().StringVar(&o.launcher, "launcher", "", "explicit launcher path; skips configured spawn defaults")
+	cmd.Flags().StringVar(&o.prompt, "prompt", "", "text to deliver after the consultation agent is ready")
+	cmd.Flags().StringVar(&o.promptFile, "prompt-file", "", "file containing text to deliver after the consultation agent is ready")
+	cmd.Flags().BoolVar(&o.blank, "blank", false, "explicitly open or relaunch without sending a prompt")
 	cmd.Flags().StringVar(&o.pane, "pane", "", "existing pane to mark and relaunch")
 	cmd.Flags().StringVar(&o.mark, "mark", "", "pane to mark or clear without launching")
 	cmd.Flags().BoolVar(&o.clear, "clear", false, "clear herdarchy-consult=1 from the --mark pane")
@@ -79,11 +92,6 @@ func newTabConsultCmd(env Env) *cobra.Command {
 
 func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	r := reply{command: "tab consult", outcome: OutcomeError}
-	if err := authorizeTabConsult(ctx, env); err != nil {
-		r.failure = err
-		return report(env, o.asJSON, r)
-	}
-
 	mode := "new"
 	if o.mark != "" {
 		mode = "mark"
@@ -91,8 +99,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	if o.pane != "" {
 		mode = "relaunch"
 	}
-	if err := validateTabConsultOptions(o, mode); err != nil {
+	promptText, sendPrompt, err := validateTabConsultOptions(o, mode)
+	if err != nil {
 		r.failure = invalidTabArg(err.Error())
+		return report(env, o.asJSON, r)
+	}
+	if err := authorizeTabConsult(ctx, env); err != nil {
+		r.failure = err
 		return report(env, o.asJSON, r)
 	}
 	client := herdr.Client{Runner: env.Runner}
@@ -279,51 +292,111 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
+	if o.launcherSet && sendPrompt {
+		readyCtx, readyCancel := context.WithTimeout(launchCtx, consultStartupTimeout)
+		_, err := waitForPaneAgent(readyCtx, client, paneID, o.kind)
+		readyCancel()
+		if err != nil {
+			r.failure = tabConsultHerdrFailure("wait for consultation agent in pane "+paneID, err)
+			rollbackLaunch()
+			return report(env, o.asJSON, r)
+		}
+	}
+	if sendPrompt {
+		if err := client.AgentPrompt(launchCtx, paneID, promptText); err != nil {
+			r.failure = tabConsultHerdrFailure("agent prompt for pane "+paneID, err)
+			rollbackLaunch()
+			return report(env, o.asJSON, r)
+		}
+	}
 	syncPaneTabTitle(ctx, env, paneID)
 
 	data := tabConsultJSON{Mode: mode, WorkspaceID: workspaceID, TabID: tabID, PaneID: paneID, Kind: o.kind}
 	return finishTabConsult(env, r, o.asJSON, data, fmt.Sprintf("launched %s consultation agent in pane %s", o.kind, paneID))
 }
 
-func validateTabConsultOptions(o tabConsultOptions, mode string) error {
+func validateTabConsultOptions(o tabConsultOptions, mode string) (string, bool, error) {
 	if o.parseError != "" {
-		return errors.New(o.parseError)
+		return "", false, errors.New(o.parseError)
 	}
 	kindValid := o.kind == "agy" || o.kind == "claude" || o.kind == "codex"
 	if mode == "mark" {
+		if o.promptSet || o.promptFileSet || o.blankSet {
+			return "", false, errors.New("--mark cannot be combined with --prompt, --prompt-file, or --blank")
+		}
 		if strings.TrimSpace(o.mark) == "" || o.pane != "" || o.workspace != "" || o.cwd != "" || o.kind != "" || o.launcherSet || len(o.extraArgs) > 0 {
-			return errors.New("--mark accepts a pane ID, optional --label, and optional --clear")
+			return "", false, errors.New("--mark accepts a pane ID, optional --label, and optional --clear")
 		}
 		if strings.HasPrefix(strings.TrimSpace(o.label), "-") || strings.ContainsFunc(o.label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return errors.New("--label must be plain title text")
+			return "", false, errors.New("--label must be plain title text")
 		}
 		if o.clear && strings.TrimSpace(o.label) != "" {
-			return errors.New("--label cannot be combined with --clear")
+			return "", false, errors.New("--label cannot be combined with --clear")
 		}
-		return nil
+		return "", false, nil
+	}
+	selected := 0
+	if o.promptSet {
+		selected++
+	}
+	if o.promptFileSet {
+		selected++
+	}
+	if o.blankSet {
+		if !o.blank {
+			return "", false, errors.New("--blank must be enabled when specified")
+		}
+		selected++
+	}
+	if selected == 0 {
+		return "", false, errors.New("new or relaunched consultation requires exactly one of --prompt, --prompt-file, or --blank")
+	}
+	if selected > 1 {
+		return "", false, errors.New("choose exactly one of --prompt, --prompt-file, or --blank")
+	}
+	var promptText string
+	sendPrompt := false
+	switch {
+	case o.promptSet:
+		if strings.TrimSpace(o.prompt) == "" {
+			return "", false, errors.New("--prompt must contain non-whitespace text")
+		}
+		promptText, sendPrompt = o.prompt, true
+	case o.promptFileSet:
+		if strings.TrimSpace(o.promptFile) == "" {
+			return "", false, errors.New("--prompt-file requires a path")
+		}
+		content, err := os.ReadFile(o.promptFile)
+		if err != nil {
+			return "", false, fmt.Errorf("read --prompt-file %q: %w", o.promptFile, err)
+		}
+		if strings.TrimSpace(string(content)) == "" {
+			return "", false, fmt.Errorf("--prompt-file %q must contain non-whitespace text", o.promptFile)
+		}
+		promptText, sendPrompt = string(content), true
 	}
 	if o.clear {
-		return errors.New("--clear requires --mark <pane_id>")
+		return "", false, errors.New("--clear requires --mark <pane_id>")
 	}
 	if !kindValid {
-		return errors.New("--kind must be agy, claude, or codex")
+		return "", false, errors.New("--kind must be agy, claude, or codex")
 	}
 	if mode == "relaunch" {
 		if o.mark != "" || o.workspace != "" || o.cwd != "" || o.label != "" {
-			return errors.New("--pane cannot be combined with --workspace, --cwd, or --label")
+			return "", false, errors.New("--pane cannot be combined with --workspace, --cwd, or --label")
 		}
 	} else if strings.TrimSpace(o.cwd) == "" {
-		return errors.New("a new consultation tab requires --cwd")
+		return "", false, errors.New("a new consultation tab requires --cwd")
 	}
 	if o.launcherSet && strings.TrimSpace(o.launcher) == "" {
-		return errors.New("--launcher requires a path")
+		return "", false, errors.New("--launcher requires a path")
 	}
 	for _, value := range []string{o.workspace, o.cwd, o.label, o.pane, o.mark, o.launcher} {
 		if strings.HasPrefix(strings.TrimSpace(value), "-") || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return errors.New("consult values must not start with '-' or contain control characters")
+			return "", false, errors.New("consult values must not start with '-' or contain control characters")
 		}
 	}
-	return nil
+	return promptText, sendPrompt, nil
 }
 
 func authorizeTabConsult(ctx context.Context, env Env) *failure {

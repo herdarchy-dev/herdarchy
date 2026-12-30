@@ -196,7 +196,8 @@ func TestPaneReadAndAgentPrompt(t *testing.T) {
 	if err != nil || pane != "\x1b[0m>\x1b[0m\n" {
 		t.Fatalf("PaneRead = (%q, %v)", pane, err)
 	}
-	if err := c.AgentPrompt(context.Background(), "w1:p2", "Herdarchy: new mail"); err != nil {
+	prompt := "- synthetic first line\n\tsecond line"
+	if err := c.AgentPrompt(context.Background(), "w1:p2", prompt); err != nil {
 		t.Fatalf("AgentPrompt: %v", err)
 	}
 	calls := fake.Calls()
@@ -206,7 +207,7 @@ func TestPaneReadAndAgentPrompt(t *testing.T) {
 	if !slices.Equal(calls[0].Args, []string{"pane", "read", "--source", "visible", "--raw", "w1:p2"}) {
 		t.Fatalf("call 0 = %+v", calls[0])
 	}
-	if !slices.Equal(calls[1].Args, []string{"agent", "prompt", "w1:p2", "Herdarchy: new mail"}) {
+	if !slices.Equal(calls[1].Args, []string{"agent", "prompt", "--", "w1:p2", prompt}) {
 		t.Fatalf("call 1 = %+v", calls[1])
 	}
 }
