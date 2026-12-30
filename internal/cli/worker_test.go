@@ -1226,7 +1226,20 @@ func TestWorkerCollectDefaultsToCloseAndRecoversNotFound(t *testing.T) {
 		t.Fatalf("expected worktree remove on bare collect, calls=%v", runner.calls)
 	}
 
-	// 4. workspace_not_found with an existing checkout falls back to Git removal.
+	// 4. --close closes a worktree workspace but keeps the role collected.
+	if code, _, errOut := runCLI("worker", "spawn", "w-wt-close", "--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/wt-close"); code != ExitOK {
+		t.Fatalf("spawn w-wt-close: code=%d err=%s", code, errOut)
+	}
+	runner.calls = nil
+	code, out, errOut = runCLI("worker", "collect", "w-wt-close", "--close", "--json")
+	if code != ExitOK || !strings.Contains(out, `"state":"collected"`) {
+		t.Fatalf("collect --close w-wt-close: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if !hasCall([]string{"herdr", "workspace", "close", "w99"}) || hasCall([]string{"herdr", "worktree", "remove", "--workspace", "w99"}) {
+		t.Fatalf("--close must keep the worktree after closing its workspace, calls=%v", runner.calls)
+	}
+
+	// 5. workspace_not_found with an existing checkout falls back to Git removal.
 	if code, _, errOut := runCLI("worker", "spawn", "w-wt2", "--kind", "codex", "--implementation", "--repo", "/tmp/repo", "--branch", "feat/wt2"); code != ExitOK {
 		t.Fatalf("spawn w-wt2: code=%d err=%s", code, errOut)
 	}

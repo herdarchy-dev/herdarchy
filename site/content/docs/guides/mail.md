@@ -14,11 +14,11 @@ Each hook delivery folds older eligible notes from the same sender and non-empty
 
 Herdarchy supports four message kinds, each with distinct routing and wake behavior:
 
-| Kind      | Use                                             | Effect                                                      |
-| --------- | ----------------------------------------------- | ----------------------------------------------------------- |
-| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                        |
-| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                  |
-| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                          |
+| Kind      | Use                                             | Effect                                                                               |
+| --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ask`     | Request an answer by a due time.                | Wakes the recipient.                                                                 |
+| `forward` | Pass an open ask or forward up the role chain.  | The answer is relayed back down the chain.                                           |
+| `reply`   | Answer an ask or forward.                       | The recipient can close the reply.                                                   |
 | `note`    | Share information without asking for an answer. | Most notes do not wake the recipient; some system and consultation handoff notes do. |
 
 ## Send an ask or note
@@ -100,14 +100,14 @@ On macOS, `herdarchy service install --every 2m` installs a background LaunchAge
 
 For local `blocked`, `leftover_tab`, and `past_due` episodes about an active Worker under an active Lead, the Lead gets a note first: a waking one for `past_due`, a quiet one for the others. If one remains open for 60 minutes, or the Worker/Lead relationship stops qualifying, the next pass sends a waking note to Meta. Patrol sends Meta one note per `lead_stale` episode when an active Lead session reaches 72 hours since role creation, re-spawn, or handoff. It advises a handoff or re-spawn, either of which resets the age.
 
-| Cause          | What it reports                                                                   |
-| -------------- | --------------------------------------------------------------------------------- |
-| `user_ask`     | An open ask or forward addressed to you.                                          |
-| `gone`         | An open ask is assigned to a role Herdr no longer lists.                          |
-| `past_due`     | An ask is unanswered or a reply is still open past its due time.                  |
-| `blocked`      | The recipient answered a shown ask with `BLOCKED` or `QUESTION`.                  |
-| `unread`       | A waiting role has unread waking mail for two passes in a row.                    |
-| `silent`       | A waiting role has not filed a response the sender can act on.                    |
-| `hook_failure` | A waiting Codex pane needs hook approval. Approve the hooks, then restart it.     |
+| Cause          | What it reports                                                                                |
+| -------------- | ---------------------------------------------------------------------------------------------- |
+| `user_ask`     | An open ask or forward addressed to you.                                                       |
+| `gone`         | An open ask is assigned to a role Herdr no longer lists.                                       |
+| `past_due`     | An ask or reply is past due for a role that can still act; paused and ended roles are skipped. |
+| `blocked`      | The recipient answered a shown ask with `BLOCKED` or `QUESTION`.                               |
+| `unread`       | A waiting role has unread waking mail for two passes in a row.                                 |
+| `silent`       | A waiting role has not filed a response the sender can act on.                                 |
+| `hook_failure` | A waiting Codex pane needs hook approval. Approve the hooks, then restart it.                  |
 
 These commands and sweep causes cover routine mail operations across roles. For the hook state machine, `StopFailure` and `Interrupt` muting, transient disconnect retries, the 8-Stop cap, and the internals of `wait` and the feed, see [Mail Internals](/docs/architecture/mail-internals/).

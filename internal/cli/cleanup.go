@@ -43,6 +43,19 @@ func retainConsultWorktree(it *cleanupItem, rl store.RoleRecord, consult consult
 	return true
 }
 
+func worktreeRetentionReason(dirty, openPR bool, reason string) string {
+	if dirty {
+		reason = "worktree has uncommitted changes"
+		if openPR {
+			reason += "; a pull request is open"
+		}
+	}
+	if reason == "" {
+		return "worktree must be retained"
+	}
+	return reason
+}
+
 type cleanupJSON struct {
 	Items []cleanupItem `json:"items"`
 }
@@ -291,13 +304,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 				if paneID == "" {
 					paneID = rl.PaneID
 				}
-				retentionReason := reason
-				if dirty {
-					retentionReason = "worktree has uncommitted changes"
-					if openPR {
-						retentionReason += "; a pull request is open"
-					}
-				}
+				retentionReason := worktreeRetentionReason(dirty, openPR, reason)
 				it.Reason = fmt.Sprintf("retained implementation worktree: %s; close only live pane %s and keep the worktree", retentionReason, paneID)
 				if !force {
 					it.Reason += "; pass --apply --force to apply this high-risk action"
@@ -309,7 +316,8 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 				if openPR {
 					next = fmt.Sprintf("use 'herdarchy worker collect %s' to discard it intentionally", rl.Role)
 				}
-				it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", reason, next, it.Reason)
+				retentionReason := worktreeRetentionReason(dirty, openPR, reason)
+				it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", retentionReason, next, it.Reason)
 				return
 			}
 		}
