@@ -38,7 +38,7 @@ func TestPrepareNormalizesAndContainsPaths(t *testing.T) {
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v, want %#v", args, want)
 	}
-	for _, outside := range []string{root + "2", filepath.Join(root, "..", filepath.Base(root)+"2")} {
+	for _, outside := range []string{root + "2", root + string(filepath.Separator) + ".." + string(filepath.Separator) + filepath.Base(root) + "2"} {
 		if got, err := Prepare("codex", outside, []string{root}, nil, home); err != nil || len(got) != 0 {
 			t.Fatalf("outside path %q: args=%v err=%v", outside, got, err)
 		}
