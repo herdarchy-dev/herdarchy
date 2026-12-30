@@ -126,6 +126,23 @@ func TestPlanBodyFileResolutionAndBoundaries(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("cannot create symlink fixture: %v", err)
 	}
+	insideLink := filepath.Join(manifestDir, "inside-absolute-link.md")
+	if err := os.Symlink(filepath.Join(manifestDir, "body.md"), insideLink); err != nil {
+		t.Fatalf("create in-directory symlink fixture: %v", err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeManifest, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePlanJSON(t, path, planManifest{PlanID: "p", Steps: []planStep{{ID: "a", To: "w1", BodyFile: "inside-absolute-link.md"}}})
+	got, err = readPlan(relativeManifest)
+	if err != nil || got.Steps[0].Body != "body from file" {
+		t.Fatalf("readPlan with relative manifest and in-directory absolute symlink = %#v, %v", got, err)
+	}
 	empty := filepath.Join(manifestDir, "empty.md")
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)

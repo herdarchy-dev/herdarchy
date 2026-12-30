@@ -164,7 +164,11 @@ func readPlan(path string) (planManifest, error) {
 }
 
 func resolvePlanBodyFiles(manifestPath string, m *planManifest) error {
-	root, err := filepath.EvalSymlinks(filepath.Dir(manifestPath))
+	root, err := filepath.Abs(filepath.Dir(manifestPath))
+	if err != nil {
+		return fmt.Errorf("resolve manifest directory: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("resolve manifest directory: %w", err)
 	}
@@ -223,12 +227,7 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 		if s.Kind != store.KindAsk && s.Kind != store.KindNote {
 			return nil, fmt.Errorf("invalid kind in step %q", s.ID)
 		}
-		inline := strings.TrimSpace(s.Body) != ""
-		bodyFile := strings.TrimSpace(s.BodyFile) != ""
-		if inline == bodyFile {
-			return nil, fmt.Errorf("step %q must set exactly one of body or body_file", s.ID)
-		}
-		if bodyFile {
+		if strings.TrimSpace(s.BodyFile) != "" {
 			return nil, fmt.Errorf("body_file for step %q was not resolved", s.ID)
 		}
 		s.Body = strings.TrimSpace(s.Body)
@@ -367,20 +366,23 @@ func planOutput(env Env, cmd, format string, asJSON bool, manifest planManifest,
 	if messageIDs == nil {
 		messageIDs = []string{}
 	}
-	data := map[string]any{"plan_id": manifest.PlanID, "dry_run": dry, "idempotent": same, "steps": make([]map[string]any, 0, len(steps)), "message_ids": messageIDs}
-	stepData := data["steps"].([]map[string]any)
-	for _, step := range steps {
-		stepData = append(stepData, map[string]any{"id": step.ID, "task_id": step.taskID, "to": step.To, "kind": step.Kind, "after": step.providers})
-	}
-	data["steps"] = stepData
 	graph := ""
 	if format == "mermaid" {
 		graph = renderPlanMermaid(steps)
-		if asJSON {
-			data["preview"] = graph
-		}
 	}
 	if asJSON {
+		stepData := make([]map[string]any, 0, len(steps))
+		for _, step := range steps {
+			after := slices.Clone(step.providers)
+			if after == nil {
+				after = []string{}
+			}
+			stepData = append(stepData, map[string]any{"id": step.ID, "task_id": step.taskID, "to": step.To, "kind": step.Kind, "after": after})
+		}
+		data := map[string]any{"plan_id": manifest.PlanID, "dry_run": dry, "idempotent": same, "steps": stepData, "message_ids": messageIDs}
+		if format == "mermaid" {
+			data["preview"] = graph
+		}
 		return report(env, true, reply{command: cmd, outcome: OutcomeOK, data: data})
 	}
 	if format == "mermaid" {
