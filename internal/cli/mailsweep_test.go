@@ -542,6 +542,36 @@ func TestMailSweepDropsPastDueReplyFromEndedRole(t *testing.T) {
 	}
 }
 
+func TestMailSweepDropsPastDueForIneligibleRecipient(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{store.RoleClosed, store.RoleCollected, "paused"} {
+		t.Run(state, func(t *testing.T) {
+			r := newActiveReplay(t, hm(t, "09:00:00"), hm(t, "09:02:00"))
+			ask := r.send(metaPane, "--to", "w1", "--ask", "--due", "+1m", "Build the parser")["id"].(string)
+			r.at = hm(t, "09:00:10")
+			if err := store.Write(context.Background(), r.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, r.at, func(tx *store.Tx) error {
+				if state == "paused" {
+					_, err := tx.PauseRole("w1", hm(t, "09:30:00"), "fixture pause")
+					return err
+				}
+				_, err := tx.CollectRole("w1", state == store.RoleClosed, true)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, at := range []string{"09:02:00", "09:04:00"} {
+				lines := r.sweepLinesAt(hm(t, at))
+				if hasSweepLine(lines, ask, string(store.CausePastDue)) {
+					t.Fatalf("ineligible recipient's ask remained past due at %s: %+v", at, lines)
+				}
+				if hasSweepLine(lines, ask, string(store.CauseUnread)) {
+					t.Fatalf("ineligible recipient's ask was reported unread at %s: %+v", at, lines)
+				}
+			}
+		})
+	}
+}
+
 func hasSweepLine(lines []sweepLine, id, cause string) bool {
 	for _, line := range lines {
 		if line.MessageID == id && line.Cause == cause {
@@ -1103,7 +1133,7 @@ func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
 			r := newReplay(t, clock, clock)
 			r.ask("Write the docs")
 			r.showAsks(workerPane)
-			r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
+			storetest.Exec(t, r.storeRoot(), "DELETE FROM roles WHERE role = 'w1'") // An active tracked blocked role files its own BLOCKED ask.
 			r.set("w1", "blocked")
 			r.hookFailurePane(tc.paneOutput)
 			r.passLines(clock.Add(pass))
@@ -1184,7 +1214,7 @@ func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
-	r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
+	storetest.Exec(t, r.storeRoot(), "DELETE FROM roles WHERE role = 'w1'") // An active tracked blocked role files its own BLOCKED ask.
 	for i, s := range []struct {
 		status string
 		want   []string

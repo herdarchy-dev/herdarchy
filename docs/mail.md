@@ -406,7 +406,7 @@ Each finding is assigned a cause that determines when it appears in the Inbox fe
 | -------------- | ------------------------------------------------------------------------------------------ | -------------------------------------- |
 | `user_ask`     | An open ask or forward is addressed to `user`                                              | At once, even if `herdr` does not answer |
 | `gone`         | An open ask is addressed to an agent that `herdr` does not list                            | At once                                |
-| `past_due`     | An open message is past its due time                                                       | At once                                |
+| `past_due`     | An open message is past its due time and its role is sweep-eligible                        | At once                                |
 | `blocked`      | Recipient filed a `BLOCKED` or `QUESTION` note after the ask was shown                     | At once, quoting the verdict line      |
 | `unread`       | A waiting agent has unread waking mail that is not past due                                | On the 2nd consecutive pass            |
 | `hook_failure` | A waiting (`idle`, `done`, or `blocked`) Codex session shows the hook review screen or the existing plugin approval failure | At once; approve hooks and restart the session |
@@ -414,7 +414,7 @@ Each finding is assigned a cause that determines when it appears in the Inbox fe
 
 An agent counts as _waiting_ when `herdr` reports its state as `idle`, `done`, or `blocked`. Each task message produces at most one status row, though a detected hook approval issue can add a separate approval-and-restart finding.
 
-- **`past_due`**: Applies to any unanswered ask or unclosed reply past its deadline. Because `herdr` can continue showing an agent as `working` after it has stopped, agent state never suppresses a `past_due` row.
+- **`past_due`**: Applies to an unanswered ask or unclosed reply past its deadline while the recipient role is active. Paused, collected, or closed recipients are ineligible; a reply is also ineligible when its sender role is paused, collected, or closed. An untracked role, including `meta`, keeps the existing behavior. Because `herdr` can continue showing an agent as `working` after it has stopped, live agent state never suppresses a `past_due` row.
 - **`unread`**: Covers unread waking mail that is not yet past due. One row per agent aggregates all of that agent's unread waking mail and reports the timestamp of the oldest unread message (measuring from the return time for asks returned to unread). For `meta`, the row reports that `meta` is not listening.
 - **`silent`**: Applies to non-`meta` agents under the rules in [When an agent is silent](#when-an-agent-is-silent).
 
@@ -435,7 +435,7 @@ When a waiting agent has no qualifying background work, `mail sweep` reports `si
 
 ### When herdr does not answer
 
-When `herdr agent list` fails, `mail sweep` still evaluates `user_ask` and `past_due` because neither requires live `herdr` state: `user_ask` rows appear immediately and `past_due` rows appear on the first pass after their due time.
+When `herdr agent list` fails, `mail sweep` still evaluates `user_ask` and `past_due` because neither requires live `herdr` state: `user_ask` rows appear immediately and eligible roles' `past_due` rows appear on the first pass after their due time. Stored role lifecycle state still determines `past_due` eligibility.
 
 The pass also recomputes `blocked` rows from stored notes, while preserving any `gone`, `unread`, `hook_failure`, and `silent` rows already present in the previous feed (along with their pass counts), even if the underlying mail was answered in the meantime. If the existing feed cannot be read, no prior rows are retained.
 

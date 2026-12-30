@@ -18,6 +18,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/reconcile"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
@@ -419,8 +420,9 @@ func syncIdleWorkerModelNames(ctx context.Context, env Env, d deployment, agents
 	roles := map[string]store.RoleRecord{}
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		list, err := s.Roles()
+		now := env.Now()
 		for _, role := range list {
-			if role.State == store.RoleActive && role.Tier == store.TierWorker && role.Machine == d.local.MachineID {
+			if reconcile.NormalizeRoleState(role, now) == reconcile.RoleActive && role.Tier == store.TierWorker && role.Machine == d.local.MachineID {
 				roles[role.Role] = role
 			}
 		}
@@ -597,16 +599,53 @@ type sweepFinding struct {
 
 // sweeper applies the sweep rules to one snapshot.
 type sweeper struct {
-	s     *store.Snapshot
-	roles herdr.Roles
+	s          *store.Snapshot
+	roles      herdr.Roles
+	roleStates map[string]reconcile.RoleState
 	// hookFailed: roles whose panes, read before the pass, show the hook failure.
 	hookFailed map[string]bool
 	now        time.Time
 	outbound   map[string]string
-	paused     map[string]bool
 	// taken prevents task-status findings from reusing a message.
 	taken map[string]bool
 	found []sweepFinding
+}
+
+func (p *sweeper) roleState(role string) (reconcile.RoleState, error) {
+	if state, ok := p.roleStates[role]; ok {
+		return state, nil
+	}
+	record, ok, err := p.s.Role(role)
+	if err != nil {
+		return "", err
+	}
+	state := reconcile.RoleActive
+	if ok {
+		state = reconcile.NormalizeRoleState(record, p.now)
+	}
+	if p.roleStates == nil {
+		p.roleStates = make(map[string]reconcile.RoleState)
+	}
+	p.roleStates[role] = state
+	return state, nil
+}
+
+func (p *sweeper) liveState(role string) reconcile.LiveState {
+	status, present := p.roles[role]
+	return reconcile.NormalizeLiveState(string(status), present, false)
+}
+
+func (p *sweeper) sweepDecision(role string, live reconcile.LiveState) (reconcile.Decision, error) {
+	state, err := p.roleState(role)
+	if err != nil {
+		return reconcile.Decision{}, err
+	}
+	return reconcile.Decide(state, live, reconcile.WorktreeNone, reconcile.RoleFacts{}), nil
+}
+
+func (p *sweeper) sweepEligible(role string) (bool, error) {
+	decision, err := p.sweepDecision(role, p.liveState(role))
+	return decision.Sweep.Eligible, err
 }
 
 // sweepFindings returns the findings of a pass at now, in the order of the
@@ -624,13 +663,11 @@ func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]b
 	if err != nil {
 		return nil, err
 	}
-	paused := map[string]bool{}
+	roleStates := make(map[string]reconcile.RoleState, len(rolesRec))
 	for _, r := range rolesRec {
-		if r.State == store.RoleActive && r.IsPausedAt(now) {
-			paused[r.Role] = true
-		}
+		roleStates[r.Role] = reconcile.NormalizeRoleState(r, now)
 	}
-	p := &sweeper{s: s, roles: roles, hookFailed: hookFailed, now: now, outbound: outbound, paused: paused, taken: map[string]bool{}}
+	p := &sweeper{s: s, roles: roles, roleStates: roleStates, hookFailed: hookFailed, now: now, outbound: outbound, taken: map[string]bool{}}
 	for _, step := range []func([]store.Message) error{p.userAsk, p.gone, p.pastDue, p.blocked, p.depFailed, p.unread, p.silent} {
 		if err := step(msgs); err != nil {
 			return nil, err
@@ -723,8 +760,8 @@ func (p *sweeper) gone(msgs []store.Message) error {
 		if p.outbound[m.ID] != "" {
 			continue
 		}
-		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) ||
-			m.To == store.User || p.roles.State(m.To) != herdr.Gone {
+		if (m.Kind != store.KindAsk && m.Kind != store.KindForward) || m.To == store.User ||
+			p.liveState(m.To) != reconcile.LiveAbsent {
 			continue
 		}
 		note, err := p.lastNote(m.To)
@@ -757,10 +794,18 @@ func (p *sweeper) unread(msgs []store.Message) error {
 		byRole[m.To] = append(byRole[m.To], m)
 	}
 	for _, role := range order {
-		state := p.roles.State(role)
-		if !state.Waiting() || p.paused[role] {
+		live := p.liveState(role)
+		if live != reconcile.LiveIdle && live != reconcile.LiveDone && live != reconcile.LiveBlocked {
 			continue
 		}
+		eligible, err := p.sweepEligible(role)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			continue
+		}
+		state := herdr.State(live.String())
 		// The line is about the message unread the longest. A message put
 		// back as unread counts from then.
 		unread := byRole[role]
@@ -831,10 +876,19 @@ func (p *sweeper) silent(msgs []store.Message) error {
 	}
 	slices.Sort(names)
 	for _, role := range names {
-		state := p.roles.State(role)
-		if role == store.Meta || store.ValidRole(role) != nil || !state.Waiting() || p.paused[role] {
+		live := p.liveState(role)
+		if role == store.Meta || store.ValidRole(role) != nil ||
+			(live != reconcile.LiveIdle && live != reconcile.LiveDone && live != reconcile.LiveBlocked) {
 			continue
 		}
+		eligible, err := p.sweepEligible(role)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			continue
+		}
+		state := herdr.State(live.String())
 		wait, err := waits(role)
 		if err != nil {
 			return err
@@ -937,12 +991,19 @@ func (p *sweeper) pastDue(msgs []store.Message) error {
 		if m.Due == nil || p.now.Before(*m.Due) || p.taken[m.ID] {
 			continue
 		}
+		recipientEligible, err := p.sweepEligible(m.To)
+		if err != nil {
+			return err
+		}
+		if !recipientEligible {
+			continue
+		}
 		if m.Kind == store.KindReply {
-			sender, ok, err := p.s.Role(m.From)
+			senderEligible, err := p.sweepEligible(m.From)
 			if err != nil {
 				return err
 			}
-			if ok && (sender.State == store.RoleClosed || sender.State == store.RoleCollected) {
+			if !senderEligible {
 				continue
 			}
 		}

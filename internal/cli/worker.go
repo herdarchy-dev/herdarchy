@@ -18,6 +18,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/policy"
+	"github.com/herdarchy-dev/herdarchy/internal/reconcile"
 	"github.com/herdarchy-dev/herdarchy/internal/safefs"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/tabtitle"
@@ -435,7 +436,8 @@ func runWorkerAdopt(ctx context.Context, env Env, o workerAdoptOpts) int {
 				if existing, ok, err := s.Role(newRole); err != nil {
 					return err
 				} else if ok {
-					if existing.State != store.RoleClosed && existing.State != store.RoleCollected {
+					state := reconcile.NormalizeRoleState(existing, env.Now())
+					if state != reconcile.RoleClosed && state != reconcile.RoleCollected {
 						return &store.Error{Code: store.CodeHierarchyRefused, Err: fmt.Errorf("role %q already exists as %s", newRole, existing.State)}
 					}
 					children, err := s.ActiveChildren(newRole)
@@ -1740,7 +1742,18 @@ func runWorkerCollect(ctx context.Context, env Env, name string, keepOpen, close
 		}
 	}
 
-	if shouldMarkClosed {
+	worktreeState := reconcile.WorktreeNone
+	if updated.WorktreePath != "" && !shouldMarkClosed {
+		// ApplyWorktree's dirty-worktree path represents a retained worktree here.
+		worktreeState = reconcile.WorktreeDirty
+	}
+	decision := reconcile.ApplyWorktree(reconcile.Decision{CleanupAction: reconcile.CleanupMarkClosed},
+		reconcile.NormalizeRoleState(updated, env.Now()), reconcile.LiveAbsent, worktreeState, force)
+	if keepOpen {
+		// --keep-open also retains tab roles, which have no worktree state to encode that choice.
+		decision.NextRoleState = reconcile.RoleCollected
+	}
+	if decision.NextRoleState == reconcile.RoleClosed {
 		if err := store.Write(ctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
 			var err error
 			updated, err = tx.CollectRole(name, true, force)
