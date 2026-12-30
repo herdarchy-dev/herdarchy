@@ -1133,7 +1133,7 @@ func TestMailSweepBlockedRoleHookFailure(t *testing.T) {
 			r := newReplay(t, clock, clock)
 			r.ask("Write the docs")
 			r.showAsks(workerPane)
-			r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
+			storetest.Exec(t, r.storeRoot(), "DELETE FROM roles WHERE role = 'w1'") // An active tracked blocked role files its own BLOCKED ask.
 			r.set("w1", "blocked")
 			r.hookFailurePane(tc.paneOutput)
 			r.passLines(clock.Add(pass))
@@ -1214,7 +1214,7 @@ func TestMailSweepSilentNeedsTwoPassesInARow(t *testing.T) {
 	r := newReplay(t, clock, clock)
 	r.ask("Write the docs")
 	r.showAsks(workerPane)
-	r.closeRoles("w1") // An active blocked role files its own BLOCKED ask.
+	storetest.Exec(t, r.storeRoot(), "DELETE FROM roles WHERE role = 'w1'") // An active tracked blocked role files its own BLOCKED ask.
 	for i, s := range []struct {
 		status string
 		want   []string
