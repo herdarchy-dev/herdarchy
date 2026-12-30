@@ -10,20 +10,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Prepare adds only the trust state needed for a cwd covered by roots.
-func Prepare(kind, cwd string, roots, args []string) ([]string, error) {
-	if len(roots) == 0 {
+func Prepare(kind, cwd string, roots, args []string, home string) ([]string, error) {
+	if len(roots) == 0 || cwd == "" {
 		return args, nil
 	}
-	target, err := normalizePath(cwd)
+	target, err := normalizePath(cwd, home)
 	if err != nil {
 		return nil, err
 	}
 	inside := false
 	for _, root := range roots {
-		resolved, err := normalizePath(root)
+		resolved, err := normalizePath(root, home)
 		if err != nil {
 			return nil, fmt.Errorf("resolve trusted root: %w", err)
 		}
@@ -37,9 +38,9 @@ func Prepare(kind, cwd string, roots, args []string) ([]string, error) {
 	}
 	switch kind {
 	case "agy":
-		return args, addAgyWorkspace(target)
+		return args, addAgyWorkspace(home, target)
 	case "claude":
-		return args, addClaudeProject(target)
+		return args, addClaudeProject(home, target)
 	case "codex":
 		key := "projects." + strconv.Quote(target) + ".trust_level"
 		index := slices.Index(args, "--")
@@ -52,14 +53,13 @@ func Prepare(kind, cwd string, roots, args []string) ([]string, error) {
 	}
 }
 
-func normalizePath(path string) (string, error) {
+func normalizePath(path, home string) (string, error) {
 	if path == "" || strings.ContainsRune(path, '\x00') {
 		return "", errors.New("path is empty or contains NUL")
 	}
 	if path == "~" || strings.HasPrefix(path, "~"+string(filepath.Separator)) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+		if home == "" {
+			return "", errors.New("HOME is empty")
 		}
 		path = filepath.Join(home, strings.TrimLeft(strings.TrimPrefix(path, "~"), string(filepath.Separator)))
 	} else if strings.HasPrefix(path, "~") {
@@ -97,8 +97,8 @@ func contains(root, target string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func addAgyWorkspace(cwd string) error {
-	path, err := settingsPath(".gemini", "antigravity-cli", "settings.json")
+func addAgyWorkspace(home, cwd string) error {
+	path, err := settingsPath(home, ".gemini", "antigravity-cli", "settings.json")
 	if err != nil {
 		return err
 	}
@@ -119,8 +119,8 @@ func addAgyWorkspace(cwd string) error {
 	})
 }
 
-func addClaudeProject(cwd string) error {
-	path, err := settingsPath(".claude.json")
+func addClaudeProject(home, cwd string) error {
+	path, err := settingsPath(home, ".claude.json")
 	if err != nil {
 		return err
 	}
@@ -153,12 +153,27 @@ func addClaudeProject(cwd string) error {
 	})
 }
 
-func settingsPath(parts ...string) (string, error) {
-	home, err := os.UserHomeDir()
-	return filepath.Join(append([]string{home}, parts...)...), err
+func settingsPath(home string, parts ...string) (string, error) {
+	if home == "" {
+		return "", errors.New("HOME is empty")
+	}
+	return filepath.Join(append([]string{home}, parts...)...), nil
 }
 
 func updateJSON(path string, change func(map[string]json.RawMessage) (bool, error)) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	lock, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	mode := fs.FileMode(0o600)
 	root := make(map[string]json.RawMessage)
 	info, err := os.Lstat(path)
@@ -201,6 +216,9 @@ func atomicReplace(path string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
 		return err
 	}
 	if err = tmp.Close(); err != nil {

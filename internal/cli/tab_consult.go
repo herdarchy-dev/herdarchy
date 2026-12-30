@@ -256,7 +256,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	args, r.failure = prepareSpawnTrust(o.kind, cwd, trustedRoots, args)
+	args, r.failure = prepareSpawnTrust(o.kind, cwd, trustedRoots, args, env.Getenv)
 	if r.failure != nil {
 		rollbackLaunch()
 		return report(env, o.asJSON, r)

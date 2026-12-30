@@ -202,7 +202,7 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 		}
 	}
 
-	effectiveArgs, r.failure = prepareSpawnTrust(current.TargetKind, cwd, d.cfg.Spawn.TrustedRoots, effectiveArgs)
+	effectiveArgs, r.failure = prepareSpawnTrust(current.TargetKind, cwd, d.cfg.Spawn.TrustedRoots, effectiveArgs, env.Getenv)
 	if r.failure != nil {
 		cleanupOnFail()
 		return report(env, asJSON, r)

@@ -1200,7 +1200,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	} else if trustCWD == "" {
 		trustCWD = parentAgent.CWD
 	}
-	o.extraArgs, r.failure = prepareSpawnTrust(o.kind, trustCWD, d.cfg.Spawn.TrustedRoots, o.extraArgs)
+	o.extraArgs, r.failure = prepareSpawnTrust(o.kind, trustCWD, d.cfg.Spawn.TrustedRoots, o.extraArgs, env.Getenv)
 	if r.failure != nil {
 		cleanupOnFail()
 		return report(env, o.asJSON, r)

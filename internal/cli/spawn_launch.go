@@ -127,8 +127,12 @@ func spawnPaneEnv(launch config.SpawnLaunch) []string {
 	return env
 }
 
-func prepareSpawnTrust(kind, cwd string, roots, args []string) ([]string, *failure) {
-	prepared, err := spawntrust.Prepare(kind, cwd, roots, args)
+func prepareSpawnTrust(kind, cwd string, roots, args []string, getenv func(string) string) ([]string, *failure) {
+	home := ""
+	if getenv != nil {
+		home = getenv("HOME")
+	}
+	prepared, err := spawntrust.Prepare(kind, cwd, roots, args, home)
 	if err == nil {
 		return prepared, nil
 	}
