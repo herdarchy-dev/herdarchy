@@ -13,6 +13,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/reconcile"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -236,7 +237,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 
 	// planWorktree keeps a worktree that must not be removed. It runs for dry
 	// runs too, so that they report what --apply would do.
-	planWorktree := func(it *cleanupItem, rl store.RoleRecord) {
+	planWorktree := func(it *cleanupItem, rl store.RoleRecord, dirty bool) {
 		if retainConsultWorktree(it, rl, consult) || it.Action != "remove_worktree" {
 			return
 		}
@@ -246,7 +247,65 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 		}
 		safe, reason := guard.canRemove(ctx, rl)
 		openPR := reason == reasonBranchOpenPR || reason == reasonCommitOpenPR
-		if safe || force && !openPR {
+		roleState := reconcile.NormalizeRoleState(rl, env.Now())
+		agent, present := liveAgents[rl.Role]
+		if !present && rl.PaneID != "" {
+			for _, candidate := range cleanupAgents {
+				if candidate.PaneID == rl.PaneID {
+					agent, present = candidate, true
+					break
+				}
+			}
+		}
+		liveState := reconcile.NormalizeLiveState(agent.Status, present, false)
+		worktreeState := reconcile.WorktreeCleanMerged
+		if dirty {
+			worktreeState = reconcile.WorktreeDirty
+		} else if openPR {
+			worktreeState = reconcile.WorktreeCleanOpenPR
+		}
+		idleAge := time.Duration(0)
+		if last := lastActivity[rl.Role]; !last.IsZero() {
+			idleAge = env.Now().Sub(last)
+		}
+		decision := reconcile.Decide(roleState, liveState, worktreeState, reconcile.RoleFacts{
+			Tier: rl.Tier, OpenAsks: openAsks[rl.Role], ActiveKids: activeKids[rl.Role],
+			HasReceivedMsg: hasReceivedMsg[rl.Role], IdleAge: idleAge, IdleLeftoverAfter: silentAfter, Force: force,
+		})
+		if decision.CleanupAction == reconcile.CleanupNoop {
+			it.Action, it.Risk = "keep_worktree", RiskLow
+			it.Reason = "retained worktree because reconciliation found no cleanup action"
+			return
+		}
+		decision = reconcile.ApplyWorktree(decision, roleState, liveState, worktreeState, force)
+		if worktreeState == reconcile.WorktreeDirty || worktreeState == reconcile.WorktreeCleanOpenPR {
+			switch decision.CleanupAction {
+			case reconcile.CleanupClosePaneKeepWorktree:
+				it.Action, it.Risk = string(decision.CleanupAction), string(decision.CleanupRisk)
+				paneID := agent.PaneID
+				if paneID == "" {
+					paneID = rl.PaneID
+				}
+				it.Reason = fmt.Sprintf("retained implementation worktree: %s; close only live pane %s and keep the worktree", reason, paneID)
+				if !force {
+					it.Reason += "; pass --apply --force to apply this high-risk action"
+				}
+				return
+			case reconcile.CleanupKeepWorktree:
+				it.Action, it.Risk = string(decision.CleanupAction), string(decision.CleanupRisk)
+				next := "commit or stash the changes before the worktree can be removed"
+				if openPR {
+					next = fmt.Sprintf("use 'herdarchy worker collect %s' to discard it intentionally", rl.Role)
+				}
+				it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", reason, next, it.Reason)
+				return
+			default:
+				it.Action, it.Risk = "keep_worktree", RiskHigh
+				it.Reason = fmt.Sprintf("retained implementation worktree: %s; reconciliation did not allow removal", reason)
+				return
+			}
+		}
+		if safe || force && !openPR && !dirty {
 			return
 		}
 		it.Risk, it.Action = RiskHigh, "keep_worktree"
@@ -285,6 +344,23 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 					closedSurface = true
 				}
 			}
+		case "close_pane_keep_worktree":
+			if !force {
+				return
+			}
+			paneID := rl.PaneID
+			if agent, ok := liveAgents[rl.Role]; ok && agent.PaneID != "" {
+				paneID = agent.PaneID
+			}
+			if paneID != "" {
+				surface, target = "pane", paneID
+				actionErr = client.PaneClose(ctx, paneID)
+				if errors.Is(actionErr, herdr.ErrNotFound) {
+					actionErr = nil
+				} else if actionErr == nil {
+					closedSurface = true
+				}
+			}
 		case "mark_closed":
 		}
 		if actionErr != nil {
@@ -292,8 +368,14 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 			failures++
 			return
 		}
-		if err := markRoleClosed(ctx, d, env.Now(), rl.Role, useForce); err != nil {
-			it.Error = err.Error()
+		var stateErr error
+		if it.Action == "close_pane_keep_worktree" {
+			stateErr = markRoleCollected(ctx, d, env.Now(), rl.Role, useForce)
+		} else {
+			stateErr = markRoleClosed(ctx, d, env.Now(), rl.Role, useForce)
+		}
+		if stateErr != nil {
+			it.Error = stateErr.Error()
 			failures++
 			return
 		}
@@ -316,13 +398,8 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 		if retainConsultWorktree(it, rl, consult) {
 			return
 		}
-		if dirty && it.Action == "remove_worktree" {
-			it.Action = "keep_worktree"
-			it.Reason += "; commit or stash the changes before it can be removed"
-			return
-		}
 		if !autoCleanup {
-			planWorktree(it, rl)
+			planWorktree(it, rl, dirty)
 		}
 		if apply && force {
 			applyAction(it, rl, true)
@@ -428,7 +505,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 					Reason:       fmt.Sprintf("finished (%s) with 0 open asks, 0 active children, and clean worktree", state),
 					WorktreePath: rl.WorktreePath,
 				}
-				planWorktree(&item, rl)
+				planWorktree(&item, rl, dirty)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -470,7 +547,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 					Reason:       "pane is gone with clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
-				planWorktree(&item, rl)
+				planWorktree(&item, rl, dirty)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -507,7 +584,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 					Reason:       "collected role has clean worktree",
 					WorktreePath: rl.WorktreePath,
 				}
-				planWorktree(&item, rl)
+				planWorktree(&item, rl, dirty)
 				if apply {
 					applyAction(&item, rl, false)
 				}
@@ -587,6 +664,13 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 func markRoleClosed(ctx context.Context, d deployment, now time.Time, role string, force bool) error {
 	return store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 		_, err := tx.CollectRole(role, true, force)
+		return err
+	})
+}
+
+func markRoleCollected(ctx context.Context, d deployment, now time.Time, role string, force bool) error {
+	return store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		_, err := tx.CollectRole(role, false, force)
 		return err
 	})
 }

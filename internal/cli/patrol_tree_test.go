@@ -381,12 +381,17 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 	}
 	dropped := map[string]patrolIssue{}
 	unregistered := map[string]bool{}
+	inactiveLive := map[string]bool{}
 	for _, issue := range report.Issues {
 		switch issue.Kind {
 		case "name_dropped":
 			dropped[issue.Subject] = issue
 		case "unregistered":
 			unregistered[issue.PaneID] = true
+		case "collected_live_pane":
+			inactiveLive[issue.PaneID] = true
+		case "closed_live_pane":
+			inactiveLive[issue.PaneID] = true
 		}
 	}
 	wantDropped := map[string]string{
@@ -406,9 +411,14 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 			t.Errorf("active role pane %s was also reported as unregistered", pane)
 		}
 	}
-	for _, pane := range []string{"w-unknown:p1", "w-collected:p1", "w-closed:p1", "w-remote:p1"} {
+	for _, pane := range []string{"w-unknown:p1", "w-remote:p1"} {
 		if !unregistered[pane] {
 			t.Errorf("unnamed unknown or inactive role pane %s was not unregistered: %+v", pane, report.Issues)
+		}
+	}
+	for _, pane := range []string{"w-collected:p1", "w-closed:p1"} {
+		if !inactiveLive[pane] || unregistered[pane] {
+			t.Errorf("inactive role pane %s should be reconciled without an unregistered duplicate: %+v", pane, report.Issues)
 		}
 	}
 	if h.run("patrol", "--local-only", "--every", "2m", "--json") != ExitOK {

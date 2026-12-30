@@ -48,10 +48,13 @@ func (p prFixture) answer(name string, args []string) ([]byte, error, bool) {
 // in the workspace "ws-"+role, and each lead's workspace has an untracked tab.
 type cleanupTree struct {
 	*harness
-	pr       prFixture
-	removed  []string
-	closed   []string
-	worktree string
+	pr          prFixture
+	removed     []string
+	closed      []string
+	panesClosed []string
+	liveRole    string
+	dirty       bool
+	worktree    string
 }
 
 func newCleanupTree(t *testing.T) *cleanupTree {
@@ -87,6 +90,9 @@ func newCleanupTree(t *testing.T) *cleanupTree {
 		if out, err, ok := c.pr.answer(name, args); ok {
 			return out, err
 		}
+		if name == "git" && c.dirty && len(args) >= 3 && args[2] == "status" {
+			return []byte(" M fixture.txt\n"), nil
+		}
 		if name != "herdr" {
 			return nil, nil
 		}
@@ -101,6 +107,9 @@ func newCleanupTree(t *testing.T) *cleanupTree {
 			} {
 				list = append(list, fmt.Sprintf(`{"name":%q,"agent":"codex","pane_id":"pane-%s","tab_id":"tab-%s","workspace_id":"ws-%s","agent_status":%q}`, a[0], a[0], a[0], a[1], a[2]))
 			}
+			if c.liveRole != "" {
+				list = append(list, fmt.Sprintf(`{"name":%q,"agent":"codex","pane_id":"pane-%s","tab_id":"tab-%s","workspace_id":"ws-%s","agent_status":"idle"}`, c.liveRole, c.liveRole, c.liveRole, c.liveRole))
+			}
 			return []byte(`{"result":{"agents":[` + strings.Join(list, ",") + `]}}`), nil
 		case "workspace list":
 			return []byte(`{"result":{"workspaces":[]}}`), nil
@@ -110,6 +119,8 @@ func newCleanupTree(t *testing.T) *cleanupTree {
 			return []byte(`{"result":{"type":"ok"}}`), os.Remove(filepath.Join(c.worktree, role))
 		case "tab close":
 			c.closed = append(c.closed, target)
+		case "pane close":
+			c.panesClosed = append(c.panesClosed, target)
 		}
 		return nil, nil
 	}
@@ -212,5 +223,35 @@ func TestCleanupScopeFollowsCallerRole(t *testing.T) {
 	c.env["HERDR_PANE_ID"] = "pane-lead-alpha"
 	if code := c.run("mail", "sweep", "--auto-cleanup"); code != ExitOK || !slices.Contains(c.removed, "worker-beta") {
 		t.Fatalf("auto-cleanup exit=%d removed=%v stderr=%s", code, c.removed, c.stderr.String())
+	}
+}
+
+func TestCleanupReconcileKeepsUnsafeWorktreesAndClosesLivePane(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pr    prFixture
+		dirty bool
+	}{
+		{name: "open_pr", pr: prFixture{branchOpen: true}},
+		{name: "dirty", dirty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCleanupTree(t)
+			c.liveRole, c.pr, c.dirty = "worker-alpha", tc.pr, tc.dirty
+			worktree := filepath.Join(c.worktree, "worker-alpha")
+			item := c.item("worker-alpha", "--apply", "--force")
+			if item["action"] != "close_pane_keep_worktree" || item["applied"] != true {
+				t.Fatalf("cleanup item = %v, want applied close_pane_keep_worktree", item)
+			}
+			if !slices.Equal(c.panesClosed, []string{"pane-worker-alpha"}) || len(c.closed) != 0 || slices.Contains(c.removed, "worker-alpha") {
+				t.Fatalf("closed panes=%v closed tabs=%v removed=%v", c.panesClosed, c.closed, c.removed)
+			}
+			if _, err := os.Stat(worktree); err != nil {
+				t.Fatalf("worktree was not preserved: %v", err)
+			}
+			if got := c.rows("SELECT state FROM roles WHERE role='worker-alpha'"); !slices.Contains(got, store.RoleCollected) {
+				t.Fatalf("role state = %v, want collected", got)
+			}
+		})
 	}
 }
