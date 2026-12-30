@@ -45,6 +45,8 @@ herdarchy store init --target local
 herdarchy status
 ```
 
+To pre-trust workspaces only under directories you choose, add `trusted_roots = ["~/projects"]` to private `[spawn]`. Consultation, worker, and handoff launches apply it to their working directory; paths outside those roots receive no trust override. This affects project trust only, not hook or MCP trust.
+
 Running `herdarchy store init` creates the state root automatically if it does not yet exist. The command never overwrites an enrolled store; rerunning it with the same configuration returns the existing store ID.
 
 ## Upgrade the schema

@@ -127,6 +127,7 @@ type ReviewClaudeConfig struct {
 // SpawnConfig holds tier engine policy, the lead kind default, and launch settings for `herdarchy worker spawn`.
 // Like review, it is accepted only in private.toml.
 type SpawnConfig struct {
+	TrustedRoots     []string `toml:"trusted_roots"`
 	MetaAllowedKinds []string `toml:"meta_allowed_kinds"`
 	LeadAllowedKinds []string `toml:"lead_allowed_kinds"`
 	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
@@ -327,6 +328,7 @@ func Default() Config {
 		},
 		Hierarchy: Hierarchy{Mode: policy.ModeWarn},
 		Spawn: SpawnConfig{
+			TrustedRoots:     []string{},
 			MetaAllowedKinds: []string{"agy", "claude"},
 			LeadAllowedKinds: []string{"agy", "claude"},
 		},
@@ -521,6 +523,11 @@ func (c Config) validate() error {
 	}
 	if err := validateAllowedKinds("spawn.lead_allowed_kinds", c.Spawn.LeadAllowedKinds); err != nil {
 		return err
+	}
+	for _, root := range c.Spawn.TrustedRoots {
+		if strings.TrimSpace(root) == "" || hasControl(root) {
+			return errors.New("spawn.trusted_roots entries must be non-empty paths without control characters")
+		}
 	}
 	switch c.Spawn.LeadDefaultKind {
 	case "", "agy", "claude", "codex":

@@ -188,7 +188,25 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 		defer cancel()
 		_ = client.TabClose(cctx, ref.TabID)
 	}
+	if cwd == "" && len(d.cfg.Spawn.TrustedRoots) > 0 {
+		panes, err := client.PaneList(ctx, "")
+		if err != nil {
+			cleanupOnFail()
+			return fail(tabConsultHerdrFailure("pane list", err))
+		}
+		for _, pane := range panes {
+			if pane.PaneID == ref.PaneID {
+				cwd = pane.CWD
+				break
+			}
+		}
+	}
 
+	effectiveArgs, r.failure = prepareSpawnTrust(current.TargetKind, cwd, d.cfg.Spawn.TrustedRoots, effectiveArgs, env.Getenv)
+	if r.failure != nil {
+		cleanupOnFail()
+		return report(env, asJSON, r)
+	}
 	tempName := uniqueHandoffAgentName(id, agents)
 	shellReady, err := selection.start(ctx, client, tempName, current.TargetKind, ref.PaneID, timeout, effectiveArgs)
 	if err != nil {
