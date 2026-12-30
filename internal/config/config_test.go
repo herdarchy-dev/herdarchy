@@ -34,6 +34,9 @@ func TestLoadWithoutFilesReturnsDefaults(t *testing.T) {
 	if cfg.Mail.EffectiveTransientRetryMax() != 2 || cfg.Mail.EffectiveTransientRetryCooldown() != 5*time.Second {
 		t.Fatalf("mail retry defaults = (%d, %s)", cfg.Mail.EffectiveTransientRetryMax(), cfg.Mail.EffectiveTransientRetryCooldown())
 	}
+	if a := cfg.Gate.AutoMerge; len(a.Repos) != 0 || len(a.DenyPaths) != 0 || a.MaxChangedLines != 400 || a.RequireLiveEvidenceForCode == nil || !*a.RequireLiveEvidenceForCode {
+		t.Fatalf("auto_merge defaults = %+v", a)
+	}
 }
 
 func TestLoadGateChezmoiSources(t *testing.T) {
@@ -99,6 +102,7 @@ leads = ["lead-b", "lead-c"]
 		},
 		Mail:      Mail{TransientRetryMax: intPointer(0), TransientRetryCooldownSeconds: intPointer(0)},
 		Worker:    Worker{DiffBudget: 400},
+		Gate:      Default().Gate,
 		Hierarchy: Hierarchy{Mode: "warn"},
 		Review:    Default().Review,
 		Remote:    Default().Remote,
@@ -133,6 +137,11 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"retry max too high":             {"[mail]\ntransient_retry_max = 6\n", "must be between 0 and 5"},
 		"retry cooldown too low":         {"[mail]\ntransient_retry_cooldown_seconds = -1\n", "must be between 0 and 300"},
 		"retry cooldown too high":        {"[mail]\ntransient_retry_cooldown_seconds = 301\n", "must be between 0 and 300"},
+		"empty auto-merge repo":          {"[gate.auto_merge]\nrepos = [\"\"]\n", "gate.auto_merge.repos"},
+		"bad auto-merge repo":            {"[gate.auto_merge]\nrepos = [\"owner/repo/extra\"]\n", "gate.auto_merge.repos"},
+		"empty deny path":                {"[gate.auto_merge]\ndeny_paths = [\"\"]\n", "gate.auto_merge.deny_paths"},
+		"bad deny glob":                  {"[gate.auto_merge]\ndeny_paths = [\"a/[a/b]\"]\n", "invalid glob"},
+		"negative auto-merge limit":      {"[gate.auto_merge]\nmax_changed_lines = -1\n", "max_changed_lines must be >= 0"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -143,6 +152,24 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadAutoMergeAllowsExplicitFalseAndRecursiveGlob(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, PublicFile, "[gate.auto_merge]\nrepos = [\"Example-Org/Example-Repo\"]\ndeny_paths = [\"secrets/**\"]\nrequire_live_evidence_for_code = false\n")
+	cfg, err := Load(dir)
+	if err != nil || cfg.Gate.AutoMerge.RequireLiveEvidenceForCode == nil || *cfg.Gate.AutoMerge.RequireLiveEvidenceForCode {
+		t.Fatalf("Load explicit false: cfg=%+v err=%v", cfg.Gate.AutoMerge, err)
+	}
+	for name, want := range map[string]bool{"secrets": true, "secrets/key": true, "secrets/nested/key": true, "public/key": false} {
+		got, err := cfg.Gate.AutoMerge.DeniesPath(name)
+		if err != nil || got != want {
+			t.Errorf("DeniesPath(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := cfg.Gate.AutoMerge.DeniesPath("../secret"); err == nil {
+		t.Error("parent traversal path was accepted")
 	}
 }
 

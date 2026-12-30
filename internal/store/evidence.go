@@ -246,6 +246,18 @@ func (s *Snapshot) HasFreshPREvidence(target, headSHA string) (bool, *EvidenceRe
 	return true, &ev, nil
 }
 
+// HasPassingEvidence reports whether passing evidence of kind exists for this exact HEAD.
+func (s *Snapshot) HasPassingEvidence(kind, headSHA string) (bool, error) {
+	var found int
+	err := s.tx.QueryRowContext(s.ctx,
+		`SELECT 1 FROM evidence WHERE kind = ? AND head_sha = ? AND status = 'pass' LIMIT 1`, kind, headSHA,
+	).Scan(&found)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return found == 1, err
+}
+
 func scanEvidence(rows *sql.Rows) (EvidenceRecord, error) {
 	var ev EvidenceRecord
 	var ts string
