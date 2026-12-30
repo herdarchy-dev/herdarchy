@@ -3,29 +3,17 @@
 [![CI](https://github.com/herdarchy-dev/herdarchy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/herdarchy-dev/herdarchy/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/herdarchy-dev/herdarchy)](go.mod)
 [![License](https://img.shields.io/github/license/herdarchy-dev/herdarchy)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-read-blue)](https://herdarchy-dev.github.io/herdarchy/docs/)
 
 _Herd your herds._
 
 Herdarchy coordinates coding agents running in [herdr](https://github.com/herdrdev/herdr) panes as one team: a **Meta** that you talk to, a **Task Lead** for each project, and **Workers** that do the work. Agents make the judgment calls, Herdarchy enforces the deterministic checks and mail between them, and herdr owns the terminals and agent processes.
 
-```mermaid
-flowchart TD
-    you(["You"])
-    subgraph panes [Agents in herdr panes]
-        meta["Meta"]
-        leadA["Task Lead"]
-        leadB["Task Lead"]
-        w1["Worker"]
-        w2["Worker"]
-        w3["Worker"]
-    end
-    you ---|talk| meta
-    meta -->|ask| leadA
-    meta -->|ask| leadB
-    leadA -->|ask| w1
-    leadA -->|ask| w2
-    leadB -->|ask| w3
-```
+<p align="center">
+  <img src="docs/diagrams/orchestration.svg" width="800" alt="Herdarchy orchestration: You talk to Meta, Meta delegates to Task Leads, and Leads assign Workers and check their results before reporting back to Meta." />
+</p>
+
+_Illustrated successful run. [D2 source](docs/diagrams/orchestration.d2)._
 
 - **Meta** oversees every project, talks to you, and delegates asks to Task Leads.
 - **Task Lead** plans one project, delegates to Workers, checks their results, and publishes a `due` time while waiting.

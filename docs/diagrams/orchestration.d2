@@ -1,0 +1,222 @@
+# Render with D2 v0.12.1: python3 render.py
+vars: {
+  d2-config: {
+    animate-interval: 2400ms
+    animate-duration: 0ms
+    animate-progress: false
+    pad: 20
+    title: Herdarchy orchestration
+    description: A user asks Meta, which delegates to Task Leads. Leads assign scoped tasks to Workers, check the results and report back to Meta. Each agent runs in a herdr pane.
+  }
+}
+direction: right
+# Keep the outer user-to-herdr spacing independent of the internal graph.
+grid-columns: 2
+grid-gap: 55
+style.fill: "#0D1117"
+
+classes: {
+  role: {
+    width: 142
+    height: 64
+    style: {
+      fill: "#1B2331"
+      stroke: "#64748B"
+      font-color: "#E6EDF3"
+      border-radius: 10
+      font-size: 17
+      stroke-width: 2
+    }
+  }
+  link: {
+    source-arrowhead.shape: none
+    target-arrowhead.shape: none
+    style: {
+      stroke: "#64748B"
+      stroke-width: 2
+    }
+  }
+}
+
+# render.py keeps the avatar square and places the label below
+# after D2 stretches the outer grid cell.
+user: You {
+  shape: image
+  icon: ./user-avatar.svg
+  width: 72
+  height: 72
+  label.near: center-center
+  style: {font-color: "#E6EDF3"; font-size: 17; bold: true}
+}
+# render.py embeds the unmodified official herdr-logo.svg beside this heading.
+herdr: "Agents in herdr panes" {
+  direction: right
+  label.near: top-left
+  style: {
+    fill: "#141B24"
+    stroke: "#64748B"
+    font-color: "#CBD5E1"
+    font-size: 17
+    bold: true
+    stroke-width: 1
+    stroke-dash: 4
+    border-radius: 12
+  }
+  meta: Meta {
+    class: role
+    style: {fill: "#292347"; stroke: "#A78BFA"; bold: true}
+  }
+  lead-a: "Task Lead A" {
+    class: role
+    style: {fill: "#172D49"; stroke: "#60A5FA"; bold: true}
+  }
+  lead-b: "Task Lead B" {
+    class: role
+    style: {fill: "#172D49"; stroke: "#60A5FA"; bold: true}
+  }
+  worker-a: Worker {
+    class: role
+  }
+  worker-b: Worker {
+    class: role
+  }
+  worker-c: Worker {
+    class: role
+  }
+  meta <-> lead-a: {class: link}
+  meta <-> lead-b: {class: link}
+  lead-a <-> worker-a: {class: link}
+  lead-a <-> worker-b: {class: link}
+  lead-b <-> worker-c: {class: link}
+}
+user <-> herdr.meta: {class: link}
+
+phase: "One coordinated team" {
+  shape: rectangle
+  near: bottom-center
+  label.near: center-center
+  width: 500
+  height: 30
+  style: {fill: transparent; stroke-width: 0; font-color: "#E6EDF3"; font-size: 19; bold: true}
+}
+
+steps: {
+  request: {
+    phase.label: "You brief Meta"
+    (user <-> herdr.meta)[0].style.stroke: "#A78BFA"
+    (user <-> herdr.meta)[0].target-arrowhead.shape: triangle
+    (user <-> herdr.meta)[0].icon.style.animated: 4/s
+  }
+  delegate: {
+    phase.label: "Meta delegates to leads"
+    (user <-> herdr.meta)[0].style.stroke: "#64748B"
+    (user <-> herdr.meta)[0].target-arrowhead.shape: none
+    (user <-> herdr.meta)[0].icon.style.animated: false
+    herdr.(meta <-> lead-a)[0].style.stroke: "#60A5FA"
+    herdr.(meta <-> lead-a)[0].target-arrowhead.shape: triangle
+    herdr.(meta <-> lead-a)[0].icon.style.animated: 4/s
+    herdr.(meta <-> lead-b)[0].style.stroke: "#60A5FA"
+    herdr.(meta <-> lead-b)[0].target-arrowhead.shape: triangle
+    herdr.(meta <-> lead-b)[0].icon.style.animated: 4/s
+  }
+  assign: {
+    phase.label: "Leads assign scoped tasks"
+    herdr.(meta <-> lead-a)[0].style.stroke: "#64748B"
+    herdr.(meta <-> lead-a)[0].target-arrowhead.shape: none
+    herdr.(meta <-> lead-a)[0].icon.style.animated: false
+    herdr.(meta <-> lead-b)[0].style.stroke: "#64748B"
+    herdr.(meta <-> lead-b)[0].target-arrowhead.shape: none
+    herdr.(meta <-> lead-b)[0].icon.style.animated: false
+    herdr.(lead-a <-> worker-a)[0].style.stroke: "#60A5FA"
+    herdr.(lead-a <-> worker-a)[0].target-arrowhead.shape: triangle
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 4/s
+    herdr.(lead-a <-> worker-b)[0].style.stroke: "#60A5FA"
+    herdr.(lead-a <-> worker-b)[0].target-arrowhead.shape: triangle
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 4/s
+    herdr.(lead-b <-> worker-c)[0].style.stroke: "#60A5FA"
+    herdr.(lead-b <-> worker-c)[0].target-arrowhead.shape: triangle
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 4/s
+  }
+  # render.py reveals each Working node in the assign board at its first packet arrival.
+  execute: {
+    phase.label: "Workers execute in parallel"
+    herdr.(lead-a <-> worker-a)[0].style.stroke: "#64748B"
+    herdr.(lead-a <-> worker-a)[0].target-arrowhead.shape: none
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: false
+    herdr.(lead-a <-> worker-b)[0].style.stroke: "#64748B"
+    herdr.(lead-a <-> worker-b)[0].target-arrowhead.shape: none
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: false
+    herdr.(lead-b <-> worker-c)[0].style.stroke: "#64748B"
+    herdr.(lead-b <-> worker-c)[0].target-arrowhead.shape: none
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: false
+    herdr.worker-a.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    herdr.worker-b.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    herdr.worker-c.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
+    herdr.worker-a.label: "Worker\nWorking"
+    herdr.worker-a.icon: ./working-spinner.svg
+    herdr.worker-a.icon.near: center-right
+    herdr.worker-a.label.near: center-left
+    herdr.worker-b.label: "Worker\nWorking"
+    herdr.worker-b.icon: ./working-spinner.svg
+    herdr.worker-b.icon.near: center-right
+    herdr.worker-b.label.near: center-left
+    herdr.worker-c.label: "Worker\nWorking"
+    herdr.worker-c.icon: ./working-spinner.svg
+    herdr.worker-c.icon.near: center-right
+    herdr.worker-c.label.near: center-left
+  }
+  results: {
+    phase.label: "Leads check worker results"
+    herdr.worker-a.style: {fill: "#153626"; stroke: "#4ADE80"}
+    herdr.worker-b.style: {fill: "#153626"; stroke: "#4ADE80"}
+    herdr.worker-c.style: {fill: "#153626"; stroke: "#4ADE80"}
+    herdr.worker-a.label: "Worker\nDONE"
+    herdr.worker-a.icon: null
+    herdr.worker-a.label.near: center-center
+    herdr.worker-b.label: "Worker\nDONE"
+    herdr.worker-b.icon: null
+    herdr.worker-b.label.near: center-center
+    herdr.worker-c.label: "Worker\nDONE"
+    herdr.worker-c.icon: null
+    herdr.worker-c.label.near: center-center
+    herdr.(lead-a <-> worker-a)[0].style.stroke: "#4ADE80"
+    herdr.(lead-a <-> worker-a)[0].source-arrowhead.shape: triangle
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 4/s
+    herdr.(lead-a <-> worker-b)[0].style.stroke: "#4ADE80"
+    herdr.(lead-a <-> worker-b)[0].source-arrowhead.shape: triangle
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 4/s
+    herdr.(lead-b <-> worker-c)[0].style.stroke: "#4ADE80"
+    herdr.(lead-b <-> worker-c)[0].source-arrowhead.shape: triangle
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 4/s
+  }
+  report: {
+    phase.label: "Leads report to Meta"
+    herdr.(lead-a <-> worker-a)[0].style.stroke: "#64748B"
+    herdr.(lead-a <-> worker-a)[0].source-arrowhead.shape: none
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: false
+    herdr.(lead-a <-> worker-b)[0].style.stroke: "#64748B"
+    herdr.(lead-a <-> worker-b)[0].source-arrowhead.shape: none
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: false
+    herdr.(lead-b <-> worker-c)[0].style.stroke: "#64748B"
+    herdr.(lead-b <-> worker-c)[0].source-arrowhead.shape: none
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: false
+    herdr.(meta <-> lead-a)[0].style.stroke: "#4ADE80"
+    herdr.(meta <-> lead-a)[0].source-arrowhead.shape: triangle
+    herdr.(meta <-> lead-a)[0].icon.style.animated: 4/s
+    herdr.(meta <-> lead-b)[0].style.stroke: "#4ADE80"
+    herdr.(meta <-> lead-b)[0].source-arrowhead.shape: triangle
+    herdr.(meta <-> lead-b)[0].icon.style.animated: 4/s
+  }
+  complete: {
+    phase.label: "Meta reports to you"
+    herdr.(meta <-> lead-a)[0].style.stroke: "#64748B"
+    herdr.(meta <-> lead-a)[0].source-arrowhead.shape: none
+    herdr.(meta <-> lead-a)[0].icon.style.animated: false
+    herdr.(meta <-> lead-b)[0].style.stroke: "#64748B"
+    herdr.(meta <-> lead-b)[0].source-arrowhead.shape: none
+    herdr.(meta <-> lead-b)[0].icon.style.animated: false
+    (user <-> herdr.meta)[0].style.stroke: "#4ADE80"
+    (user <-> herdr.meta)[0].source-arrowhead.shape: triangle
+    (user <-> herdr.meta)[0].icon.style.animated: 4/s
+  }
+}
