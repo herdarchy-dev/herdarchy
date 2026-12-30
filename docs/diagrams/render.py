@@ -1,6 +1,7 @@
 """Render the README diagram with D2 v0.12.1."""
 
 import base64
+from copy import deepcopy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -90,6 +91,102 @@ def add_herdr_logo(board, logo_uri):
     )
 
 
+def diagram_group(board, identifier):
+    """Find a top-level D2 group by its encoded diagram ID."""
+    encoded = base64.b64encode(identifier.encode()).decode()
+    matches = [
+        group for group in board.findall("svg:g", NS)
+        if encoded in group.get("class", "").split()
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one D2 group for {identifier}")
+    return matches[0]
+
+
+def phase_board(boards, caption):
+    matches = [
+        board for board in boards
+        if diagram_group(board, "phase").find("svg:text", NS).text == caption
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one D2 board for {caption}")
+    return matches[0]
+
+
+def motion_properties(element):
+    return dict(
+        declaration.split(":", 1)
+        for declaration in element.get("style", "").split(";")
+        if declaration.startswith("--d2-icon-")
+    )
+
+
+def synchronize_worker_arrivals(root, boards):
+    """Show the next board's Working state at each first packet arrival.
+
+    D2 v0.12.1 uses a fixed hold time for all boards. Reuse its generated
+    travel times and film clock rather than hard-code per-edge delays.
+    """
+    assign = phase_board(boards, "Leads assign scoped tasks")
+    execute = phase_board(boards, "Workers execute in parallel")
+    rules = []
+    for worker, lead in (
+        ("worker-a", "lead-a"),
+        ("worker-b", "lead-a"),
+        ("worker-c", "lead-b"),
+    ):
+        edge = diagram_group(assign, f"herdr.({lead} &lt;-&gt; {worker})[0]")
+        clock = edge.find(".//svg:g[@class='d2-icon-tour-clock']", NS)
+        if clock is None:
+            raise ValueError(f"Missing animated connection for {worker}")
+        props = motion_properties(clock)
+        start, travel, hold, film = (
+            float(props[f"--d2-icon-{name}"])
+            for name in ("start", "transit", "hold", "film")
+        )
+        trips = clock.findall(".//svg:g[@class='d2-icon-trips']/svg:g", NS)
+        first_departure = min(
+            float(motion_properties(trip)["--d2-icon-origin"])
+            for trip in trips
+        )
+        arrival_time = first_departure + travel
+        if not 0 < arrival_time < hold or not start + arrival_time < film:
+            raise ValueError(f"Unexpected packet timing for {worker}")
+        arrival = 100 * (start + arrival_time) / film
+
+        idle = diagram_group(assign, f"herdr.{worker}")
+        working = deepcopy(diagram_group(execute, f"herdr.{worker}"))
+        idle_rect = idle.find("svg:g[@class='shape']/svg:rect", NS)
+        working_rect = working.find("svg:g[@class='shape']/svg:rect", NS)
+        if any(
+            idle_rect.get(attr) != working_rect.get(attr)
+            for attr in ("x", "y", "width", "height")
+        ) or working.findall(".//*[@id]"):
+            raise ValueError(f"Cannot safely reuse the Working node for {worker}")
+
+        # Both the board and these state switches use the same film duration.
+        # With discrete keyframes there is no blink or intermediate overlap.
+        for node, state, before, after in (
+            (idle, "idle", 1, 0),
+            (working, "working", 0, 1),
+        ):
+            name = f"herdarchy-{worker}-{state}-arrival"
+            node.set("data-herdarchy-arrival-state", state)
+            node.set("opacity", str(before))
+            node.set("style", f"animation:{name} {film:g}s steps(1,end) infinite")
+            rules.append(
+                f"@keyframes {name}{{0%{{opacity:{before}}}"
+                f"{arrival:.12g}%,100%{{opacity:{after}}}}}"
+            )
+        assign.insert(list(assign).index(idle) + 1, working)
+
+    rules.append(
+        "@media(prefers-reduced-motion:reduce){"
+        "[data-herdarchy-arrival-state]{animation:none!important}}"
+    )
+    ET.SubElement(root, f"{{{SVG_NS}}}style").text = "\n".join(rules)
+
+
 def main():
     version = subprocess.check_output(["d2", "--version"], text=True).strip()
     if version != "v0.12.1":
@@ -108,7 +205,9 @@ def main():
             ["d2", "orchestration.d2", str(output)], cwd=DIRECTORY, check=True
         )
         tree = ET.parse(output)
-        for board in tree.getroot().find("svg:svg", NS).findall("svg:g", NS):
+        root = tree.getroot()
+        boards = root.find("svg:svg", NS).findall("svg:g", NS)
+        for board in boards:
             layout_user_avatar(board)
             add_herdr_logo(board, logo_uri)
         count = 0
@@ -122,6 +221,7 @@ def main():
                 count += 1
         if not count:
             raise SystemExit("D2 output did not contain the animated spinner")
+        synchronize_worker_arrivals(root, boards)
         tree.write(
             DIRECTORY / "orchestration.svg", encoding="utf-8", xml_declaration=True
         )

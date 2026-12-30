@@ -137,6 +137,7 @@ steps: {
     herdr.(lead-b <-> worker-c)[0].target-arrowhead.shape: triangle
     herdr.(lead-b <-> worker-c)[0].icon.style.animated: 4/s
   }
+  # render.py reveals each Working node in the assign board at its first packet arrival.
   execute: {
     phase.label: "Workers execute in parallel"
     herdr.(lead-a <-> worker-a)[0].style.stroke: "#64748B"
