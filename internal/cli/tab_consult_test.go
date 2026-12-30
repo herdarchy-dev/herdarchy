@@ -164,7 +164,7 @@ func TestTabConsultPromptAndPromptFileDeliverExactText(t *testing.T) {
 			if code := h.run(args...); code != ExitOK {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 			}
-			if !slices.Equal(promptCall, []string{"agent", "prompt", "--", tc.paneID, prompt}) {
+			if !slices.Equal(promptCall, []string{"agent", "prompt", tc.paneID, prompt}) {
 				t.Fatalf("prompt call = %q", promptCall)
 			}
 		})

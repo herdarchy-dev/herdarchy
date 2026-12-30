@@ -214,7 +214,7 @@ func TestPaneReadAndAgentPrompt(t *testing.T) {
 	if !slices.Equal(calls[1].Args, []string{"agent", "prompt", "w1:p2", normalPrompt}) {
 		t.Fatalf("call 1 = %+v", calls[1])
 	}
-	if !slices.Equal(calls[2].Args, []string{"agent", "prompt", "--", "w1:p2", prompt}) {
+	if !slices.Equal(calls[2].Args, []string{"agent", "prompt", "w1:p2", prompt}) {
 		t.Fatalf("call 2 = %+v", calls[2])
 	}
 }

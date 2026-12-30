@@ -236,11 +236,7 @@ func (c Client) PaneProcessInfo(ctx context.Context, paneID string) ([]Process, 
 // AgentPrompt submits text to target via `herdr agent prompt`.
 // Every failure wraps ErrUnavailable.
 func (c Client) AgentPrompt(ctx context.Context, target, text string) error {
-	args := []string{"agent", "prompt"}
-	if strings.HasPrefix(text, "-") {
-		args = append(args, "--")
-	}
-	args = append(args, target, text)
+	args := []string{"agent", "prompt", target, text}
 	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
 		return fmt.Errorf("%w: agent prompt %s: %v", ErrUnavailable, target, err)
 	}
