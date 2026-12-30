@@ -275,7 +275,7 @@ func evaluatePendingPRs(ctx context.Context, env Env, d deployment, actor string
 				result.Warnings = append(result.Warnings, ref+": unexpected PR state "+view.State)
 			}
 		}
-		if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
+		if err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake, deferSlots: true}, func(tx *store.Tx) error {
 			n, err := tx.ObserveDepProvider(ref, state, observed, fingerprint, detail, actor)
 			result.Updated += n
 			return err

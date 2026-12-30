@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,4 +48,32 @@ func TestDepEvalPRLifecycleAndFailedSweep(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDepEvalPromotesSlotWaitersInGlobalFIFOOrder(t *testing.T) {
+	h := newDepWakeHarness(t)
+	h.storeWrite(func(tx *store.Tx) error {
+		if _, err := tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "2", h.now().Add(time.Hour), "limit queue", "test"); err != nil {
+			return err
+		}
+		for _, ref := range []string{"pr:z-example/project#1", "pr:a-example/project#1"} {
+			_, err := tx.Send(store.Message{From: store.Meta, To: "consumer", Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{"slot:codex", ref}}, "test")
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	prior := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "gh" {
+			return []byte(`{"state":"MERGED","mergeCommit":{"oid":"merge"},"headRefOid":"head"}`), nil
+		}
+		return prior(name, args)
+	}
+	if code := h.run("dep", "eval"); code != ExitOK {
+		t.Fatalf("dep eval: %d %s", code, h.stderr.String())
+	}
+	rows := h.rows(`SELECT state FROM messages WHERE kind='ask' ORDER BY seq`)
+	depCheckCLI(t, slices.Equal(rows, []string{"sent", "waiting"}), "PR observations did not preserve global slot FIFO: %v", rows)
 }

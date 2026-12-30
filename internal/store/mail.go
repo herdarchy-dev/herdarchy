@@ -252,11 +252,6 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 				return m, err
 			}
 		}
-		updated, err := t.Message(m.ID)
-		if err != nil {
-			return m, err
-		}
-		m.State, m.Due = updated.State, updated.Due
 	}
 	if err := t.relayBack(m); err != nil {
 		return m, err
@@ -273,11 +268,13 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 	if err := t.evaluateSlots(actor); err != nil {
 		return m, err
 	}
-	updated, err := t.Message(m.ID)
-	if err != nil {
-		return m, err
+	if m.State == StateWaiting {
+		updated, err := t.Message(m.ID)
+		if err != nil {
+			return m, err
+		}
+		m.State, m.Due = updated.State, updated.Due
 	}
-	m.State, m.Due = updated.State, updated.Due
 	return m, nil
 }
 

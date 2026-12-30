@@ -117,7 +117,7 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency edge already exists or is invalid: %v", err)
 	}
 	if evaluate {
-		if p.Kind != "pr" {
+		if p.Kind != "pr" && p.Kind != "slot" {
 			if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
 				return DepEdge{}, err
 			}

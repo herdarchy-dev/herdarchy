@@ -162,7 +162,7 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 
 func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) {
 	root := mailStore(t)
-	var first, second store.Message
+	var first, second, third store.Message
 	key := store.OverrideMaxConcurrentPrefix + "profile:profile-a"
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		_ = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-one", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "claude", SpawnProfile: "profile-a"}))
@@ -170,12 +170,12 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		_ = depValue(tx.SetPolicyOverride(key, "0", mailClock.Add(time.Hour), "pause queue", "test"))
 		first = depValue(tx.Send(depWait("slot:codex", "slot:profile:profile-a"), "test"))
 		second = depValue(tx.Send(depWait("slot:codex"), "test"))
+		third = depValue(tx.Send(depWait("slot:codex"), "test"))
+		depCheck(t, first.State == store.StateWaiting, first)
 		depCheck(t, second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)), second)
+		depCheck(t, third.State == store.StateWaiting, third)
 	})
-	if got := storetest.Rows(t, root, `SELECT state FROM messages ORDER BY seq`); !reflect.DeepEqual(got, []string{store.StateWaiting, store.StateSent}) {
-		t.Fatalf("runtime zero-cap queue = %v", got)
-	}
-	if got := storetest.Rows(t, root, `SELECT provider_ref||'|'||state||'|'||count(*) FROM dep_edges GROUP BY provider_ref,state ORDER BY provider_ref,state`); !reflect.DeepEqual(got, []string{"slot:codex|pending|1", "slot:codex|satisfied|1", "slot:profile:profile-a|pending|1"}) {
+	if got := storetest.Rows(t, root, `SELECT provider_ref||'|'||state||'|'||count(*) FROM dep_edges GROUP BY provider_ref,state ORDER BY provider_ref,state`); !reflect.DeepEqual(got, []string{"slot:codex|pending|2", "slot:codex|satisfied|1", "slot:profile:profile-a|pending|1"}) {
 		t.Fatalf("partial slot reservation = %v", got)
 	}
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
@@ -185,10 +185,10 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		}
 		edge := depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
 		depCheck(t, edge.State == "satisfied", edge)
-		first, second = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID))
+		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
 	})
-	if first.State != store.StateSent || second.State != store.StateSent {
-		t.Fatalf("FIFO release after resume = %s, %s", first.State, second.State)
+	if first.State != store.StateSent || second.State != store.StateSent || third.State != store.StateWaiting {
+		t.Fatalf("FIFO release after resume = %s, %s, %s", first.State, second.State, third.State)
 	}
 }
 

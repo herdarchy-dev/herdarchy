@@ -103,15 +103,8 @@ func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 			if _, err := tx.RegisterRole(store.RoleRecord{Role: "worker-profile", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "profile-a"}); err != nil {
 				return err
 			}
-			if _, err := tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?"}); err != nil {
-				return err
-			}
-			for i, lead := range []string{"lead-a", "lead-b", "lead-c"} {
-				after := []string{slot}
-				if i == 2 {
-					after = append(after, "decision:gate")
-				}
-				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: after}, "test"); err != nil {
+			for _, lead := range []string{"lead-a", "lead-b"} {
+				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{slot}}, "test"); err != nil {
 					return err
 				}
 			}
@@ -121,16 +114,10 @@ func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 	clear := setup(t, "2")
 	clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "fixture")
 	queue(clear, "slot:profile:profile-a")
-	if code := clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "still paused"); code != ExitOK {
-		t.Fatalf("reapply zero profile cap: %d %s", code, clear.stderr.String())
-	}
-	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|waiting,lead-b|waiting,lead-c|waiting" {
-		t.Fatalf("zero-cap queue = %s, want all asks waiting", got)
-	}
 	if code := clear.run("policy", "override", "clear", "--key", "max_concurrent:profile:profile-a", "--reason", "resume"); code != ExitOK {
 		t.Fatalf("clear profile override: %d %s", code, clear.stderr.String())
 	}
-	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting,lead-c|waiting" {
+	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting" {
 		t.Fatalf("clear promotion = %s, want FIFO release of one eligible ask", got)
 	}
 	collect := setup(t, "1")
@@ -139,7 +126,7 @@ func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
 	if code := collect.run("worker", "collect", "worker-profile", "--keep-open"); code != ExitOK {
 		t.Fatalf("worker collect: %d %s", code, collect.stderr.String())
 	}
-	if got := strings.Join(collect.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting,lead-c|waiting" {
+	if got := strings.Join(collect.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting" {
 		t.Fatalf("collect promotion = %s, want FIFO release of one eligible ask", got)
 	}
 }

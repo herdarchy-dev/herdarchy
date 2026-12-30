@@ -224,7 +224,8 @@ type wakeOpts struct {
 	committed func() []string
 	// batch, if set, collects the roles instead of nudging them, so that a
 	// caller with several writes nudges each role once, with nudgeRoles.
-	batch map[string]bool
+	batch      map[string]bool
+	deferSlots bool
 }
 
 // writeAndWake runs fn in a write transaction and, only once it has
@@ -235,13 +236,16 @@ type wakeOpts struct {
 func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o wakeOpts, fn func(*store.Tx) error) error {
 	var unblocked []store.Message
 	var waking []string
+	caps := staticProfileCaps(d)
 	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		tx.SetSlotProfileCaps(staticProfileCaps(d))
+		tx.SetSlotProfileCaps(caps)
 		if err := fn(tx); err != nil {
 			return err
 		}
-		if err := tx.EvaluateSlots(staticProfileCaps(d), "slot evaluation"); err != nil {
-			return err
+		if !o.deferSlots {
+			if err := tx.EvaluateSlots("slot evaluation"); err != nil {
+				return err
+			}
 		}
 		unblocked, waking = tx.UnblockedAsks(), tx.WakingRecipients()
 		return nil

@@ -349,7 +349,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 				return serr
 			}
 		}
-		if err := tx.EvaluateSlots(staticProfileCaps(d), "mail sweep"); err != nil {
+		if err := tx.EvaluateSlots("mail sweep"); err != nil {
 			return err
 		}
 		unblockedAsks = tx.UnblockedAsks()
