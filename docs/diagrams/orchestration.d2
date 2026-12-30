@@ -38,12 +38,15 @@ classes: {
   }
 }
 
+# render.py keeps the avatar square and places the label below
+# after D2 stretches the outer grid cell.
 user: You {
-  shape: person
-  class: role
+  shape: image
+  icon: ./user-avatar.svg
   width: 72
-  label.near: bottom-center
-  style: {fill: "#1B2331"; stroke: "#94A3B8"; bold: true}
+  height: 72
+  label.near: center-center
+  style: {font-color: "#E6EDF3"; font-size: 17; bold: true}
 }
 # render.py embeds the unmodified official herdr-logo.svg beside this heading.
 herdr: "Agents in herdr panes" {

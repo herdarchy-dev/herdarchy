@@ -55,6 +55,19 @@ def layout_spinner(node, moving, image, icon):
     moving.append(svg)
 
 
+def layout_user_avatar(board):
+    """Keep the human avatar square and position its caption below it."""
+    encoded = base64.b64encode(b"user").decode()
+    user = board.find(f"svg:g[@class='{encoded}']", NS)
+    image = user.find("svg:g[@class='shape']/svg:image", NS)
+    label = user.find("svg:text", NS)
+    size = float(image.get("width"))
+    center_y = float(image.get("y")) + float(image.get("height")) / 2
+    image.set("height", f"{size:g}")
+    image.set("y", f"{center_y - size / 2:g}")
+    label.set("y", f"{center_y + size / 2 + 22:g}")
+
+
 def add_herdr_logo(board, logo_uri):
     """Attach the official logo to the runtime boundary's heading."""
     encoded = base64.b64encode(b"herdr").decode()
@@ -96,6 +109,7 @@ def main():
         )
         tree = ET.parse(output)
         for board in tree.getroot().find("svg:svg", NS).findall("svg:g", NS):
+            layout_user_avatar(board)
             add_herdr_logo(board, logo_uri)
         count = 0
         for node in tree.findall(".//svg:g", NS):
