@@ -336,22 +336,12 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 	paneID := env.Getenv("HERDR_PANE_ID")
 	if agentID != "" {
 		resolved, _ := actor.Resolve(actor.ResolveInput{PaneID: paneID, HookAgentID: agentID, HookSessionID: sessionID})
-		if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
+		if actorIsSubagent(resolved) {
 			return hook{noop: true}, nil
 		}
 	}
 	if paneID == "" || env.Getenv("HERDARCHY_REVIEW") == "1" {
 		return hook{}, errNoHook
-	}
-	sessionID = hookSessionID(env, sessionID)
-	agents, agentsErr := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
-	var identity actor.Actor
-	var identityErr error
-	if agentsErr == nil {
-		identity, identityErr = actor.Resolve(actor.ResolveInput{PaneID: paneID, HookSessionID: sessionID, Agents: agents})
-		if identityErr == nil && actor.CapabilitiesOf(identity.Kind).MailHook == actor.MailHookNoop {
-			return hook{noop: true, agents: agents}, nil
-		}
 	}
 	d, f := loadDeployment(env)
 	if f != nil {
@@ -360,11 +350,10 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 		}
 		return hook{}, f
 	}
-	if agentsErr != nil {
-		return hook{}, callerIdentityFailure(agentsErr)
-	}
-	if identityErr != nil {
-		return hook{}, callerIdentityFailure(errCallerSessionCollision)
+	sessionID = hookSessionID(env, sessionID)
+	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	if err != nil {
+		return hook{}, callerIdentityFailure(err)
 	}
 	var resolved actor.Actor
 	var resolveErr error
@@ -395,13 +384,13 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 	if resolveErr != nil {
 		return hook{}, callerIdentityFailure(resolveErr)
 	}
+	if actorIsSubagent(resolved) {
+		return hook{noop: true, agents: agents}, nil
+	}
 	tracked := resolved.Record != nil || resolved.Kind == actor.KindMeta
 	if resolved.StalePane && tracked {
 		recordStalePaneFallback(ctx, env, d, resolved.Role, sessionID)
 		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
-	}
-	if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
-		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, noop: true, agents: agents}, nil
 	}
 	if resolved.StalePane {
 		return hook{}, errNoHook

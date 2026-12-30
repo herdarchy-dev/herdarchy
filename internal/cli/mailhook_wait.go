@@ -54,7 +54,7 @@ func runWaitWithExecutable(
 	defer deadline.Stop()
 	// A waiter that ended while herdr did not answer, or the store was busy,
 	// would leave an idle session that no hook wakes, so it asks again.
-	h, err := resolveHook(ctx, env, in.SessionID)
+	h, err := resolveHookInput(ctx, env, in.SessionID, in.AgentID)
 	for isHerdrDown(err) || isStoreCode(err, store.CodeBusy) {
 		select {
 		case <-ctx.Done():
@@ -66,7 +66,10 @@ func runWaitWithExecutable(
 		if parentPID() != parent {
 			return ExitOK
 		}
-		h, err = resolveHook(ctx, env, in.SessionID)
+		h, err = resolveHookInput(ctx, env, in.SessionID, in.AgentID)
+	}
+	if err == nil && h.noop {
+		return ExitOK
 	}
 	if isStoreCode(err, store.CodeSchemaTooNew) {
 		return restartWaiter(env, func() {})

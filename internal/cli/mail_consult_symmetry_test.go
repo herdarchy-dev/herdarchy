@@ -22,7 +22,8 @@ func newMailConsultSymmetryHarness(t *testing.T, marked bool, name, kind, pane s
 		if command == "herdr" && len(args) > 1 {
 			switch args[0] + " " + args[1] {
 			case "agent list":
-				return []byte(`{"result":{"agents":[{"name":"` + name + `","agent":"` + kind + `","pane_id":"` + symmetryPane + `","agent_status":"idle"}]}}`), nil
+				tokens := map[bool]string{true: `,"tokens":{"herdarchy-consult":"1"}`}[marked]
+				return []byte(`{"result":{"agents":[{"name":"` + name + `","agent":"` + kind + `","pane_id":"` + symmetryPane + `","agent_status":"idle"` + tokens + `}]}}`), nil
 			case "pane read":
 				return []byte(pane), nil
 			}

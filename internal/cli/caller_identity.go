@@ -69,10 +69,7 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	if resolveErr != nil {
 		return store.RoleRecord{}, agents, resolveErr
 	}
-	if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
-		return store.RoleRecord{}, agents, errUnresolvedCaller
-	}
-	if resolved.Role == "" {
+	if resolved.Record == nil && resolved.Kind != actor.KindMeta {
 		return store.RoleRecord{}, agents, errUnresolvedCaller
 	}
 	if resolved.Record != nil {
@@ -102,8 +99,18 @@ func resolveActorInSnapshot(s *store.Snapshot, in actor.ResolveInput) (actor.Act
 	if activeRoleRecordOnPane(roles, in.PaneID, in.LocalMachine).Role != "" && !hasLiveAgentOnPane(in.Agents, in.PaneID) {
 		in.HookSessionID = ""
 	}
+	session := strings.TrimSpace(in.HookSessionID)
+	if session == "" {
+		for i := range in.Agents {
+			live := &in.Agents[i]
+			if live.PaneID == in.PaneID && live.AgentSession != nil {
+				session = live.AgentSession.Value
+				break
+			}
+		}
+	}
 	turns := make(map[string]store.RoleTurn)
-	if strings.TrimSpace(in.HookSessionID) != "" {
+	if session != "" {
 		for _, record := range roles {
 			if record.State != store.RoleActive {
 				continue
@@ -162,7 +169,7 @@ func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, s
 	if resolveErr != nil {
 		return store.RoleRecord{}, resolveErr
 	}
-	if !resolved.StalePane || resolved.Role == "" {
+	if !resolved.StalePane || resolved.Role == "" || (resolved.Record == nil && resolved.Kind != actor.KindMeta) {
 		return store.RoleRecord{}, errUnresolvedCaller
 	}
 	if resolved.Record != nil {

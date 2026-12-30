@@ -276,6 +276,13 @@ func TestSubagentHooksDoNotChangeParentTurnOrAsk(t *testing.T) {
 	}
 	beforeTurn, beforeAsk := h.turn("w1"), h.heldAsk("w1")
 	beforeMessage := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]
+	assertUnchanged := func(label string) {
+		got := []string{h.turn("w1"), h.heldAsk("w1"), h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]}
+		want := []string{beforeTurn, beforeAsk, beforeMessage}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s changed parent state: got %v, want %v", label, got, want)
+		}
+	}
 
 	mark := len(h.commands())
 	claude := h.hook(workerPane, "stop", fixture(t, "stop", map[string]any{
@@ -287,14 +294,11 @@ func TestSubagentHooksDoNotChangeParentTurnOrAsk(t *testing.T) {
 	if got := h.commands()[mark:]; len(got) != 0 {
 		t.Fatalf("Claude subagent hook ran commands: %v", got)
 	}
-	if got := h.turn("w1"); got != beforeTurn {
-		t.Fatalf("Claude subagent changed parent turn to %q, want %q", got, beforeTurn)
-	}
-	if got := h.heldAsk("w1"); got != beforeAsk {
-		t.Fatalf("Claude subagent changed held ask to %q, want %q", got, beforeAsk)
-	}
-	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]; got != beforeMessage {
-		t.Fatalf("Claude subagent changed ask state to %q, want %q", got, beforeMessage)
+	assertUnchanged("Claude subagent")
+
+	wait := h.hook(workerPane, "wait", fixture(t, "stop", map[string]any{"agent_id": "synthetic-subagent"}))
+	if wait != (hookResult{code: ExitOK}) || len(h.commands()) != mark {
+		t.Fatalf("Claude subagent wait = %+v, commands = %v; want silent no-op", wait, h.commands()[mark:])
 	}
 
 	h.answer(`{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_session":{"value":"`+session+`"}}]}}`, nil)
@@ -307,15 +311,7 @@ func TestSubagentHooksDoNotChangeParentTurnOrAsk(t *testing.T) {
 	if got := h.commands()[mark:]; !reflect.DeepEqual(got, []string{"herdr agent list"}) {
 		t.Fatalf("Antigravity subagent hook ran commands beyond identity lookup: %v", got)
 	}
-	if got := h.turn("w1"); got != beforeTurn {
-		t.Fatalf("Antigravity subagent changed parent turn to %q, want %q", got, beforeTurn)
-	}
-	if got := h.heldAsk("w1"); got != beforeAsk {
-		t.Fatalf("Antigravity subagent changed held ask to %q, want %q", got, beforeAsk)
-	}
-	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]; got != beforeMessage {
-		t.Fatalf("Antigravity subagent changed ask state to %q, want %q", got, beforeMessage)
-	}
+	assertUnchanged("Antigravity subagent")
 
 	parent := h.hook(workerPane, "stop", h.turnInput(workerPane, "stop", map[string]any{
 		"last_assistant_message": "DONE: parent finished.",
