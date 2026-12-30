@@ -377,7 +377,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				if turnAge < 0 {
 					turnAge = 0
 				}
-				decision := reconcile.Decide(reconcile.NormalizeRoleState(r, now), liveState, reconcile.WorktreeNone, reconcile.RoleFacts{
+				decision := reconcile.Decide(reconcile.RoleActive, liveState, reconcile.WorktreeNone, reconcile.RoleFacts{
 					Tier: r.Tier, TurnAge: turnAge,
 				})
 				if decision.PatrolKind == "stuck_working" {

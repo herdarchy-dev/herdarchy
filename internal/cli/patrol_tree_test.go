@@ -359,6 +359,16 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 		{Role: "worker-codex-remote-task", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "remote", PaneID: "w-remote:p1"},
 	}
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		oldPaneRole := store.RoleRecord{
+			Role: "worker-codex-z-old-closed-pane", ParentRole: store.Meta, Tier: store.TierWorker,
+			Machine: "local", PaneID: "w-worker:p1",
+		}
+		if _, err := tx.AdoptRole(oldPaneRole); err != nil {
+			return err
+		}
+		if _, err := tx.CollectRole(oldPaneRole.Role, true, false); err != nil {
+			return err
+		}
 		for _, role := range roles {
 			if _, err := tx.AdoptRole(role); err != nil {
 				return err
@@ -420,6 +430,9 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 		if !inactiveLive[pane] || unregistered[pane] {
 			t.Errorf("inactive role pane %s should be reconciled without an unregistered duplicate: %+v", pane, report.Issues)
 		}
+	}
+	if inactiveLive["w-worker:p1"] || unregistered["w-worker:p1"] {
+		t.Errorf("active role pane reused by a closed role was misclassified: %+v", report.Issues)
 	}
 	if h.run("patrol", "--local-only", "--every", "2m", "--json") != ExitOK {
 		t.Fatalf("patrol notice pass: %s", h.stderr.String())

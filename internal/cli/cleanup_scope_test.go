@@ -238,6 +238,9 @@ func TestCleanupReconcileKeepsUnsafeWorktreesAndClosesLivePane(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCleanupTree(t)
 			c.liveRole, c.pr, c.dirty = "worker-alpha", tc.pr, tc.dirty
+			if tc.dirty {
+				c.pr.branchMerged = true
+			}
 			worktree := filepath.Join(c.worktree, "worker-alpha")
 			item := c.item("worker-alpha", "--apply", "--force")
 			if item["action"] != "close_pane_keep_worktree" || item["applied"] != true {
@@ -249,9 +252,27 @@ func TestCleanupReconcileKeepsUnsafeWorktreesAndClosesLivePane(t *testing.T) {
 			if _, err := os.Stat(worktree); err != nil {
 				t.Fatalf("worktree was not preserved: %v", err)
 			}
+			if tc.dirty {
+				reason := item["reason"].(string)
+				if !strings.Contains(reason, "uncommitted changes") || strings.Contains(reason, "branch head was merged") {
+					t.Fatalf("dirty worktree reason = %q, want the dirty changes as the retention cause", reason)
+				}
+			}
 			if got := c.rows("SELECT state FROM roles WHERE role='worker-alpha'"); !slices.Contains(got, store.RoleCollected) {
 				t.Fatalf("role state = %v, want collected", got)
 			}
 		})
+	}
+}
+
+func TestAutoCleanupCountsDirtyWorktreesAsKept(t *testing.T) {
+	c := newCleanupTree(t)
+	c.pr.branchMerged = true
+	c.dirty = true
+	if code := c.run("mail", "sweep", "--auto-cleanup"); code != ExitOK {
+		t.Fatalf("auto-cleanup exit=%d stderr=%s", code, c.stderr.String())
+	}
+	if len(c.removed) != 0 || !strings.Contains(c.stderr.String(), "auto-cleanup applied=0 kept=3 failed=0") {
+		t.Fatalf("auto-cleanup removed=%v stderr=%s, want all dirty worktrees kept and counted", c.removed, c.stderr.String())
 	}
 }

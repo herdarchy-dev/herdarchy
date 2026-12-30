@@ -277,7 +277,6 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 			it.Reason = "retained worktree because reconciliation found no cleanup action"
 			return
 		}
-		decision = reconcile.ApplyWorktree(decision, roleState, liveState, worktreeState, force)
 		if worktreeState == reconcile.WorktreeDirty || worktreeState == reconcile.WorktreeCleanOpenPR {
 			switch decision.CleanupAction {
 			case reconcile.CleanupClosePaneKeepWorktree:
@@ -286,7 +285,14 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 				if paneID == "" {
 					paneID = rl.PaneID
 				}
-				it.Reason = fmt.Sprintf("retained implementation worktree: %s; close only live pane %s and keep the worktree", reason, paneID)
+				retentionReason := reason
+				if dirty {
+					retentionReason = "worktree has uncommitted changes"
+					if openPR {
+						retentionReason += "; a pull request is open"
+					}
+				}
+				it.Reason = fmt.Sprintf("retained implementation worktree: %s; close only live pane %s and keep the worktree", retentionReason, paneID)
 				if !force {
 					it.Reason += "; pass --apply --force to apply this high-risk action"
 				}
@@ -305,7 +311,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 				return
 			}
 		}
-		if safe || force && !openPR && !dirty {
+		if safe || force {
 			return
 		}
 		it.Risk, it.Action = RiskHigh, "keep_worktree"
@@ -313,11 +319,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 			it.Reason = "auto-cleanup retained implementation worktree: " + reason
 			return
 		}
-		next := "pass --apply --force to remove it anyway"
-		if openPR {
-			next = fmt.Sprintf("use 'herdarchy worker collect %s' to discard it intentionally", rl.Role)
-		}
-		it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", reason, next, it.Reason)
+		it.Reason = fmt.Sprintf("retained implementation worktree: %s; pass --apply --force to remove it anyway (%s)", reason, it.Reason)
 	}
 
 	applyAction := func(it *cleanupItem, rl store.RoleRecord, useForce bool) {
@@ -400,6 +402,10 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 		}
 		if !autoCleanup {
 			planWorktree(it, rl, dirty)
+		} else if dirty && it.Action == "remove_worktree" {
+			it.Action, it.Risk = "keep_worktree", RiskHigh
+			it.Reason = "auto-cleanup retained implementation worktree: dirty worktree"
+			return
 		}
 		if apply && force {
 			applyAction(it, rl, true)

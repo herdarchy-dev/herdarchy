@@ -66,12 +66,15 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 	for _, r := range roles {
 		rolesByName[r.Role] = r
 		tracked[r.Role] = true
-		if r.Machine == machineID && r.PaneID != "" {
+		if r.Machine == machineID && r.PaneID != "" && r.State != store.RoleActive {
 			rolesByPane[r.PaneID] = r
 		}
 	}
 	for _, a := range agents {
-		r, knownRole := rolesByPane[a.PaneID]
+		r, knownRole := activeRolesByPane[a.PaneID]
+		if !knownRole {
+			r, knownRole = rolesByPane[a.PaneID]
+		}
 		if !knownRole && a.Name != "" {
 			r, knownRole = rolesByName[a.Name]
 		}
