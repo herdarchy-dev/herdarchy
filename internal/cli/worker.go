@@ -1192,6 +1192,19 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		}
 	}
 
+	trustCWD := cwdAbs
+	if o.implementation {
+		trustCWD = ref.WorktreePath
+	} else if isLead {
+		trustCWD = leadPlacement.Dir
+	} else if trustCWD == "" {
+		trustCWD = parentAgent.CWD
+	}
+	o.extraArgs, r.failure = prepareSpawnTrust(o.kind, trustCWD, d.cfg.Spawn.TrustedRoots, o.extraArgs)
+	if r.failure != nil {
+		cleanupOnFail()
+		return report(env, o.asJSON, r)
+	}
 	shellReady, err := selection.start(ctx, client, o.name, o.kind, ref.PaneID, o.timeout, o.extraArgs)
 	if err != nil {
 		cleanupOnFail()

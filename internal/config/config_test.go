@@ -199,6 +199,9 @@ func TestLoadNamingAndHierarchy(t *testing.T) {
 func TestSpawnLaunchSettings(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, PrivateFile, `
+[spawn]
+trusted_roots = ["~/projects", "/work"]
+
 [spawn.agy]
 pre_command = ["/path/to/launcher", "--ensure-only"]
 env = { EXAMPLE_SETTINGS = "/path/to/settings.json" }
@@ -222,6 +225,9 @@ skip_tier_args = true
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Spawn.TrustedRoots, []string{"~/projects", "/work"}) {
+		t.Fatalf("spawn.trusted_roots = %v", cfg.Spawn.TrustedRoots)
 	}
 	want := SpawnLaunch{
 		PreCommand: []string{"/path/to/launcher", "--ensure-only"},
@@ -249,13 +255,15 @@ skip_tier_args = true
 
 	// Like review, spawn is accepted only in private.toml.
 	pub := t.TempDir()
-	writeFile(t, pub, PublicFile, "[spawn.agy]\nextra_args = [\"--x\"]\n")
+	writeFile(t, pub, PublicFile, "[spawn]\ntrusted_roots = [\"/work\"]\n")
 	if _, err := Load(pub); err == nil || !strings.Contains(err.Error(), "spawn is accepted only in "+PrivateFile) {
 		t.Fatalf("public spawn: error = %v", err)
 	}
 
 	cases := map[string]struct{ text, want string }{
 		"unknown kind":              {"[spawn.other]\nextra_args = []\n", "unknown keys: spawn.other"},
+		"empty trusted root":        {"[spawn]\ntrusted_roots = [\"\"]\n", "spawn.trusted_roots"},
+		"trusted root control":      {"[spawn]\ntrusted_roots = [\"/work\\u0007bad\"]\n", "spawn.trusted_roots"},
 		"unknown key":               {"[spawn.agy]\ncommand = \"agy\"\n", "unknown keys: spawn.agy.command"},
 		"empty program":             {"[spawn.agy]\npre_command = [\"\", \"x\"]\n", "spawn.agy.pre_command"},
 		"env key equals":            {"[spawn.codex]\nenv = { \"A=B\" = \"x\" }\n", "spawn.codex.env"},

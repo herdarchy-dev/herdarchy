@@ -10,6 +10,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/spawntrust"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -124,6 +125,16 @@ func spawnPaneEnv(launch config.SpawnLaunch) []string {
 	}
 	slices.Sort(env)
 	return env
+}
+
+func prepareSpawnTrust(kind, cwd string, roots, args []string) ([]string, *failure) {
+	prepared, err := spawntrust.Prepare(kind, cwd, roots, args)
+	if err == nil {
+		return prepared, nil
+	}
+	return nil, &failure{code: "config_invalid", scope: "config", exit: ExitError,
+		message: fmt.Sprintf("prepare workspace pre-trust: %v", err),
+		next:    "Check [spawn].trusted_roots and the selected agent's trust settings."}
 }
 
 // start removes the launch's unset_env variables from the shell of paneID,

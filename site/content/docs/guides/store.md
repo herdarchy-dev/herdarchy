@@ -39,6 +39,8 @@ lead_allowed_kinds = ["agy", "claude"]
 
 The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. Empty lists, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
 
+To pre-trust workspaces only under directories you choose, add `trusted_roots = ["~/projects"]` to private `[spawn]`. Consultation, worker, and handoff launches apply it to their working directory; paths outside those roots receive no trust override. This affects project trust only, not hook or MCP trust.
+
 ```sh
 chmod 600 ~/.config/herdarchy/private.toml
 herdarchy store init --target local

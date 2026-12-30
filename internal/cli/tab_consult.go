@@ -151,17 +151,18 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 
 	launch := config.SpawnLaunch{}
 	args := slices.Clone(o.extraArgs)
+	configDir, err := xdg.ConfigDir(env.Getenv)
+	if err != nil {
+		r.failure = &failure{code: "config_unavailable", scope: "config", exit: ExitError, message: err.Error(), next: "Check the Herdarchy config directory."}
+		return report(env, o.asJSON, r)
+	}
+	cfg, err := config.Load(configDir)
+	if err != nil {
+		r.failure = &failure{code: "config_invalid", scope: "config", exit: ExitError, message: err.Error(), next: "Fix the Herdarchy config before launching a consultation agent."}
+		return report(env, o.asJSON, r)
+	}
+	trustedRoots := cfg.Spawn.TrustedRoots
 	if !o.launcherSet {
-		configDir, err := xdg.ConfigDir(env.Getenv)
-		if err != nil {
-			r.failure = &failure{code: "config_unavailable", scope: "config", exit: ExitError, message: err.Error(), next: "Check the Herdarchy config directory."}
-			return report(env, o.asJSON, r)
-		}
-		cfg, err := config.Load(configDir)
-		if err != nil {
-			r.failure = &failure{code: "config_invalid", scope: "config", exit: ExitError, message: err.Error(), next: "Fix the Herdarchy config before launching a consultation agent."}
-			return report(env, o.asJSON, r)
-		}
 		launch = cfg.Spawn.For(o.kind)
 		args = append(slices.Clone(launch.ExtraArgs), o.extraArgs...)
 	}
@@ -224,6 +225,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 		for _, pane := range panes {
 			if pane.PaneID == paneID {
 				consultWasMarked = pane.Tokens[consultToken] == "1"
+				cwd = pane.CWD
 				break
 			}
 		}
@@ -253,6 +255,11 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			rollbackLaunch()
 			return report(env, o.asJSON, r)
 		}
+	}
+	args, r.failure = prepareSpawnTrust(o.kind, cwd, trustedRoots, args)
+	if r.failure != nil {
+		rollbackLaunch()
+		return report(env, o.asJSON, r)
 	}
 
 	launchCtx, cancel := context.WithTimeout(ctx, consultStartupTimeout*2)
