@@ -559,8 +559,14 @@ func TestMailSweepDropsPastDueForIneligibleRecipient(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if lines := r.sweepLinesAt(hm(t, "09:02:00")); hasSweepLine(lines, ask, string(store.CausePastDue)) {
-				t.Fatalf("ineligible recipient's ask remained past due: %+v", lines)
+			for _, at := range []string{"09:02:00", "09:04:00"} {
+				lines := r.sweepLinesAt(hm(t, at))
+				if hasSweepLine(lines, ask, string(store.CausePastDue)) {
+					t.Fatalf("ineligible recipient's ask remained past due at %s: %+v", at, lines)
+				}
+				if hasSweepLine(lines, ask, string(store.CauseUnread)) {
+					t.Fatalf("ineligible recipient's ask was reported unread at %s: %+v", at, lines)
+				}
 			}
 		})
 	}

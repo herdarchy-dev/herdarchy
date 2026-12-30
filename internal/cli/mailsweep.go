@@ -648,11 +648,6 @@ func (p *sweeper) sweepEligible(role string) (bool, error) {
 	return decision.Sweep.Eligible, err
 }
 
-func (p *sweeper) rolePaused(role string) (bool, error) {
-	state, err := p.roleState(role)
-	return state == reconcile.RolePaused, err
-}
-
 // sweepFindings returns the findings of a pass at now, in the order of the
 // causes in mailSweepLong, each in the order of its messages or roles.
 func sweepFindings(s *store.Snapshot, roles herdr.Roles, hookFailed map[string]bool, now time.Time) ([]sweepFinding, error) {
@@ -803,11 +798,11 @@ func (p *sweeper) unread(msgs []store.Message) error {
 		if live != reconcile.LiveIdle && live != reconcile.LiveDone && live != reconcile.LiveBlocked {
 			continue
 		}
-		paused, err := p.rolePaused(role)
+		eligible, err := p.sweepEligible(role)
 		if err != nil {
 			return err
 		}
-		if paused {
+		if !eligible {
 			continue
 		}
 		state := herdr.State(live.String())
@@ -886,11 +881,11 @@ func (p *sweeper) silent(msgs []store.Message) error {
 			(live != reconcile.LiveIdle && live != reconcile.LiveDone && live != reconcile.LiveBlocked) {
 			continue
 		}
-		paused, err := p.rolePaused(role)
+		eligible, err := p.sweepEligible(role)
 		if err != nil {
 			return err
 		}
-		if paused {
+		if !eligible {
 			continue
 		}
 		state := herdr.State(live.String())
