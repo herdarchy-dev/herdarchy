@@ -31,6 +31,10 @@ type planStep struct {
 	After     []string `toml:"after" json:"after"`
 	Body      string   `toml:"body" json:"body"`
 	BodyFile  string   `toml:"body_file" json:"body_file"`
+	Preset    string   `toml:"preset" json:"preset"`
+	GateTo    *string  `toml:"gate_to" json:"gate_to"`
+	RolloutTo *string  `toml:"rollout_to" json:"rollout_to"`
+	Decision  *string  `toml:"decision" json:"decision"`
 	taskID    string
 	providers []string
 	dueAt     *time.Time
@@ -81,6 +85,10 @@ func runPlanApply(ctx context.Context, env Env, file string, dry bool, format st
 	if err != nil {
 		return fail(callerIdentityFailure(err))
 	}
+	m, err = expandPlanPresets(m)
+	if err != nil {
+		return fail(planFailure("plan_invalid", err.Error()))
+	}
 	steps, err := normalizePlan(m, caller.Role, now)
 	if err != nil {
 		return fail(planFailure("plan_invalid", err.Error()))
@@ -127,6 +135,108 @@ func runPlanApply(ctx context.Context, env Env, file string, dry bool, format st
 		return fail(f)
 	}
 	return planOutput(env, name, format, jsonOutput, m.PlanID, steps, messageIDs, true, same)
+}
+
+func expandPlanPresets(m planManifest) (planManifest, error) {
+	steps := make([]planStep, 0, len(m.Steps))
+	terminals := make(map[string]string)
+	baseIDs := make(map[string]bool, len(m.Steps))
+	expandedIDs := make(map[string]bool)
+	for _, step := range m.Steps {
+		if baseIDs[step.ID] {
+			return planManifest{}, fmt.Errorf("duplicate step id %q", step.ID)
+		}
+		baseIDs[step.ID] = true
+	}
+	for _, step := range m.Steps {
+		preset := strings.TrimSpace(step.Preset)
+		if preset == "" {
+			if step.GateTo != nil || step.RolloutTo != nil || step.Decision != nil {
+				return planManifest{}, fmt.Errorf("preset-only fields require a preset in step %q", step.ID)
+			}
+			step.After = slices.Clone(step.After)
+			steps = append(steps, step)
+			continue
+		}
+		if preset != "pr-rollout" {
+			return planManifest{}, fmt.Errorf("unknown preset %q in step %q", preset, step.ID)
+		}
+		if strings.TrimSpace(step.ID) == "" {
+			return planManifest{}, fmt.Errorf("preset %q requires a non-empty step id", preset)
+		}
+		if step.Kind == store.KindNote {
+			return planManifest{}, fmt.Errorf("preset %q cannot use kind %q in step %q", preset, step.Kind, step.ID)
+		}
+		if step.Kind != "" && step.Kind != store.KindAsk {
+			return planManifest{}, fmt.Errorf("invalid kind %q for preset %q in step %q", step.Kind, preset, step.ID)
+		}
+		decision := ""
+		if step.Decision != nil {
+			decision = strings.TrimSpace(*step.Decision)
+		}
+		if decision == "" {
+			return planManifest{}, fmt.Errorf("preset %q requires decision in step %q", preset, step.ID)
+		}
+		if !strings.HasPrefix(decision, "decision:") {
+			decision = "decision:" + decision
+		}
+		if _, err := store.ParseDepRef(decision); err != nil {
+			return planManifest{}, fmt.Errorf("invalid decision %q in step %q", decision, step.ID)
+		}
+		gateTo := ""
+		if step.GateTo != nil {
+			gateTo = strings.TrimSpace(*step.GateTo)
+		}
+		if gateTo == "" {
+			gateTo = store.Meta
+		}
+		rolloutTo := ""
+		if step.RolloutTo != nil {
+			rolloutTo = strings.TrimSpace(*step.RolloutTo)
+		}
+		brief := strings.TrimSpace(step.Body)
+		implID := step.ID + "-impl"
+		approveID := step.ID + "-approve-merge"
+		collectID := step.ID + "-merge-and-collect"
+		generated := []planStep{
+			planStep{ID: implID, To: step.To, Kind: store.KindAsk, Due: step.Due, After: slices.Clone(step.After),
+				Body: "Implement this brief:\n\n" + brief + "\n\nProvide local evidence and request an independent review."},
+			planStep{ID: approveID, To: gateTo, Kind: store.KindAsk, Due: step.Due, After: []string{implID},
+				Body: "Request approval to merge under " + decision + "."},
+			planStep{ID: collectID, To: step.To, Kind: store.KindAsk, Due: step.Due, After: []string{approveID, decision},
+				Body: "Merge the approved change and collect the implementation work."},
+		}
+		terminal := collectID
+		if rolloutTo != "" {
+			rolloutID := step.ID + "-rollout"
+			generated = append(generated, planStep{ID: rolloutID, To: rolloutTo, Kind: store.KindAsk, Due: step.Due,
+				After: []string{collectID}, Body: "Roll out the merged change and verify the result."})
+			terminal = rolloutID
+		}
+		for _, expanded := range generated {
+			if baseIDs[expanded.ID] || expandedIDs[expanded.ID] {
+				return planManifest{}, fmt.Errorf("expanded step id %q collides with another step id", expanded.ID)
+			}
+			expandedIDs[expanded.ID] = true
+		}
+		steps = append(steps, generated...)
+		terminals[step.ID] = terminal
+	}
+	for i := range steps {
+		for j, ref := range steps[i].After {
+			if terminal, ok := terminals[ref]; ok {
+				steps[i].After[j] = terminal
+				continue
+			}
+			if taskID, ok := strings.CutPrefix(ref, "task:"+m.PlanID+"/"); ok {
+				if terminal, found := terminals[taskID]; found {
+					steps[i].After[j] = "task:" + m.PlanID + "/" + terminal
+				}
+			}
+		}
+	}
+	m.Steps = steps
+	return m, nil
 }
 
 func readPlan(path string) (planManifest, error) {

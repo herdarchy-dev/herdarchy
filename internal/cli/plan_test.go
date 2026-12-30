@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,8 @@ func planRequire(t *testing.T, ok bool, msg string) {
 		t.Fatal(msg)
 	}
 }
+
+func planString(value string) *string { return &value }
 
 func TestPlanTOMLAndValidation(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "plan.toml")
@@ -248,5 +251,176 @@ func writePlanJSON(t *testing.T, path string, manifest planManifest) {
 	}
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
+	root := t.TempDir()
+	tomlPath := filepath.Join(root, "preset.toml")
+	toml := "plan_id='preset-toml'\n[[steps]]\nid='ship'\nto='w1'\npreset='pr-rollout'\ndecision='review'\nrollout_to='consumer'\nbody='brief'\n"
+	if err := os.WriteFile(tomlPath, []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := readPlan(tomlPath)
+	if err != nil || manifest.Steps[0].Preset != "pr-rollout" {
+		t.Fatalf("TOML preset parse = %#v, %v", manifest, err)
+	}
+	expanded, err := expandPlanPresets(manifest)
+	if err != nil || len(expanded.Steps) != 4 || expanded.Steps[2].After[1] != "decision:review" {
+		t.Fatalf("TOML preset expansion = %#v, %v", expanded, err)
+	}
+
+	jsonPath := filepath.Join(root, "preset.json")
+	writePlanJSON(t, jsonPath, planManifest{PlanID: "preset-json", Steps: []planStep{{
+		ID: "ship", To: "w1", Preset: "pr-rollout", GateTo: planString("lead"), Decision: planString("decision:review"), Body: "brief",
+	}}})
+	manifest, err = readPlan(jsonPath)
+	if err != nil || manifest.Steps[0].Decision == nil || *manifest.Steps[0].Decision != "decision:review" {
+		t.Fatalf("JSON preset parse = %#v, %v", manifest, err)
+	}
+	expanded, err = expandPlanPresets(manifest)
+	if err != nil || expanded.Steps[1].To != "lead" {
+		t.Fatalf("JSON gate_to expansion = %#v, %v", expanded, err)
+	}
+
+	for ext, input := range map[string]string{
+		"toml": "plan_id='p'\n[[steps]]\nid='plain'\nto='w1'\nbody='brief'\ngate_to=''\n",
+		"json": `{"plan_id":"p","steps":[{"id":"plain","to":"w1","body":"brief","gate_to":""}]}`,
+	} {
+		path := filepath.Join(root, "empty-field."+ext)
+		if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		plain, err := readPlan(path)
+		if err != nil {
+			t.Fatalf("read %s empty preset field: %v", ext, err)
+		}
+		if _, err := expandPlanPresets(plain); err == nil {
+			t.Errorf("%s accepted an explicitly empty preset-only field on a plain step", ext)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		step planStep
+	}{
+		{"unknown preset", planStep{ID: "ship", To: "w1", Preset: "unknown", Decision: planString("review"), Body: "brief"}},
+		{"missing decision", planStep{ID: "ship", To: "w1", Preset: "pr-rollout", Body: "brief"}},
+		{"preset field on plain step", planStep{ID: "plain", To: "w1", RolloutTo: planString("target"), Body: "brief"}},
+		{"note preset", planStep{ID: "ship", To: "w1", Kind: "note", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
+		{"invalid kind", planStep{ID: "ship", To: "w1", Kind: "invalid", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
+		{"empty preset id", planStep{To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{tc.step}}); err == nil {
+				t.Fatal("invalid preset accepted")
+			}
+		})
+	}
+
+	manifest = planManifest{PlanID: "p", Steps: []planStep{
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: planString("consumer"), Body: "brief"},
+		{ID: "follow", To: "consumer", After: []string{"ship"}, Body: "follow up"},
+	}}
+	expanded, err = expandPlanPresets(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := normalizePlan(expanded, "lead", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[0].dueAt == nil || steps[0].dueOffset != 30*60*1e9 || steps[1].dueAfter != 1800 || !strings.Contains(steps[0].Body, "brief") || !strings.Contains(steps[0].Body, "local evidence") || !strings.Contains(steps[0].Body, "independent review") {
+		t.Fatalf("preset implementation step lost its brief, evidence, review, or default due: %#v", steps[0])
+	}
+	if !slices.Contains(steps[4].providers, "task:p/ship-rollout") {
+		t.Fatalf("base ID dependency did not resolve to terminal step: %v", steps[4].providers)
+	}
+
+	_, err = expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{
+		{ID: "ship-impl", To: "consumer", Body: "explicit"},
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"},
+	}})
+	if err == nil {
+		t.Fatal("expanded ID collision accepted")
+	}
+	if _, err := expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"},
+		{ID: "ship-impl", To: "w2", Preset: "pr-rollout", Decision: planString("review"), Body: "other"},
+	}}); err == nil {
+		t.Fatal("expanded ID colliding with another preset base ID accepted")
+	}
+}
+
+func TestPlanPresetDryRunGoldenPreviews(t *testing.T) {
+	for _, rollout := range []bool{false, true} {
+		name := "without rollout"
+		var rolloutTarget *string
+		if rollout {
+			name = "with rollout"
+			rolloutTarget = planString("consumer")
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newDepWakeHarness(t)
+			h.env = map[string]string{"HERDR_PANE_ID": leadPane}
+			path := filepath.Join(t.TempDir(), "plan.json")
+			writePlanJSON(t, path, planManifest{PlanID: "p", Steps: []planStep{{
+				ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), RolloutTo: rolloutTarget, Body: "brief",
+			}}})
+			if code := h.run("plan", "apply", "--file", path, "--dry-run", "--format", "mermaid"); code != ExitOK {
+				t.Fatalf("Mermaid preview: code=%d stderr=%q", code, h.stderr.String())
+			}
+			wantMermaid := "flowchart LR\n" +
+				"step0[\"id#58; ship-approve-merge<br/>to#58; meta<br/>kind#58; ask\"]\n" +
+				"step1[\"id#58; ship-impl<br/>to#58; w1<br/>kind#58; ask\"]\n" +
+				"step2[\"id#58; ship-merge-and-collect<br/>to#58; w1<br/>kind#58; ask\"]\n"
+			if rollout {
+				wantMermaid += "step3[\"id#58; ship-rollout<br/>to#58; consumer<br/>kind#58; ask\"]\n"
+			}
+			wantMermaid += "prereq0[\"prerequisite#58; decision#58;review\"]\n" +
+				"prereq0 --> step2\nstep0 --> step2\nstep1 --> step0\n"
+			if rollout {
+				wantMermaid += "step2 --> step3\n"
+			}
+			if got := h.stdout.String(); got != wantMermaid {
+				t.Fatalf("Mermaid snapshot mismatch\n got: %q\nwant: %q", got, wantMermaid)
+			}
+
+			code, doc := h.result("plan", "apply", "--file", path, "--dry-run", "--format", "json")
+			data := doc["data"].(map[string]any)
+			gotJSON, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantJSON := `{"dry_run":true,"idempotent":false,"message_ids":[],"plan_id":"p","steps":[{"after":[],"id":"ship-impl","kind":"ask","task_id":"p/ship-impl","to":"w1"},{"after":["task:p/ship-impl"],"id":"ship-approve-merge","kind":"ask","task_id":"p/ship-approve-merge","to":"meta"},{"after":["decision:review","task:p/ship-approve-merge"],"id":"ship-merge-and-collect","kind":"ask","task_id":"p/ship-merge-and-collect","to":"w1"}`
+			if rollout {
+				wantJSON += `,{"after":["task:p/ship-merge-and-collect"],"id":"ship-rollout","kind":"ask","task_id":"p/ship-rollout","to":"consumer"}`
+			}
+			wantJSON += "]}"
+			if code != ExitOK || string(gotJSON) != wantJSON {
+				t.Fatalf("JSON snapshot mismatch: code=%d\n got: %s\nwant: %s", code, gotJSON, wantJSON)
+			}
+			if h.rows("SELECT count(*) FROM messages")[0] != "0" {
+				t.Fatal("dry-run wrote plan messages")
+			}
+		})
+	}
+}
+
+func TestPlanPresetApplyIsAtomicAndIdempotent(t *testing.T) {
+	h := newDepWakeHarness(t)
+	h.env = map[string]string{"HERDR_PANE_ID": leadPane}
+	path := filepath.Join(t.TempDir(), "plan.json")
+	writePlanJSON(t, path, planManifest{PlanID: "preset-apply", Steps: []planStep{{
+		ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief",
+	}}})
+	code, doc := h.result("plan", "apply", "--file", path)
+	data := doc["data"].(map[string]any)
+	if code != ExitOK || len(data["message_ids"].([]any)) != 3 || h.rows("SELECT count(*) FROM messages")[0] != "3" || h.rows("SELECT count(*) FROM dep_edges")[0] != "3" {
+		t.Fatalf("preset apply did not store its full DAG: code=%d doc=%v", code, doc)
+	}
+	code, again := h.result("plan", "apply", "--file", path)
+	if code != ExitOK || again["data"].(map[string]any)["idempotent"] != true || h.rows("SELECT count(*) FROM messages")[0] != "3" {
+		t.Fatalf("preset re-apply was not an idempotent no-op: code=%d doc=%v", code, again)
 	}
 }
