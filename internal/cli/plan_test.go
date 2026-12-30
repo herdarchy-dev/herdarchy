@@ -184,7 +184,7 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	manifestPath := filepath.Join(root, "plan.json")
 	manifest := planManifest{PlanID: "format-plan", Steps: []planStep{
 		{ID: "b", To: "consumer", After: []string{"a"}, Body: "review"},
-		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12", "slot:codex"}, BodyFile: "work.md"},
+		{ID: "a", To: "consumer", Resource: "codex", After: []string{"pr:example/repo#12"}, BodyFile: "work.md"},
 	}}
 	writePlanJSON(t, manifestPath, manifest)
 
@@ -250,6 +250,16 @@ func TestPlanFormatsAndJSONBodyFileLifecycle(t *testing.T) {
 	againData := again["data"].(map[string]any)
 	if code != ExitOK || againData["idempotent"] != true || !reflect.DeepEqual(againData["message_ids"], ids) || h.rows("SELECT count(*) FROM messages")[0] != "2" {
 		t.Fatalf("idempotent JSON re-apply: code=%d doc=%v", code, again)
+	}
+}
+
+func TestPlanResourceNormalizationDeduplicatesAndValidates(t *testing.T) {
+	steps, err := normalizePlan(planManifest{PlanID: "resource-plan", Steps: []planStep{{ID: "a", To: "worker-a", Resource: "codex", After: []string{"slot:codex"}, Body: "work"}}}, "meta", clock)
+	if err != nil || !reflect.DeepEqual(steps[0].After, []string{"slot:codex"}) {
+		t.Fatalf("resource dependencies = %#v, %v", steps, err)
+	}
+	if _, err := normalizePlan(planManifest{PlanID: "resource-plan", Steps: []planStep{{ID: "a", To: "worker-a", Resource: "not valid", Body: "work"}}}, "meta", clock); err == nil {
+		t.Fatal("invalid resource accepted")
 	}
 }
 

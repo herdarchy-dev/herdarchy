@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,9 +212,11 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	}
 
 	var sent store.Message
+	var unblockedAsks []store.Message
 	var relay store.RelayRecord
 	var taskStatus string
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		tx.SetSlotProfileCaps(staticProfileCaps(d))
 		var werr error
 		sent, werr = tx.Send(m, "mail send")
 		if werr != nil {
@@ -226,12 +229,15 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		if sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}
+		unblockedAsks = tx.UnblockedAsks()
 		return nil
 	})
 	if err != nil {
 		r.failure = storeFailure(err)
 		return report(env, asJSON, r)
 	}
+	unblockedAsks = slices.DeleteFunc(unblockedAsks, func(ask store.Message) bool { return ask.ID == sent.ID })
+	flushOutboundRelays(ctx, env, d, unblockedAsks)
 	if sent.State == store.StateWaiting {
 		r.outcome, r.data = OutcomeOK, remoteSendJSON{Message: toMessageJSON(sent), Machine: rm.Label, RelayID: relay.RelayID}
 		r.human = func(w io.Writer) error {

@@ -15,6 +15,13 @@ type Tx struct {
 	now              time.Time
 	unblockedAsks    []Message
 	wakingRecipients map[string]bool
+	slotProfileCaps  map[string]int
+}
+
+// SetSlotProfileCaps sets the static profile limits used by slot promotion.
+func (t *Tx) SetSlotProfileCaps(caps map[string]int) { t.slotProfileCaps = maps.Clone(caps) }
+func (t *Tx) evaluateSlots(actor string) error {
+	return t.EvaluateSlots(t.slotProfileCaps, actor)
 }
 
 // recordWake notes that role got unread mail that wakes it.

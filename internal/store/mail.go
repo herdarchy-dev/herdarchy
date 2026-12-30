@@ -270,6 +270,14 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			return m, err
 		}
 	}
+	if err := t.evaluateSlots(actor); err != nil {
+		return m, err
+	}
+	updated, err := t.Message(m.ID)
+	if err != nil {
+		return m, err
+	}
+	m.State, m.Due = updated.State, updated.Due
 	return m, nil
 }
 

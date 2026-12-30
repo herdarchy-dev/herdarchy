@@ -284,7 +284,9 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	out := sweepJSON{Feed: filepath.Join(dir, inboxfeed.FileName)}
 	var feedErr error
 	var wrote bool
+	var unblockedAsks []store.Message
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		tx.SetSlotProfileCaps(staticProfileCaps(d))
 		if _, err := tx.ClearExpiredPauses(now); err != nil {
 			return err
 		}
@@ -350,6 +352,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		if err := tx.EvaluateSlots(staticProfileCaps(d), "mail sweep"); err != nil {
 			return err
 		}
+		unblockedAsks = tx.UnblockedAsks()
 		// The feed is written last, so that a failed write leaves the
 		// counts as they were. A commit that fails after it leaves the
 		// feed one pass ahead of the counts, until the next pass.
@@ -370,6 +373,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 		failedPass(dir, seen, now, feedOpts, r.failure, wrote)
 		return report(env, asJSON, r)
 	}
+	flushOutboundRelays(ctx, env, d, unblockedAsks)
 	if herdrErr == nil {
 		notifyBlockedRolesForAgentsBestEffort(ctx, env, d, agents, false)
 		// Before the retries, so that a role whose retry is claimed in this

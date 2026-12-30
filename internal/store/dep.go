@@ -21,7 +21,6 @@ const (
 
 var depPR = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
 var depEvidenceKind = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-var depProfileName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // DepRef is a validated reference to a dependency provider or consumer.
 type DepRef struct{ Kind, Value string }
@@ -57,11 +56,8 @@ func ParseDepRef(s string) (DepRef, error) {
 			return bad()
 		}
 	case "slot":
-		if r.Value != "claude" && r.Value != "codex" && r.Value != "agy" {
-			name, ok := strings.CutPrefix(r.Value, "profile:")
-			if !ok || !depProfileName.MatchString(name) {
-				return bad()
-			}
+		if !ValidOverrideKey(OverrideMaxConcurrentPrefix + r.Value) {
+			return bad()
 		}
 	default:
 		return bad()
@@ -120,9 +116,16 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	if err != nil {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency edge already exists or is invalid: %v", err)
 	}
-	if evaluate && p.Kind != "pr" {
-		if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
-			return DepEdge{}, err
+	if evaluate {
+		if p.Kind != "pr" {
+			if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
+				return DepEdge{}, err
+			}
+		}
+		if p.Kind == "slot" {
+			if err := t.evaluateSlots(e.CreatedBy); err != nil {
+				return DepEdge{}, err
+			}
 		}
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT state, coalesce(bound_fingerprint, '') FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State, &e.BoundFingerprint); err != nil {
 			return DepEdge{}, err

@@ -236,6 +236,7 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 	var unblocked []store.Message
 	var waking []string
 	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
+		tx.SetSlotProfileCaps(staticProfileCaps(d))
 		if err := fn(tx); err != nil {
 			return err
 		}

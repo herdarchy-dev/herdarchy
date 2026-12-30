@@ -170,9 +170,7 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		_ = depValue(tx.SetPolicyOverride(key, "0", mailClock.Add(time.Hour), "pause queue", "test"))
 		first = depValue(tx.Send(depWait("slot:codex", "slot:profile:profile-a"), "test"))
 		second = depValue(tx.Send(depWait("slot:codex"), "test"))
-		if err := tx.EvaluateSlots(map[string]int{"profile-a": 2}, "test"); err != nil {
-			t.Fatal(err)
-		}
+		depCheck(t, second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)), second)
 	})
 	if got := storetest.Rows(t, root, `SELECT state FROM messages ORDER BY seq`); !reflect.DeepEqual(got, []string{store.StateWaiting, store.StateSent}) {
 		t.Fatalf("runtime zero-cap queue = %v", got)
@@ -181,12 +179,12 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		t.Fatalf("partial slot reservation = %v", got)
 	}
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
+		tx.SetSlotProfileCaps(map[string]int{"profile-a": 2})
 		if _, err := tx.ClearPolicyOverride(key, "resume", "test"); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.EvaluateSlots(map[string]int{"profile-a": 2}, "test"); err != nil {
-			t.Fatal(err)
-		}
+		edge := depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
+		depCheck(t, edge.State == "satisfied", edge)
 		first, second = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID))
 	})
 	if first.State != store.StateSent || second.State != store.StateSent {
@@ -196,26 +194,23 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 
 func TestSlotPromotionWaitsForNonSlotPrerequisite(t *testing.T) {
 	root := mailStore(t)
-	var waiting store.Message
+	var parents, waiting [2]store.Message
 	depDo(t, root, mailClock, func(tx *store.Tx) {
-		_ = depValue(tx.AskDecision(store.DecisionRecord{DecisionKey: "gate", Prompt: "Proceed?"}))
-		waiting = depValue(tx.Send(depWait("slot:codex", "decision:gate"), "test"))
-		if err := tx.EvaluateSlots(nil, "test"); err != nil {
-			t.Fatal(err)
+		for i := range parents {
+			parents[i] = depValue(tx.Send(ask("meta", "worker", "root"), "test"))
+			waiting[i] = depValue(tx.Send(depWait("slot:codex", "ask:"+parents[i].ID), "test"))
+			depCheck(t, waiting[i].State == store.StateWaiting, waiting[i])
 		}
 	})
-	if got := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id=?`, waiting.ID); !reflect.DeepEqual(got, []string{store.StateWaiting}) {
-		t.Fatalf("ask with open decision = %v", got)
-	}
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
-		_ = depValue(tx.RecordDecision(store.DecisionRecord{DecisionKey: "gate", Answer: "yes"}))
-		if err := tx.EvaluateSlots(nil, "test"); err != nil {
-			t.Fatal(err)
+		_ = depValue(tx.Reply("worker", parents[0].ID, "done", "test"))
+		_ = depValue(tx.SendOn("worker", parents[1].ID, "done", "test"))
+		depCheck(t, len(tx.UnblockedAsks()) == 2, tx.UnblockedAsks())
+		for _, m := range waiting {
+			got := depValue(tx.Message(m.ID))
+			depCheck(t, got.State == store.StateSent && got.Due.Equal(mailClock.Add(61*time.Second)), got)
 		}
 	})
-	if got := storetest.Rows(t, root, `SELECT state FROM messages WHERE message_id=?`, waiting.ID); !reflect.DeepEqual(got, []string{store.StateSent}) {
-		t.Fatalf("ask after decision = %v", got)
-	}
 }
 
 func TestLocalTaskDependencyStaysPendingUntilEveryRootAskSettles(t *testing.T) {

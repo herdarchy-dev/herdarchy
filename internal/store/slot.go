@@ -93,60 +93,29 @@ func (t *Tx) EvaluateSlots(staticProfiles map[string]int, actor string) error {
 		}
 	}
 
-	promoted := make([]bool, len(candidates))
-	for {
-		heads := make(map[string]int)
-		eligible := make([]bool, len(candidates))
-		for i, candidate := range candidates {
-			if promoted[i] {
-				continue
-			}
-			eligible[i] = true
-			for _, ref := range candidate.providers {
-				if available[ref] == 0 {
-					eligible[i] = false
-					break
-				}
-			}
-			if eligible[i] {
-				for _, ref := range candidate.providers {
-					if _, exists := heads[ref]; !exists {
-						heads[ref] = i
-					}
-				}
+	for _, candidate := range candidates {
+		eligible := true
+		for _, ref := range candidate.providers {
+			if available[ref] == 0 {
+				eligible = false
+				break
 			}
 		}
-		progress := false
-		for i, candidate := range candidates {
-			if !eligible[i] {
-				continue
-			}
-			ready := true
-			for _, ref := range candidate.providers {
-				if heads[ref] != i {
-					ready = false
-					break
-				}
-			}
-			if !ready {
-				continue
-			}
-			if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state='satisfied',updated_at=?
-				WHERE consumer_ref=? AND provider_kind='slot' AND state='pending'`, Stamp(t.now), "ask:"+candidate.id); err != nil {
-				return err
-			}
-			if err := t.evaluateConsumer(candidate.id, actor, ""); err != nil {
-				return err
-			}
-			promoted[i], progress = true, true
-			for _, ref := range candidate.providers {
-				if available[ref] > 0 {
-					available[ref]--
-				}
-			}
+		if !eligible {
+			continue
 		}
-		if !progress {
-			return nil
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE dep_edges SET state='satisfied',updated_at=?
+			WHERE consumer_ref=? AND provider_kind='slot' AND state='pending'`, Stamp(t.now), "ask:"+candidate.id); err != nil {
+			return err
+		}
+		if err := t.evaluateConsumer(candidate.id, actor, ""); err != nil {
+			return err
+		}
+		for _, ref := range candidate.providers {
+			if available[ref] > 0 {
+				available[ref]--
+			}
 		}
 	}
+	return nil
 }
