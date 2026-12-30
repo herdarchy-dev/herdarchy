@@ -198,6 +198,7 @@ func TestCleanupKeepsUnmessagedWorkerDirtyWorktreeEvenWithForce(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var closedPanes []string
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) >= 2 {
 			switch args[0] + " " + args[1] {
@@ -207,6 +208,9 @@ func TestCleanupKeepsUnmessagedWorkerDirtyWorktreeEvenWithForce(t *testing.T) {
 					`{"name":"w-dirty-unmessaged","agent":"codex","pane_id":"w1:p2","tab_id":"w1:t2","agent_status":"done"}]}}`), nil
 			case "pane list":
 				return []byte(`{"result":{"panes":[]}}`), nil
+			case "pane close":
+				closedPanes = append(closedPanes, args[len(args)-1])
+				return []byte(`{"result":{"type":"ok"}}`), nil
 			}
 		}
 		if name == "git" {
@@ -224,8 +228,11 @@ func TestCleanupKeepsUnmessagedWorkerDirtyWorktreeEvenWithForce(t *testing.T) {
 		t.Fatalf("items=%v, want 1", items)
 	}
 	it := items[0].(map[string]any)
-	if it["risk"] != RiskHigh || it["action"] != "keep_worktree" || it["applied"] != false ||
-		!strings.Contains(it["reason"].(string), "never received a message") {
-		t.Fatalf("dirty unmessaged item=%v, want keep_worktree unapplied", it)
+	if it["risk"] != RiskHigh || it["action"] != "close_pane_keep_worktree" || it["applied"] != true ||
+		!slices.Equal(closedPanes, []string{"w1:p2"}) {
+		t.Fatalf("dirty unmessaged item=%v closed_panes=%v, want applied pane-only close", it, closedPanes)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("dirty worktree was not preserved: %v", err)
 	}
 }
