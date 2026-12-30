@@ -704,6 +704,20 @@ func (s *Snapshot) Waking(role string, after int64) (bool, error) {
 	return s.wakingMail(role, ">", after)
 }
 
+// OldestWakingID returns the oldest unread waking message for role after event.
+func (s *Snapshot) OldestWakingID(role string, after int64) (string, error) {
+	var id string
+	err := s.tx.QueryRowContext(s.ctx, `
+		SELECT m.message_id FROM messages m JOIN message_events e ON e.event_id = (
+			SELECT max(event_id) FROM message_events WHERE message_id = m.message_id AND state = 'sent')
+		WHERE m.recipient = ? AND m.state = 'sent' AND m.wakes = 1 AND e.event_id > ?
+		ORDER BY e.event_id LIMIT 1`, role, after).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // Silenced reports whether role has unread mail that wakes it and that
 // became unread at or before the message event mark: the mail that a mark
 // keeps from waking it.

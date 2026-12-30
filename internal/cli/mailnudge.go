@@ -74,6 +74,7 @@ func nudgeWaiting(
 	now := env.Now()
 	var ready []herdr.Agent
 	var stuck []stuckCandidate
+	oldest := make(map[string]string)
 	err := store.Read(ctx, root, func(s *store.Snapshot) error {
 		for _, a := range eligible {
 			rec, ok, err := s.Role(a.Name)
@@ -93,12 +94,13 @@ func nudgeWaiting(
 				}
 				continue
 			}
-			waking, err := s.Waking(a.Name, rt.WakeAfterEvent)
+			id, err := s.OldestWakingID(a.Name, rt.WakeAfterEvent)
 			if err != nil {
 				return err
 			}
-			if waking {
+			if id != "" {
 				ready = append(ready, a)
+				oldest[a.Name] = id
 			}
 		}
 		return nil
@@ -107,6 +109,7 @@ func nudgeWaiting(
 		return
 	}
 	client := herdr.Client{Runner: env.Runner}
+	var recovered []herdr.Agent
 	for _, c := range stuck {
 		pane, err := client.PaneRead(ctx, c.agent.PaneID)
 		if err != nil || !herdr.EmptyInput(c.agent.Agent, pane) {
@@ -114,15 +117,80 @@ func nudgeWaiting(
 		}
 		if shouldNudge, err := recoverStuckBusyTurn(ctx, env, root, seed, c.agent.Name, c.changedAt); err == nil && shouldNudge {
 			ready = append(ready, c.agent)
+			recovered = append(recovered, c.agent)
+		}
+	}
+	if len(recovered) > 0 {
+		if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+			for _, a := range recovered {
+				rt, err := s.Turn(a.Name)
+				if err != nil {
+					return err
+				}
+				if oldest[a.Name], err = s.OldestWakingID(a.Name, rt.WakeAfterEvent); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return
 		}
 	}
 	for _, a := range ready {
+		if oldest[a.Name] == "" {
+			continue
+		}
 		pane, err := client.PaneRead(ctx, a.PaneID)
 		if err != nil || !herdr.EmptyInput(a.Agent, pane) {
 			continue
 		}
-		_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
+		if allowed, err := claimMailNudge(ctx, env, root, seed, a.Name, oldest[a.Name]); err == nil && allowed {
+			_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
+		}
 	}
+}
+
+func claimMailNudge(ctx context.Context, env Env, root string, seed store.Seed, role, messageID string) (bool, error) {
+	allowed := false
+	err := store.Write(ctx, root, seed, env.Now(), func(tx *store.Tx) error {
+		rec, ok, err := tx.Role(role)
+		if err != nil || !ok || rec.State != store.RoleActive || rec.IsPausedAt(env.Now()) {
+			return err
+		}
+		rt, err := tx.Turn(role)
+		if err != nil || rt.Turn == store.TurnBusy {
+			return err
+		}
+		oldest, err := tx.OldestWakingID(role, rt.WakeAfterEvent)
+		if err != nil || oldest == "" || oldest != messageID {
+			return err
+		}
+		count, open, err := tx.MailNudgeState(role, messageID)
+		if err != nil || open {
+			return err
+		}
+		if count >= 3 {
+			opened, err := tx.RecordEnforcerEventOnce(store.EnforcerEvent{
+				Enforcer: "mail_nudge_circuit_open", Role: role, Decision: "refuse", Detail: messageID,
+			})
+			if err != nil || !opened {
+				return err
+			}
+			_, err = tx.Send(store.Message{
+				From: store.Patrol, To: store.Meta, Kind: store.KindNote, Wakes: true,
+				Body: fmt.Sprintf("enforcer_down: role %q left waking message %q unread after three nudges; a stale HERDR_PANE_ID or broken Stop hook may prevent collection.", role, messageID),
+			}, store.Patrol)
+			return err
+		}
+		if _, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+			Enforcer: "mail_nudge", Role: role, Decision: "allow", Detail: messageID,
+		}); err != nil {
+			return err
+		}
+		allowed = true
+		return nil
+	})
+	return allowed, err
 }
 
 const (

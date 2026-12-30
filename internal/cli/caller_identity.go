@@ -43,28 +43,15 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	var role store.RoleRecord
 	var found bool
 	var roles []store.RoleRecord
-	turns := make(map[string]store.RoleTurn)
+	var turns map[string]store.RoleTurn
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		var err error
 		role, found, err = s.RoleByPane(paneID)
 		if err != nil || session == "" || (!found && !metaBootstrap) {
 			return err
 		}
-		roles, err = s.Roles()
-		if err != nil {
-			return err
-		}
-		for _, record := range roles {
-			if record.State != store.RoleActive {
-				continue
-			}
-			turn, err := s.Turn(record.Role)
-			if err != nil {
-				return err
-			}
-			turns[record.Role] = turn
-		}
-		return nil
+		roles, turns, err = activeRoleTurns(s)
+		return err
 	}); err != nil {
 		return store.RoleRecord{}, agents, err
 	}
@@ -78,6 +65,87 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 		return store.RoleRecord{}, agents, err
 	}
 	return role, agents, nil
+}
+
+func activeRoleTurns(s *store.Snapshot) ([]store.RoleRecord, map[string]store.RoleTurn, error) {
+	roles, err := s.Roles()
+	if err != nil {
+		return nil, nil, err
+	}
+	turns := make(map[string]store.RoleTurn)
+	for _, record := range roles {
+		if record.State != store.RoleActive {
+			continue
+		}
+		if turns[record.Role], err = s.Turn(record.Role); err != nil {
+			return nil, nil, err
+		}
+	}
+	return roles, turns, nil
+}
+
+func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, session string, agents []herdr.Agent) (store.RoleRecord, error) {
+	if stalePane == "" {
+		return store.RoleRecord{}, errUnresolvedCaller
+	}
+	for _, agent := range agents {
+		if agent.PaneID == stalePane {
+			return store.RoleRecord{}, errUnresolvedCaller
+		}
+	}
+	var matches []herdr.Agent
+	if session != "" {
+		for _, agent := range agents {
+			if agent.AgentSession != nil && agent.AgentSession.Value == session {
+				matches = append(matches, agent)
+			}
+		}
+	}
+	var role store.RoleRecord
+	var stale bool
+	err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+		if _, found, err := s.RoleByPane(stalePane); err != nil || found {
+			return err
+		}
+		stale = true
+		if session == "" || len(matches) != 1 {
+			return nil
+		}
+		roles, turns, err := activeRoleTurns(s)
+		if err != nil {
+			return err
+		}
+		a := matches[0]
+		if a.PaneID == "" {
+			return nil
+		}
+		var found bool
+		if role, found, err = s.RoleByPane(a.PaneID); err != nil {
+			return err
+		} else if !found {
+			if a.Name != store.Meta {
+				return nil
+			}
+			role = store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: a.PaneID}
+		}
+		return rejectCallerSessionCollision(role, a.PaneID, session, roles, turns, agents, d.local.MachineID)
+	})
+	if err != nil {
+		return store.RoleRecord{}, err
+	}
+	if !stale {
+		return store.RoleRecord{}, errUnresolvedCaller
+	}
+	if session == "" || len(matches) == 0 {
+		return store.RoleRecord{}, errUnresolvedCaller
+	}
+	if len(matches) > 1 {
+		return store.RoleRecord{}, errCallerSessionCollision
+	}
+	if role.Role == "" {
+		return store.RoleRecord{}, errUnresolvedCaller
+	}
+	return role, nil
 }
 
 func rejectCallerSessionCollision(caller store.RoleRecord, paneID, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) error {

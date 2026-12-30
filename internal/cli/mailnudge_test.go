@@ -384,3 +384,65 @@ func TestStopFailureNudgesTheAsker(t *testing.T) {
 		t.Fatalf("the hook relayed mail: %s", got)
 	}
 }
+
+func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
+	h := newDepWakeHarness(t)
+	ctx, root, seed := context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}
+	now := h.now()
+	const role, pane = "consumer", "p-consumer"
+	check := func(query, want string) {
+		t.Helper()
+		if got := h.rows(query); len(got) != 1 || got[0] != want {
+			t.Fatalf("query %q = %v, want %s", query, got, want)
+		}
+	}
+	var first store.Message
+	if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {
+		var err error
+		first, err = tx.Send(store.Message{From: store.Meta, To: role, Kind: store.KindNote, Wakes: true, Body: "First task"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "read" {
+			return []byte(testCodexIdlePane), nil
+		}
+		if name == "herdr" && len(args) >= 4 && args[0] == "agent" && args[1] == "prompt" {
+			return []byte(`{"result":{"ok":true}}`), nil
+		}
+		return nil, nil
+	}
+	env := Env{Runner: h.runner, Now: func() time.Time { return now }}
+	agents := []herdr.Agent{{Name: role, Agent: "codex", PaneID: pane, Status: "idle"}}
+	for range 4 {
+		nudgeWaiting(ctx, env, root, seed, agents, nil)
+	}
+	if got := len(promptedPanes(h)); got != 3 {
+		t.Fatalf("nudge count = %d, want three before circuit opens", got)
+	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '`+role+`' AND decision = 'allow' AND detail = '`+first.ID+`'`, "3")
+	nudgeWaiting(ctx, env, root, seed, agents, nil)
+	if got := len(promptedPanes(h)); got != 3 {
+		t.Fatalf("open circuit sent another nudge: %d prompts", got)
+	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge_circuit_open' AND role = '`+role+`' AND decision = 'refuse' AND detail = '`+first.ID+`'`, "1")
+	check(`SELECT count(*) FROM messages WHERE sender = 'patrol' AND recipient = 'meta' AND kind = 'note' AND wakes = 1`, "1")
+
+	var second store.Message
+	if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {
+		if _, err := tx.Deliver(role, "test"); err != nil {
+			return err
+		}
+		var err error
+		second, err = tx.Send(store.Message{From: store.Meta, To: role, Kind: store.KindNote, Wakes: true, Body: "Next task"}, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nudgeWaiting(ctx, env, root, seed, agents, nil)
+	if got := len(promptedPanes(h)); got != 4 {
+		t.Fatalf("nudge count after oldest message changes = %d, want 4", got)
+	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '`+role+`' AND decision = 'allow' AND detail = '`+second.ID+`'`, "1")
+}

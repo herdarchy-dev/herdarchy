@@ -139,11 +139,16 @@ session of the role starts, every ask shown to the old one goes back to
 unread, and its asker is told.
 
 The caller role is the active SQLite row for HERDR_PANE_ID, even when its
-live name is blank. With no such row, only an exact pane and name match
-resolves meta. In warn mode, an unregistered name in the exact pane
-warns; a missing store or invalid role faults. A role's parent is the sender
-of its oldest open ask, or meta. Hooks report faults and next actions; only
-wait exits 2. Meta files no turn-end note and sees all unread mail at once.
+live name is blank. If that pane matches neither an active role nor a live
+agent, a hook can resolve only an exact unique agent_session match from
+session_id, conversationId, or the host session environment; it uses the
+live pane and still rejects session collisions. This fallback never guesses
+by role name or working directory. With no such row, only an exact pane and
+name match resolves meta. In warn mode, an unregistered
+name in the exact pane warns; a missing store or invalid role faults. A role's
+parent is the sender of its oldest open ask, or meta. Hooks report faults and
+next actions; only wait exits 2. Meta files no turn-end note and sees all
+unread mail at once.
 After a fault of the Stop hook the role stays recorded as running,
 holding its ask, until a later Stop, StopFailure or Interrupt of the
 session or a session start; wait does not wake it meanwhile.`
@@ -327,6 +332,7 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 	if paneID == "" || env.Getenv("HERDARCHY_REVIEW") == "1" {
 		return hook{}, errNoHook
 	}
+	sessionID = hookSessionID(env, sessionID)
 	d, f := loadDeployment(env)
 	if f != nil {
 		if f.code == "config_missing" {
@@ -340,6 +346,22 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 	}
 	if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
 		return hook{}, err // wait retries a busy store and restarts for a newer schema.
+	}
+	if errors.Is(err, errUnresolvedCaller) {
+		resolved, fallbackErr := resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
+		for attempt := 1; attempt < hookAttempts && isStoreCode(fallbackErr, store.CodeBusy); attempt++ {
+			resolved, fallbackErr = resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
+		}
+		if fallbackErr == nil {
+			recordStalePaneFallback(ctx, env, d, resolved.Role, sessionID)
+			return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
+		}
+		if !errors.Is(fallbackErr, errUnresolvedCaller) {
+			if isStoreCode(fallbackErr, store.CodeBusy) || isStoreCode(fallbackErr, store.CodeSchemaTooNew) {
+				return hook{}, fallbackErr
+			}
+			return hook{}, callerIdentityFailure(fallbackErr)
+		}
 	}
 	if err != nil && !errors.Is(err, errUnresolvedCaller) {
 		return hook{}, callerIdentityFailure(err)
@@ -363,6 +385,28 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		return h, err
 	}
 	return hook{}, errNoHook
+}
+
+func hookSessionID(env Env, sessionID string) string {
+	if sessionID != "" {
+		return sessionID
+	}
+	if sessionID = env.Getenv("ANTIGRAVITY_CONVERSATION_ID"); sessionID != "" {
+		return sessionID
+	}
+	return env.Getenv("CODEX_THREAD_ID")
+}
+
+func recordStalePaneFallback(ctx context.Context, env Env, d deployment, role, sessionID string) {
+	wctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_ = store.Write(wctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
+		_, err := tx.RecordEnforcerEventOnce(store.EnforcerEvent{
+			Enforcer: "stale_pane_id_fallback", Role: role, SessionID: sessionID,
+			Decision: "allow", Detail: "resolved from exact live session",
+		})
+		return err
+	})
 }
 
 func registeredHook(ctx context.Context, env Env, d deployment, a herdr.Agent, sessionID string) (hook, error) {
@@ -462,6 +506,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 	in, err := readHookInput(env.Stdin)
 	if err == nil {
 		in = normalizeHookInput(host, in)
+		in.SessionID = hookSessionID(env, in.SessionID)
 		// Antigravity PreInvocation fires before every model call in a turn;
 		// skip non-initial invocations immediately with a valid empty JSON object.
 		if host == hostAgy && step.name == "prompt" && in.InvocationNum > 0 {
@@ -475,7 +520,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		case err != nil:
 			// Panes without a role, such as consultations, and panes whose
 			// store is unavailable can hold a question mark too.
-			clearStaleQuestion(ctx, env, step.name)
+			clearStaleQuestion(ctx, env, step.name, env.Getenv("HERDR_PANE_ID"))
 			if host == hostAgy && errors.Is(err, errNoHook) {
 				writeAgyNoop(env.Stdout, step.name)
 			}
@@ -487,7 +532,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
-			clearStaleQuestion(ctx, env, step.name)
+			clearStaleQuestion(ctx, env, step.name, h.paneID)
 			if err == nil {
 				switch step.name {
 				case "prompt":
@@ -511,11 +556,11 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 
 // clearStaleQuestion drops a question mark whose PostToolUse never ran, such
 // as after a cancelled question, once a turn starts or ends.
-func clearStaleQuestion(ctx context.Context, env Env, step string) {
+func clearStaleQuestion(ctx context.Context, env Env, step, paneID string) {
 	switch step {
 	case "prompt", "stop", "stopfailure", "interrupt":
 		if env.Getenv("HERDARCHY_REVIEW") != "1" {
-			setQuestionWaiting(ctx, env, env.Getenv("HERDR_PANE_ID"), false)
+			setQuestionWaiting(ctx, env, paneID, false)
 		}
 	}
 }
