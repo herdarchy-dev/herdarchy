@@ -429,7 +429,7 @@ func TestTabConsultMarkSetsTitleAndSyncsManagedLabel(t *testing.T) {
 	if label != "💬 💤 Planning room" || tokens[consultToken] != "1" || tokens[consultTitleToken] != "Planning room" {
 		t.Fatalf("label=%q tokens=%v", label, tokens)
 	}
-	if _, _, err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
+	if _, err := validateTabConsultOptions(tabConsultOptions{mark: "w-demo:p8", label: "Planning room", clear: true}, "mark"); err == nil {
 		t.Fatal("--mark --label --clear should be rejected")
 	}
 }
