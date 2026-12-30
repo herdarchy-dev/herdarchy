@@ -152,7 +152,10 @@ func TestPlanBodyFileResolutionAndBoundaries(t *testing.T) {
 		step planStep
 	}{
 		{"body and body_file", planStep{ID: "a", To: "w1", Body: "inline", BodyFile: "body.md"}},
+		{"whitespace body and body_file", planStep{ID: "a", To: "w1", Body: " ", BodyFile: "body.md"}},
+		{"body and whitespace body_file", planStep{ID: "a", To: "w1", Body: "inline", BodyFile: " "}},
 		{"both empty", planStep{ID: "a", To: "w1"}},
+		{"whitespace body", planStep{ID: "a", To: "w1", Body: " \n\t "}},
 		{"absolute path", planStep{ID: "a", To: "w1", BodyFile: outside}},
 		{"path traversal", planStep{ID: "a", To: "w1", BodyFile: "../outside.md"}},
 		{"symlink escape", planStep{ID: "a", To: "w1", BodyFile: "outside-link.md"}},

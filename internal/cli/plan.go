@@ -86,7 +86,7 @@ func runPlanApply(ctx context.Context, env Env, file string, dry bool, format st
 		return fail(planFailure("plan_invalid", err.Error()))
 	}
 	var same bool
-	messageIDs := []string{}
+	var messageIDs []string
 	if dry {
 		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) {
 			same, messageIDs, e = checkPlanState(s, m.PlanID, caller.Role, steps)
@@ -113,7 +113,7 @@ func runPlanApply(ctx context.Context, env Env, file string, dry bool, format st
 			return nil
 		})
 		if err == nil || errors.Is(err, errPlanNoop) {
-			return planOutput(env, name, format, jsonOutput, m, steps, messageIDs, false, same)
+			return planOutput(env, name, format, jsonOutput, m.PlanID, steps, messageIDs, false, same)
 		}
 	}
 	if err != nil {
@@ -126,7 +126,7 @@ func runPlanApply(ctx context.Context, env Env, file string, dry bool, format st
 		}
 		return fail(f)
 	}
-	return planOutput(env, name, format, jsonOutput, m, steps, messageIDs, true, same)
+	return planOutput(env, name, format, jsonOutput, m.PlanID, steps, messageIDs, true, same)
 }
 
 func readPlan(path string) (planManifest, error) {
@@ -174,9 +174,9 @@ func resolvePlanBodyFiles(manifestPath string, m *planManifest) error {
 	}
 	for i := range m.Steps {
 		s := &m.Steps[i]
-		inline := strings.TrimSpace(s.Body) != ""
+		inline := strings.TrimSpace(s.Body)
 		bodyFile := strings.TrimSpace(s.BodyFile)
-		if inline == (bodyFile != "") {
+		if (s.Body != "" && s.BodyFile != "") || (inline == "" && bodyFile == "") {
 			return fmt.Errorf("step %q must set exactly one of body or body_file", s.ID)
 		}
 		if bodyFile == "" {
@@ -362,7 +362,7 @@ func planFailure(code, msg string) *failure {
 	return &failure{code: code, scope: "plan", exit: ExitRefused, message: msg, next: "Correct the plan manifest or inspect its existing messages."}
 }
 
-func planOutput(env Env, cmd, format string, asJSON bool, manifest planManifest, steps []planStep, messageIDs []string, dry, same bool) int {
+func planOutput(env Env, cmd, format string, asJSON bool, planID string, steps []planStep, messageIDs []string, dry, same bool) int {
 	if messageIDs == nil {
 		messageIDs = []string{}
 	}
@@ -379,7 +379,7 @@ func planOutput(env Env, cmd, format string, asJSON bool, manifest planManifest,
 			}
 			stepData = append(stepData, map[string]any{"id": step.ID, "task_id": step.taskID, "to": step.To, "kind": step.Kind, "after": after})
 		}
-		data := map[string]any{"plan_id": manifest.PlanID, "dry_run": dry, "idempotent": same, "steps": stepData, "message_ids": messageIDs}
+		data := map[string]any{"plan_id": planID, "dry_run": dry, "idempotent": same, "steps": stepData, "message_ids": messageIDs}
 		if format == "mermaid" {
 			data["preview"] = graph
 		}
@@ -391,7 +391,7 @@ func planOutput(env Env, cmd, format string, asJSON bool, manifest planManifest,
 		}
 		return ExitOK
 	}
-	fmt.Fprintf(env.Stdout, "plan %s: dry_run=%t idempotent=%t\n", manifest.PlanID, dry, same)
+	fmt.Fprintf(env.Stdout, "plan %s: dry_run=%t idempotent=%t\n", planID, dry, same)
 	return ExitOK
 }
 
@@ -406,7 +406,8 @@ func renderPlanMermaid(steps []planStep) string {
 	externals := map[string]bool{}
 	for _, step := range ordered {
 		for _, provider := range step.providers {
-			if _, ok := stepNodes[strings.TrimPrefix(provider, "task:")]; !ok {
+			taskID, isTask := strings.CutPrefix(provider, "task:")
+			if _, ok := stepNodes[taskID]; !isTask || !ok {
 				externals[provider] = true
 			}
 		}
@@ -434,8 +435,9 @@ func renderPlanMermaid(steps []planStep) string {
 	var edges []edge
 	for _, step := range ordered {
 		for _, provider := range step.providers {
-			from, ok := stepNodes[strings.TrimPrefix(provider, "task:")]
-			if !ok {
+			taskID, isTask := strings.CutPrefix(provider, "task:")
+			from, ok := stepNodes[taskID]
+			if !isTask || !ok {
 				from = externalNodes[provider]
 			}
 			edges = append(edges, edge{from: from, to: stepNodes[step.taskID]})
