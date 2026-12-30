@@ -35,7 +35,7 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 			switch live {
 			case LiveAbsent:
 				d.PatrolKind = "role_gone"
-				d = teardown(d, wt)
+				d.CleanupAction = CleanupRemoveWorktree
 			case LiveIdle:
 				after := f.IdleLeftoverAfter
 				if after <= 0 {
@@ -43,12 +43,12 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 				}
 				if f.OpenAsks == 0 && f.ActiveKids == 0 && !f.AgyTimerRunning && f.IdleAge >= after {
 					d.PatrolKind = "leftover_tab"
-					d = teardown(d, wt)
+					d.CleanupAction = CleanupRemoveWorktree
 				}
 			case LiveDone:
 				if f.OpenAsks == 0 && f.ActiveKids == 0 && !f.AgyTimerRunning {
 					d.PatrolKind = "leftover_tab"
-					d = teardown(d, wt)
+					d.CleanupAction = CleanupRemoveWorktree
 				}
 			case LiveBlocked:
 				d.PatrolKind = "blocked"
@@ -64,7 +64,7 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 		switch live {
 		case LiveAbsent:
 			d.PatrolKind = "paused_role_gone"
-			d = teardown(d, wt)
+			d.CleanupAction = CleanupRemoveWorktree
 		case LiveWorking:
 			d.PatrolKind = "paused_but_working"
 		case LiveBlocked:
@@ -78,15 +78,12 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 				if wt == WorktreeNone || wt == WorktreeCleanMerged {
 					d.PatrolKind = "collected_unclosed"
 				}
-				d = teardown(d, wt)
+				d.CleanupAction = CleanupRemoveWorktree
 			}
 		} else {
-			d = teardown(d, wt)
+			d.CleanupAction = CleanupRemoveWorktree
 			if role == RoleCollected {
 				d.PatrolKind = "collected_live_pane"
-				if live == LiveWorking {
-					d.CleanupRisk = RiskHigh
-				}
 			} else {
 				d.PatrolKind, d.CleanupRisk = "closed_live_pane", RiskHigh
 			}
@@ -98,7 +95,7 @@ func Decide(role RoleState, live LiveState, wt WorktreeState, f RoleFacts) Decis
 	return ApplyWorktree(d, role, live, wt, f.Force)
 }
 func ApplyWorktree(d Decision, role RoleState, live LiveState, wt WorktreeState, force bool) Decision {
-	if d.CleanupAction != CleanupRemoveWorktree {
+	if d.CleanupAction == "" || d.CleanupAction == CleanupNoop {
 		return d
 	}
 	switch wt {
@@ -109,6 +106,7 @@ func ApplyWorktree(d Decision, role RoleState, live LiveState, wt WorktreeState,
 			d.CleanupAction = CleanupCloseTab
 		}
 	case WorktreeCleanMerged:
+		d.CleanupAction = CleanupRemoveWorktree
 	default:
 		if live == LiveAbsent {
 			d.CleanupAction = CleanupKeepWorktree
@@ -121,15 +119,12 @@ func ApplyWorktree(d Decision, role RoleState, live LiveState, wt WorktreeState,
 	} else {
 		d.NextRoleState = RoleCollected
 	}
-	return d
-}
-func teardown(d Decision, wt WorktreeState) Decision {
-	d.CleanupAction = CleanupRemoveWorktree
-	d.CleanupRisk = RiskLow
-	if wt == WorktreeCleanMerged {
-		d.CleanupRisk = RiskMedium
-	} else if wt == WorktreeCleanOpenPR || wt == WorktreeDirty {
+	if wt == WorktreeCleanOpenPR || wt == WorktreeDirty || live == LiveWorking {
 		d.CleanupRisk = RiskHigh
+	} else if wt == WorktreeCleanMerged && d.CleanupRisk != RiskHigh {
+		d.CleanupRisk = RiskMedium
+	} else if d.CleanupRisk == RiskNone {
+		d.CleanupRisk = RiskLow
 	}
 	return d
 }

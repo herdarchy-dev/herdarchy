@@ -89,6 +89,16 @@ func TestStuckWorkingThresholds(t *testing.T) {
 }
 func TestWorktreeGuardAndNormalization(t *testing.T) {
 	rs, ls, ws := AllRoleStates(), AllLiveStates(), AllWorktreeStates()
+	for _, a := range []CleanupAction{CleanupCloseTab, CleanupMarkClosed, CleanupKeepWorktree, CleanupClosePaneKeepWorktree} {
+		d := ApplyWorktree(Decision{CleanupAction: a}, RoleActive, LiveWorking, WorktreeDirty, false)
+		if d.CleanupAction != CleanupClosePaneKeepWorktree || d.CleanupRisk != RiskHigh || d.NextRoleState != RoleCollected {
+			t.Errorf("modifier %s: %+v", a, d)
+		}
+	}
+	direct := ApplyWorktree(Decision{CleanupAction: CleanupMarkClosed}, RoleActive, LiveAbsent, WorktreeCleanMerged, false)
+	if direct.CleanupAction != CleanupRemoveWorktree || direct.CleanupRisk != RiskMedium || direct.NextRoleState != RoleClosed {
+		t.Errorf("merged modifier: %+v", direct)
+	}
 	for _, force := range []bool{false, true} {
 		for i := range 96 {
 			r, l, w := rs[i/24], ls[i/4%6], ws[i%4]

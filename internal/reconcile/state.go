@@ -1,4 +1,3 @@
-// Package reconcile normalizes role and live state before applying lifecycle rules.
 package reconcile
 
 import (
@@ -21,17 +20,16 @@ func AllRoleStates() []RoleState {
 }
 func (s RoleState) String() string { return string(s) }
 func NormalizeRoleState(r store.RoleRecord, now time.Time) RoleState {
-	switch r.State {
-	case store.RoleActive:
-		if r.IsPausedAt(now) {
-			return RolePaused
-		}
-		return RoleActive
-	case store.RoleCollected:
-		return RoleCollected
-	default:
-		return RoleClosed
+	if r.State == store.RoleActive && r.IsPausedAt(now) {
+		return RolePaused
 	}
+	if r.State == store.RoleActive {
+		return RoleActive
+	}
+	if r.State == store.RoleCollected {
+		return RoleCollected
+	}
+	return RoleClosed
 }
 
 type LiveState string
