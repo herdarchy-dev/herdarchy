@@ -87,7 +87,7 @@ herdarchy
 │   ├── init                  Initialize the local store for deployment.local_target
 │   └── migrate               Back up and upgrade an existing store to the current schema version
 ├── tab                       Manage human-facing tabs in herdr
-│   ├── consult               Open, relaunch, mark, clear, or hand off from a consultation pane
+│   ├── consult               Open or relaunch a consultation pane with context, or mark a pane without launching
 │   │   └── handoff           Send a waking ask or note from a marked consultation pane
 │   └── create                Open a background non-agent shell tab in herdr
 ├── tree                      Inspect live agents and role state
@@ -232,8 +232,8 @@ Commands under `service` manage a macOS LaunchAgent wrapper around `herdarchy ma
 Commands under `tab` open non-agent shell tabs and manage human consultation panes:
 
 - `herdarchy tab create [--workspace ID] [--cwd PATH] [--label LABEL] [--json]` — Opens a background non-agent shell tab via `herdr tab create --no-focus` without starting an agent or registering a store role. Safe under `[hierarchy] mode = enforce`; defaults `--workspace` to `HERDR_WORKSPACE_ID` and returns `workspace_id`, `tab_id`, and `pane_id`.
-- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — Opens and marks a consultation pane. Workspace labels resolve when unique, defaulting to `HERDR_WORKSPACE_ID` when omitted; `[spawn.<kind>]` settings apply unless `--launcher` is passed, in which case that path runs directly with the supplied arguments.
-- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex [--launcher PATH] [-- AGENT_ARGS...]` — Marks and relaunches an existing shell pane as a consultation pane.
+- `herdarchy tab consult --workspace ID|LABEL --cwd DIR --kind agy|claude|codex (--prompt TEXT | --prompt-file PATH | --blank) [--label TITLE] [--launcher PATH] [-- AGENT_ARGS...]` — Opens and marks a consultation pane, delivering prompt text after the agent is ready unless `--blank` is selected. Prompt text may span lines. Workspace labels resolve when unique, defaulting to `HERDR_WORKSPACE_ID` when omitted; `[spawn.<kind>]` settings apply unless `--launcher` is passed, in which case that path runs directly with the supplied arguments.
+- `herdarchy tab consult --pane PANE_ID --kind agy|claude|codex (--prompt TEXT | --prompt-file PATH | --blank) [--launcher PATH] [-- AGENT_ARGS...]` — Marks and relaunches an existing shell pane as a consultation pane, delivering prompt text after the agent is ready unless `--blank` is selected.
 - `herdarchy tab consult --mark PANE_ID [--label TITLE] [--clear]` — Sets or clears the consultation mark without launching an agent; `--label` updates the managed consultation title and cannot be combined with `--clear`. Only an operator shell (no tracked role) or `meta` may call `consult`; `lead-*` and `worker-*` callers are refused.
 - `herdarchy tab consult handoff --to ROLE (--ask --due T [--after REF...] | --note) [--file PATH | BODY...|-] [--task ID] [--json]` — Sends a message from the `HERDR_PANE_ID` pane only when it has `herdarchy-consult=1`; its sender is `consult-<hash>` derived from the pane ID and is not tracked as a role. `--to` must be `meta` or an active tracked role. Handoff asks use the mail due-time limit; both asks and notes wake the recipient. Repeatable `--after REF` holds an ask in `waiting` until its prerequisites are satisfied; only then does its due time start and its recipient wake. The body comes from inline arguments, standard input (`-`), or `--file` (exclusive with inline body).
 

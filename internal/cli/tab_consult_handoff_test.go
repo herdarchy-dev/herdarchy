@@ -80,7 +80,7 @@ func TestTabConsultHandoffNoteUsesUnnamedLauncherIdentityAndNudges(t *testing.T)
 	t.Parallel()
 	h := newConsultHandoffHarness(t, true)
 	delete(h.env, "HERDR_PANE_ID")
-	if code := h.run("tab", "consult", "--pane", handoffPaneID, "--kind", "codex", "--launcher", "/bin/echo"); code != ExitOK {
+	if code := h.run("tab", "consult", "--pane", handoffPaneID, "--kind", "codex", "--launcher", "/bin/echo", "--blank"); code != ExitOK {
 		t.Fatalf("launch unnamed consultation pane: exit=%d stderr=%q", code, h.stderr.String())
 	}
 	h.env["HERDR_PANE_ID"] = handoffPaneID
