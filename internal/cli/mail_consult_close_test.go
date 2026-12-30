@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestMailCloseConsultPaneWithdrawsOwnAsk(t *testing.T) {
 	sender := consultAgentName(handoffPaneID)
 	ask := seedConsultCloseAsk(t, h, sender, "worker-codex-active")
 	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
-	code, doc := h.result("mail", "close", ask.ID, "No longer needed", "--json")
+	code, doc := h.result("mail", "close", ask.ID, "No longer needed")
 	if code != ExitOK {
 		t.Fatalf("exit=%d doc=%v stderr=%q", code, doc, h.stderr.String())
 	}
@@ -58,7 +59,7 @@ func TestMailCloseConsultPaneRefusesOtherSenders(t *testing.T) {
 			h := newConsultHandoffHarness(t, true)
 			ask := seedConsultCloseAsk(t, h, tc.sender, tc.recipient)
 			h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
-			code, doc := h.result("mail", "close", ask.ID, "Withdraw", "--json")
+			code, doc := h.result("mail", "close", ask.ID, "Withdraw")
 			assertError(t, code, doc, ExitRefused, store.CodeMailClose)
 			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
 				t.Fatalf("other sender's ask state = %v", got)
@@ -92,7 +93,7 @@ func TestMailCloseConsultPaneRefusesRepliesAndNotes(t *testing.T) {
 	for name, target := range map[string]store.Message{"reply": reply, "note": note} {
 		t.Run(name, func(t *testing.T) {
 			h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
-			code, doc := h.result("mail", "close", target.ID, "Withdraw", "--json")
+			code, doc := h.result("mail", "close", target.ID, "Withdraw")
 			assertError(t, code, doc, ExitRefused, store.CodeMailClose)
 			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, target.ID); len(got) != 1 || got[0] != store.StateSent {
 				t.Fatalf("%s state = %v", name, got)
@@ -106,11 +107,26 @@ func TestMailCloseUnmarkedPaneKeepsNoCallerRefusal(t *testing.T) {
 	h := newConsultHandoffHarness(t, false)
 	ask := seedConsultCloseAsk(t, h, consultAgentName(handoffPaneID), "worker-codex-active")
 	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
-	code, doc := h.result("mail", "close", ask.ID, "Withdraw", "--json")
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
 	assertError(t, code, doc, ExitRefused, "mail_no_caller")
 	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
 		t.Fatalf("unmarked pane changed ask state: %v", got)
 	}
+}
+
+func TestMailCloseUnresolvedCallerPropagatesPaneVerificationFailure(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarness(t, true)
+	previous := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+			return nil, errors.New("herdr unavailable")
+		}
+		return previous(name, args)
+	}
+	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
+	code, doc := h.result("mail", "close", "unknown", "Withdraw")
+	assertError(t, code, doc, ExitTempFail, "herdr_unavailable")
 }
 
 func TestMailCloseTrackedPaneMarkedConsultUsesTrackedIdentity(t *testing.T) {
@@ -119,10 +135,48 @@ func TestMailCloseTrackedPaneMarkedConsultUsesTrackedIdentity(t *testing.T) {
 	trackedPane := "w1:p88"
 	ask := seedConsultCloseAsk(t, h, consultAgentName(trackedPane), "meta")
 	h.env = map[string]string{"HERDR_PANE_ID": trackedPane}
-	code, doc := h.result("mail", "close", ask.ID, "Withdraw", "--json")
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
 	assertError(t, code, doc, ExitRefused, store.CodeMailClose)
 	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
 		t.Fatalf("tracked pane impersonated consult sender: %v", got)
+	}
+}
+
+func TestMailCloseWhitespacePaneCannotUseConsultIdentity(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarnessWithTrackedMarker(t, true, true)
+	trackedPane := "w1:p88"
+	ask := seedConsultCloseAsk(t, h, consultAgentName(trackedPane), "meta")
+	h.env = map[string]string{"HERDR_PANE_ID": " " + trackedPane + " "}
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
+	assertError(t, code, doc, ExitRefused, "mail_no_caller")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
+		t.Fatalf("whitespace pane impersonated a consult sender: %v", got)
+	}
+}
+
+func TestMailCloseConsultPaneRefusesIfTrackedRoleBindsDuringVerification(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarness(t, true)
+	ask := seedConsultCloseAsk(t, h, consultAgentName(handoffPaneID), "worker-codex-active")
+	previous := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+			h.storeWrite(func(tx *store.Tx) error {
+				_, err := tx.RegisterRole(store.RoleRecord{
+					Role: "worker-demo", ParentRole: store.Meta, Tier: store.TierWorker,
+					Machine: "local", PaneID: handoffPaneID, TabID: "w9:t99", AgentKind: "codex",
+				})
+				return err
+			})
+		}
+		return previous(name, args)
+	}
+	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
+	assertError(t, code, doc, ExitRefused, store.CodeMailClose)
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
+		t.Fatalf("newly tracked pane changed ask state: %v", got)
 	}
 }
 
@@ -132,7 +186,7 @@ func TestMailCloseTrackedRoleBehaviorStillWorks(t *testing.T) {
 	trackedPane := "w1:p88"
 	ask := seedConsultCloseAsk(t, h, "worker-codex-active", "meta")
 	h.env = map[string]string{"HERDR_PANE_ID": trackedPane}
-	code, doc := h.result("mail", "close", ask.ID, "No longer needed", "--json")
+	code, doc := h.result("mail", "close", ask.ID, "No longer needed")
 	if code != ExitOK {
 		t.Fatalf("exit=%d doc=%v stderr=%q", code, doc, h.stderr.String())
 	}

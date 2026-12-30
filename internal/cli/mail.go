@@ -360,19 +360,19 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return report(env, asJSON, r)
 	}
 	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
-	role, consultSender := caller.Role, false
+	role, consultPaneID, consultSender := caller.Role, "", false
 	if errors.Is(err, errUnresolvedCaller) {
-		paneID := strings.TrimSpace(env.Getenv("HERDR_PANE_ID"))
+		paneID := env.Getenv("HERDR_PANE_ID")
 		marked, verifyErr := isConsultPane(ctx, env, paneID)
 		if verifyErr != nil {
-			r.failure = callerIdentityFailure(err)
+			r.failure = tabConsultHerdrFailure("sender verification", verifyErr)
 			return report(env, asJSON, r)
 		}
 		if !marked {
 			r.failure = callerIdentityFailure(err)
 			return report(env, asJSON, r)
 		}
-		role, consultSender = consultAgentName(paneID), true
+		role, consultPaneID, consultSender = consultAgentName(paneID), paneID, true
 	} else if err != nil {
 		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
@@ -385,6 +385,11 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	var sent store.Message
 	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		if consultSender {
+			if _, trackedPane, err := tx.RoleByPane(consultPaneID); err != nil {
+				return err
+			} else if trackedPane {
+				return consultCloseRefusal("consultation pane is assigned to an active tracked role")
+			}
 			if _, tracked, err := tx.Role(role); err != nil {
 				return err
 			} else if tracked {
