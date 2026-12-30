@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -17,16 +20,17 @@ import (
 )
 
 type planManifest struct {
-	PlanID string     `toml:"plan_id"`
-	Steps  []planStep `toml:"steps"`
+	PlanID string     `toml:"plan_id" json:"plan_id"`
+	Steps  []planStep `toml:"steps" json:"steps"`
 }
 type planStep struct {
-	ID        string   `toml:"id"`
-	To        string   `toml:"to"`
-	Kind      string   `toml:"kind"`
-	Due       string   `toml:"due"`
-	After     []string `toml:"after"`
-	Body      string   `toml:"body"`
+	ID        string   `toml:"id" json:"id"`
+	To        string   `toml:"to" json:"to"`
+	Kind      string   `toml:"kind" json:"kind"`
+	Due       string   `toml:"due" json:"due"`
+	After     []string `toml:"after" json:"after"`
+	Body      string   `toml:"body" json:"body"`
+	BodyFile  string   `toml:"body_file" json:"body_file"`
 	taskID    string
 	providers []string
 	dueAt     *time.Time
@@ -40,22 +44,29 @@ var errPlanConflict, errPlanNoop, errPlanInvalid = errors.New("plan_conflict"), 
 
 func newPlanApplyCmd(env Env) *cobra.Command {
 	var file string
+	var format string
 	var dry, asJSON bool
-	c := &cobra.Command{Use: "apply --file PATH [--dry-run] [--json]", Short: "Validate or atomically apply a TOML task plan", Args: cobra.NoArgs,
+	c := &cobra.Command{Use: "apply --file PATH [--dry-run] [--format text|mermaid|json] [--json]", Short: "Validate or atomically apply a TOML or JSON task plan", Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return done(runPlanApply(c.Context(), env, file, dry, asJSON))
+			return done(runPlanApply(c.Context(), env, file, dry, format, asJSON))
 		}}
-	c.Flags().StringVar(&file, "file", "", "TOML plan manifest")
+	c.Flags().StringVar(&file, "file", "", "TOML or JSON plan manifest")
 	_ = c.MarkFlagRequired("file")
 	c.Flags().BoolVar(&dry, "dry-run", false, "validate without writing")
+	c.Flags().StringVar(&format, "format", "text", "output format: text, mermaid, or json")
 	c.Flags().BoolVar(&asJSON, "json", false, "write the standard Herdarchy JSON result")
 	return writesResult(c)
 }
 
-func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) int {
+func runPlanApply(ctx context.Context, env Env, file string, dry bool, format string, asJSON bool) int {
 	const name = "plan apply"
+	jsonOutput := asJSON || format == "json"
 	fail := func(f *failure) int {
-		return report(env, asJSON, reply{command: name, outcome: OutcomeError, failure: f})
+		return report(env, jsonOutput, reply{command: name, outcome: OutcomeError, failure: f})
+	}
+	if format != "text" && format != "mermaid" && format != "json" {
+		return fail(&failure{code: "invalid_invocation", scope: "cli", exit: ExitError,
+			message: fmt.Sprintf("unsupported plan format %q (valid formats: text, mermaid, json)", format), next: "Pass --format text, --format mermaid, or --format json."})
 	}
 	m, err := readPlan(file)
 	if err != nil {
@@ -75,12 +86,16 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 		return fail(planFailure("plan_invalid", err.Error()))
 	}
 	var same bool
+	messageIDs := []string{}
 	if dry {
-		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) { same, e = checkPlanState(s, m.PlanID, caller.Role, steps); return })
+		err = store.Read(ctx, d.root, func(s *store.Snapshot) (e error) {
+			same, messageIDs, e = checkPlanState(s, m.PlanID, caller.Role, steps)
+			return
+		})
 	} else {
 		err = writeAndWake(ctx, env, d, now, wakeOpts{agents: agents}, func(tx *store.Tx) error {
 			var e error
-			same, e = checkPlanState(tx.Snapshot, m.PlanID, caller.Role, steps)
+			same, messageIDs, e = checkPlanState(tx.Snapshot, m.PlanID, caller.Role, steps)
 			if e != nil {
 				return e
 			}
@@ -89,14 +104,16 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 			}
 			for _, s := range steps {
 				msg := store.Message{From: caller.Role, To: s.To, Kind: s.Kind, TaskID: s.taskID, Body: s.Body, Due: s.dueAt, DueAfterSec: s.dueAfter, Prerequisites: s.providers}
-				if _, e := tx.Send(msg, name); e != nil {
+				stored, e := tx.Send(msg, name)
+				if e != nil {
 					return e
 				}
+				messageIDs = append(messageIDs, stored.ID)
 			}
 			return nil
 		})
 		if err == nil || errors.Is(err, errPlanNoop) {
-			return planOutput(env, name, asJSON, m.PlanID, false, same)
+			return planOutput(env, name, format, jsonOutput, m, steps, messageIDs, false, same)
 		}
 	}
 	if err != nil {
@@ -109,7 +126,7 @@ func runPlanApply(ctx context.Context, env Env, file string, dry, asJSON bool) i
 		}
 		return fail(f)
 	}
-	return planOutput(env, name, asJSON, m.PlanID, true, same)
+	return planOutput(env, name, format, jsonOutput, m, steps, messageIDs, true, same)
 }
 
 func readPlan(path string) (planManifest, error) {
@@ -118,14 +135,71 @@ func readPlan(path string) (planManifest, error) {
 		return planManifest{}, err
 	}
 	var m planManifest
-	md, err := toml.Decode(string(b), &m)
-	if err != nil {
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		dec := json.NewDecoder(strings.NewReader(string(b)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&m); err != nil {
+			return m, err
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return m, errors.New("unexpected trailing JSON value")
+			}
+			return m, err
+		}
+	} else {
+		md, err := toml.Decode(string(b), &m)
+		if err != nil {
+			return m, err
+		}
+		if keys := md.Undecoded(); len(keys) > 0 {
+			return m, fmt.Errorf("unknown TOML key %q", keys[0].String())
+		}
+	}
+	if err := resolvePlanBodyFiles(path, &m); err != nil {
 		return m, err
 	}
-	if keys := md.Undecoded(); len(keys) > 0 {
-		return m, fmt.Errorf("unknown TOML key %q", keys[0].String())
-	}
 	return m, nil
+}
+
+func resolvePlanBodyFiles(manifestPath string, m *planManifest) error {
+	root, err := filepath.EvalSymlinks(filepath.Dir(manifestPath))
+	if err != nil {
+		return fmt.Errorf("resolve manifest directory: %w", err)
+	}
+	for i := range m.Steps {
+		s := &m.Steps[i]
+		inline := strings.TrimSpace(s.Body) != ""
+		bodyFile := strings.TrimSpace(s.BodyFile)
+		if inline == (bodyFile != "") {
+			return fmt.Errorf("step %q must set exactly one of body or body_file", s.ID)
+		}
+		if bodyFile == "" {
+			continue
+		}
+		if filepath.IsAbs(bodyFile) || filepath.VolumeName(bodyFile) != "" {
+			return fmt.Errorf("body_file for step %q must be relative to the manifest", s.ID)
+		}
+		resolved, err := filepath.EvalSymlinks(filepath.Join(root, bodyFile))
+		if err != nil {
+			return fmt.Errorf("resolve body_file for step %q: %w", s.ID, err)
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return fmt.Errorf("body_file for step %q escapes the manifest directory", s.ID)
+		}
+		body, err := os.ReadFile(resolved)
+		if err != nil {
+			return fmt.Errorf("read body_file for step %q: %w", s.ID, err)
+		}
+		s.Body = strings.TrimSpace(string(body))
+		if s.Body == "" {
+			return fmt.Errorf("body_file for step %q is empty", s.ID)
+		}
+		s.BodyFile = ""
+	}
+	return nil
 }
 
 func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, error) {
@@ -148,6 +222,14 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 		}
 		if s.Kind != store.KindAsk && s.Kind != store.KindNote {
 			return nil, fmt.Errorf("invalid kind in step %q", s.ID)
+		}
+		inline := strings.TrimSpace(s.Body) != ""
+		bodyFile := strings.TrimSpace(s.BodyFile) != ""
+		if inline == bodyFile {
+			return nil, fmt.Errorf("step %q must set exactly one of body or body_file", s.ID)
+		}
+		if bodyFile {
+			return nil, fmt.Errorf("body_file for step %q was not resolved", s.ID)
 		}
 		s.Body = strings.TrimSpace(s.Body)
 		if s.Body == "" {
@@ -236,54 +318,135 @@ func normalizePlan(m planManifest, caller string, now time.Time) ([]planStep, er
 	return m.Steps, nil
 }
 
-func checkPlanState(s *store.Snapshot, id, caller string, steps []planStep) (bool, error) {
+func checkPlanState(s *store.Snapshot, id, caller string, steps []planStep) (bool, []string, error) {
 	got, err := s.PlanMessages(id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if len(got) > 0 {
 		if len(got) != len(steps) {
-			return false, errPlanConflict
+			return false, nil, errPlanConflict
 		}
 		byTask := make(map[string]store.PlanMessage, len(got))
 		for _, p := range got {
 			byTask[p.TaskID] = p
 		}
-		for _, s := range steps {
-			p, ok := byTask[s.taskID]
-			dueMatches := p.DueAfterSec == s.dueAfter
-			if s.fixedAt != nil {
-				dueMatches = p.DueAfterSec == dueAfterSeconds(*s.fixedAt, p.SentAt)
-			} else if s.dueAt != nil {
-				dueMatches = dueMatches && p.Due != nil && (s.dueFixed && p.Due.Equal(*s.dueAt) || !s.dueFixed && p.Due.Sub(p.SentAt) == s.dueOffset)
+		ids := make([]string, 0, len(steps))
+		for _, step := range steps {
+			p, ok := byTask[step.taskID]
+			dueMatches := p.DueAfterSec == step.dueAfter
+			if step.fixedAt != nil {
+				dueMatches = p.DueAfterSec == dueAfterSeconds(*step.fixedAt, p.SentAt)
+			} else if step.dueAt != nil {
+				dueMatches = dueMatches && p.Due != nil && (step.dueFixed && p.Due.Equal(*step.dueAt) || !step.dueFixed && p.Due.Sub(p.SentAt) == step.dueOffset)
 			}
-			if !ok || p.From != caller || p.To != s.To || p.Kind != s.Kind || p.Body != s.Body || !dueMatches || !slices.Equal(p.Providers, s.providers) {
-				return false, errPlanConflict
+			if !ok || p.From != caller || p.To != step.To || p.Kind != step.Kind || p.Body != step.Body || !dueMatches || !slices.Equal(p.Providers, step.providers) {
+				return false, nil, errPlanConflict
 			}
+			ids = append(ids, p.ID)
 		}
-		return true, nil
+		return true, ids, nil
 	}
-	for _, p := range steps {
-		r, ok, err := s.Role(p.To)
+	for _, step := range steps {
+		r, ok, err := s.Role(step.To)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
-		if p.To != store.Meta && (!ok || r.State != store.RoleActive) {
-			return false, fmt.Errorf("%w: recipient %q is unavailable", errPlanInvalid, p.To)
+		if step.To != store.Meta && (!ok || r.State != store.RoleActive) {
+			return false, nil, fmt.Errorf("%w: recipient %q is unavailable", errPlanInvalid, step.To)
 		}
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 func planFailure(code, msg string) *failure {
 	return &failure{code: code, scope: "plan", exit: ExitRefused, message: msg, next: "Correct the plan manifest or inspect its existing messages."}
 }
 
-func planOutput(env Env, cmd string, asJSON bool, id string, dry, same bool) int {
-	data := map[string]any{"plan_id": id, "dry_run": dry, "idempotent": same}
+func planOutput(env Env, cmd, format string, asJSON bool, manifest planManifest, steps []planStep, messageIDs []string, dry, same bool) int {
+	if messageIDs == nil {
+		messageIDs = []string{}
+	}
+	data := map[string]any{"plan_id": manifest.PlanID, "dry_run": dry, "idempotent": same, "steps": make([]map[string]any, 0, len(steps)), "message_ids": messageIDs}
+	stepData := data["steps"].([]map[string]any)
+	for _, step := range steps {
+		stepData = append(stepData, map[string]any{"id": step.ID, "task_id": step.taskID, "to": step.To, "kind": step.Kind, "after": step.providers})
+	}
+	data["steps"] = stepData
+	graph := ""
+	if format == "mermaid" {
+		graph = renderPlanMermaid(steps)
+		if asJSON {
+			data["preview"] = graph
+		}
+	}
 	if asJSON {
 		return report(env, true, reply{command: cmd, outcome: OutcomeOK, data: data})
 	}
-	fmt.Fprintf(env.Stdout, "plan %s: dry_run=%t idempotent=%t\n", id, dry, same)
+	if format == "mermaid" {
+		if _, err := io.WriteString(env.Stdout, graph); err != nil {
+			return ExitError
+		}
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "plan %s: dry_run=%t idempotent=%t\n", manifest.PlanID, dry, same)
 	return ExitOK
+}
+
+func renderPlanMermaid(steps []planStep) string {
+	ordered := slices.Clone(steps)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	stepNodes := make(map[string]string, len(ordered))
+	for i, step := range ordered {
+		stepNodes[step.taskID] = fmt.Sprintf("step%d", i)
+	}
+
+	externals := map[string]bool{}
+	for _, step := range ordered {
+		for _, provider := range step.providers {
+			if _, ok := stepNodes[strings.TrimPrefix(provider, "task:")]; !ok {
+				externals[provider] = true
+			}
+		}
+	}
+	prerequisites := make([]string, 0, len(externals))
+	for provider := range externals {
+		prerequisites = append(prerequisites, provider)
+	}
+	sort.Strings(prerequisites)
+	externalNodes := make(map[string]string, len(prerequisites))
+	for i, provider := range prerequisites {
+		externalNodes[provider] = fmt.Sprintf("prereq%d", i)
+	}
+
+	var out strings.Builder
+	out.WriteString("flowchart LR\n")
+	for _, step := range ordered {
+		label := fmt.Sprintf("id: %s\nto: %s\nkind: %s", step.ID, step.To, step.Kind)
+		fmt.Fprintf(&out, "%s[\"%s\"]\n", stepNodes[step.taskID], escapeMermaidLabel(label))
+	}
+	for _, provider := range prerequisites {
+		fmt.Fprintf(&out, "%s[\"%s\"]\n", externalNodes[provider], escapeMermaidLabel("prerequisite: "+provider))
+	}
+	type edge struct{ from, to string }
+	var edges []edge
+	for _, step := range ordered {
+		for _, provider := range step.providers {
+			from, ok := stepNodes[strings.TrimPrefix(provider, "task:")]
+			if !ok {
+				from = externalNodes[provider]
+			}
+			edges = append(edges, edge{from: from, to: stepNodes[step.taskID]})
+		}
+	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].from == edges[j].from {
+			return edges[i].to < edges[j].to
+		}
+		return edges[i].from < edges[j].from
+	})
+	for _, edge := range edges {
+		fmt.Fprintf(&out, "%s --> %s\n", edge.from, edge.to)
+	}
+	return out.String()
 }
