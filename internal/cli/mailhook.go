@@ -348,13 +348,19 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		return hook{}, err // wait retries a busy store and restarts for a newer schema.
 	}
 	if errors.Is(err, errUnresolvedCaller) {
-		resolved, stale, fallbackErr := resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
-		if stale {
-			if fallbackErr != nil {
-				return hook{}, fallbackErr
-			}
+		resolved, fallbackErr := resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
+		for attempt := 1; attempt < hookAttempts && isStoreCode(fallbackErr, store.CodeBusy); attempt++ {
+			resolved, fallbackErr = resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
+		}
+		if fallbackErr == nil {
 			recordStalePaneFallback(ctx, env, d, resolved.Role, sessionID)
 			return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
+		}
+		if !errors.Is(fallbackErr, errUnresolvedCaller) {
+			if isStoreCode(fallbackErr, store.CodeBusy) || isStoreCode(fallbackErr, store.CodeSchemaTooNew) {
+				return hook{}, fallbackErr
+			}
+			return hook{}, callerIdentityFailure(fallbackErr)
 		}
 	}
 	if err != nil && !errors.Is(err, errUnresolvedCaller) {
@@ -514,7 +520,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 		case err != nil:
 			// Panes without a role, such as consultations, and panes whose
 			// store is unavailable can hold a question mark too.
-			clearStaleQuestion(ctx, env, step.name)
+			clearStaleQuestion(ctx, env, step.name, env.Getenv("HERDR_PANE_ID"))
 			if host == hostAgy && errors.Is(err, errNoHook) {
 				writeAgyNoop(env.Stdout, step.name)
 			}
@@ -526,7 +532,7 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			}
 			err = step.run(ctx, env, h, in)
 			recordHookLiveness(ctx, env, h, step.name, in.SessionID, err)
-			clearStaleQuestion(ctx, env, step.name)
+			clearStaleQuestion(ctx, env, step.name, h.paneID)
 			if err == nil {
 				switch step.name {
 				case "prompt":
@@ -550,11 +556,11 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 
 // clearStaleQuestion drops a question mark whose PostToolUse never ran, such
 // as after a cancelled question, once a turn starts or ends.
-func clearStaleQuestion(ctx context.Context, env Env, step string) {
+func clearStaleQuestion(ctx context.Context, env Env, step, paneID string) {
 	switch step {
 	case "prompt", "stop", "stopfailure", "interrupt":
 		if env.Getenv("HERDARCHY_REVIEW") != "1" {
-			setQuestionWaiting(ctx, env, env.Getenv("HERDR_PANE_ID"), false)
+			setQuestionWaiting(ctx, env, paneID, false)
 		}
 	}
 }

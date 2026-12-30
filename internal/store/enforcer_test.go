@@ -245,6 +245,7 @@ func TestEnforcerEventsRecordAndQuery(t *testing.T) {
 			Role:     "w-1",
 			Decision: "ok",
 		})
+		_, err = tx.RecordEnforcerEvent(store.EnforcerEvent{Enforcer: "mail_nudge", Role: "w-nudged"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -268,7 +269,7 @@ func TestEnforcerEventsRecordAndQuery(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(all) != 2 || all["w-1"].IsZero() || all["w-2"].IsZero() {
+		if len(all) != 2 || all["w-1"].IsZero() || all["w-2"].IsZero() || !all["w-nudged"].IsZero() {
 			t.Fatalf("unexpected all seen roles: %+v", all)
 		}
 

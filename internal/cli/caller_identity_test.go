@@ -76,8 +76,8 @@ func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *test
 			t.Errorf("pane %q resolves to (%q, %v), want %q", pane, got.Role, err, want)
 		}
 	}
-	if _, err := resolveHook(context.Background(), identityEnv(f, "pane-stale", ""), identitySession); !errors.Is(err, errUnresolvedCaller) {
-		t.Fatalf("stale pane resolveHook error = %v, want unresolved caller", err)
+	if _, err := resolveStaleCallerBySession(context.Background(), f.d, "pane-stale", identitySession, nil); !errors.Is(err, errUnresolvedCaller) {
+		t.Fatalf("stale pane fallback error = %v, want unresolved caller", err)
 	}
 	f.write(func(tx *store.Tx) error {
 		if _, err := tx.CollectRole(restoreTestRole, false, true); err != nil {
@@ -212,7 +212,9 @@ func TestHookStalePaneRejectsDuplicateLiveSessionMatches(t *testing.T) {
 		{Name: restoreTestRole, Agent: "codex", PaneID: livePane, AgentSession: session},
 		{Name: "worker-demo-extra", Agent: "codex", PaneID: "w-demo:p3", AgentSession: session},
 	})
-	if _, err := resolveHook(context.Background(), env, identitySession); !errors.Is(err, errCallerSessionCollision) {
+	_, err := resolveHook(context.Background(), env, identitySession)
+	var fault *failure
+	if !errors.As(err, &fault) || fault.code != "caller_session_collision" {
 		t.Fatalf("resolveHook error = %v, want session collision", err)
 	}
 }
@@ -226,7 +228,9 @@ func TestHookStalePaneStillRejectsRecordedSessionCollision(t *testing.T) {
 		return tx.SetTurn("worker-demo-other", store.RoleTurn{Session: identitySession, Turn: store.TurnIdle})
 	})
 	f.setAgents([]herdr.Agent{{Name: restoreTestRole, Agent: "codex", PaneID: livePane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
-	if _, err := resolveHook(context.Background(), env, identitySession); !errors.Is(err, errCallerSessionCollision) {
+	_, err := resolveHook(context.Background(), env, identitySession)
+	var fault *failure
+	if !errors.As(err, &fault) || fault.code != "caller_session_collision" {
 		t.Fatalf("resolveHook error = %v, want recorded session collision", err)
 	}
 }

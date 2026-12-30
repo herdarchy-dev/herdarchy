@@ -386,25 +386,20 @@ func TestStopFailureNudgesTheAsker(t *testing.T) {
 }
 
 func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
-	h := newHarness(t)
-	h.config(soloConfig)
-	h.init("solo")
+	h := newDepWakeHarness(t)
 	ctx, root, seed := context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}
 	now := h.now()
-	const role, pane = "worker-codex-nudge", "w-demo:p2"
+	const role, pane = "consumer", "p-consumer"
+	check := func(query, want string) {
+		t.Helper()
+		if got := h.rows(query); len(got) != 1 || got[0] != want {
+			t.Fatalf("query %q = %v, want %s", query, got, want)
+		}
+	}
 	var first store.Message
 	if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {
-		for _, rec := range []store.RoleRecord{
-			{Role: store.Meta, Tier: store.TierMeta, Machine: "local", PaneID: "w-demo:p1", AgentKind: "codex"},
-			{Role: role, ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: pane, AgentKind: "codex"},
-		} {
-			if _, err := tx.AdoptRole(rec); err != nil {
-				return err
-			}
-		}
-		due := now.Add(time.Hour)
 		var err error
-		first, err = tx.Send(store.Message{From: store.Meta, To: role, Kind: store.KindAsk, Due: &due, Body: "First task"}, "test")
+		first, err = tx.Send(store.Message{From: store.Meta, To: role, Kind: store.KindNote, Wakes: true, Body: "First task"}, "test")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -414,12 +409,6 @@ func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
 			return []byte(testCodexIdlePane), nil
 		}
 		if name == "herdr" && len(args) >= 4 && args[0] == "agent" && args[1] == "prompt" {
-			if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {
-				_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{Enforcer: "mail_hook_prompt", Role: role})
-				return err
-			}); err != nil {
-				return nil, err
-			}
 			return []byte(`{"result":{"ok":true}}`), nil
 		}
 		return nil, nil
@@ -432,15 +421,9 @@ func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
 	if got := len(promptedPanes(h)); got != 3 {
 		t.Fatalf("nudge count = %d, want three before circuit opens", got)
 	}
-	if got := h.rows(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '` + role + `' AND decision = 'allow' AND detail = '` + first.ID + `'`); len(got) != 1 || got[0] != "3" {
-		t.Fatalf("recorded nudges = %v, want 3", got)
-	}
-	if got := h.rows(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge_circuit_open' AND role = '` + role + `' AND decision = 'refuse' AND detail = '` + first.ID + `'`); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("circuit events = %v, want 1", got)
-	}
-	if got := h.rows(`SELECT count(*) FROM messages WHERE sender = 'patrol' AND recipient = 'meta' AND kind = 'note' AND wakes = 1`); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("circuit notices = %v, want one waking notice", got)
-	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '`+role+`' AND decision = 'allow' AND detail = '`+first.ID+`'`, "3")
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge_circuit_open' AND role = '`+role+`' AND decision = 'refuse' AND detail = '`+first.ID+`'`, "1")
+	check(`SELECT count(*) FROM messages WHERE sender = 'patrol' AND recipient = 'meta' AND kind = 'note' AND wakes = 1`, "1")
 	nudgeWaiting(ctx, env, root, seed, agents, nil)
 	if got := len(promptedPanes(h)); got != 3 {
 		t.Fatalf("open circuit sent another nudge: %d prompts", got)
@@ -448,7 +431,7 @@ func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
 
 	var second store.Message
 	if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {
-		if err := tx.ShowAsk(&first, "test"); err != nil {
+		if _, err := tx.Deliver(role, "test"); err != nil {
 			return err
 		}
 		var err error
@@ -461,7 +444,5 @@ func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
 	if got := len(promptedPanes(h)); got != 4 {
 		t.Fatalf("nudge count after oldest message changes = %d, want 4", got)
 	}
-	if got := h.rows(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '` + role + `' AND decision = 'allow' AND detail = '` + second.ID + `'`); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("new message nudge count = %v, want 1", got)
-	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '`+role+`' AND decision = 'allow' AND detail = '`+second.ID+`'`, "1")
 }

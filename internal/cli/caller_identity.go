@@ -80,13 +80,13 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	return role, agents, nil
 }
 
-func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, session string, agents []herdr.Agent) (store.RoleRecord, bool, error) {
+func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, session string, agents []herdr.Agent) (store.RoleRecord, error) {
 	if stalePane == "" {
-		return store.RoleRecord{}, false, errUnresolvedCaller
+		return store.RoleRecord{}, errUnresolvedCaller
 	}
 	for _, agent := range agents {
 		if agent.PaneID == stalePane {
-			return store.RoleRecord{}, false, errUnresolvedCaller
+			return store.RoleRecord{}, errUnresolvedCaller
 		}
 	}
 	var matches []herdr.Agent
@@ -122,6 +122,9 @@ func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, s
 			}
 		}
 		a := matches[0]
+		if a.PaneID == "" {
+			return nil
+		}
 		var found bool
 		if role, found, err = s.RoleByPane(a.PaneID); err != nil {
 			return err
@@ -134,21 +137,21 @@ func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, s
 		return rejectCallerSessionCollision(role, a.PaneID, session, roles, turns, agents, d.local.MachineID)
 	})
 	if err != nil {
-		return store.RoleRecord{}, stale, err
+		return store.RoleRecord{}, err
 	}
 	if !stale {
-		return store.RoleRecord{}, false, errUnresolvedCaller
+		return store.RoleRecord{}, errUnresolvedCaller
 	}
 	if session == "" || len(matches) == 0 {
-		return store.RoleRecord{}, true, errUnresolvedCaller
+		return store.RoleRecord{}, errUnresolvedCaller
 	}
 	if len(matches) > 1 {
-		return store.RoleRecord{}, true, errCallerSessionCollision
+		return store.RoleRecord{}, errCallerSessionCollision
 	}
 	if role.Role == "" {
-		return store.RoleRecord{}, true, errUnresolvedCaller
+		return store.RoleRecord{}, errUnresolvedCaller
 	}
-	return role, true, nil
+	return role, nil
 }
 
 func rejectCallerSessionCollision(caller store.RoleRecord, paneID, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) error {

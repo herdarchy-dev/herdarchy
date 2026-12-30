@@ -342,14 +342,16 @@ func (t *Tx) RecordEnforcerEventOnce(ev EnforcerEvent) (bool, error) {
 	return err == nil, err
 }
 
-// MailNudgeState returns the consecutive nudge count and whether the circuit
-// is already open for this role and unread message.
+// MailNudgeState returns the consecutive nudge count and circuit state.
 func (s *Snapshot) MailNudgeState(role, messageID string) (int, bool, error) {
 	var open bool
 	if err := s.tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM enforcer_events
 		WHERE enforcer = 'mail_nudge_circuit_open' AND role = ? AND decision = 'refuse' AND detail = ?)`,
 		role, messageID).Scan(&open); err != nil {
 		return 0, false, err
+	}
+	if open {
+		return 0, true, nil
 	}
 	rows, err := s.tx.QueryContext(s.ctx, `SELECT enforcer, decision, detail FROM enforcer_events
 		WHERE role = ? AND enforcer IN ('mail_nudge', 'mail_nudge_circuit_open') ORDER BY rowid DESC`, role)
@@ -397,10 +399,10 @@ func (s *Snapshot) EnforcerSeenRoles(cutoff time.Time) (map[string]time.Time, er
 	var err error
 	if cutoff.IsZero() {
 		rows, err = s.tx.QueryContext(s.ctx,
-			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' GROUP BY role`)
+			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND enforcer NOT IN ('mail_nudge', 'mail_nudge_circuit_open') GROUP BY role`)
 	} else {
 		rows, err = s.tx.QueryContext(s.ctx,
-			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND created_at >= ? GROUP BY role`,
+			`SELECT role, MAX(created_at) FROM enforcer_events WHERE role <> '' AND enforcer NOT IN ('mail_nudge', 'mail_nudge_circuit_open') AND created_at >= ? GROUP BY role`,
 			Stamp(cutoff))
 	}
 	if err != nil {

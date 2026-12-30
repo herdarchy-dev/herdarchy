@@ -258,11 +258,7 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 					extra = []string{"--for", "1ms"}
 				}
 				r := h.hook(tc.pane, step, fixture(t, fixtureOf[step], nil), extra...)
-				if name == "unknown pane" {
-					if r.code != ExitError || !strings.Contains(r.stderr, errUnresolvedCaller.Error()) {
-						t.Fatalf("got %+v, want unresolved-caller fault", r)
-					}
-				} else if r != (hookResult{}) {
+				if r != (hookResult{}) {
 					t.Fatalf("got %+v, want a silent exit 0", r)
 				}
 			})

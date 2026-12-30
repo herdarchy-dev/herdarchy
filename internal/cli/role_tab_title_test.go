@@ -215,7 +215,7 @@ func TestMailHooksClearStaleQuestion(t *testing.T) {
 				}
 				env = withEnv(env, map[string]string{"HERDR_PANE_ID": "p-ask", "HERDARCHY_REVIEW": tc.review})
 				wantCode := ExitOK
-				if tc.name == "store fault" || tc.name == "consult" {
+				if tc.name == "store fault" {
 					wantCode = ExitError
 				}
 				if tc.name == "store fault" {

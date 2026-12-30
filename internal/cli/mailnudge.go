@@ -74,6 +74,7 @@ func nudgeWaiting(
 	now := env.Now()
 	var ready []herdr.Agent
 	var stuck []stuckCandidate
+	oldest := make(map[string]string)
 	err := store.Read(ctx, root, func(s *store.Snapshot) error {
 		for _, a := range eligible {
 			rec, ok, err := s.Role(a.Name)
@@ -93,12 +94,13 @@ func nudgeWaiting(
 				}
 				continue
 			}
-			waking, err := s.Waking(a.Name, rt.WakeAfterEvent)
+			id, err := s.OldestWakingID(a.Name, rt.WakeAfterEvent)
 			if err != nil {
 				return err
 			}
-			if waking {
+			if id != "" {
 				ready = append(ready, a)
+				oldest[a.Name] = id
 			}
 		}
 		return nil
@@ -107,6 +109,7 @@ func nudgeWaiting(
 		return
 	}
 	client := herdr.Client{Runner: env.Runner}
+	var recovered []herdr.Agent
 	for _, c := range stuck {
 		pane, err := client.PaneRead(ctx, c.agent.PaneID)
 		if err != nil || !herdr.EmptyInput(c.agent.Agent, pane) {
@@ -114,22 +117,24 @@ func nudgeWaiting(
 		}
 		if shouldNudge, err := recoverStuckBusyTurn(ctx, env, root, seed, c.agent.Name, c.changedAt); err == nil && shouldNudge {
 			ready = append(ready, c.agent)
+			recovered = append(recovered, c.agent)
 		}
 	}
-	oldest := make(map[string]string, len(ready))
-	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
-		for _, a := range ready {
-			rt, err := s.Turn(a.Name)
-			if err != nil {
-				return err
+	if len(recovered) > 0 {
+		if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+			for _, a := range recovered {
+				rt, err := s.Turn(a.Name)
+				if err != nil {
+					return err
+				}
+				if oldest[a.Name], err = s.OldestWakingID(a.Name, rt.WakeAfterEvent); err != nil {
+					return err
+				}
 			}
-			if oldest[a.Name], err = s.OldestWakingID(a.Name, rt.WakeAfterEvent); err != nil {
-				return err
-			}
+			return nil
+		}); err != nil {
+			return
 		}
-		return nil
-	}); err != nil {
-		return
 	}
 	for _, a := range ready {
 		if oldest[a.Name] == "" {
