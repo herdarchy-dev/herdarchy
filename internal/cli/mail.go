@@ -542,7 +542,15 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
 		return cleared
 	}
-	err := writeAndWake(ctx, env, d, now, wakeOpts{agents: agents, committed: committed}, func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, now, wakeOpts{agents: agents, committed: committed, afterSlots: func(tx *store.Tx) error {
+		updated, err := tx.Message(sent.ID)
+		if err != nil {
+			return err
+		}
+		sent.State, sent.Due = updated.State, updated.Due
+		unblockedAsks = tx.UnblockedAsks()
+		return nil
+	}}, func(tx *store.Tx) error {
 		var err error
 		if cleared, err = tx.ClearExpiredPauses(now); err != nil {
 			return err

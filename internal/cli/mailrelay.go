@@ -215,8 +215,8 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 	var unblockedAsks []store.Message
 	var relay store.RelayRecord
 	var taskStatus string
+	caps := staticProfileCaps(d)
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		tx.SetSlotProfileCaps(staticProfileCaps(d))
 		var werr error
 		sent, werr = tx.Send(m, "mail send")
 		if werr != nil {
@@ -226,6 +226,14 @@ func runMailSendRemote(ctx context.Context, env Env, d deployment, from, machine
 		if werr != nil {
 			return werr
 		}
+		if err := tx.EvaluateSlots("mail send", caps); err != nil {
+			return err
+		}
+		updated, werr := tx.Message(sent.ID)
+		if werr != nil {
+			return werr
+		}
+		sent.State, sent.Due = updated.State, updated.Due
 		if sent.Kind == store.KindAsk && sent.State != store.StateWaiting && sent.TaskID != "" {
 			taskStatus = taskStatusWorking
 		}

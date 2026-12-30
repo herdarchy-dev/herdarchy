@@ -285,8 +285,8 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 	var feedErr error
 	var wrote bool
 	var unblockedAsks []store.Message
+	caps := staticProfileCaps(d)
 	err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		tx.SetSlotProfileCaps(staticProfileCaps(d))
 		if _, err := tx.ClearExpiredPauses(now); err != nil {
 			return err
 		}
@@ -349,7 +349,7 @@ func runMailSweepLocal(ctx context.Context, env Env, opts mailSweepOpts, feedOpt
 				return serr
 			}
 		}
-		if err := tx.EvaluateSlots("mail sweep"); err != nil {
+		if err := tx.EvaluateSlots("mail sweep", caps); err != nil {
 			return err
 		}
 		unblockedAsks = tx.UnblockedAsks()

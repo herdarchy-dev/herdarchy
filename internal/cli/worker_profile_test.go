@@ -92,42 +92,32 @@ func TestWorkerSpawnProfileReplacesLaunchAndChecksCallerPolicy(t *testing.T) {
 }
 
 func TestSlotPromotionAfterPolicyClearAndWorkerCollect(t *testing.T) {
-	setup := func(t *testing.T, cap string) *harness {
+	for _, tc := range []struct{ name, cap, limit, slot, clearKey string }{
+		{"clear", "2", "profile:profile-a=0", "slot:profile:profile-a", "max_concurrent:profile:profile-a"},
+		{"collect", "1", "codex=1", "slot:codex", ""},
+	} {
 		h := newHarness(t)
-		h.config(soloConfig + "\n[spawn.profiles.profile-a]\nkind = \"codex\"\nmax_concurrent = " + cap + "\n")
+		h.config(soloConfig + "\n[spawn.profiles.profile-a]\nkind = \"codex\"\nmax_concurrent = " + tc.cap + "\n")
 		h.init("solo")
-		return h
-	}
-	queue := func(h *harness, slot string) {
+		h.run("policy", "override", "set", "--max-concurrent", tc.limit, "--until", "+10m", "--reason", "fixture")
 		h.storeWrite(func(tx *store.Tx) error {
 			if _, err := tx.RegisterRole(store.RoleRecord{Role: "worker-profile", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "profile-a"}); err != nil {
 				return err
 			}
 			for _, lead := range []string{"lead-a", "lead-b"} {
-				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{slot}}, "test"); err != nil {
+				if _, err := tx.Send(store.Message{From: store.Meta, To: lead, Kind: store.KindAsk, Body: "work", DueAfterSec: 60, Prerequisites: []string{tc.slot}}, "test"); err != nil {
 					return err
 				}
 			}
 			return nil
 		})
-	}
-	clear := setup(t, "2")
-	clear.run("policy", "override", "set", "--max-concurrent", "profile:profile-a=0", "--until", "+10m", "--reason", "fixture")
-	queue(clear, "slot:profile:profile-a")
-	if code := clear.run("policy", "override", "clear", "--key", "max_concurrent:profile:profile-a", "--reason", "resume"); code != ExitOK {
-		t.Fatalf("clear profile override: %d %s", code, clear.stderr.String())
-	}
-	if got := strings.Join(clear.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting" {
-		t.Fatalf("clear promotion = %s, want FIFO release of one eligible ask", got)
-	}
-	collect := setup(t, "1")
-	collect.run("policy", "override", "set", "--max-concurrent", "codex=1", "--until", "+10m", "--reason", "fixture")
-	queue(collect, "slot:codex")
-	if code := collect.run("worker", "collect", "worker-profile", "--keep-open"); code != ExitOK {
-		t.Fatalf("worker collect: %d %s", code, collect.stderr.String())
-	}
-	if got := strings.Join(collect.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ","); got != "lead-a|sent,lead-b|waiting" {
-		t.Fatalf("collect promotion = %s, want FIFO release of one eligible ask", got)
+		var code int
+		if tc.clearKey != "" {
+			code = h.run("policy", "override", "clear", "--key", tc.clearKey, "--reason", "resume")
+		} else {
+			code = h.run("worker", "collect", "worker-profile", "--keep-open")
+		}
+		depCheckCLI(t, code == ExitOK && strings.Join(h.rows("SELECT recipient||'|'||state FROM messages ORDER BY seq"), ",") == "lead-a|sent,lead-b|waiting", "%s did not promote one waiter", tc.name)
 	}
 }
 

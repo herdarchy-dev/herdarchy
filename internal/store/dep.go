@@ -122,11 +122,6 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 				return DepEdge{}, err
 			}
 		}
-		if p.Kind == "slot" {
-			if err := t.evaluateSlots(e.CreatedBy); err != nil {
-				return DepEdge{}, err
-			}
-		}
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT state, coalesce(bound_fingerprint, '') FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State, &e.BoundFingerprint); err != nil {
 			return DepEdge{}, err
 		}
@@ -155,6 +150,11 @@ func (t *Tx) RemoveDepEdge(id string) (bool, error) {
 
 // ListDepEdges returns all dependency edges in creation order.
 func (s *Snapshot) ListDepEdges() ([]DepEdge, error) { return s.depEdges("", "") }
+
+func (s *Snapshot) RefreshDepEdge(e *DepEdge) error {
+	return s.tx.QueryRowContext(s.ctx, `SELECT state,coalesce(bound_fingerprint,'') FROM dep_edges WHERE edge_id=?`, e.ID).
+		Scan(&e.State, &e.BoundFingerprint)
+}
 
 func (s *Snapshot) depEdges(with, where string, args ...any) ([]DepEdge, error) {
 	rows, err := s.tx.QueryContext(s.ctx, with+` SELECT edge_id, consumer_ref, provider_ref, condition, state,

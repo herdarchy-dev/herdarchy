@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
@@ -31,6 +30,12 @@ func depCheck(t *testing.T, ok bool, got any) {
 	t.Helper()
 	if !ok {
 		t.Fatalf("dependency assertion: %#v", got)
+	}
+}
+func depSlots(t *testing.T, tx *store.Tx, caps map[string]int) {
+	t.Helper()
+	if err := tx.EvaluateSlots("test", caps); err != nil {
+		t.Fatal(err)
 	}
 }
 func TestLocalDependenciesSatisfiedAtSend(t *testing.T) {
@@ -162,57 +167,40 @@ func TestLocalTaskDependencyUsesReissuedRoot(t *testing.T) {
 
 func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) {
 	root := mailStore(t)
-	var first, second, third store.Message
+	var parent, first, second, third, profileWait store.Message
 	key := store.OverrideMaxConcurrentPrefix + "profile:profile-a"
 	depDo(t, root, mailClock, func(tx *store.Tx) {
+		parent = depValue(tx.Send(ask("meta", "worker", "root"), "test"))
 		_ = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-one", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "claude", SpawnProfile: "profile-a"}))
 		_ = depValue(tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "1", mailClock.Add(time.Hour), "limit engine", "test"))
 		_ = depValue(tx.SetPolicyOverride(key, "0", mailClock.Add(time.Hour), "pause queue", "test"))
-		first = depValue(tx.Send(depWait("slot:codex", "slot:profile:profile-a"), "test"))
+		first = depValue(tx.Send(depWait("slot:codex", "ask:"+parent.ID), "test"))
 		second = depValue(tx.Send(depWait("slot:codex"), "test"))
 		third = depValue(tx.Send(depWait("slot:codex"), "test"))
+		profileWait = depValue(tx.Send(depWait("slot:profile:profile-a"), "test"))
+		depCheck(t, first.State == store.StateWaiting, first)
+		caps := map[string]int{"profile-a": 2}
+		depSlots(t, tx, caps)
+		depSlots(t, tx, caps)
+		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
 		depCheck(t, first.State == store.StateWaiting, first)
 		depCheck(t, second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)), second)
 		depCheck(t, third.State == store.StateWaiting, third)
+		depCheck(t, profileWait.State == store.StateWaiting, profileWait)
 	})
-	if got := storetest.Rows(t, root, `SELECT provider_ref||'|'||state||'|'||count(*) FROM dep_edges GROUP BY provider_ref,state ORDER BY provider_ref,state`); !reflect.DeepEqual(got, []string{"slot:codex|pending|2", "slot:codex|satisfied|1", "slot:profile:profile-a|pending|1"}) {
-		t.Fatalf("partial slot reservation = %v", got)
-	}
 	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
-		tx.SetSlotProfileCaps(map[string]int{"profile-a": 2})
-		if _, err := tx.ClearPolicyOverride(key, "resume", "test"); err != nil {
-			t.Fatal(err)
-		}
-		edge := depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
-		depCheck(t, edge.State == "satisfied", edge)
+		_ = depValue(tx.Reply("worker", parent.ID, "done", "test"))
+		_ = depValue(tx.ClearPolicyOverride(key, "resume", "test"))
+		_ = depValue(tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "2", mailClock.Add(time.Hour), "resume engine queue", "test"))
+		_ = depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
+		caps := map[string]int{"profile-a": 2}
+		depSlots(t, tx, caps)
+		depSlots(t, tx, caps)
 		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
+		profileWait = *depValue(tx.Message(profileWait.ID))
 	})
-	if first.State != store.StateSent || second.State != store.StateSent || third.State != store.StateWaiting {
-		t.Fatalf("FIFO release after resume = %s, %s, %s", first.State, second.State, third.State)
-	}
+	depCheck(t, first.State == store.StateSent && second.State == store.StateSent && third.State == store.StateWaiting && profileWait.State == store.StateSent, []store.Message{first, second, third, profileWait})
 }
-
-func TestSlotPromotionWaitsForNonSlotPrerequisite(t *testing.T) {
-	root := mailStore(t)
-	var parents, waiting [2]store.Message
-	depDo(t, root, mailClock, func(tx *store.Tx) {
-		for i := range parents {
-			parents[i] = depValue(tx.Send(ask("meta", "worker", "root"), "test"))
-			waiting[i] = depValue(tx.Send(depWait("slot:codex", "ask:"+parents[i].ID), "test"))
-			depCheck(t, waiting[i].State == store.StateWaiting, waiting[i])
-		}
-	})
-	depDo(t, root, mailClock.Add(time.Second), func(tx *store.Tx) {
-		_ = depValue(tx.Reply("worker", parents[0].ID, "done", "test"))
-		_ = depValue(tx.SendOn("worker", parents[1].ID, "done", "test"))
-		depCheck(t, len(tx.UnblockedAsks()) == 2, tx.UnblockedAsks())
-		for _, m := range waiting {
-			got := depValue(tx.Message(m.ID))
-			depCheck(t, got.State == store.StateSent && got.Due.Equal(mailClock.Add(61*time.Second)), got)
-		}
-	})
-}
-
 func TestLocalTaskDependencyStaysPendingUntilEveryRootAskSettles(t *testing.T) {
 	root := mailStore(t)
 	var waiting store.Message

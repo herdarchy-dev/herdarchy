@@ -25,9 +25,7 @@ func TestDepRefs(t *testing.T) {
 			t.Errorf("accepted invalid ref %q", s)
 		}
 	}
-	consumer, _ := ParseDepRef("slot:codex")
-	provider, _ := ParseDepRef("ask:missing")
-	_, err := (&Tx{}).AddDepEdge(DepEdge{Consumer: consumer, Provider: provider, Condition: "complete", CreatedBy: "test"})
+	_, err := (&Tx{}).AddDepEdge(DepEdge{Consumer: DepRef{Kind: "slot", Value: "codex"}, Provider: DepRef{Kind: "ask", Value: "missing"}, Condition: "complete", CreatedBy: "test"})
 	var se *Error
 	if !errors.As(err, &se) || se.Code != CodeDepInvalid {
 		t.Fatalf("slot consumer error = %v", err)

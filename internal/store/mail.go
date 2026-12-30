@@ -265,15 +265,13 @@ func (t *Tx) send(m Message, actor string, aliases bool) (Message, error) {
 			return m, err
 		}
 	}
-	if err := t.evaluateSlots(actor); err != nil {
-		return m, err
-	}
 	if m.State == StateWaiting {
-		updated, err := t.Message(m.ID)
-		if err != nil {
-			return m, err
+		for _, updated := range t.unblockedAsks {
+			if updated.ID == m.ID {
+				m.State, m.Due = updated.State, updated.Due
+				break
+			}
 		}
-		m.State, m.Due = updated.State, updated.Due
 	}
 	return m, nil
 }

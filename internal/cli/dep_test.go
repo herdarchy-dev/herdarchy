@@ -190,6 +190,15 @@ func newDepWakeHarness(t *testing.T) *harness {
 	}
 	return h
 }
+
+func setConsumerAgentKind(t *testing.T, h *harness, kind string) {
+	t.Helper()
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.AdoptRole(store.RoleRecord{Role: "consumer", ParentRole: store.Meta, Tier: store.TierWorker, PaneID: "p-consumer", AgentKind: kind})
+		return err
+	})
+}
+
 func TestMailSendAfterWaitsAndRejectsUnsupportedModes(t *testing.T) {
 	h := newDepWakeHarness(t)
 	args := []string{"--to", "consumer", "--ask", "--due", "+30m", "--after", "task:missing", "work"}

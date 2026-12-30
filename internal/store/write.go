@@ -15,14 +15,6 @@ type Tx struct {
 	now              time.Time
 	unblockedAsks    []Message
 	wakingRecipients map[string]bool
-	slotProfileCaps  map[string]int
-	slotReservations map[string]int
-}
-
-// SetSlotProfileCaps sets the static profile limits used by slot promotion.
-func (t *Tx) SetSlotProfileCaps(caps map[string]int) { t.slotProfileCaps = maps.Clone(caps) }
-func (t *Tx) evaluateSlots(actor string) error {
-	return t.EvaluateSlots(actor)
 }
 
 // recordWake notes that role got unread mail that wakes it.
@@ -76,7 +68,7 @@ func Write(ctx context.Context, root string, seed Seed, now time.Time, fn func(*
 	if _, err := s.Enrollment(seed); err != nil {
 		return interrupted(ctx, err)
 	}
-	if err := fn(&Tx{Snapshot: s, now: now, slotReservations: make(map[string]int)}); err != nil {
+	if err := fn(&Tx{Snapshot: s, now: now}); err != nil {
 		return interrupted(ctx, err)
 	}
 	return commit(ctx, tx)

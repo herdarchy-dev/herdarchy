@@ -226,6 +226,7 @@ type wakeOpts struct {
 	// caller with several writes nudges each role once, with nudgeRoles.
 	batch      map[string]bool
 	deferSlots bool
+	afterSlots func(*store.Tx) error
 }
 
 // writeAndWake runs fn in a write transaction and, only once it has
@@ -238,12 +239,16 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 	var waking []string
 	caps := staticProfileCaps(d)
 	if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
-		tx.SetSlotProfileCaps(caps)
 		if err := fn(tx); err != nil {
 			return err
 		}
 		if !o.deferSlots {
-			if err := tx.EvaluateSlots("slot evaluation"); err != nil {
+			if err := tx.EvaluateSlots("slot evaluation", caps); err != nil {
+				return err
+			}
+		}
+		if o.afterSlots != nil {
+			if err := o.afterSlots(tx); err != nil {
 				return err
 			}
 		}
@@ -276,10 +281,7 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 }
 
 func staticProfileCaps(d deployment) map[string]int {
-	if len(d.cfg.Spawn.Profiles) == 0 {
-		return nil
-	}
-	caps := make(map[string]int)
+	caps := make(map[string]int, len(d.cfg.Spawn.Profiles))
 	for name, profile := range d.cfg.Spawn.Profiles {
 		if profile.MaxConcurrent != nil {
 			caps[name] = *profile.MaxConcurrent

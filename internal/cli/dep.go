@@ -49,7 +49,7 @@ func runDepAdd(ctx context.Context, env Env, consumer, provider string, asJSON b
 		createdBy = role
 	}
 	var edge store.DepEdge
-	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{}, func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{afterSlots: func(tx *store.Tx) error { return tx.RefreshDepEdge(&edge) }}, func(tx *store.Tx) error {
 		edge, err = tx.AddDepEdge(store.DepEdge{Consumer: c, Provider: p, Condition: "complete", CreatedBy: createdBy})
 		return err
 	})
