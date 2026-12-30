@@ -105,7 +105,7 @@ steps: {
     phase.label: "You brief Meta"
     (user <-> herdr.meta)[0].style.stroke: "#A78BFA"
     (user <-> herdr.meta)[0].target-arrowhead.shape: triangle
-    (user <-> herdr.meta)[0].icon.style.animated: 6/s
+    (user <-> herdr.meta)[0].icon.style.animated: 4/s
   }
   delegate: {
     phase.label: "Meta delegates to leads"
@@ -114,10 +114,10 @@ steps: {
     (user <-> herdr.meta)[0].icon.style.animated: false
     herdr.(meta <-> lead-a)[0].style.stroke: "#60A5FA"
     herdr.(meta <-> lead-a)[0].target-arrowhead.shape: triangle
-    herdr.(meta <-> lead-a)[0].icon.style.animated: 6/s
+    herdr.(meta <-> lead-a)[0].icon.style.animated: 4/s
     herdr.(meta <-> lead-b)[0].style.stroke: "#60A5FA"
     herdr.(meta <-> lead-b)[0].target-arrowhead.shape: triangle
-    herdr.(meta <-> lead-b)[0].icon.style.animated: 6/s
+    herdr.(meta <-> lead-b)[0].icon.style.animated: 4/s
   }
   assign: {
     phase.label: "Leads assign scoped tasks"
@@ -129,13 +129,13 @@ steps: {
     herdr.(meta <-> lead-b)[0].icon.style.animated: false
     herdr.(lead-a <-> worker-a)[0].style.stroke: "#60A5FA"
     herdr.(lead-a <-> worker-a)[0].target-arrowhead.shape: triangle
-    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 6/s
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 4/s
     herdr.(lead-a <-> worker-b)[0].style.stroke: "#60A5FA"
     herdr.(lead-a <-> worker-b)[0].target-arrowhead.shape: triangle
-    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 6/s
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 4/s
     herdr.(lead-b <-> worker-c)[0].style.stroke: "#60A5FA"
     herdr.(lead-b <-> worker-c)[0].target-arrowhead.shape: triangle
-    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 6/s
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 4/s
   }
   execute: {
     phase.label: "Workers execute in parallel"
@@ -180,13 +180,13 @@ steps: {
     herdr.worker-c.label.near: center-center
     herdr.(lead-a <-> worker-a)[0].style.stroke: "#4ADE80"
     herdr.(lead-a <-> worker-a)[0].source-arrowhead.shape: triangle
-    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 6/s
+    herdr.(lead-a <-> worker-a)[0].icon.style.animated: 4/s
     herdr.(lead-a <-> worker-b)[0].style.stroke: "#4ADE80"
     herdr.(lead-a <-> worker-b)[0].source-arrowhead.shape: triangle
-    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 6/s
+    herdr.(lead-a <-> worker-b)[0].icon.style.animated: 4/s
     herdr.(lead-b <-> worker-c)[0].style.stroke: "#4ADE80"
     herdr.(lead-b <-> worker-c)[0].source-arrowhead.shape: triangle
-    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 6/s
+    herdr.(lead-b <-> worker-c)[0].icon.style.animated: 4/s
   }
   report: {
     phase.label: "Leads report to Meta"
@@ -201,10 +201,10 @@ steps: {
     herdr.(lead-b <-> worker-c)[0].icon.style.animated: false
     herdr.(meta <-> lead-a)[0].style.stroke: "#4ADE80"
     herdr.(meta <-> lead-a)[0].source-arrowhead.shape: triangle
-    herdr.(meta <-> lead-a)[0].icon.style.animated: 6/s
+    herdr.(meta <-> lead-a)[0].icon.style.animated: 4/s
     herdr.(meta <-> lead-b)[0].style.stroke: "#4ADE80"
     herdr.(meta <-> lead-b)[0].source-arrowhead.shape: triangle
-    herdr.(meta <-> lead-b)[0].icon.style.animated: 6/s
+    herdr.(meta <-> lead-b)[0].icon.style.animated: 4/s
   }
   complete: {
     phase.label: "Meta reports to you"
@@ -216,6 +216,6 @@ steps: {
     herdr.(meta <-> lead-b)[0].icon.style.animated: false
     (user <-> herdr.meta)[0].style.stroke: "#4ADE80"
     (user <-> herdr.meta)[0].source-arrowhead.shape: triangle
-    (user <-> herdr.meta)[0].icon.style.animated: 6/s
+    (user <-> herdr.meta)[0].icon.style.animated: 4/s
   }
 }
