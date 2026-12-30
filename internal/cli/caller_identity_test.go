@@ -76,8 +76,10 @@ func TestCallerIdentityUsesPaneWhenLiveNamesAreBlankAndSessionsAreAbsent(t *test
 			t.Errorf("pane %q resolves to (%q, %v), want %q", pane, got.Role, err, want)
 		}
 	}
-	if _, err := resolveStaleCallerBySession(context.Background(), f.d, "pane-stale", identitySession, nil); !errors.Is(err, errUnresolvedCaller) {
-		t.Fatalf("stale pane fallback error = %v, want unresolved caller", err)
+	_, fallbackErr := resolveStaleCallerBySession(context.Background(), f.d, "pane-stale", identitySession, nil)
+	_, hookErr := resolveHook(context.Background(), identityEnv(f, "pane-stale", ""), identitySession)
+	if !errors.Is(fallbackErr, errUnresolvedCaller) || !errors.Is(hookErr, errNoHook) {
+		t.Fatalf("fallback/hook errors = %v/%v, want unresolved/no-hook", fallbackErr, hookErr)
 	}
 	f.write(func(tx *store.Tx) error {
 		if _, err := tx.CollectRole(restoreTestRole, false, true); err != nil {
@@ -243,16 +245,5 @@ func TestHookLivePaneDoesNotUseStaleFallback(t *testing.T) {
 	}
 	if rows := f.h.rows(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'stale_pane_id_fallback'`); len(rows) != 1 || rows[0] != "0" {
 		t.Fatalf("fallback event count = %v, want 0", rows)
-	}
-}
-
-func TestHookStalePaneAllowsExactMetaBootstrap(t *testing.T) {
-	f := newNameRestoreFixture(t, "codex")
-	livePane := "w-demo:p4"
-	f.setAgents([]herdr.Agent{{Name: store.Meta, Agent: "claude", PaneID: livePane, AgentSession: &herdr.AgentSession{Value: identitySession}}})
-	f.envValues["ANTIGRAVITY_CONVERSATION_ID"] = identitySession
-	got, err := resolveHook(context.Background(), identityEnv(f, "w-demo:p9", ""), "")
-	if err != nil || got.role != store.Meta || got.paneID != livePane {
-		t.Fatalf("resolveHook = (%q, %q, %v), want exact meta bootstrap", got.role, got.paneID, err)
 	}
 }

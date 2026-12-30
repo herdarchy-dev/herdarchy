@@ -43,28 +43,15 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	var role store.RoleRecord
 	var found bool
 	var roles []store.RoleRecord
-	turns := make(map[string]store.RoleTurn)
+	var turns map[string]store.RoleTurn
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		var err error
 		role, found, err = s.RoleByPane(paneID)
 		if err != nil || session == "" || (!found && !metaBootstrap) {
 			return err
 		}
-		roles, err = s.Roles()
-		if err != nil {
-			return err
-		}
-		for _, record := range roles {
-			if record.State != store.RoleActive {
-				continue
-			}
-			turn, err := s.Turn(record.Role)
-			if err != nil {
-				return err
-			}
-			turns[record.Role] = turn
-		}
-		return nil
+		roles, turns, err = activeRoleTurns(s)
+		return err
 	}); err != nil {
 		return store.RoleRecord{}, agents, err
 	}
@@ -78,6 +65,23 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 		return store.RoleRecord{}, agents, err
 	}
 	return role, agents, nil
+}
+
+func activeRoleTurns(s *store.Snapshot) ([]store.RoleRecord, map[string]store.RoleTurn, error) {
+	roles, err := s.Roles()
+	if err != nil {
+		return nil, nil, err
+	}
+	turns := make(map[string]store.RoleTurn)
+	for _, record := range roles {
+		if record.State != store.RoleActive {
+			continue
+		}
+		if turns[record.Role], err = s.Turn(record.Role); err != nil {
+			return nil, nil, err
+		}
+	}
+	return roles, turns, nil
 }
 
 func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, session string, agents []herdr.Agent) (store.RoleRecord, error) {
@@ -107,19 +111,9 @@ func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, s
 		if session == "" || len(matches) != 1 {
 			return nil
 		}
-		var roles []store.RoleRecord
-		var err error
-		if roles, err = s.Roles(); err != nil {
+		roles, turns, err := activeRoleTurns(s)
+		if err != nil {
 			return err
-		}
-		turns := make(map[string]store.RoleTurn)
-		for _, record := range roles {
-			if record.State != store.RoleActive {
-				continue
-			}
-			if turns[record.Role], err = s.Turn(record.Role); err != nil {
-				return err
-			}
 		}
 		a := matches[0]
 		if a.PaneID == "" {

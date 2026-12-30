@@ -401,7 +401,7 @@ func recordStalePaneFallback(ctx context.Context, env Env, d deployment, role, s
 	wctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
 	_ = store.Write(wctx, d.root, d.seed(), env.Now(), func(tx *store.Tx) error {
-		_, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
+		_, err := tx.RecordEnforcerEventOnce(store.EnforcerEvent{
 			Enforcer: "stale_pane_id_fallback", Role: role, SessionID: sessionID,
 			Decision: "allow", Detail: "resolved from exact live session",
 		})

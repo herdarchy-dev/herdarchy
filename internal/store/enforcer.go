@@ -365,9 +365,6 @@ func (s *Snapshot) MailNudgeState(role, messageID string) (int, bool, error) {
 		if err := rows.Scan(&enforcer, &decision, &detail); err != nil {
 			return 0, false, err
 		}
-		if enforcer == "mail_nudge_circuit_open" && detail == messageID {
-			continue
-		}
 		if enforcer != "mail_nudge" || decision != "allow" || detail != messageID {
 			break
 		}

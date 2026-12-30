@@ -168,7 +168,7 @@ Each supported host has a symmetric hook-only plugin directory (`plugins/claude/
 
 Remove any manual `herdarchy mail hook` entries from your Claude Code settings after enabling the plugin. Registering the same hook in both settings and the plugin runs it twice per event, causing duplicate `stop` executions to file a turn's last message twice.
 
-Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or an unregistered live pane does not have the exact Meta bootstrap identity. A genuinely stale pane instead requires a unique exact session match; a missing or ambiguous match is an unresolved-caller fault. A blank live agent name does not prevent an active SQLite role from running its hook. In `warn` mode, a named but unregistered agent in the exact pane can still run with a warning. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
+Hooks exit `0` without taking action when a pane is not configured for Herdarchy—when `HERDR_PANE_ID` is unset, `private.toml` is missing or lacks a `[deployment]` table, or an unregistered live pane does not have the exact Meta bootstrap identity. A stale pane can fall back only through a unique exact session match; no match keeps the no-op behavior, while ambiguous or colliding sessions fail with `caller_session_collision`. A blank live agent name does not prevent an active SQLite role from running its hook. In `warn` mode, a named but unregistered agent in the exact pane can still run with a warning. An unprotected or malformed config file is still reported as a fault even without `[deployment]`.
 
 Once `[deployment]` names a local target, the machine is enrolled for mail. A missing store or an invalid agent name (such as `user` or `patrol`) then becomes a fault: the hook exits `1` and prints the required next action as described in [Faults](#faults).
 
@@ -489,7 +489,7 @@ Store and configuration errors match those documented in [store.md](store.md). U
 
 | Error code          | Cause                                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------- |
-| `mail_no_caller`    | No active role for the pane and no unique live-session match                       |
+| `mail_no_caller`    | No `HERDR_PANE_ID` or no active role is registered to that pane                       |
 | `mail_invalid_role` | A role name that is malformed or reserved                                                |
 | `mail_to_self`      | The recipient is the same as the sender                                                  |
 | `mail_empty_body`   | The message body or close reason is empty                                                |

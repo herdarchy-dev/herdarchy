@@ -422,12 +422,12 @@ func TestMailNudgeCircuitOpensOnceAndResetsForNewOldestMessage(t *testing.T) {
 		t.Fatalf("nudge count = %d, want three before circuit opens", got)
 	}
 	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge' AND role = '`+role+`' AND decision = 'allow' AND detail = '`+first.ID+`'`, "3")
-	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge_circuit_open' AND role = '`+role+`' AND decision = 'refuse' AND detail = '`+first.ID+`'`, "1")
-	check(`SELECT count(*) FROM messages WHERE sender = 'patrol' AND recipient = 'meta' AND kind = 'note' AND wakes = 1`, "1")
 	nudgeWaiting(ctx, env, root, seed, agents, nil)
 	if got := len(promptedPanes(h)); got != 3 {
 		t.Fatalf("open circuit sent another nudge: %d prompts", got)
 	}
+	check(`SELECT count(*) FROM enforcer_events WHERE enforcer = 'mail_nudge_circuit_open' AND role = '`+role+`' AND decision = 'refuse' AND detail = '`+first.ID+`'`, "1")
+	check(`SELECT count(*) FROM messages WHERE sender = 'patrol' AND recipient = 'meta' AND kind = 'note' AND wakes = 1`, "1")
 
 	var second store.Message
 	if err := store.Write(ctx, root, seed, now, func(tx *store.Tx) error {

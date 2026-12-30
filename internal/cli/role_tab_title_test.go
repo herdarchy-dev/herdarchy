@@ -217,8 +217,6 @@ func TestMailHooksClearStaleQuestion(t *testing.T) {
 				wantCode := ExitOK
 				if tc.name == "store fault" {
 					wantCode = ExitError
-				}
-				if tc.name == "store fault" {
 					env = withEnv(env, map[string]string{"XDG_STATE_HOME": filepath.Join(h.stateHome, "missing")})
 				}
 				env.Stdin = strings.NewReader(`{"session_id":"s1","prompt_id":"t1","prompt":"go","last_assistant_message":"done"}`)
