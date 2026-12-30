@@ -24,6 +24,7 @@ func TestGateAutoMergeEligibility(t *testing.T) {
 		{name: "all checks pass", repo: "Example-Org/Example-Repo", files: []string{"app.txt"}, adds: 2, limit: 400, prEvidence: true, runEvidence: true, requireRun: true, metadata: true, wantAllow: true},
 		{name: "docs do not need run", repo: "example-org/example-repo", files: []string{"docs/guide.md"}, adds: 2, limit: 400, prEvidence: true, requireRun: true, metadata: true, wantAllow: true},
 		{name: "repo is not listed", repo: "other/repo", files: []string{"app.txt"}, adds: 2, limit: 400, prEvidence: true, runEvidence: true, requireRun: true, metadata: true, wantReason: "not listed"},
+		{name: "unlisted repo metadata unavailable", repo: "other/repo", prEvidence: true, runEvidence: true, requireRun: true, wantReason: "not listed"},
 		{name: "denied path", repo: "example-org/example-repo", files: []string{"secrets/key"}, adds: 2, limit: 400, prEvidence: true, runEvidence: true, requireRun: true, metadata: true, wantReason: "deny_paths"},
 		{name: "changed line limit", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 1, prEvidence: true, runEvidence: true, requireRun: true, metadata: true, wantReason: "exceed"},
 		{name: "missing PR evidence", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 400, runEvidence: true, requireRun: true, metadata: true, wantReason: "PR evidence"},

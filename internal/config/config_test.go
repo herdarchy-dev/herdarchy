@@ -140,7 +140,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"empty auto-merge repo":          {"[gate.auto_merge]\nrepos = [\"\"]\n", "gate.auto_merge.repos"},
 		"bad auto-merge repo":            {"[gate.auto_merge]\nrepos = [\"owner/repo/extra\"]\n", "gate.auto_merge.repos"},
 		"empty deny path":                {"[gate.auto_merge]\ndeny_paths = [\"\"]\n", "gate.auto_merge.deny_paths"},
-		"bad deny glob":                  {"[gate.auto_merge]\ndeny_paths = [\"secrets/[\"]\n", "invalid glob"},
+		"bad deny glob":                  {"[gate.auto_merge]\ndeny_paths = [\"a/[a/b]\"]\n", "invalid glob"},
 		"negative auto-merge limit":      {"[gate.auto_merge]\nmax_changed_lines = -1\n", "max_changed_lines must be >= 0"},
 	}
 	for name, tc := range cases {

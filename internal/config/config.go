@@ -105,32 +105,22 @@ func validOwnerRepo(repo string) bool {
 var ownerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 
 func validateAutoMergePattern(pattern string) error {
-	if pattern == "" || strings.TrimSpace(pattern) != pattern || strings.ContainsRune(pattern, '\\') || hasControl(pattern) ||
+	if pattern == "" || pattern == ".." || strings.HasPrefix(pattern, "../") || strings.TrimSpace(pattern) != pattern || strings.ContainsRune(pattern, '\\') || hasControl(pattern) ||
 		path.IsAbs(pattern) || path.Clean(pattern) != pattern {
 		return errors.New("expected a clean repo-relative slash path glob")
 	}
-	if _, err := path.Match(pattern, ""); err != nil {
-		return fmt.Errorf("invalid glob: %w", err)
-	}
 	for _, segment := range strings.Split(pattern, "/") {
-		if segment == "" || segment == "." || segment == ".." {
-			return errors.New("empty, dot, and parent path segments are not allowed")
+		if _, err := path.Match(segment, ""); err != nil {
+			return fmt.Errorf("invalid glob: %w", err)
 		}
 	}
 	return nil
 }
 
-// DeniesPath reports whether a clean repo-relative path matches a deny glob.
-// A complete segment of ** matches zero or more path segments; other segments
-// use path.Match syntax.
+// DeniesPath matches a clean repo-relative path; ** matches whole zero or more segments.
 func (g AutoMergeGate) DeniesPath(name string) (bool, error) {
-	if name == "" || strings.ContainsRune(name, '\\') || hasControl(name) || path.IsAbs(name) || path.Clean(name) != name {
+	if name == "" || name == ".." || strings.HasPrefix(name, "../") || strings.ContainsRune(name, '\\') || hasControl(name) || path.IsAbs(name) || path.Clean(name) != name {
 		return false, errors.New("changed path is not a clean repo-relative slash path")
-	}
-	for _, segment := range strings.Split(name, "/") {
-		if segment == "." || segment == ".." {
-			return false, errors.New("changed path contains a dot or parent segment")
-		}
 	}
 	for _, pattern := range g.DenyPaths {
 		matched, err := matchAutoMergePath(pattern, name)

@@ -101,11 +101,6 @@ type reviewPRMeta struct {
 	URL         string `json:"url"`
 }
 
-type reviewPRHeadMeta struct {
-	HeadRefName string `json:"headRefName"`
-	HeadRefOid  string `json:"headRefOid"`
-}
-
 func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	r := reply{command: "review", outcome: OutcomeError}
 	d, f := loadDeployment(env)
@@ -677,21 +672,6 @@ func fetchPRMetadata(ctx context.Context, runner command.Runner, cwd, prRef stri
 	var meta reviewPRMeta
 	if err := json.Unmarshal(out, &meta); err != nil {
 		return reviewPRMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
-	}
-	return meta, nil
-}
-
-func fetchPRHeadMetadata(ctx context.Context, runner command.Runner, cwd, prRef string) (reviewPRHeadMeta, error) {
-	if runner == nil {
-		return reviewPRHeadMeta{}, errors.New("command runner unavailable")
-	}
-	out, err := vcs.PRView(ctx, runner, cwd, prRef, "", "headRefName,headRefOid")
-	if err != nil {
-		return reviewPRHeadMeta{}, fmt.Errorf("gh pr view %s failed: %w", prRef, err)
-	}
-	var meta reviewPRHeadMeta
-	if err := json.Unmarshal(out, &meta); err != nil {
-		return reviewPRHeadMeta{}, fmt.Errorf("parse gh pr view JSON: %w", err)
 	}
 	return meta, nil
 }

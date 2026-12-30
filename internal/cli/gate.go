@@ -470,6 +470,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		approvalKey string
 	}
 	var gatedOps []gatedOp
+	var autoMergeAudits []string
 	localCommandText := gatecore.MaskSSHRemoteCommandArgs(cmdText)
 	if refuses(reGHPRMerge) {
 		effectiveDir := gatecore.LeadingCdCwd(cmdText, cwd)
@@ -556,7 +557,15 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 					prRef := extractGHPRMergeRef(seg)
 					currentSegment := strings.TrimSpace(seg) == strings.TrimSpace(gop.command)
 					if prRef != "" {
-						repoRef, _, _ := strings.Cut(gop.approvalKey, ":pr-")
+						segmentKey, err := mergeApprovalKey(ctx, env.Runner, seg, gop.dir)
+						if err != nil {
+							msg := fmt.Sprintf("gh pr merge refused: cannot determine approval key: %v", err)
+							record(false, msg)
+							r.failure = &failure{code: store.CodeApprovalRequired, scope: "gate", exit: ExitRefused, message: msg,
+								next: "Pass a PR number and use a git repository with an origin remote, or pass --repo OWNER/REPO."}
+							return finish()
+						}
+						repoRef, _, _ := strings.Cut(segmentKey, ":pr-")
 						meta, err := fetchMergePRMetadata(ctx, env.Runner, gop.dir, prRef, repoRef)
 						if err != nil {
 							if currentSegment {
@@ -649,7 +658,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 							var reason string
 							autoMergeAudit, reason = autoMergeDecision(s, cfg.Gate.AutoMerge, repo, extractGHPRMergeRef(gop.command), headSHA, autoMeta, autoMetaFound)
 							if autoMergeAudit == "" {
-								if !autoMetaFound && autoMetaFailure != "" {
+								if reason == "live PR metadata is unavailable" && !autoMetaFound && autoMetaFailure != "" {
 									reason = autoMetaFailure
 								}
 								checkErr = &store.Error{Code: se.Code, Err: fmt.Errorf("%s; auto-merge not applied: %s", checkErr, reason), Next: se.Next}
@@ -670,7 +679,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				return finish()
 			}
 			if autoMergeAudit != "" {
-				recordGateEventBestEffort(ctx, env, "auto_merge", true, autoMergeAudit)
+				autoMergeAudits = append(autoMergeAudits, autoMergeAudit)
 			}
 		}
 	}
@@ -733,6 +742,9 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		}
 	}
 
+	for _, detail := range autoMergeAudits {
+		recordGateEventBestEffort(ctx, env, "auto_merge", true, detail)
+	}
 	record(true, "allowed")
 	r.outcome = OutcomeOK
 	r.data = map[string]any{"decision": "allow"}

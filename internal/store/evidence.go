@@ -248,9 +248,6 @@ func (s *Snapshot) HasFreshPREvidence(target, headSHA string) (bool, *EvidenceRe
 
 // HasPassingEvidence reports whether passing evidence of kind exists for this exact HEAD.
 func (s *Snapshot) HasPassingEvidence(kind, headSHA string) (bool, error) {
-	if strings.TrimSpace(kind) == "" || strings.TrimSpace(headSHA) == "" {
-		return false, nil
-	}
 	var found int
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT 1 FROM evidence WHERE kind = ? AND head_sha = ? AND status = 'pass' LIMIT 1`, kind, headSHA,
