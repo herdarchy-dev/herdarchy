@@ -15,6 +15,7 @@ Herdarchy coordinates a parent-child tree of named Herdr agents (`meta` → `lea
    - Host plugins live symmetrically under `plugins/{claude,codex,antigravity}/hooks.json`, with this skill at `skills/herdarchy/SKILL.md`.
    - Claude Code uses the `herdarchy` plugin (`asyncRewake`); never manually nudge a Claude pane.
    - Codex and Antigravity use their native hooks plus Herdarchy's empty-input-guarded wake nudge.
+   - Verified marked consultation panes receive the same mail wake and hook delivery.
    - `herdarchy role tab-title` (internal hook/event handler) manages deterministic Herdr tab labels; manual `herdr tab rename` and `herdr tab set-title` are refused by `gate bash`.
    - Ask due times (`--due`) must be in the future and at most `4h` ahead.
    - End a turn with a leading `DONE`, `BLOCKED`, or `QUESTION` line so the Stop hook files the verdict automatically.
@@ -124,9 +125,8 @@ herdarchy mail sync-remotes
 herdarchy mail sync-remotes --machine <machine-label>
 ```
 
-A verified consultation pane can use `herdarchy mail close` to withdraw only
-its own open ask sent with `herdarchy tab consult handoff`. It cannot close a
-reply, note, or ask sent by another sender.
+A verified consultation pane may withdraw its own handoff ask or close replies and notes addressed to its derived identity.
+It cannot close asks addressed to it or other senders' asks.
 
 Remote hosts require zero background daemons. `herdarchy mail send --machine` delivers over hardened SSH (`BatchMode=yes`, `ControlMaster=no`, `ClearAllForwardings=yes`) and queues locally on transient failures for automatic idempotent retry on `mail sync-remotes`.
 

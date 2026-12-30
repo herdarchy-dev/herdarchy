@@ -71,6 +71,7 @@ Patrol scopes `no_waiter` findings tightly to active Claude Code sessions:
 - The `meta` role can appear in the JSON feed for its own unread notes, but Patrol never sends a wake note from `meta` to `meta`.
 
 Every `mail sweep`, with or without patrol, also tries to wake such a role: it sends the same nudge that Codex and Antigravity panes get, which shows the mail and starts a new waiter. It does so only when the role is not paused, its recorded session matches the one `herdr` reports (if any), no turn is running, no transient retry is pending, `herdr` shows the pane idle or done, and the input box is confirmed empty. A role gets at most one such nudge per `no_waiter_after`, and never more than one in 10 minutes; each is recorded as a `claude_no_waiter_nudge` event in `enforcer_events`. A role with no recorded session is only reported.
+Verified marked Claude consultation panes with aged waking mail and a recorded session use this no-waiter fallback under the same session, turn, retry, idle, and empty-input checks.
 
 The episode resolves as soon as the mail is read or a live waiter appears. Remote hosts report `no_waiter` through `--local-snapshot` in the same way as every other finding. Dependency-gated asks in `waiting` do not count as unread mail; failed prerequisites appear as `dep_failed` in `mail sweep` and keep the ask open. Use `herdarchy tree show` to inspect waiting asks and failed or stale edges, and `herdarchy dep check REF` or `dep list --stale` to verify prerequisites.
 

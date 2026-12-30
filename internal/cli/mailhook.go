@@ -286,12 +286,10 @@ func readHookInput(r io.Reader) (hookInput, error) {
 // hook is the role a hook runs for, its store, its resolved live pane ID,
 // and its agent host adapter.
 type hook struct {
-	d      deployment
-	role   string
-	paneID string
-	host   string
-	warn   string
-	agents []herdr.Agent
+	d                        deployment
+	role, paneID, host, warn string
+	agents                   []herdr.Agent
+	consult                  bool
 }
 
 // errNoHook means the hook has nothing to do.
@@ -374,7 +372,20 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		if agent.PaneID != paneID {
 			continue
 		}
-		if strings.TrimSpace(agent.Name) == "" {
+		if strings.TrimSpace(agent.Name) == "" || agent.Name == consultAgentName(paneID) {
+			var role string
+			var verified bool
+			verifier := newConsultPaneVerifier(env)
+			if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+				var err error
+				role, verified, err = verifier.verify(ctx, s, paneID, agent.Name, true)
+				return err
+			}); err != nil {
+				return hook{}, callerIdentityFailure(err)
+			}
+			if verified {
+				return hook{d: d, role: role, paneID: paneID, agents: agents, consult: true}, nil
+			}
 			return hook{}, errNoHook
 		}
 		if err := store.ValidRole(agent.Name); err != nil {
@@ -1518,17 +1529,17 @@ func endTurn(ctx context.Context, env Env, h hook, in hookInput, body string, ap
 		} else if next.WakeAfterEvent, err = tx.LastEvent(); err != nil {
 			return err
 		}
-		if err := tx.SetTurn(h.role, next); err != nil {
-			return err
-		}
-		if h.role == store.Meta {
-			return nil
-		}
-		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: apiError && !rt.APIError}
 		on := rt.Ask
 		if on == "" && (rt.Prompt == promptID || rt.RetryCount > 0) {
 			on = rt.Filed
 		}
+		if err := tx.SetTurn(h.role, next); err != nil {
+			return err
+		}
+		if h.role == store.Meta || (h.consult && on == "") {
+			return nil
+		}
+		m := store.Message{From: h.role, Kind: store.KindNote, Body: body, Wakes: apiError && !rt.APIError}
 		if on != "" {
 			ask, err := tx.Message(on)
 			if err != nil {
