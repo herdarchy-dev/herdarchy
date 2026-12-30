@@ -16,6 +16,7 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/reconcile"
 	"github.com/herdarchy-dev/herdarchy/internal/remote"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/xdg"
@@ -288,9 +289,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				return err
 			}
 			for _, r := range roles {
-				if r.State == store.RoleActive || r.State == store.RoleCollected {
-					trackedKnown[r.Role] = true
-				}
+				trackedKnown[r.Role] = true
 				if consult.marksRole(r.Role, r.PaneID) {
 					consultRoles[r.Role] = true
 					continue
@@ -338,7 +337,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					snap.Issues = append(snap.Issues, iss)
 				}
 			}
-			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, d.local.MachineID, patrolAgents, allRoles, roleCfg)...)
+			snap.Issues = append(snap.Issues, roleAuditIssues(ctx, client, machineLabel, d.local.MachineID, patrolAgents, allRoles, roleCfg, now)...)
 			enforcerIssues := patrol.CheckLiveRoleEnforcers(patrolAgents, tracked, seen, now)
 			enforcerDownRoles := map[string]bool{}
 			for _, li := range enforcerIssues {
@@ -356,10 +355,38 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			}
 			// P06 leftover tab reconciliation: uses the exact same eligibility
 			// helper as `cleanup` so patrol and cleanup never disagree.
-			liveByName := map[string]herdr.Agent{}
-			for _, a := range patrolAgents {
-				if a.Name != "" {
-					liveByName[a.Name] = a
+			liveByName, _ := liveRoleAgents(d.local.MachineID, patrolAgents, allRoles)
+			for _, r := range activeRoles {
+				if reconcile.NormalizeRoleState(r, now) != reconcile.RoleActive {
+					continue
+				}
+				ag, live := liveByName[r.Role]
+				turn := turns[r.Role]
+				if !live || turn.Turn != store.TurnBusy {
+					continue
+				}
+				liveState := reconcile.NormalizeLiveState(ag.Status, true, false)
+				if liveState != reconcile.LiveWorking {
+					continue
+				}
+				changedAt, err := time.Parse(time.RFC3339Nano, turn.ChangedAt)
+				if err != nil {
+					continue
+				}
+				turnAge := now.Sub(changedAt)
+				if turnAge < 0 {
+					turnAge = 0
+				}
+				decision := reconcile.Decide(reconcile.RoleActive, liveState, reconcile.WorktreeNone, reconcile.RoleFacts{
+					Tier: r.Tier, TurnAge: turnAge,
+				})
+				if decision.PatrolKind == "stuck_working" {
+					subject, paneID := patrol.Printable(r.Role), patrol.Printable(ag.PaneID)
+					snap.Issues = append(snap.Issues, patrolIssue{
+						Machine: machineLabel, Kind: decision.PatrolKind, Subject: subject, PaneID: paneID,
+						Title:  fmt.Sprintf("[%s] stuck_working: %s", machineLabel, subject),
+						Detail: fmt.Sprintf("status=working turn_age=%s", turnAge.Round(time.Minute)),
+					})
 				}
 			}
 			for _, r := range activeRoles {

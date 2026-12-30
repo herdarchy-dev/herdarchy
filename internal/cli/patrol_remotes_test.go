@@ -619,3 +619,74 @@ func TestPatrolReportsEnforcerDownUnmessagedWorkerAsLeftoverAndProtectsLeadAndWo
 		t.Fatalf("leftover_tab = %v, want [worker-codex-silent-idle] (all=%+v)", leftovers, rep.Issues)
 	}
 }
+
+func TestPatrolReconcilesInactiveLivePanesAndStuckWorkingTurns(t *testing.T) {
+	h := newHarness(t)
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	h.config(soloConfig)
+	h.init("solo")
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		for _, r := range []store.RoleRecord{
+			{Role: "worker-agy-stuck-task", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "pane-stuck", AgentKind: "agy"},
+			{Role: "worker-codex-old-collected", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "pane-collected", AgentKind: "codex"},
+			{Role: "worker-codex-old-closed", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "pane-closed", AgentKind: "agy"},
+		} {
+			if _, err := tx.AdoptRole(r); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.CollectRole("worker-codex-old-collected", false, false); err != nil {
+			return err
+		}
+		if _, err := tx.CollectRole("worker-codex-old-closed", true, false); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	turnAt := h.now().Add(-3 * time.Hour)
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, turnAt, func(tx *store.Tx) error {
+		return tx.SetTurn("worker-agy-stuck-task", store.RoleTurn{Session: "session-stuck", Turn: store.TurnBusy})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[
+				{"name":"worker-agy-stuck-task","agent":"agy","pane_id":"pane-stuck","agent_status":"working"},
+				{"name":"worker-codex-old-collected","agent":"codex","pane_id":"pane-collected","agent_status":"idle"},
+				{"name":"worker-codex-old-closed","agent":"agy","pane_id":"pane-closed","agent_status":"idle"}
+			]}}`), nil
+		case "pane read":
+			return []byte(""), nil
+		case "pane list":
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
+		return nil, nil
+	}
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	var rep remotePatrolReport
+	if err := json.Unmarshal(h.stdout.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"worker-agy-stuck-task":      "stuck_working",
+		"worker-codex-old-collected": "collected_live_pane",
+		"worker-codex-old-closed":    "closed_live_pane",
+	}
+	for _, iss := range rep.Issues {
+		if kind, ok := want[iss.Subject]; ok && iss.Kind == kind {
+			delete(want, iss.Subject)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing reconciliation findings %v in %+v", want, rep.Issues)
+	}
+}

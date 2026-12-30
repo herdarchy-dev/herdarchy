@@ -341,7 +341,7 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 				{"name":"","agent":"codex","pane_id":"w-worker:p1","agent_status":"idle"},
 				{"name":"","agent":"codex","pane_id":"w-unknown:p1","agent_status":"idle"},
 				{"name":"","agent":"codex","pane_id":"w-collected:p1","agent_status":"idle"},
-				{"name":"","agent":"codex","pane_id":"w-closed:p1","agent_status":"idle"},
+				{"name":"worker-codex-amber-task","agent":"codex","pane_id":"w-closed:p1","agent_status":"idle"},
 				{"name":"","agent":"codex","pane_id":"w-remote:p1","agent_status":"idle"}]}}`), nil
 		case "workspace list":
 			return []byte(`{"result":{"workspaces":[]}}`), nil
@@ -359,6 +359,12 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 		{Role: "worker-codex-remote-task", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "remote", PaneID: "w-remote:p1"},
 	}
 	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		if _, err := tx.AdoptRole(store.RoleRecord{Role: "worker-codex-z-old-closed-pane", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", PaneID: "w-worker:p1"}); err != nil {
+			return err
+		}
+		if _, err := tx.CollectRole("worker-codex-z-old-closed-pane", true, false); err != nil {
+			return err
+		}
 		for _, role := range roles {
 			if _, err := tx.AdoptRole(role); err != nil {
 				return err
@@ -381,12 +387,16 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 	}
 	dropped := map[string]patrolIssue{}
 	unregistered := map[string]bool{}
+	inactiveLive := map[string]bool{}
 	for _, issue := range report.Issues {
 		switch issue.Kind {
 		case "name_dropped":
 			dropped[issue.Subject] = issue
 		case "unregistered":
 			unregistered[issue.PaneID] = true
+		}
+		if strings.HasSuffix(issue.Kind, "_live_pane") {
+			inactiveLive[issue.PaneID] = true
 		}
 	}
 	wantDropped := map[string]string{
@@ -406,10 +416,19 @@ func TestPatrolDistinguishesDroppedNamesFromUnregisteredPanes(t *testing.T) {
 			t.Errorf("active role pane %s was also reported as unregistered", pane)
 		}
 	}
-	for _, pane := range []string{"w-unknown:p1", "w-collected:p1", "w-closed:p1", "w-remote:p1"} {
+	for _, pane := range []string{"w-unknown:p1", "w-remote:p1"} {
 		if !unregistered[pane] {
 			t.Errorf("unnamed unknown or inactive role pane %s was not unregistered: %+v", pane, report.Issues)
 		}
+	}
+	if !inactiveLive["w-collected:p1"] || unregistered["w-collected:p1"] {
+		t.Errorf("bad collected pane finding: %+v", report.Issues)
+	}
+	if inactiveLive["w-closed:p1"] {
+		t.Errorf("active name matched a historical pane: %+v", report.Issues)
+	}
+	if inactiveLive["w-worker:p1"] || unregistered["w-worker:p1"] {
+		t.Errorf("active pane was misclassified: %+v", report.Issues)
 	}
 	if h.run("patrol", "--local-only", "--every", "2m", "--json") != ExitOK {
 		t.Fatalf("patrol notice pass: %s", h.stderr.String())

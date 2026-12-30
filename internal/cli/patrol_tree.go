@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
+	"github.com/herdarchy-dev/herdarchy/internal/reconcile"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -38,8 +40,14 @@ func liveRoleAgents(machineID string, agents []herdr.Agent, roles []store.RoleRe
 	return live, activeRolesByPane
 }
 
-func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineID string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config) []patrolIssue {
-	issues, tracked, rolesByName := []patrolIssue{}, map[string]bool{}, map[string]store.RoleRecord{}
+func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineID string, agents []herdr.Agent, roles []store.RoleRecord, cfg config.Config, now time.Time) []patrolIssue {
+	issues, tracked, rolesByName, rolesByPane := []patrolIssue{}, map[string]bool{}, map[string]store.RoleRecord{}, map[string]store.RoleRecord{}
+	nameCounts := map[string]int{}
+	for _, a := range agents {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			nameCounts[name]++
+		}
+	}
 	engineRoles := make([]patrol.TierEngineRole, 0)
 	live, activeRolesByPane := liveRoleAgents(machineID, agents, roles)
 	workspaces, _ := client.WorkspaceList(ctx)
@@ -57,11 +65,39 @@ func roleAuditIssues(ctx context.Context, client herdr.Client, machine, machineI
 	mainWSByRepo := repoMainWorkspaces(workspaces)
 	for _, r := range roles {
 		rolesByName[r.Role] = r
-		if r.State == store.RoleActive || r.State == store.RoleCollected {
-			tracked[r.Role] = true
+		tracked[r.Role] = true
+		if r.Machine == machineID && r.PaneID != "" && r.State != store.RoleActive {
+			rolesByPane[r.PaneID] = r
 		}
 	}
 	for _, a := range agents {
+		r, knownRole := activeRolesByPane[a.PaneID]
+		if !knownRole {
+			r, knownRole = rolesByName[a.Name]
+		}
+		if !knownRole {
+			r, knownRole = rolesByPane[a.PaneID]
+			knownRole = knownRole && (a.Name == "" || a.Name == r.Role)
+		}
+		if knownRole {
+			roleState := reconcile.NormalizeRoleState(r, now)
+			if roleState == reconcile.RoleCollected || roleState == reconcile.RoleClosed {
+				liveState := reconcile.NormalizeLiveState(a.Status, true, nameCounts[strings.TrimSpace(a.Name)] > 1)
+				decision := reconcile.Decide(roleState, liveState, reconcile.WorktreeNone, reconcile.RoleFacts{
+					Tier: r.Tier, DuplicateName: nameCounts[strings.TrimSpace(a.Name)] > 1,
+				})
+				if decision.PatrolKind != "" {
+					subject := patrol.Printable(r.Role)
+					paneID := patrol.Printable(a.PaneID)
+					issues = append(issues, patrolIssue{
+						Machine: machine, Kind: decision.PatrolKind, Subject: subject, PaneID: paneID,
+						Title:  fmt.Sprintf("[%s] %s: %s", machine, decision.PatrolKind, subject),
+						Detail: fmt.Sprintf("The tracked role is %s while pane %s remains live; inspect or close the pane.", roleState, paneID),
+					})
+				}
+				continue
+			}
+		}
 		if strings.TrimSpace(a.Name) == "" {
 			if a.PaneID != "" {
 				if r, ok := activeRolesByPane[a.PaneID]; ok {
