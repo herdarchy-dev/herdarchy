@@ -169,6 +169,7 @@ func newRoot(env Env) *cobra.Command {
 		newReviewCmd(env),
 		newGateCmd(env),
 		newRoleCmd(env),
+		newProfileCmd(env),
 	)
 	return root
 }

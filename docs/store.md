@@ -105,6 +105,7 @@ The state root holds the SQLite database, its WAL sidecar files, and runtime sub
 - `mail/`: Full text of messages that a hook truncated when showing them to an agent.
 - `waiters/`: Per-session lock files held by `herdarchy mail hook wait`.
 - `remote-sweep.lock`: Lock file held by `mail sweep --remotes` or `--with-patrol` during its remote phases. It stays in place after release; do not delete it while a sweep runs.
+- `profile-cooldowns.json`: Atomic mode-`0600` profile pause ledger. Expired entries are pruned when read or updated; `herdarchy profile pause`, `resume`, and `status` manage it.
 
 SQLite manages the `-wal` and `-shm` sidecars automatically based on active connections:
 

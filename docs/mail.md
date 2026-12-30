@@ -75,6 +75,8 @@ The body can also come from inline arguments or `--file PATH`. The recipient's n
 
 Flags determine the message kind, deadline, and threading:
 
+Profile cooldowns control automatic review selection only; they do not pause mail delivery or FIFO slot asks.
+
 - `--to ROLE --ask --due T`: Sends an ask. `T` is a relative duration (`+30m`, `+2h`) or an RFC 3339 timestamp that must be in the future and at most 4 hours ahead (`MaxAskDue = 4h`; longer deadlines fail with `mail_invalid_due`). Relayed asks and forwards from remote machines enforce the same cap; if clock skew causes a temporary rejection, the sending machine keeps the relay queued and retries on the next `mail sync-remotes` until the deadline falls within 4 hours.
 - `--after REF`: Repeatable on an ask to wait for dependency references before waking its recipient. The ask needs `--due`; `--note`, `--re`, and `--to user` cannot be combined with it. Valid refs include `ask:ID`, `task:ID`, `decision:KEY`, `evidence:ID`, `evidence:KIND:TARGET`, `pr:OWNER/REPO#N`, and provider-only slots `slot:claude`, `slot:codex`, `slot:agy`, or `slot:profile:NAME`. Slot asks join a shared FIFO queue and release when the matching concurrency cap has room; zero pauses the queue. A runtime profile override takes precedence over its static cap. `dep eval` and `mail sweep` evaluate PR refs, and both release eligible slots. With `--machine LABEL`, `meta` holds the ask locally and relays it over SSH when ready.
 - A `waiting` ask has no active `due` timestamp. Its `--due` duration is held until every prerequisite is satisfied, then starts from the time it is unblocked.

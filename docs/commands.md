@@ -66,6 +66,10 @@ herdarchy
 │       ├── clear             Clear one or all overrides (--key, --all, --reason, --machine, --remotes)
 │       ├── set               Set overrides (--worker-kind, --review-backend, --max-concurrent, --until, --reason, --resume-blocked, --machine, --remotes)
 │       └── status            Show active overrides (--include-expired, --machine, --remotes)
+├── profile                   Pause, resume, and inspect profile cooldowns
+│   ├── pause                 Pause automatic profile selection
+│   ├── resume                Resume automatic profile selection
+│   └── status                Show active profile cooldowns
 ├── review                    Run isolated read-only independent reviews (agy|codex|claude) and check verdicts
 │   ├── check                 Verify an ACCEPT review exists for HEAD (or carries over via range-diff)
 │   ├── hook-guard            Internal PreToolUse boundary guard for isolated read-only agy reviews [internal]

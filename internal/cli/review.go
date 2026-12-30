@@ -109,7 +109,26 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		return report(env, fl.asJSON, r)
 	}
 	autoProfileOrder := !fl.profileSet && !fl.backendSet && strings.TrimSpace(fl.backend) == "" && len(d.cfg.Review.ProfileOrder) > 0
+	var cooldowns map[string]profileCooldown
+	if autoProfileOrder || fl.profileSet {
+		var err error
+		cooldowns, err = readProfileCooldowns(d.root, env.Now())
+		if err != nil {
+			r.failure = profileCooldownFailure(err)
+			return report(env, fl.asJSON, r)
+		}
+	}
+	if fl.profileSet && cooldowns[fl.profile].Until.After(env.Now()) && env.Stderr != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "review profile %q is paused until %s; continuing because it was explicitly selected\n", fl.profile, cooldowns[fl.profile].Until.Format(time.RFC3339))
+	}
 	reviewConfig, backend, unsetEnv := d.cfg.Review, fl.backend, []string(nil)
+	if autoProfileOrder && !d.cfg.Review.RequireDifferentFamily {
+		d.cfg.Review.ProfileOrder = activeReviewProfileOrder(d.cfg.Review, nil, cooldowns, env.Now(), env.Stderr)
+		if len(d.cfg.Review.ProfileOrder) == 0 {
+			r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile or add an available profile to review.profile_order."}
+			return report(env, fl.asJSON, r)
+		}
+	}
 	if !d.cfg.Review.RequireDifferentFamily {
 		var pf *failure
 		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, nil)
@@ -194,6 +213,25 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		}
 		if len(families) == 0 {
 			return familyRefusal("review_family_unknown", "no implementer family was found from active roles or recognized Co-authored-by trailers", "Add a Co-authored-by trailer using noreply@openai.com, noreply@anthropic.com, noreply@google.com, or antigravity@google.com, or run from the active tracked Worker worktree.")
+		}
+		if autoProfileOrder {
+			eligible := reviewProfileOrderCandidates(d.cfg.Review, families)
+			for _, name := range d.cfg.Review.ProfileOrder {
+				if env.Stderr != nil && !slices.Contains(eligible, name) {
+					_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped: its reviewer family matches an implementer family\n", name)
+				}
+			}
+			autoCandidates := activeReviewProfileOrder(d.cfg.Review, families, cooldowns, env.Now(), env.Stderr)
+			if len(autoCandidates) == 0 {
+				if len(eligible) == 0 {
+					_, _, _, pf := selectReviewProfile(d.cfg.Review, "", false, "", families)
+					r.failure = pf
+					return report(env, fl.asJSON, r)
+				}
+				r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile or add an available profile to review.profile_order."}
+				return report(env, fl.asJSON, r)
+			}
+			d.cfg.Review.ProfileOrder = autoCandidates
 		}
 		var pf *failure
 		reviewConfig, backend, unsetEnv, pf = selectReviewProfile(d.cfg.Review, fl.profile, fl.profileSet, fl.backend, families)
@@ -293,12 +331,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	selfExe, _ := os.Executable()
 	attemptProfiles := []string{""}
 	if autoProfileOrder {
-		attemptProfiles = reviewProfileOrderCandidates(d.cfg.Review, families)
-		for _, name := range d.cfg.Review.ProfileOrder {
-			if env.Stderr != nil && !slices.Contains(attemptProfiles, name) {
-				_, _ = fmt.Fprintf(env.Stderr, "review profile %q skipped: its reviewer family matches an implementer family\n", name)
-			}
-		}
+		attemptProfiles = d.cfg.Review.ProfileOrder
 	}
 	var driverRes review.DriverResult
 	var runErr error
@@ -322,6 +355,10 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 		})
 		if runErr == nil || !autoProfileOrder || !driverRes.UsageLimit {
 			break
+		}
+		now := env.Now()
+		if err := updateProfileCooldown(d.root, profileName, &profileCooldown{Until: now.Add(defaultProfileCooldown), Reason: driverRes.TransientReason}, now); err != nil && env.Stderr != nil {
+			_, _ = fmt.Fprintf(env.Stderr, "review profile %q cooldown could not be saved: %v\n", profileName, err)
 		}
 		exhaustedProfiles = append(exhaustedProfiles, fmt.Sprintf("%s (%s)", profileName, driverRes.TransientReason))
 		if i+1 < len(attemptProfiles) {
@@ -529,6 +566,20 @@ func reviewProfileOrderCandidates(cfg config.Review, families map[string]struct{
 		candidates = append(candidates, name)
 	}
 	return candidates
+}
+
+func activeReviewProfileOrder(cfg config.Review, families map[string]struct{}, cooldowns map[string]profileCooldown, now time.Time, stderr io.Writer) []string {
+	var active []string
+	for _, name := range reviewProfileOrderCandidates(cfg, families) {
+		if entry := cooldowns[name]; entry.Until.After(now) {
+			if stderr != nil {
+				_, _ = fmt.Fprintf(stderr, "review profile %q skipped: paused until %s\n", name, entry.Until.Format(time.RFC3339))
+			}
+			continue
+		}
+		active = append(active, name)
+	}
+	return active
 }
 
 func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error {
