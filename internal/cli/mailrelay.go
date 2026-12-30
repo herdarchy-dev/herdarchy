@@ -824,7 +824,7 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 		var dup bool
 		var unblockedAsks []store.Message
 		storeMu.Lock()
-		ierr := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake}, func(tx *store.Tx) error {
+		ierr := writeAndWake(ctx, env, d, env.Now(), wakeOpts{batch: wake, unblocked: &unblockedAsks}, func(tx *store.Tx) error {
 			var err error
 			_, dup, err = tx.ReceiveInboundRelay(store.InboundRelayInput{
 				RemoteMachine:   rm.Label,
@@ -837,7 +837,6 @@ func syncOneMachine(ctx context.Context, env Env, d deployment, rm remote.Machin
 				Body:            em.Body,
 				Due:             due,
 			}, "mail sync-remotes")
-			unblockedAsks = tx.UnblockedAsks()
 			return err
 		})
 		storeMu.Unlock()

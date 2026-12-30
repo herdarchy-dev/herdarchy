@@ -116,13 +116,11 @@ func (t *Tx) addDepEdge(e DepEdge, evaluate bool) (DepEdge, error) {
 	if err != nil {
 		return DepEdge{}, newError(CodeDepInvalid, "dependency edge already exists or is invalid: %v", err)
 	}
-	if evaluate {
-		if p.Kind != "pr" && p.Kind != "slot" {
-			if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
-				return DepEdge{}, err
-			}
+	if evaluate && p.Kind != "pr" && p.Kind != "slot" {
+		if err := t.evaluateLocalProvider(p.String(), e.CreatedBy); err != nil {
+			return DepEdge{}, err
 		}
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT state, coalesce(bound_fingerprint, '') FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State, &e.BoundFingerprint); err != nil {
+		if err := t.RefreshDepEdge(&e); err != nil {
 			return DepEdge{}, err
 		}
 	}
@@ -151,9 +149,9 @@ func (t *Tx) RemoveDepEdge(id string) (bool, error) {
 // ListDepEdges returns all dependency edges in creation order.
 func (s *Snapshot) ListDepEdges() ([]DepEdge, error) { return s.depEdges("", "") }
 
+// RefreshDepEdge reloads the persisted state and provider fingerprint for e.
 func (s *Snapshot) RefreshDepEdge(e *DepEdge) error {
-	return s.tx.QueryRowContext(s.ctx, `SELECT state,coalesce(bound_fingerprint,'') FROM dep_edges WHERE edge_id=?`, e.ID).
-		Scan(&e.State, &e.BoundFingerprint)
+	return s.tx.QueryRowContext(s.ctx, `SELECT state,coalesce(bound_fingerprint,'') FROM dep_edges WHERE edge_id=?`, e.ID).Scan(&e.State, &e.BoundFingerprint)
 }
 
 func (s *Snapshot) depEdges(with, where string, args ...any) ([]DepEdge, error) {

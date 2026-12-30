@@ -227,6 +227,7 @@ type wakeOpts struct {
 	batch      map[string]bool
 	deferSlots bool
 	afterSlots func(*store.Tx) error
+	unblocked  *[]store.Message
 }
 
 // writeAndWake runs fn in a write transaction and, only once it has
@@ -251,6 +252,9 @@ func writeAndWake(ctx context.Context, env Env, d deployment, now time.Time, o w
 			if err := o.afterSlots(tx); err != nil {
 				return err
 			}
+		}
+		if o.unblocked != nil {
+			*o.unblocked = tx.UnblockedAsks()
 		}
 		unblocked, waking = tx.UnblockedAsks(), tx.WakingRecipients()
 		return nil

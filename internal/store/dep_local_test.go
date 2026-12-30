@@ -33,7 +33,6 @@ func depCheck(t *testing.T, ok bool, got any) {
 	}
 }
 func depSlots(t *testing.T, tx *store.Tx, caps map[string]int) {
-	t.Helper()
 	if err := tx.EvaluateSlots("test", caps); err != nil {
 		t.Fatal(err)
 	}
@@ -169,6 +168,7 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 	root := mailStore(t)
 	var parent, first, second, third, profileWait store.Message
 	key := store.OverrideMaxConcurrentPrefix + "profile:profile-a"
+	caps := map[string]int{"profile-a": 2}
 	depDo(t, root, mailClock, func(tx *store.Tx) {
 		parent = depValue(tx.Send(ask("meta", "worker", "root"), "test"))
 		_ = depValue(tx.RegisterRole(store.RoleRecord{Role: "worker-one", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "claude", SpawnProfile: "profile-a"}))
@@ -178,11 +178,9 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		second = depValue(tx.Send(depWait("slot:codex"), "test"))
 		third = depValue(tx.Send(depWait("slot:codex"), "test"))
 		profileWait = depValue(tx.Send(depWait("slot:profile:profile-a"), "test"))
-		depCheck(t, first.State == store.StateWaiting, first)
-		caps := map[string]int{"profile-a": 2}
 		depSlots(t, tx, caps)
 		depSlots(t, tx, caps)
-		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
+		first, second, third, profileWait = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID)), *depValue(tx.Message(profileWait.ID))
 		depCheck(t, first.State == store.StateWaiting, first)
 		depCheck(t, second.State == store.StateSent && second.Due.Equal(mailClock.Add(time.Minute)), second)
 		depCheck(t, third.State == store.StateWaiting, third)
@@ -193,7 +191,6 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 		_ = depValue(tx.ClearPolicyOverride(key, "resume", "test"))
 		_ = depValue(tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "2", mailClock.Add(time.Hour), "resume engine queue", "test"))
 		_ = depValue(tx.AddDepEdge(store.DepEdge{Consumer: store.DepRef{Kind: "ask", Value: first.ID}, Provider: store.DepRef{Kind: "slot", Value: "agy"}, Condition: "complete", CreatedBy: "test"}))
-		caps := map[string]int{"profile-a": 2}
 		depSlots(t, tx, caps)
 		depSlots(t, tx, caps)
 		first, second, third = *depValue(tx.Message(first.ID)), *depValue(tx.Message(second.ID)), *depValue(tx.Message(third.ID))
@@ -201,6 +198,7 @@ func TestSlotPromotionWaitsForEverySlotAndHonorsRuntimeProfileCap(t *testing.T) 
 	})
 	depCheck(t, first.State == store.StateSent && second.State == store.StateSent && third.State == store.StateWaiting && profileWait.State == store.StateSent, []store.Message{first, second, third, profileWait})
 }
+
 func TestLocalTaskDependencyStaysPendingUntilEveryRootAskSettles(t *testing.T) {
 	root := mailStore(t)
 	var waiting store.Message

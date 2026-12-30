@@ -268,7 +268,7 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 		}
 		return nil
 	}
-	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents, committed: committed}, func(tx *store.Tx) error {
+	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents, committed: committed, unblocked: &unblockedAsks}, func(tx *store.Tx) error {
 		taskStatus = ""
 		var err error
 		orig, err := tx.Message(id)
@@ -286,7 +286,6 @@ func runMailReply(ctx context.Context, env Env, id string, args []string, asJSON
 			}
 		}
 		replies, err = tx.Reply(caller, id, body, "mail reply")
-		unblockedAsks = tx.UnblockedAsks()
 		if err != nil {
 			return err
 		}
@@ -572,7 +571,6 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 				}
 			}
 			sent, err = tx.SendOn(from, a.re, m.Body, "mail send")
-			unblockedAsks = tx.UnblockedAsks()
 			if err != nil {
 				return err
 			}
