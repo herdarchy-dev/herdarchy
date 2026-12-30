@@ -44,10 +44,12 @@ extra_args = ["--safe-mode"]
 			return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"},{"workspace_id":"w-other","label":"Other"}]}}`), nil
 		case "tab create":
 			return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
-		case "pane report-metadata", "agent start", "pane run":
+		case "pane report-metadata", "agent start", "pane run", "agent prompt", "tab close":
 			return []byte(`{"result":{"ok":true}}`), nil
 		case "pane process-info":
 			return []byte(consultShellReady), nil
+		case "tab get":
+			return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","label":""}}}`), nil
 		default:
 			return nil, nil
 		}
@@ -73,6 +75,7 @@ func TestTabConsultRequiresExactlyOneContextBeforeSideEffects(t *testing.T) {
 		want string
 	}{
 		{name: "missing context", args: []string{"--cwd", "/workspace/repo", "--kind", "agy"}, want: "requires exactly one"},
+		{name: "relaunch missing context", args: []string{"--pane", "w-demo:p8", "--kind", "agy"}, want: "requires exactly one"},
 		{name: "multiple context flags", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", "synthetic", "--blank"}, want: "choose exactly one"},
 		{name: "empty prompt", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", " \t\n"}, want: "non-whitespace"},
 		{name: "missing prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "/missing/synthetic-prompt"}, want: "read --prompt-file"},
@@ -149,11 +152,12 @@ func TestTabConsultPromptAndPromptFileDeliverExactText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTabConsultHarness(t)
 			var promptCall []string
+			base := h.runner.Handle
 			h.runner.Handle = func(name string, args []string) ([]byte, error) {
 				if name == "herdr" && len(args) >= 2 && args[0] == "agent" && args[1] == "prompt" {
 					promptCall = slices.Clone(args)
 				}
-				return newTabConsultHarnessResult(name, args)
+				return base(name, args)
 			}
 			args := append([]string{"tab", "consult"}, tc.base...)
 			args = append(args, tc.flags...)
@@ -169,11 +173,12 @@ func TestTabConsultPromptAndPromptFileDeliverExactText(t *testing.T) {
 
 func TestTabConsultLauncherWaitsForReadyAgentBeforePrompt(t *testing.T) {
 	h := newTabConsultHarness(t)
+	base := h.runner.Handle
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
 			return []byte(`{"result":{"agents":[{"agent":"claude","pane_id":"w-demo:p1","agent_status":"idle"}]}}`), nil
 		}
-		return newTabConsultHarnessResult(name, args)
+		return base(name, args)
 	}
 	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "claude", "--launcher", "/synthetic/launcher", "--prompt", "synthetic prompt"); code != ExitOK {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
@@ -210,53 +215,23 @@ func TestTabConsultBlankDoesNotPrompt(t *testing.T) {
 func TestTabConsultPromptFailureNamesPaneAndRollsBackTab(t *testing.T) {
 	h := newTabConsultHarness(t)
 	var closed []string
+	base := h.runner.Handle
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
 		if name == "herdr" && len(args) >= 2 {
 			switch args[0] + " " + args[1] {
-			case "workspace list":
-				return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"}]}}`), nil
-			case "tab create":
-				return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
 			case "agent prompt":
 				return nil, errors.New("synthetic prompt delivery failure")
 			case "tab close":
 				closed = append(closed, args[len(args)-1])
 			}
 		}
-		return newTabConsultHarnessResult(name, args)
+		return base(name, args)
 	}
 	if code := h.run("tab", "consult", "--workspace", "w-demo", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt", "synthetic prompt"); code != ExitTempFail {
 		t.Fatalf("exit=%d, want delivery failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	if !strings.Contains(h.stderr.String(), "w-demo:p1") || !strings.Contains(h.stderr.String(), "synthetic prompt delivery failure") || !slices.Equal(closed, []string{"w-demo:t1"}) {
 		t.Fatalf("delivery error or rollback missing: stderr=%s closed=%v calls=%+v", h.stderr.String(), closed, h.runner.Calls())
-	}
-}
-
-func newTabConsultHarnessResult(name string, args []string) ([]byte, error) {
-	if name == "prepare" {
-		return nil, nil
-	}
-	if name != "herdr" || len(args) < 2 {
-		return nil, nil
-	}
-	switch args[0] + " " + args[1] {
-	case "agent list":
-		return []byte(`{"result":{"agents":[]}}`), nil
-	case "pane list":
-		return []byte(`{"result":{"panes":[]}}`), nil
-	case "workspace list":
-		return []byte(`{"result":{"workspaces":[{"workspace_id":"w-demo","label":"Team"},{"workspace_id":"w-other","label":"Other"}]}}`), nil
-	case "tab create":
-		return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","workspace_id":"w-demo"},"root_pane":{"pane_id":"w-demo:p1","tab_id":"w-demo:t1","workspace_id":"w-demo"}}}`), nil
-	case "pane report-metadata", "agent start", "pane run", "agent prompt", "tab close":
-		return []byte(`{"result":{"ok":true}}`), nil
-	case "pane process-info":
-		return []byte(consultShellReady), nil
-	case "tab get":
-		return []byte(`{"result":{"tab":{"tab_id":"w-demo:t1","label":""}}}`), nil
-	default:
-		return nil, nil
 	}
 }
 
