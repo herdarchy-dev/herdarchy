@@ -20,11 +20,8 @@ func TestCapabilitiesExhaustive(t *testing.T) {
 		{MailSendNone, MailCloseNone, MailHookWarnUnregistered, false, false, CleanupExplicitAll, GateStandard, PatrolUnregistered},
 	}
 	kinds := AllKinds()
-	if len(kinds) != int(kindCount) || reflect.TypeOf(Capabilities{}).NumField() != 8 {
+	if len(kinds) != 7 || int(kindCount) != 7 || reflect.TypeOf(Capabilities{}).NumField() != 8 {
 		t.Fatalf("matrix dimensions = %d×%d, want 7×8", len(kinds), reflect.TypeOf(Capabilities{}).NumField())
-	}
-	if len(kinds) != 7 {
-		t.Fatalf("kind count = %d, want 7", len(kinds))
 	}
 	for i, k := range kinds {
 		if got := CapabilitiesOf(k); got != want[i] {
@@ -65,6 +62,11 @@ func TestResolve(t *testing.T) {
 			i.Roles = append(i.Roles, store.RoleRecord{Role: "lead-demo-b", State: store.RoleActive, PaneID: "w9:p2"})
 			i.Agents = append(i.Agents, herdr.Agent{PaneID: "w9:p2", AgentSession: &herdr.AgentSession{Value: "sess-parent"}})
 		}, collision: true},
+		{name: "same pane id across machines", edit: func(i *ResolveInput) {
+			i.LocalMachine = "m1"
+			i.Roles[0].Machine = "local"
+			i.Roles = append(i.Roles, store.RoleRecord{Role: "worker-demo-b", State: store.RoleActive, Machine: "m2", PaneID: "w9:p1"})
+		}, kind: KindWorker, role: "worker-demo-a", pane: "w9:p1", session: "sess-parent"},
 		{name: "meta bootstrap", edit: func(i *ResolveInput) {
 			i.Roles = nil
 			i.Agents = []herdr.Agent{{Name: store.Meta, PaneID: "w9:p1", AgentSession: &herdr.AgentSession{Value: "sess-parent"}}}
@@ -78,6 +80,10 @@ func TestResolve(t *testing.T) {
 		{name: "named consult", edit: func(i *ResolveInput) {
 			i.Roles = nil
 			i.Agents = []herdr.Agent{{Name: ConsultRoleName("w9:p1"), PaneID: "w9:p1", Tokens: map[string]string{ConsultToken: "1"}}}
+		}, kind: KindConsult, role: ConsultRoleName("w9:p1"), pane: "w9:p1", session: "sess-parent"},
+		{name: "unnamed consult", edit: func(i *ResolveInput) {
+			i.Roles = nil
+			i.Agents = []herdr.Agent{{PaneID: "w9:p1", Tokens: map[string]string{ConsultToken: "1"}}}
 		}, kind: KindConsult, role: ConsultRoleName("w9:p1"), pane: "w9:p1", session: "sess-parent"},
 		{name: "consult name reserved", edit: func(i *ResolveInput) {
 			i.Roles = []store.RoleRecord{{Role: ConsultRoleName("w9:p1"), State: store.RoleClosed}}

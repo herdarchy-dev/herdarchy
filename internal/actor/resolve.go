@@ -36,7 +36,8 @@ func Resolve(in ResolveInput) (Actor, error) {
 		return Actor{Kind: KindSubagent, PaneID: pane, SessionID: session}, nil
 	}
 	stale := false
-	if live == nil && !ownsPane(in.Roles, pane, in.LocalMachine) && session != "" {
+	_, ownsPane := activeRoleOnPane(in.Roles, pane, in.LocalMachine)
+	if live == nil && !ownsPane && session != "" {
 		var match *herdr.Agent
 		for i := range in.Agents {
 			a := &in.Agents[i]
@@ -52,17 +53,12 @@ func Resolve(in ResolveInput) (Actor, error) {
 		}
 	}
 
+	r, found := activeRoleOnPane(in.Roles, pane, in.LocalMachine)
 	var record *store.RoleRecord
-	for i := range in.Roles {
-		r := in.Roles[i]
-		if r.State == store.RoleActive && r.PaneID == pane && machineMatches(r.Machine, in.LocalMachine) {
-			record = &r
-			break
-		}
-	}
 	role, tier := "", ""
-	if record != nil {
-		role, tier = record.Role, record.Tier
+	if found {
+		record = &r
+		role, tier = r.Role, r.Tier
 	} else if live != nil && live.Name == store.Meta {
 		role, tier = store.Meta, store.TierMeta
 	}
@@ -71,7 +67,7 @@ func Resolve(in ResolveInput) (Actor, error) {
 		if live != nil && live.AgentSession != nil && live.AgentSession.Value != "" {
 			effective = live.AgentSession.Value
 		}
-		if collides(role, pane, effective, in.Roles, in.Turns, in.Agents) {
+		if collides(role, pane, effective, in.Roles, in.Turns, in.Agents, in.LocalMachine) {
 			return Actor{}, ErrSessionCollision
 		}
 		kind := KindUntracked
@@ -111,19 +107,19 @@ func Resolve(in ResolveInput) (Actor, error) {
 }
 
 func machineMatches(roleMachine, localMachine string) bool {
-	return localMachine == "" || roleMachine == "" || roleMachine == localMachine
+	return localMachine == "" || roleMachine == "" || roleMachine == "local" || roleMachine == localMachine
 }
 
-func ownsPane(roles []store.RoleRecord, pane, machine string) bool {
+func activeRoleOnPane(roles []store.RoleRecord, pane, machine string) (store.RoleRecord, bool) {
 	for _, r := range roles {
 		if r.State == store.RoleActive && r.PaneID == pane && machineMatches(r.Machine, machine) {
-			return true
+			return r, true
 		}
 	}
-	return false
+	return store.RoleRecord{}, false
 }
 
-func collides(role, pane, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent) bool {
+func collides(role, pane, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) bool {
 	if session == "" {
 		return false
 	}
@@ -134,9 +130,11 @@ func collides(role, pane, session string, roles []store.RoleRecord, turns map[st
 		if turns[other.Role].Session == session {
 			return true
 		}
-		for _, a := range agents {
-			if a.PaneID == other.PaneID && a.PaneID != "" && a.AgentSession != nil && a.AgentSession.Value == session {
-				return true
+		if machineMatches(other.Machine, localMachine) {
+			for _, a := range agents {
+				if a.PaneID == other.PaneID && a.PaneID != "" && a.AgentSession != nil && a.AgentSession.Value == session {
+					return true
+				}
 			}
 		}
 	}
