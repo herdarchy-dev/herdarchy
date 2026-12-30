@@ -55,24 +55,6 @@ def layout_spinner(node, moving, image, icon):
     moving.append(svg)
 
 
-def center_user(board):
-    """Undo the outer grid's vertical cell stretch for the user box."""
-
-    def role_rect(key):
-        encoded = base64.b64encode(key.encode()).decode()
-        for node in board.findall("svg:g", NS):
-            if encoded in node.get("class", "").split():
-                return node.find("svg:g[@class='shape']/svg:rect", NS)
-        raise ValueError(f"Missing role rectangle: {key}")
-
-    user = role_rect("user")
-    meta = role_rect("herdr.meta")
-    height = float(meta.get("height"))
-    center_y = float(user.get("y")) + float(user.get("height")) / 2
-    user.set("y", f"{center_y - height / 2:g}")
-    user.set("height", f"{height:g}")
-
-
 def add_herdr_logo(board, logo_uri):
     """Attach the official logo to the runtime boundary's heading."""
     encoded = base64.b64encode(b"herdr").decode()
@@ -114,7 +96,6 @@ def main():
         )
         tree = ET.parse(output)
         for board in tree.getroot().find("svg:svg", NS).findall("svg:g", NS):
-            center_user(board)
             add_herdr_logo(board, logo_uri)
         count = 0
         for node in tree.findall(".//svg:g", NS):
