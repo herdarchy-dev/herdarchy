@@ -70,21 +70,38 @@ func assertConsultCall(t *testing.T, calls []commandtest.Call, index int, want .
 
 func TestTabConsultRequiresExactlyOneContextBeforeSideEffects(t *testing.T) {
 	tests := []struct {
-		name string
-		args []string
-		want string
+		name         string
+		args         []string
+		want         string
+		promptFile   string
+		fileContents string
 	}{
 		{name: "missing context", args: []string{"--cwd", "/workspace/repo", "--kind", "agy"}, want: "requires exactly one"},
 		{name: "relaunch missing context", args: []string{"--pane", "w-demo:p8", "--kind", "agy"}, want: "requires exactly one"},
 		{name: "multiple context flags", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", "synthetic", "--blank"}, want: "choose exactly one"},
 		{name: "empty prompt", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt", " \t\n"}, want: "non-whitespace"},
-		{name: "missing prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "/missing/synthetic-prompt"}, want: "read --prompt-file"},
 		{name: "blank prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", ""}, want: "requires a path"},
+		{name: "missing prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "placeholder"}, want: "read --prompt-file", promptFile: "missing"},
+		{name: "whitespace prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "placeholder"}, want: "non-whitespace", promptFile: "file", fileContents: " \t\n"},
+		{name: "unreadable prompt file", args: []string{"--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", "placeholder"}, want: "read --prompt-file", promptFile: "directory"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTabConsultHarness(t)
 			args := append([]string{"tab", "consult"}, tc.args...)
+			if tc.promptFile != "" {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "prompt.txt")
+				switch tc.promptFile {
+				case "file":
+					if err := os.WriteFile(path, []byte(tc.fileContents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "directory":
+					path = dir
+				}
+				args[len(args)-1] = path
+			}
 			if code := h.run(args...); code != ExitError {
 				t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 			}
@@ -93,29 +110,6 @@ func TestTabConsultRequiresExactlyOneContextBeforeSideEffects(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("whitespace prompt file", func(t *testing.T) {
-		h := newTabConsultHarness(t)
-		path := filepath.Join(t.TempDir(), "prompt.txt")
-		if err := os.WriteFile(path, []byte(" \t\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if code := h.run("tab", "consult", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", path); code != ExitError {
-			t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
-		}
-		if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), "non-whitespace") {
-			t.Fatalf("validation must fail before side effects; stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
-		}
-	})
-	t.Run("unreadable prompt file", func(t *testing.T) {
-		h := newTabConsultHarness(t)
-		if code := h.run("tab", "consult", "--cwd", "/workspace/repo", "--kind", "agy", "--prompt-file", t.TempDir()); code != ExitError {
-			t.Fatalf("exit=%d, want invalid-argument failure; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
-		}
-		if len(h.runner.Calls()) != 0 || !strings.Contains(h.stderr.String(), "read --prompt-file") {
-			t.Fatalf("unreadable prompt file must fail before side effects: stderr=%s calls=%+v", h.stderr.String(), h.runner.Calls())
-		}
-	})
 }
 
 func TestTabConsultMarkRejectsContextFlags(t *testing.T) {

@@ -99,14 +99,13 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 	if o.pane != "" {
 		mode = "relaunch"
 	}
+	if err := authorizeTabConsult(ctx, env); err != nil {
+		r.failure = err
+		return report(env, o.asJSON, r)
+	}
 	promptText, err := validateTabConsultOptions(o, mode)
 	if err != nil {
 		r.failure = invalidTabArg(err.Error())
-		return report(env, o.asJSON, r)
-	}
-	sendPrompt := promptText != ""
-	if err := authorizeTabConsult(ctx, env); err != nil {
-		r.failure = err
 		return report(env, o.asJSON, r)
 	}
 	client := herdr.Client{Runner: env.Runner}
@@ -293,7 +292,7 @@ func runTabConsult(ctx context.Context, env Env, o tabConsultOptions) int {
 			return report(env, o.asJSON, r)
 		}
 	}
-	if sendPrompt {
+	if promptText != "" {
 		if o.launcherSet {
 			readyCtx, readyCancel := context.WithTimeout(launchCtx, consultStartupTimeout)
 			_, err := waitForPaneAgent(readyCtx, client, paneID, o.kind)
@@ -366,14 +365,6 @@ func validateTabConsultOptions(o tabConsultOptions, mode string) (string, error)
 		if strings.TrimSpace(o.promptFile) == "" {
 			return "", errors.New("--prompt-file requires a path")
 		}
-		content, err := os.ReadFile(o.promptFile)
-		if err != nil {
-			return "", fmt.Errorf("read --prompt-file %q: %w", o.promptFile, err)
-		}
-		if strings.TrimSpace(string(content)) == "" {
-			return "", fmt.Errorf("--prompt-file %q must contain non-whitespace text", o.promptFile)
-		}
-		promptText = string(content)
 	}
 	if o.clear {
 		return "", errors.New("--clear requires --mark <pane_id>")
@@ -395,6 +386,16 @@ func validateTabConsultOptions(o tabConsultOptions, mode string) (string, error)
 		if strings.HasPrefix(strings.TrimSpace(value), "-") || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return "", errors.New("consult values must not start with '-' or contain control characters")
 		}
+	}
+	if o.promptFileSet {
+		content, err := os.ReadFile(o.promptFile)
+		if err != nil {
+			return "", fmt.Errorf("read --prompt-file %q: %w", o.promptFile, err)
+		}
+		if strings.TrimSpace(string(content)) == "" {
+			return "", fmt.Errorf("--prompt-file %q must contain non-whitespace text", o.promptFile)
+		}
+		promptText = string(content)
 	}
 	return promptText, nil
 }
