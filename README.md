@@ -8,7 +8,9 @@ _Herd your herds._
 
 Herdarchy coordinates coding agents running in [herdr](https://github.com/herdrdev/herdr) panes as one team: a **Meta** that you talk to, a **Task Lead** for each project, and **Workers** that do the work. Agents make the judgment calls, Herdarchy enforces the deterministic checks and mail between them, and herdr owns the terminals and agent processes.
 
-![Herdarchy orchestration: You talk to Meta, Meta delegates to Task Leads, and Leads assign Workers and check their results before reporting back to Meta.](docs/diagrams/orchestration.svg)
+<p align="center">
+  <img src="docs/diagrams/orchestration.svg" width="800" alt="Herdarchy orchestration: You talk to Meta, Meta delegates to Task Leads, and Leads assign Workers and check their results before reporting back to Meta." />
+</p>
 
 _Illustrated successful run. [D2 source](docs/diagrams/orchestration.d2)._
 
