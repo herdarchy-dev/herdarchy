@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -53,6 +54,29 @@ func TestSelectReviewProfilePassesAgyHostAuth(t *testing.T) {
 	}, "oauth", true, "", nil)
 	if failure != nil || backend != "agy" || !selected.Agy.UseHostAuth {
 		t.Fatalf("selected=%+v backend=%q failure=%v", selected.Agy, backend, failure)
+	}
+}
+
+func TestReviewProfileRequireExplicit(t *testing.T) {
+	cfg := config.Review{
+		ProfileOrder: []string{"paid-profile", "profile-a"},
+		Profiles: map[string]config.ReviewProfile{
+			"paid-profile": {Backend: "agy", RequireExplicit: true},
+			"profile-a":    {Backend: "codex"},
+		},
+	}
+	var stderr strings.Builder
+	got := activeReviewProfileOrder(cfg, nil, nil, time.Time{}, &stderr)
+	if len(got) != 1 || got[0] != "profile-a" {
+		t.Fatalf("automatic profile order = %v, want [profile-a]", got)
+	}
+	if !strings.Contains(stderr.String(), `review profile "paid-profile" skipped: require_explicit is true`) {
+		t.Fatalf("skip notice = %q", stderr.String())
+	}
+
+	_, backend, _, failure := selectReviewProfile(cfg, "paid-profile", true, "", nil)
+	if failure != nil || backend != "agy" {
+		t.Fatalf("explicit profile selection backend=%q failure=%v, want agy", backend, failure)
 	}
 }
 

@@ -35,13 +35,18 @@ machine_id = "local"
 [spawn]
 meta_allowed_kinds = ["agy", "claude"]
 lead_allowed_kinds = ["agy", "claude"]
+worker_profile_order = ["fast-profile", "paid-profile"]
 
 [spawn.profiles.fast-profile]
 kind = "codex"
 max_concurrent = 2
+
+[spawn.profiles.paid-profile]
+kind = "agy"
+require_explicit = true
 ```
 
-The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. A profile's optional `max_concurrent` caps active local roles using that profile. A timed `max_concurrent:profile:<name>` policy override takes precedence; the engine cap and profile cap both apply. Empty allowlists, negative profile caps, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
+The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. With neither `--kind` nor `--profile`, `worker_profile_order` chooses the first unpaused profile not marked `require_explicit`; `lead_profile_order` does the same for Leads and may list only profiles with an allowed Lead kind. Pass `--profile` to use an explicit-only or paused profile; a paused explicit selection prints a notice and proceeds. An order must contain unique configured profile names, and a spawn is refused when no listed profile is eligible. A profile's optional `max_concurrent` caps active local roles using that profile. A timed `max_concurrent:profile:<name>` policy override takes precedence; the engine cap and profile cap both apply. Empty allowlists, negative profile caps, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
 
 ```sh
 chmod 600 ~/.config/herdarchy/private.toml

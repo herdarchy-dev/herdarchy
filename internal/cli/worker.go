@@ -771,6 +771,17 @@ func placementRefusal(message, next string) *failure {
 	return &failure{code: "placement_refused", scope: "placement", exit: ExitRefused, message: message, next: next}
 }
 
+func spawnProfileOrder(spawn config.SpawnConfig, tier string) []string {
+	switch tier {
+	case store.TierWorker:
+		return spawn.WorkerProfileOrder
+	case store.TierLead:
+		return spawn.LeadProfileOrder
+	default:
+		return nil
+	}
+}
+
 func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 	r := reply{command: "worker spawn", outcome: OutcomeError}
 	reject := func(message, next string) int {
@@ -977,10 +988,50 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = f
 		return report(env, o.asJSON, r)
 	}
+	explicitProfile := o.profileSet
+	order := spawnProfileOrder(d.cfg.Spawn, o.tier)
+	var cooldowns map[string]profileCooldown
+	selectionTime := env.Now()
+	if (!o.profileSet && !o.kindSet && len(order) > 0) || explicitProfile {
+		var err error
+		cooldowns, err = readProfileCooldowns(d.root, selectionTime)
+		if err != nil {
+			r.failure = profileCooldownFailure(err)
+			return report(env, o.asJSON, r)
+		}
+	}
+	if !o.profileSet && !o.kindSet && len(order) > 0 {
+		for _, name := range order {
+			profile := d.cfg.Spawn.Profiles[name]
+			if profile.RequireExplicit {
+				if env.Stderr != nil {
+					_, _ = fmt.Fprintf(env.Stderr, "worker profile %q skipped: require_explicit is true; pass --profile to select it explicitly\n", name)
+				}
+				continue
+			}
+			if entry := cooldowns[name]; entry.Until.After(selectionTime) {
+				if env.Stderr != nil {
+					_, _ = fmt.Fprintf(env.Stderr, "worker profile %q skipped: paused until %s\n", name, entry.Until.Format(time.RFC3339))
+				}
+				continue
+			}
+			o.profile, o.profileSet = name, true
+			break
+		}
+		if !o.profileSet {
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "policy", exit: ExitRefused,
+				message: fmt.Sprintf("no eligible profile remains in spawn.%s_profile_order", o.tier),
+				next:    "Resume a paused profile or pass --profile <name> to select a profile explicitly."}
+			return report(env, o.asJSON, r)
+		}
+	}
 	selection, launchFailure := resolveSpawnLaunch(d.cfg.Spawn, o.kind, o.kindSet, o.profile, o.profileSet, o.tier)
 	if launchFailure != nil {
 		r.failure = launchFailure
 		return report(env, o.asJSON, r)
+	}
+	if explicitProfile && cooldowns[o.profile].Until.After(selectionTime) && env.Stderr != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "worker profile %q is paused until %s; continuing because it was explicitly selected\n", o.profile, cooldowns[o.profile].Until.Format(time.RFC3339))
 	}
 	if selection.launcher != "" {
 		if launcherFailure := validateLauncherExecutable(selection.path, selection.launcher); launcherFailure != nil {

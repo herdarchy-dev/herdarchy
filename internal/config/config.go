@@ -179,16 +179,17 @@ type Review struct {
 
 // ReviewProfile selects a complete backend configuration for one review.
 type ReviewProfile struct {
-	Backend      string            `toml:"backend"`
-	UseHostAuth  bool              `toml:"use_host_auth"`
-	Command      string            `toml:"command"`
-	Model        string            `toml:"model"`
-	Effort       string            `toml:"effort"`
-	SettingsFile string            `toml:"settings_file"`
-	PreCommand   []string          `toml:"pre_command"`
-	UnsetEnv     []string          `toml:"unset_env"`
-	Env          map[string]string `toml:"env"`
-	ExtraArgs    []string          `toml:"extra_args"`
+	Backend         string            `toml:"backend"`
+	RequireExplicit bool              `toml:"require_explicit"`
+	UseHostAuth     bool              `toml:"use_host_auth"`
+	Command         string            `toml:"command"`
+	Model           string            `toml:"model"`
+	Effort          string            `toml:"effort"`
+	SettingsFile    string            `toml:"settings_file"`
+	PreCommand      []string          `toml:"pre_command"`
+	UnsetEnv        []string          `toml:"unset_env"`
+	Env             map[string]string `toml:"env"`
+	ExtraArgs       []string          `toml:"extra_args"`
 }
 
 // ReviewAgyConfig configures the `agy` read-only review driver.
@@ -224,9 +225,11 @@ type ReviewClaudeConfig struct {
 // SpawnConfig holds tier engine policy, the lead kind default, and launch settings for `herdarchy worker spawn`.
 // Like review, it is accepted only in private.toml.
 type SpawnConfig struct {
-	TrustedRoots     []string `toml:"trusted_roots"`
-	MetaAllowedKinds []string `toml:"meta_allowed_kinds"`
-	LeadAllowedKinds []string `toml:"lead_allowed_kinds"`
+	TrustedRoots       []string `toml:"trusted_roots"`
+	MetaAllowedKinds   []string `toml:"meta_allowed_kinds"`
+	LeadAllowedKinds   []string `toml:"lead_allowed_kinds"`
+	WorkerProfileOrder []string `toml:"worker_profile_order"`
+	LeadProfileOrder   []string `toml:"lead_profile_order"`
 	// LeadDefaultKind is used for Lead spawns when --kind is omitted.
 	LeadDefaultKind string                         `toml:"lead_default_kind"`
 	Claude          SpawnLaunch                    `toml:"claude"`
@@ -250,14 +253,15 @@ type SpawnLaunch struct {
 
 // SpawnProfile configures a named launch and the agent kind it starts.
 type SpawnProfile struct {
-	Kind          string            `toml:"kind"`
-	MaxConcurrent *int              `toml:"max_concurrent"`
-	Launcher      *string           `toml:"launcher"`
-	PreCommand    []string          `toml:"pre_command"`
-	UnsetEnv      []string          `toml:"unset_env"`
-	Env           map[string]string `toml:"env"`
-	ExtraArgs     []string          `toml:"extra_args"`
-	SkipTierArgs  bool              `toml:"skip_tier_args"`
+	Kind            string            `toml:"kind"`
+	RequireExplicit bool              `toml:"require_explicit"`
+	MaxConcurrent   *int              `toml:"max_concurrent"`
+	Launcher        *string           `toml:"launcher"`
+	PreCommand      []string          `toml:"pre_command"`
+	UnsetEnv        []string          `toml:"unset_env"`
+	Env             map[string]string `toml:"env"`
+	ExtraArgs       []string          `toml:"extra_args"`
+	SkipTierArgs    bool              `toml:"skip_tier_args"`
 }
 
 // Launch returns the profile's launch settings.
@@ -676,6 +680,14 @@ func (c Config) validate() error {
 			}
 		}
 	}
+	if err := validateSpawnProfileOrder("spawn.worker_profile_order", c.Spawn.WorkerProfileOrder, c.Spawn.Profiles, nil); err != nil {
+		return err
+	}
+	if err := validateSpawnProfileOrder("spawn.lead_profile_order", c.Spawn.LeadProfileOrder, c.Spawn.Profiles, func(kind string) bool {
+		return c.Spawn.AllowsKind("lead", kind)
+	}); err != nil {
+		return err
+	}
 	tiers := make([]string, 0, len(c.Spawn.TierArgs))
 	for tier := range c.Spawn.TierArgs {
 		tiers = append(tiers, tier)
@@ -780,6 +792,27 @@ func validateReviewProfiles(profiles map[string]ReviewProfile, order []string) e
 			if key == "HERDARCHY_REVIEW" || backend == "agy" && (key == "HOME" || key == "XDG_CONFIG_HOME" || key == "XDG_STATE_HOME") {
 				return fmt.Errorf("review.profiles.%s.unset_env cannot remove %s required for review isolation", name, key)
 			}
+		}
+	}
+	return nil
+}
+
+func validateSpawnProfileOrder(path string, order []string, profiles map[string]SpawnProfile, allowKind func(string) bool) error {
+	seen := make(map[string]bool, len(order))
+	for _, name := range order {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("%s entries must not be empty", path)
+		}
+		profile, ok := profiles[name]
+		if !ok {
+			return fmt.Errorf("%s contains unknown profile %q", path, name)
+		}
+		if seen[name] {
+			return fmt.Errorf("%s contains repeated profile %q", path, name)
+		}
+		seen[name] = true
+		if allowKind != nil && !allowKind(profile.Kind) {
+			return fmt.Errorf("%s profile %q kind %q must be present in spawn.lead_allowed_kinds", path, name, profile.Kind)
 		}
 	}
 	return nil

@@ -125,7 +125,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	if autoProfileOrder && !d.cfg.Review.RequireDifferentFamily {
 		d.cfg.Review.ProfileOrder = activeReviewProfileOrder(d.cfg.Review, nil, cooldowns, env.Now(), env.Stderr)
 		if len(d.cfg.Review.ProfileOrder) == 0 {
-			r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile or add an available profile to review.profile_order."}
+			r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile, add an available profile to review.profile_order, or pass --profile <name> to select one explicitly."}
 			return report(env, fl.asJSON, r)
 		}
 	}
@@ -228,7 +228,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 					r.failure = pf
 					return report(env, fl.asJSON, r)
 				}
-				r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile or add an available profile to review.profile_order."}
+				r.failure = &failure{code: "review_profile_unavailable", scope: "review", exit: ExitRefused, message: "no available profile remains in review.profile_order", next: "Resume a paused profile, add an available profile to review.profile_order, or pass --profile <name> to select one explicitly."}
 				return report(env, fl.asJSON, r)
 			}
 			d.cfg.Review.ProfileOrder = autoCandidates
@@ -571,6 +571,12 @@ func reviewProfileOrderCandidates(cfg config.Review, families map[string]struct{
 func activeReviewProfileOrder(cfg config.Review, families map[string]struct{}, cooldowns map[string]profileCooldown, now time.Time, stderr io.Writer) []string {
 	var active []string
 	for _, name := range reviewProfileOrderCandidates(cfg, families) {
+		if cfg.Profiles[name].RequireExplicit {
+			if stderr != nil {
+				_, _ = fmt.Fprintf(stderr, "review profile %q skipped: require_explicit is true; pass --profile to select it explicitly\n", name)
+			}
+			continue
+		}
 		if entry := cooldowns[name]; entry.Until.After(now) {
 			if stderr != nil {
 				_, _ = fmt.Fprintf(stderr, "review profile %q skipped: paused until %s\n", name, entry.Until.Format(time.RFC3339))
