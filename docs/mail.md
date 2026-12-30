@@ -124,6 +124,7 @@ Closing permissions depend on the caller's role in the message:
 - Only the sender may close an ask, withdrawing it and sending a waking note to the recipient.
 - The recipient cannot close an ask, not even to set it aside; the recipient must answer it via `mail send --re ID`, keeping the ask open until answered or withdrawn.
 - Only the recipient may close a reply or a note. Closing a note sends a non-waking note to the sender, and closing a reply behaves like `mail send --re` with a custom body.
+- A verified consultation pane may withdraw its own asks and close replies or notes addressed to its derived `consult-<hash>` identity. It cannot close asks addressed to it, other senders' asks, or replies and notes addressed elsewhere.
 
 Any unauthorized or invalid close fails with `mail_cannot_close`. The reason is built from the remaining positional arguments or read from standard input when given `-`. With `--json`, `data` contains the created note.
 

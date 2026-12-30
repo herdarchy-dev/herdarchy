@@ -204,3 +204,43 @@ func isConsultPane(ctx context.Context, env Env, paneID string) (bool, error) {
 	}
 	return false, nil
 }
+
+type consultPaneVerifier struct {
+	client herdr.Client
+	panes  []herdr.Pane
+	loaded bool
+	err    error
+}
+
+func newConsultPaneVerifier(env Env) *consultPaneVerifier {
+	return &consultPaneVerifier{client: herdr.Client{Runner: env.Runner}}
+}
+
+func (v *consultPaneVerifier) verify(ctx context.Context, s *store.Snapshot, paneID, agentName string, allowBlank bool) (string, bool, error) {
+	name := consultAgentName(paneID)
+	if strings.TrimSpace(agentName) == "" && allowBlank {
+		agentName = name
+	}
+	if paneID == "" || agentName != name {
+		return "", false, nil
+	}
+	if _, tracked, err := s.RoleByPane(paneID); err != nil || tracked {
+		return "", false, err
+	}
+	if _, tracked, err := s.Role(name); err != nil || tracked {
+		return "", false, err
+	}
+	if !v.loaded {
+		v.loaded = true
+		v.panes, v.err = v.client.PaneList(ctx, "")
+	}
+	if v.err != nil {
+		return "", false, v.err
+	}
+	for _, pane := range v.panes {
+		if pane.PaneID == paneID && pane.Tokens[consultToken] == "1" {
+			return name, true, nil
+		}
+	}
+	return "", false, nil
+}

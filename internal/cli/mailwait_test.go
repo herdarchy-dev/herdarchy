@@ -207,6 +207,9 @@ func followPanes(t *testing.T, h *harness) *fakePanes {
 	p := &fakePanes{t: t}
 	p.list.Store(mailAgents)
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			return []byte(`{"result":{"panes":[{"pane_id":"` + workerPane + `","tokens":{}}]}}`), nil
+		}
 		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
 			p.calls.Add(1)
 			if p.down.Load() {

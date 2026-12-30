@@ -71,7 +71,7 @@ func TestMailCloseConsultPaneRefusesOtherSenders(t *testing.T) {
 	}
 }
 
-func TestMailCloseConsultPaneRefusesRepliesAndNotes(t *testing.T) {
+func TestMailCloseConsultPaneClosesRepliesAndNotes(t *testing.T) {
 	t.Parallel()
 	h := newConsultHandoffHarness(t, true)
 	sender := consultAgentName(handoffPaneID)
@@ -94,8 +94,10 @@ func TestMailCloseConsultPaneRefusesRepliesAndNotes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
 			code, doc := h.result("mail", "close", target.ID, "Withdraw")
-			assertError(t, code, doc, ExitRefused, store.CodeMailClose)
-			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, target.ID); len(got) != 1 || got[0] != store.StateSent {
+			if code != ExitOK {
+				t.Fatalf("close result = %v", doc)
+			}
+			if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, target.ID); len(got) != 1 || got[0] != store.StateClosed {
 				t.Fatalf("%s state = %v", name, got)
 			}
 		})

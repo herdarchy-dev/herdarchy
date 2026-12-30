@@ -325,8 +325,8 @@ other role in a note on it.
   An ask is closed only by its sender, which withdraws it.
   The note wakes the recipient. The recipient of an ask cannot close it:
   it answers it with 'mail send --re ID'.
-  A verified consultation pane can withdraw its own ask sent with
-  'tab consult handoff'. It cannot close another sender's message.
+  A verified consultation pane can withdraw its own ask or close replies and
+  notes addressed to it; it cannot close asks addressed to it or others' asks.
   A reply or a note is closed only by its recipient. The note wakes
   nobody. 'mail send --re ID' on a reply does the same.
 
@@ -362,16 +362,28 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	role, consultPaneID, consultSender := caller.Role, "", false
 	if errors.Is(err, errUnresolvedCaller) {
 		paneID := env.Getenv("HERDR_PANE_ID")
-		marked, verifyErr := isConsultPane(ctx, env, paneID)
-		if verifyErr != nil {
-			r.failure = tabConsultHerdrFailure("sender verification", verifyErr)
+		agentName := ""
+		for _, agent := range agents {
+			if agent.PaneID == paneID {
+				agentName = agent.Name
+				break
+			}
+		}
+		verifier := newConsultPaneVerifier(env)
+		var verified bool
+		if verifyErr := store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			var verifyErr error
+			role, verified, verifyErr = verifier.verify(ctx, s, paneID, agentName, true)
+			return verifyErr
+		}); verifyErr != nil {
+			r.failure = callerIdentityFailure(verifyErr)
 			return report(env, asJSON, r)
 		}
-		if !marked {
+		if !verified {
 			r.failure = callerIdentityFailure(err)
 			return report(env, asJSON, r)
 		}
-		role, consultPaneID, consultSender = consultAgentName(paneID), paneID, true
+		consultPaneID, consultSender = paneID, true
 	} else if err != nil {
 		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
@@ -401,11 +413,10 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 			if original == nil {
 				return consultCloseRefusal(fmt.Sprintf("there is no message %s", id))
 			}
-			if original.Kind != store.KindAsk {
-				return consultCloseRefusal("consult panes can only withdraw asks they sent")
-			}
-			if original.From != role {
-				return consultCloseRefusal("consult panes can only withdraw their own asks")
+			withdrawsOwnAsk := original.Kind == store.KindAsk && original.From == role
+			closesIncomingReply := (original.Kind == store.KindReply || original.Kind == store.KindNote) && original.To == role
+			if !withdrawsOwnAsk && !closesIncomingReply {
+				return consultCloseRefusal("consult panes can only withdraw their own asks or close replies and notes addressed to them")
 			}
 		}
 		var err error

@@ -93,6 +93,9 @@ func newHarness(t *testing.T) *harness {
 // Every other command succeeds with no output.
 func (h *harness) answer(list string, err error) {
 	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
 		if name == "herdr" && slices.Equal(args, []string{"agent", "list"}) {
 			return []byte(list), err
 		}
