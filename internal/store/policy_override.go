@@ -51,8 +51,21 @@ func ValidOverrideKeyValue(key, value string) error {
 
 // ValidOverrideKey reports whether key names a policy override.
 func ValidOverrideKey(key string) bool {
-	return key == OverrideWorkerKind || key == OverrideReviewBackend ||
-		key == OverrideMaxConcurrentPrefix+"claude" || key == OverrideMaxConcurrentPrefix+"codex" || key == OverrideMaxConcurrentPrefix+"agy"
+	if key == OverrideWorkerKind || key == OverrideReviewBackend ||
+		key == OverrideMaxConcurrentPrefix+"claude" || key == OverrideMaxConcurrentPrefix+"codex" || key == OverrideMaxConcurrentPrefix+"agy" {
+		return true
+	}
+	profile, ok := strings.CutPrefix(key, OverrideMaxConcurrentPrefix+"profile:")
+	if !ok || len(profile) < 1 || len(profile) > 64 {
+		return false
+	}
+	for i := 0; i < len(profile); i++ {
+		c := profile[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 func nonemptyActor(actor string) (string, error) {
 	if actor = strings.TrimSpace(actor); actor != "" {
@@ -245,5 +258,11 @@ func (s *Snapshot) QuotaBlockedLeads() ([]string, error) {
 // ActiveLocalWorkerCountByKind counts active local worker-tier roles of kind.
 func (s *Snapshot) ActiveLocalWorkerCountByKind(kind string) (count int, err error) {
 	err = s.tx.QueryRowContext(s.ctx, `SELECT count(*) FROM roles WHERE tier=? AND state=? AND machine IN ('local',(SELECT machine_id FROM store WHERE singleton=1)) AND agent_kind=?`, TierWorker, RoleActive, kind).Scan(&count)
+	return count, classify(err)
+}
+
+// ActiveLocalRoleCountBySpawnProfile counts active local roles using profile.
+func (s *Snapshot) ActiveLocalRoleCountBySpawnProfile(profile string) (count int, err error) {
+	err = s.tx.QueryRowContext(s.ctx, `SELECT count(*) FROM roles WHERE state=? AND machine IN ('local',(SELECT machine_id FROM store WHERE singleton=1)) AND spawn_profile=?`, RoleActive, profile).Scan(&count)
 	return count, classify(err)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func TestPolicyOverrideSetValidationExpiryAndEvents(t *testing.T) {
 		{store.OverrideWorkerKind, "codex", time.Hour}, {store.OverrideReviewBackend, "claude", time.Hour},
 		{store.OverrideMaxConcurrentPrefix + "claude", "0", time.Second},
 		{store.OverrideMaxConcurrentPrefix + "agy", "1", 500 * time.Millisecond},
+		{store.OverrideMaxConcurrentPrefix + "profile:profile-a", "2", time.Hour},
 	}
 	invalid := []struct {
 		key, value string
@@ -46,6 +48,10 @@ func TestPolicyOverrideSetValidationExpiryAndEvents(t *testing.T) {
 	}{
 		{"unknown", "codex", now.Add(time.Hour)}, {store.OverrideWorkerKind, "other", now.Add(time.Hour)},
 		{store.OverrideMaxConcurrentPrefix + "codex", "-1", now.Add(time.Hour)}, {store.OverrideMaxConcurrentPrefix + "agy", "1", now},
+		{store.OverrideMaxConcurrentPrefix + "profile:", "1", now.Add(time.Hour)},
+		{store.OverrideMaxConcurrentPrefix + "profile:profile/a", "1", now.Add(time.Hour)},
+		{store.OverrideMaxConcurrentPrefix + "profile:" + strings.Repeat("a", 65), "1", now.Add(time.Hour)},
+		{store.OverrideMaxConcurrentPrefix + "profile:profile-a", "-1", now.Add(time.Hour)},
 		{store.OverrideMaxConcurrentPrefix + "claude", "99999999999999999999", now.Add(time.Hour)},
 		{store.OverrideWorkerKind, "claude", now.Add(store.MaxPolicyOverrideTTL + time.Nanosecond)},
 	}
@@ -64,13 +70,13 @@ func TestPolicyOverrideSetValidationExpiryAndEvents(t *testing.T) {
 	})
 	policyWrite(t, ctx, root, seed, now.Add(1500*time.Millisecond), func(tx *store.Tx) error {
 		active, err := tx.ActivePolicyOverrides(now)
-		requirePolicy(t, err == nil && len(active) == 4, "active before fractional expiry = %d, %v", len(active), err)
+		requirePolicy(t, err == nil && len(active) == 5, "active before fractional expiry = %d, %v", len(active), err)
 		active, err = tx.ActivePolicyOverrides(now.Add(1500 * time.Millisecond))
-		requirePolicy(t, err == nil && len(active) == 2, "active after whole-second expiry = %d, %v", len(active), err)
+		requirePolicy(t, err == nil && len(active) == 3, "active after whole-second expiry = %d, %v", len(active), err)
 		expired, err := tx.ClearExpiredPolicyOverrides(now.Add(1500*time.Millisecond), "sweeper-test")
 		requirePolicy(t, err == nil && len(expired) == 2, "expired = %+v, %v", expired, err)
 		events, err := tx.ListPolicyOverrideEvents(20)
-		requirePolicy(t, err == nil && len(events) == 6 && events[0].Action == "expired" && events[0].Actor == "sweeper-test", "events = %+v, %v", events, err)
+		requirePolicy(t, err == nil && len(events) == 7 && events[0].Action == "expired" && events[0].Actor == "sweeper-test", "events = %+v, %v", events, err)
 		return nil
 	})
 }
@@ -100,7 +106,7 @@ func TestPolicyOverrideClearAndAppendOnlyLedger(t *testing.T) {
 
 func TestPolicyOverrideSchemaChecksAndLocalWorkerCount(t *testing.T) {
 	ctx, root, _, _ := policyFixture(t)
-	for _, v := range []string{"'unknown','x'", "'worker_kind','bad'", "'max_concurrent:codex','-1'"} {
+	for _, v := range []string{"'unknown','x'", "'worker_kind','bad'", "'max_concurrent:codex','-1'", "'max_concurrent:profile:','1'", "'max_concurrent:profile:bad/name','1'", "'max_concurrent:profile:" + strings.Repeat("a", 65) + "','1'"} {
 		q := `INSERT INTO policy_overrides(override_key,value,expires_at,set_by,created_at,updated_at) VALUES(` + v + `,'2026-12-20T13:00:00Z','test','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`
 		if err := storetest.TryExec(root, q); err == nil {
 			t.Errorf("schema accepted %s", v)
@@ -113,15 +119,55 @@ func TestPolicyOverrideSchemaChecksAndLocalWorkerCount(t *testing.T) {
 		 ('worker-one','meta','worker','test-machine','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
 		 ('worker-two','meta','worker','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
 		 ('worker-closed','meta','worker','local','claude','closed','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
-		 ('worker-remote','meta','worker','machine-remote','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+		 ('worker-remote','meta','worker','machine-remote','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z'),
+		 ('worker-profile','meta','worker','local','claude','active','2026-12-20T12:00:00Z','2026-12-20T12:00:00Z')`)
+	storetest.Exec(t, root, `UPDATE roles SET spawn_profile='profile-a' WHERE role='worker-profile'`)
 	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
 		n, err := s.ActiveLocalWorkerCountByKind("claude")
-		if err == nil {
-			requirePolicy(t, n == 2, "count = %d, want 2", n)
+		if err != nil {
+			return err
 		}
+		requirePolicy(t, n == 3, "count = %d, want 3", n)
+		profiles, err := s.ActiveLocalRoleCountBySpawnProfile("profile-a")
+		if err != nil {
+			return err
+		}
+		requirePolicy(t, profiles == 1, "profile count = %d, want 1", profiles)
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStoreMigrateV20ToV21PreservesPolicyRows(t *testing.T) {
+	ctx, root, seed, now := policyFixture(t)
+	policyWrite(t, ctx, root, seed, now, func(tx *store.Tx) error {
+		if _, err := tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", "2", now.Add(time.Hour), "keep", "worker-test"); err != nil {
+			return err
+		}
+		_, err := tx.RegisterRole(store.RoleRecord{Role: "worker-old", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex"})
+		return err
+	})
+	storetest.Exec(t, root,
+		`ALTER TABLE roles DROP COLUMN spawn_profile`,
+		`DELETE FROM goose_db_version WHERE version_id=21`)
+	result, err := store.Migrate(ctx, root, seed, now.Add(time.Minute))
+	requirePolicy(t, err == nil && result.FromVersion == 20 && result.ToVersion == 21 && !result.AlreadyUp, "migration = %+v, %v", result, err)
+	info, err := os.Stat(result.BackupPath)
+	requirePolicy(t, err == nil && info.Mode().Perm() == 0o600, "backup = %v, %v", info, err)
+	if err := store.Read(ctx, root, func(s *store.Snapshot) error {
+		active, err := s.ActivePolicyOverrides(now)
+		requirePolicy(t, err == nil && len(active) == 1 && active[0].Key == store.OverrideMaxConcurrentPrefix+"codex", "preserved overrides = %+v, %v", active, err)
+		events, err := s.ListPolicyOverrideEvents(10)
+		requirePolicy(t, err == nil && len(events) == 1 && events[0].Key == store.OverrideMaxConcurrentPrefix+"codex", "preserved events = %+v, %v", events, err)
+		role, ok, err := s.Role("worker-old")
+		requirePolicy(t, err == nil && ok && role.SpawnProfile == "", "migrated role = %+v, found=%v, %v", role, ok, err)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.TryExec(root, `UPDATE policy_override_events SET reason='changed'`); err == nil {
+		t.Fatal("migration did not restore the append-only event trigger")
 	}
 }
 

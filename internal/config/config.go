@@ -250,13 +250,14 @@ type SpawnLaunch struct {
 
 // SpawnProfile configures a named launch and the agent kind it starts.
 type SpawnProfile struct {
-	Kind         string            `toml:"kind"`
-	Launcher     *string           `toml:"launcher"`
-	PreCommand   []string          `toml:"pre_command"`
-	UnsetEnv     []string          `toml:"unset_env"`
-	Env          map[string]string `toml:"env"`
-	ExtraArgs    []string          `toml:"extra_args"`
-	SkipTierArgs bool              `toml:"skip_tier_args"`
+	Kind          string            `toml:"kind"`
+	MaxConcurrent *int              `toml:"max_concurrent"`
+	Launcher      *string           `toml:"launcher"`
+	PreCommand    []string          `toml:"pre_command"`
+	UnsetEnv      []string          `toml:"unset_env"`
+	Env           map[string]string `toml:"env"`
+	ExtraArgs     []string          `toml:"extra_args"`
+	SkipTierArgs  bool              `toml:"skip_tier_args"`
 }
 
 // Launch returns the profile's launch settings.
@@ -651,6 +652,9 @@ func (c Config) validate() error {
 		path := fmt.Sprintf("spawn.profiles.%q", name)
 		if name == "" || hasControl(name) {
 			return fmt.Errorf("spawn.profiles: invalid profile name %q", name)
+		}
+		if profile.MaxConcurrent != nil && *profile.MaxConcurrent < 0 {
+			return fmt.Errorf("%s.max_concurrent must be >= 0, got %d", path, *profile.MaxConcurrent)
 		}
 		switch profile.Kind {
 		case "claude", "codex", "agy":

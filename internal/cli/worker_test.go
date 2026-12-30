@@ -42,9 +42,10 @@ type workerFlowRunner struct {
 	// command in the foreground before the shell owns it; -1 means always.
 	busyShell int
 	// busyStarts is how many agent start answers are agent_pane_busy.
-	busyStarts int
-	tabArgs    []string
-	calls      [][]string
+	busyStarts   int
+	onAgentStart func()
+	tabArgs      []string
+	calls        [][]string
 }
 
 func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -117,6 +118,10 @@ func (r *workerFlowRunner) Run(_ context.Context, name string, args ...string) (
 		}
 		if r.failStart {
 			return nil, errors.New("start failed")
+		}
+		if r.onAgentStart != nil {
+			r.onAgentStart()
+			r.onAgentStart = nil
 		}
 		return []byte(`{"result":{"type":"agent_started"}}`), nil
 	case "agent rename":

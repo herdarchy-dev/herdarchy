@@ -144,7 +144,7 @@ func openAt(t *testing.T, path string, version int64) (*sql.DB, *goose.Provider)
 	return db, p
 }
 
-func TestMigrateV19ToV20(t *testing.T) {
+func TestMigrateV19ToCurrentSchema(t *testing.T) {
 	ctx, now, seed := context.Background(), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Seed{Target: "local", MachineID: "mac"}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	check(t, err)
@@ -159,7 +159,7 @@ func TestMigrateV19ToV20(t *testing.T) {
 	check(t, db.Close())
 	res, err := Migrate(ctx, root, seed, now)
 	check(t, err)
-	if fi, err := os.Stat(res.BackupPath); err != nil || fi.Mode().Perm() != 0o600 || res.FromVersion != 19 || res.ToVersion != 20 {
+	if fi, err := os.Stat(res.BackupPath); err != nil || fi.Mode().Perm() != 0o600 || res.FromVersion != 19 || res.ToVersion != SchemaVersion {
 		t.Fatalf("migration = %+v; backup = %v, %v; want mode 0600", res, fi, err)
 	}
 	check(t, Write(ctx, root, seed, now, func(tx *Tx) error {

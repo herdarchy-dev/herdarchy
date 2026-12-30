@@ -35,9 +35,13 @@ machine_id = "local"
 [spawn]
 meta_allowed_kinds = ["agy", "claude"]
 lead_allowed_kinds = ["agy", "claude"]
+
+[spawn.profiles.fast-profile]
+kind = "codex"
+max_concurrent = 2
 ```
 
-The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. Empty lists, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
+The `[naming.engines]` table maps model names to the engine segment of Worker names. The `[spawn]` allowlists default to `agy` and `claude`; add `codex` to a tier's list only when that tier may use it. A profile's optional `max_concurrent` caps active local roles using that profile. A timed `max_concurrent:profile:<name>` policy override takes precedence; the engine cap and profile cap both apply. Empty allowlists, negative profile caps, unknown engine names, and a Lead default outside its allowlist make configuration loading fail. Restrict permissions on `private.toml`, initialize the local store, and verify its status:
 
 ```sh
 chmod 600 ~/.config/herdarchy/private.toml
@@ -51,7 +55,7 @@ Running `herdarchy store init` creates the state root automatically if it does n
 
 ## Upgrade the schema
 
-The current store schema is version 20 (`SchemaVersion = 20`). Upgrade an older enrolled store with:
+The current store schema is version 21 (`SchemaVersion = 21`). Upgrade an older enrolled store with:
 
 ```sh
 herdarchy store migrate

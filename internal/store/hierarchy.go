@@ -41,6 +41,7 @@ type RoleRecord struct {
 	UpdatedAt    string `json:"updated_at"`
 	Workflow     string `json:"workflow,omitempty"`
 	MaxRework    int    `json:"max_rework,omitempty"`
+	SpawnProfile string `json:"spawn_profile,omitempty"`
 }
 
 // IsPausedAt reports whether r has a valid future pause deadline at now.
@@ -203,8 +204,8 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 	_, err := tx.tx.ExecContext(tx.ctx,
 		`INSERT INTO roles (
 			role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at, workflow, max_rework
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			worktree_path, repo_root, project, agent_kind, state, created_at, updated_at, workflow, max_rework, spawn_profile
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(role) DO UPDATE SET
 			parent_role = excluded.parent_role,
 			tier = excluded.tier,
@@ -219,12 +220,12 @@ func (tx *Tx) RegisterRole(rec RoleRecord) (RoleRecord, error) {
 			state = excluded.state,
 			paused_until = NULL, pause_reason = '',
 			created_at = excluded.created_at,
-			workflow = excluded.workflow, max_rework = excluded.max_rework,
+			workflow = excluded.workflow, max_rework = excluded.max_rework, spawn_profile = excluded.spawn_profile,
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
 		rec.WorktreePath, rec.RepoRoot, rec.Project, rec.AgentKind,
-		RoleActive, ts, ts, rec.Workflow, rec.MaxRework,
+		RoleActive, ts, ts, rec.Workflow, rec.MaxRework, rec.SpawnProfile,
 	)
 	if err != nil {
 		return RoleRecord{}, classify(err)
@@ -239,12 +240,12 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 	var parent, pausedUntil sql.NullString
 	err := s.tx.QueryRowContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework, spawn_profile
 		 FROM roles WHERE role = ?`,
 		name,
 	).Scan(
 		&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework,
+		&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework, &r.SpawnProfile,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleRecord{}, false, nil
@@ -260,7 +261,7 @@ func (s *Snapshot) Role(name string) (RoleRecord, bool, error) {
 func (s *Snapshot) Roles() ([]RoleRecord, error) {
 	rows, err := s.tx.QueryContext(s.ctx,
 		`SELECT role, parent_role, tier, machine, pane_id, tab_id, workspace_id,
-		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework
+		        worktree_path, repo_root, project, agent_kind, state, paused_until, pause_reason, created_at, updated_at, workflow, max_rework, spawn_profile
 		 FROM roles ORDER BY created_at, role`,
 	)
 	if err != nil {
@@ -273,7 +274,7 @@ func (s *Snapshot) Roles() ([]RoleRecord, error) {
 		var parent, pausedUntil sql.NullString
 		if err := rows.Scan(
 			&r.Role, &parent, &r.Tier, &r.Machine, &r.PaneID, &r.TabID, &r.WorkspaceID,
-			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework,
+			&r.WorktreePath, &r.RepoRoot, &r.Project, &r.AgentKind, &r.State, &pausedUntil, &r.PauseReason, &r.CreatedAt, &r.UpdatedAt, &r.Workflow, &r.MaxRework, &r.SpawnProfile,
 		); err != nil {
 			return nil, classify(err)
 		}
@@ -615,7 +616,7 @@ func (tx *Tx) AdoptRole(rec RoleRecord) (RoleRecord, error) {
 			paused_until = NULL,
 			pause_reason = '',
 			created_at = CASE WHEN excluded.tier = 'lead' THEN excluded.created_at ELSE roles.created_at END,
-			workflow = excluded.workflow, max_rework = excluded.max_rework,
+			workflow = excluded.workflow, max_rework = excluded.max_rework, spawn_profile = '',
 			updated_at = excluded.updated_at`,
 		rec.Role, parentVal, rec.Tier, machine,
 		rec.PaneID, rec.TabID, rec.WorkspaceID,
