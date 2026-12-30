@@ -1,14 +1,56 @@
-"""Render the README diagram with D2 v0.12.1 and inline its animated icon."""
+"""Render the README diagram with D2 v0.12.1."""
 
 import base64
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
 DIRECTORY = Path(__file__).resolve().parent
 SVG_NS = "http://www.w3.org/2000/svg"
+NS = {"svg": SVG_NS}
+ICON_SIZE = 24
+ICON_GAP = 4
+
+
+def layout_spinner(node, moving, image, icon):
+    """Center the role name and the combined status/spinner row."""
+    rect = node.find("svg:g[@class='shape']/svg:rect", NS)
+    label = node.find("svg:text", NS)
+    role, status = label.findall("svg:tspan", NS)
+    still = node.find("svg:g[@data-d2-still]/svg:image", NS)
+
+    x, y, width, height = (
+        float(rect.get(name)) for name in ("x", "y", "width", "height")
+    )
+    center = x + width / 2
+    # D2 places the original label and icon with the same horizontal inset.
+    # Recover the measured label width from that geometry.
+    inset = x + width - float(image.get("x")) - float(image.get("width"))
+    label_width = 2 * (float(label.get("x")) - x - inset)
+
+    label.set("x", f"{center:g}")
+    role.set("x", f"{center:g}")
+    status.set("x", f"{center - (ICON_SIZE + ICON_GAP) / 2:g}")
+
+    # Align the spinner with the second line rather than the whole node.
+    line_spacing = float(status.get("dy"))
+    icon_x = center + (label_width + ICON_GAP - ICON_SIZE) / 2
+    icon_y = y + height / 2 + line_spacing / 2 - ICON_SIZE / 2
+
+    # Browsers freeze animation in nested SVG <image> resources. Inline the
+    # animated icon but retain D2's static, reduced-motion counterpart.
+    svg = ET.fromstring(icon)
+    for element in (svg, still):
+        for name, value in (
+            ("x", icon_x),
+            ("y", icon_y),
+            ("width", ICON_SIZE),
+            ("height", ICON_SIZE),
+        ):
+            element.set(name, f"{value:g}")
+    moving.remove(image)
+    moving.append(svg)
 
 
 def main():
@@ -19,30 +61,28 @@ def main():
     icon = (DIRECTORY / "working-spinner.svg").read_bytes()
     icon_uri = "data:image/svg+xml;base64," + base64.b64encode(icon).decode()
     ET.register_namespace("", SVG_NS)
-
-    # Browsers freeze animation in nested SVG <image> resources. Inline only
-    # the original animated icon, leaving D2's reduced-motion image untouched.
-    def inline(match):
-        image = ET.fromstring(match.group())
-        svg = ET.fromstring(icon)
-        for attribute in ("x", "y", "width", "height"):
-            svg.set(attribute, image.attrib[attribute])
-        return ET.tostring(svg, encoding="unicode")
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "orchestration.svg"
         subprocess.run(
             ["d2", "orchestration.d2", str(output)], cwd=DIRECTORY, check=True
         )
-        rendered, count = re.subn(
-            r'<image href="' + re.escape(icon_uri) + r'"[^>]*?/>',
-            inline,
-            output.read_text(),
-        )
+        tree = ET.parse(output)
+        count = 0
+        for node in tree.findall(".//svg:g", NS):
+            moving = node.find("svg:g[@data-d2-moving]", NS)
+            if moving is None:
+                continue
+            image = moving.find("svg:image", NS)
+            if image is not None and image.get("href") == icon_uri:
+                layout_spinner(node, moving, image, icon)
+                count += 1
         if not count:
             raise SystemExit("D2 output did not contain the animated spinner")
-        ET.fromstring(rendered)
-        (DIRECTORY / "orchestration.svg").write_text(rendered)
+        tree.write(
+            DIRECTORY / "orchestration.svg", encoding="utf-8", xml_declaration=True
+        )
 
 
 if __name__ == "__main__":
