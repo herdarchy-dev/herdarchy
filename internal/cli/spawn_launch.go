@@ -15,12 +15,14 @@ import (
 )
 
 type resolvedSpawnLaunch struct {
-	kind         string
-	path         string
-	launch       config.SpawnLaunch
-	launcher     string
-	profile      bool
-	skipTierArgs bool
+	kind          string
+	path          string
+	profileName   string
+	maxConcurrent *int
+	launch        config.SpawnLaunch
+	launcher      string
+	profile       bool
+	skipTierArgs  bool
 }
 
 func resolveSpawnLaunch(spawn config.SpawnConfig, kind string, kindSet bool, profile string, profileSet bool, tier string) (resolvedSpawnLaunch, *failure) {
@@ -38,7 +40,7 @@ func resolveSpawnLaunch(spawn config.SpawnConfig, kind string, kindSet bool, pro
 		if p.Launcher != nil {
 			launcher = *p.Launcher
 		}
-		return resolvedSpawnLaunch{kind: p.Kind, path: "spawn.profiles." + profile, launch: p.Launch(), launcher: launcher, profile: true, skipTierArgs: p.SkipTierArgs}, nil
+		return resolvedSpawnLaunch{kind: p.Kind, path: "spawn.profiles." + profile, profileName: profile, maxConcurrent: p.MaxConcurrent, launch: p.Launch(), launcher: launcher, profile: true, skipTierArgs: p.SkipTierArgs}, nil
 	}
 	if kind == "" && tier == store.TierLead {
 		kind = spawn.LeadDefaultKind

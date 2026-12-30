@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
 type profileWorkerRunner struct{ *workerFlowRunner }
@@ -133,6 +135,73 @@ func TestWorkerSpawnProfileKeepsTrailingFlagGuard(t *testing.T) {
 		if call[0] == "profile-setup" || slices.Contains(call, "create") || slices.Contains(call, "worktree") {
 			t.Fatalf("trailing flag refusal reached launch side effects: %v", base.calls)
 		}
+	}
+}
+
+func TestWorkerSpawnProfileConcurrencyCaps(t *testing.T) {
+	tests := []struct {
+		name, static, override, engine string
+		roles                          []store.RoleRecord
+		wantCode                       int
+		wantFailure                    string
+	}{
+		{name: "static zero blocks", static: "0", wantCode: ExitRefused, wantFailure: "max_concurrent:profile:example-alt"},
+		{name: "runtime overrides static zero", static: "0", override: "1", wantCode: ExitOK},
+		{name: "runtime zero overrides static", static: "2", override: "0", wantCode: ExitRefused, wantFailure: "max_concurrent:profile:example-alt"},
+		{name: "engine cap is also enforced", static: "2", engine: "1", roles: []store.RoleRecord{{Role: "worker-existing", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "other-profile"}}, wantCode: ExitRefused, wantFailure: "max_concurrent:codex"},
+		{name: "profile cap is stricter", static: "1", engine: "2", roles: []store.RoleRecord{{Role: "worker-existing", ParentRole: store.Meta, Tier: store.TierWorker, Machine: "local", AgentKind: "codex", SpawnProfile: "example-alt"}}, wantCode: ExitRefused, wantFailure: "max_concurrent:profile:example-alt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReplay(t, clock, clock)
+			rep.storeWrite(func(tx *store.Tx) error {
+				for _, role := range tc.roles {
+					if _, err := tx.RegisterRole(role); err != nil {
+						return err
+					}
+				}
+				if tc.override != "" {
+					_, err := tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"profile:example-alt", tc.override, clock.Add(time.Hour), "test", "worker-test")
+					if err != nil {
+						return err
+					}
+				}
+				if tc.engine != "" {
+					_, err := tx.SetPolicyOverride(store.OverrideMaxConcurrentPrefix+"codex", tc.engine, clock.Add(time.Hour), "test", "worker-test")
+					return err
+				}
+				return nil
+			})
+			configText := soloConfig + "\n[spawn.profiles.example-alt]\nkind = \"codex\"\nmax_concurrent = " + tc.static + "\n\n[naming.engines]\n\"*\" = \"codex\"\n"
+			base := &workerFlowRunner{wtDir: t.TempDir(), agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`}
+			code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, base, "w1:p1", configText,
+				"worker", "spawn", "worker-codex-profile-cap", "--profile", "example-alt", "--task", "profile-cap", "--engine", "codex")
+			if code != tc.wantCode {
+				t.Fatalf("spawn exit=%d, want %d, stderr=%s", code, tc.wantCode, errOut)
+			}
+			if tc.wantFailure != "" {
+				if !strings.Contains(errOut, tc.wantFailure) || len(base.calls) != 0 {
+					t.Fatalf("refusal=%s, calls=%v; want %q before launch", errOut, base.calls, tc.wantFailure)
+				}
+				return
+			}
+			if err := store.Read(context.Background(), rep.storeRoot(), func(s *store.Snapshot) error {
+				role, ok, err := s.Role("worker-codex-profile-cap")
+				if err != nil {
+					return err
+				}
+				if !ok || role.SpawnProfile != "example-alt" {
+					t.Fatalf("registered profile role = %+v, found=%v", role, ok)
+				}
+				roles, err := s.Roles()
+				if err != nil || !slices.ContainsFunc(roles, func(candidate store.RoleRecord) bool { return candidate.SpawnProfile == "example-alt" }) {
+					t.Fatalf("roles list = %+v, %v", roles, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

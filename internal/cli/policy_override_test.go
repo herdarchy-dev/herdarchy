@@ -30,25 +30,25 @@ func policyCheck(t *testing.T, ok bool, f string, a ...any) {
 
 func TestPolicyOverrideSetStatusClearJSON(t *testing.T) {
 	h := policyOverrideHarness(t)
-	c, d := h.result("policy", "override", "set", "--worker-kind", "claude", "--review-backend", "codex", "--max-concurrent", "codex=2", "--until", "+10m", "--reason", "fixture")
-	policyCheck(t, c == ExitOK && len(policyData(d)["overrides"].([]any)) == 3, "set: %d %v", c, d)
+	c, d := h.result("policy", "override", "set", "--worker-kind", "claude", "--review-backend", "codex", "--max-concurrent", "codex=2", "--max-concurrent", "profile:profile-a=1", "--until", "+10m", "--reason", "fixture")
+	policyCheck(t, c == ExitOK && len(policyData(d)["overrides"].([]any)) == 4, "set: %d %v", c, d)
 	c, d = h.result("policy", "override", "status", "--include-expired")
 	x := policyData(d)
-	policyCheck(t, c == ExitOK && len(x["overrides"].([]any)) == 3 && len(x["events"].([]any)) == 3, "status: %d %v", c, x)
+	policyCheck(t, c == ExitOK && len(x["overrides"].([]any)) == 4 && len(x["events"].([]any)) == 4, "status: %d %v", c, x)
 	c, d = h.result("policy", "override", "clear", "--key", "worker_kind", "--reason", "done")
 	policyCheck(t, c == ExitOK && policyData(d)["cleared"] == float64(1), "clear key: %d %v", c, d)
 	c, d = h.result("policy", "override", "clear", "--all", "--reason", "done")
-	policyCheck(t, c == ExitOK && policyData(d)["cleared"] == float64(2), "clear all: %d %v", c, d)
+	policyCheck(t, c == ExitOK && policyData(d)["cleared"] == float64(3), "clear all: %d %v", c, d)
 }
 
 func TestPolicyOverrideStatusHumanOutput(t *testing.T) {
 	h := policyOverrideHarness(t)
-	h.result("policy", "override", "set", "--worker-kind", "claude", "--until", "+10m", "--reason", "fixture")
+	h.result("policy", "override", "set", "--worker-kind", "claude", "--max-concurrent", "profile:profile-a=1", "--until", "+10m", "--reason", "fixture")
 	if code := h.run("policy", "override", "status", "--include-expired"); code != ExitOK {
 		t.Fatalf("status exit %d: %s", code, h.stderr.String())
 	}
 	out := h.stdout.String()
-	if !strings.Contains(out, "worker_kind=claude") || !strings.Contains(out, "reason=\"fixture\"") ||
+	if !strings.Contains(out, "worker_kind=claude") || !strings.Contains(out, "max_concurrent:profile:profile-a=1") || !strings.Contains(out, "reason=\"fixture\"") ||
 		!strings.Contains(out, "expires_at=2030-01-01T09:10:00Z") || !strings.Contains(out, "actor=operator") ||
 		!strings.Contains(out, "Recent events:") || strings.Contains(out, "0x") {
 		t.Fatalf("status output is not labeled and readable: %q", out)
@@ -80,6 +80,7 @@ func TestPolicyOverrideInvalidInputs(t *testing.T) {
 		{"bad value", store.CodePolicyRefused, ExitRefused, []string{"--worker-kind", "other", "--until", "+1m", "--reason", "x"}},
 		{"bad key", store.CodePolicyRefused, ExitRefused, []string{"--max-concurrent", "other=1", "--until", "+1m", "--reason", "x"}},
 		{"bad limit", store.CodePolicyRefused, ExitRefused, []string{"--max-concurrent", "codex=-1", "--until", "+1m", "--reason", "x"}},
+		{"bad profile key", store.CodePolicyRefused, ExitRefused, []string{"--max-concurrent", "profile:bad/name=1", "--until", "+1m", "--reason", "x"}},
 		{"duplicate limit kind", "invalid_invocation", ExitError, []string{"--max-concurrent", "codex=1", "--max-concurrent", "codex=2", "--until", "+1m", "--reason", "x"}},
 		{"missing override", "invalid_invocation", ExitError, []string{"--until", "+1m", "--reason", "x"}},
 		{"empty reason", "invalid_invocation", ExitError, []string{"--worker-kind", "agy", "--until", "+1m", "--reason", " "}},
@@ -175,14 +176,16 @@ func TestPolicyOverrideFleet(t *testing.T) {
 
 func TestStatusAndPatrolShowActiveOverrides(t *testing.T) {
 	h := policyFleetHarness(t)
-	h.run("policy", "override", "set", "--worker-kind", "codex", "--until", "+10m", "--reason", "fixture", "--remotes")
+	h.run("policy", "override", "set", "--worker-kind", "codex", "--max-concurrent", "profile:profile-a=1", "--until", "+10m", "--reason", "fixture", "--remotes")
 	const want = "worker_kind=codex until 2030-01-01T09:10:00Z"
 	for _, active := range []bool{true, false} {
 		for args, n := range map[string]int{"status": 1, "status --json": 1, "policy override status --remotes": 2, "patrol --local-snapshot": 1, "patrol --dry-run": 2, "patrol --dry-run --json": 2} {
 			h.run(strings.Fields(args)...)
 			out := h.stdout.String()
 			got := strings.Count(out, want) + strings.Count(out, `"value":"codex"`) + strings.Count(out, "worker_kind=codex reason=")
-			policyCheck(t, active && got == n || !active && got < n && !strings.Contains(out, `"policy_overrides":[]`), "%s (active %t): %d in %s", args, active, got, out)
+			profileVisible := strings.Contains(out, "max_concurrent:profile:profile-a=1") || strings.Contains(out, `"key":"max_concurrent:profile:profile-a"`)
+			wantProfile := active || args == "policy override status --remotes" || args == "patrol --dry-run" || args == "patrol --dry-run --json"
+			policyCheck(t, active && got == n && profileVisible || !active && got < n && profileVisible == wantProfile && !strings.Contains(out, `"policy_overrides":[]`), "%s (active %t): %d in %s", args, active, got, out)
 		}
 		h.at = clock.Add(10 * time.Minute) // only the coordinator's overrides expire
 	}

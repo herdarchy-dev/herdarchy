@@ -202,7 +202,9 @@ See the [Patrol guide](patrol.md) for finding definitions, Inbox feed output, an
 
 ### Policy overrides (`policy override`)
 
-- `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N ...] --until T --reason TEXT [--json]`, `status [--include-expired] [--json]`, and `clear (--key KEY | --all) --reason TEXT [--json]` manage timed overrides and their audit events.
+Use `--max-concurrent profile:NAME=N` to set a timed profile cap. It overrides `[spawn.profiles.NAME].max_concurrent`, while the engine and profile caps are both enforced at spawn.
+
+- `set [--worker-kind KIND] [--review-backend KIND] [--max-concurrent KIND=N|profile:NAME=N ...] --until T --reason TEXT [--json]`, `status [--include-expired] [--json]`, and `clear (--key KEY | --all) --reason TEXT [--json]` manage timed overrides and their audit events.
   - **Hosts**: Each command acts on the local host. `--machine LABEL` acts only on that enabled remote `herdr` machine, and `--remotes` acts on the local host and every enabled remote machine, as in `patrol` and `mail sweep`. Both use SSH and exclude each other. `set` resolves a relative `--until` once, so every host gets the same UTC expiry.
   - **Results**: With a host flag, `--json` reports `data.hosts`, with `machine`, `ok`, and either `data` or `error_code` and `error` for each host. A failed host does not stop the others; the command then exits `75` with outcome `partial` and can be rerun safely.
   - **Blocked Leads**: `set --resume-blocked` also sends one waking note to each active local Lead with an unresolved `api_quota_limit` patrol episode. It never replays a failed command, does not notify Leads on remote hosts, and cannot be combined with `--machine`.

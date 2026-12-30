@@ -215,6 +215,7 @@ codex = ["--role", "{role}"]
 
 [spawn.profiles.example-alt]
 kind = "codex"
+max_concurrent = 2
 launcher = "/opt/example/bin/agent wrapper"
 pre_command = ["/bin/prepare"]
 unset_env = ["TEST_LAUNCHER", "EXAMPLE_PROXY_URL"]
@@ -244,7 +245,7 @@ skip_tier_args = true
 		t.Fatalf("spawn.codex = %+v, want empty", got)
 	}
 	profile, ok := cfg.Spawn.Profile("example-alt")
-	if !ok || profile.Kind != "codex" || profile.Launcher == nil || *profile.Launcher != "/opt/example/bin/agent wrapper" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
+	if !ok || profile.Kind != "codex" || profile.MaxConcurrent == nil || *profile.MaxConcurrent != 2 || profile.Launcher == nil || *profile.Launcher != "/opt/example/bin/agent wrapper" || !profile.SkipTierArgs || !reflect.DeepEqual(profile.Launch(), SpawnLaunch{
 		PreCommand: []string{"/bin/prepare"}, UnsetEnv: []string{"TEST_LAUNCHER", "EXAMPLE_PROXY_URL"}, Env: map[string]string{"EXAMPLE_MODE": "alternate"}, ExtraArgs: []string{"--model", "model-alt"},
 	}) {
 		t.Fatalf("spawn profile = %+v, found=%v", profile, ok)
@@ -288,6 +289,7 @@ skip_tier_args = true
 		"profile unset overlap":     {"[spawn.profiles.example-alt]\nkind = \"codex\"\nenv = { A = \"x\" }\nunset_env = [\"A\"]\n", "both env and unset_env"},
 		"kind unset env":            {"[spawn.codex]\nunset_env = [\"A\"]\n", "unknown keys: spawn.codex.unset_env"},
 		"kind launcher":             {"[spawn.codex]\nlauncher = \"/opt/example/bin/agent-wrapper\"\n", "unknown keys: spawn.codex.launcher"},
+		"profile negative concurrency": {"[spawn.profiles.example-alt]\nkind = \"codex\"\nmax_concurrent = -1\n", "max_concurrent must be >= 0"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

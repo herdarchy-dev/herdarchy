@@ -38,7 +38,7 @@ func newPolicyCmd(env Env) *cobra.Command {
 	f := set.Flags()
 	f.StringVar(&worker, "worker-kind", "", "default worker kind: claude, codex, or agy")
 	f.StringVar(&backend, "review-backend", "", "default review backend: claude, codex, or agy")
-	f.StringArrayVar(&limits, "max-concurrent", nil, "worker limit as KIND=N; repeat for multiple kinds")
+	f.StringArrayVar(&limits, "max-concurrent", nil, "worker limit as KIND=N or profile:NAME=N; repeat for multiple limits")
 	f.StringVar(&until, "until", "", "expiry as RFC3339 or +DURATION (required; at most 24h)")
 	f.StringVar(&reason, "reason", "", "why this override is set (required)")
 	f.BoolVar(&resume, "resume-blocked", false, "also send a waking note to each active local Lead that patrol reports stopped with api_quota_limit")
@@ -107,7 +107,7 @@ func runPolicyOverrideSet(ctx context.Context, env Env, workerSet bool, worker s
 	seen := make(map[string]bool, len(values))
 	for _, v := range values {
 		if seen[v.key] && err == nil {
-			err = fmt.Errorf("--max-concurrent may specify each kind once")
+			err = fmt.Errorf("--max-concurrent may specify each limit once")
 		}
 		seen[v.key] = true
 		if err == nil {

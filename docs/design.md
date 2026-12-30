@@ -243,6 +243,8 @@ A Lead is long-lived. Neither `cleanup` nor `mail sweep --auto-cleanup` closes a
 
 Meta and Lead engines use tier-specific allowlists in private `[spawn]` config. Both lists default to `agy` and `claude`, so `codex` requires an explicit addition. Config loading rejects empty lists, unknown engine names, and a `lead_default_kind` that is not allowed for Leads. `worker spawn --as lead`, `handoff prepare`, and `handoff spawn` refuse a disallowed engine with exit `2` (`policy_refused`); `handoff spawn` rechecks the allowlist in case it changed after prepare. Patrol reports live engine drift as `disallowed_engine`, and `status --enforcers` applies the same live check, falling back to the recorded engine of pane-bound roles when `herdr` is unavailable.
 
+`worker spawn` checks active `max_concurrent:<kind>` overrides and, for a named spawn profile, its effective profile cap before creating a pane or worktree. A runtime `max_concurrent:profile:<name>` override takes precedence over `[spawn.profiles.<name>].max_concurrent`; both engine and profile limits apply, and zero refuses every matching spawn. Engine limits count active local Worker roles of that kind. Profile limits count all active local roles recorded with that spawn profile.
+
 Patrol's `launch_drift` check accepts the configured per-kind launch policy or any `spawn.profiles` entry of the same kind whose model and effort match the live process. Unset profile values match only when the process has no corresponding argument. A per-kind launch with neither model nor effort retains the existing no-finding behavior.
 
 Five enforcement points apply the policy:

@@ -2,7 +2,7 @@
 
 `herdarchy patrol` inspects the local machine—and, by default (`--remotes=true`), every enabled remote `herdr` host over SSH—in a single non-LLM pass. Each pass writes all active findings, with their exact finding codes, to the optional local JSON feed `$HOME/.local/state/inbox/feeds/herdarchy-patrol.json` for external Inbox apps. It records episodes in the local SQLite store (`patrol_notices`) and sends waking notes to `meta` when they warrant escalation: newly opened SSH connection episodes across hosts share one note per pass, while other episodes each receive one note. For local `blocked` and `leftover_tab` findings about an active Worker under an active Lead, the Lead gets a quiet note first; an open episode escalates to Meta after 60 minutes or sooner if the Worker/Lead relationship stops qualifying. Schedule recurring passes with `herdarchy service install --every 2m --remotes` on macOS or `herdarchy mail sweep --remotes --with-patrol` on Linux.
 
-The local `mail sweep` pass also clears expired policy overrides and records their expiry events; this maintenance runs whether or not patrol is enabled. Patrol lists the active overrides of each host as `policy_overrides` in its JSON report and as `policy_override` lines in its text output; they are not findings.
+The local `mail sweep` pass also clears expired policy overrides and records their expiry events; this maintenance runs whether or not patrol is enabled. Patrol lists active overrides, including profile-scoped concurrency keys, as `policy_overrides` in its JSON report and as `policy_override` lines in its text output; they are not findings.
 
 ## Findings
 

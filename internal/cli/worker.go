@@ -1000,6 +1000,10 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 		r.failure = tierEnginePolicyRefusal(o.tier, o.kind, "spawn.lead_allowed_kinds")
 		return report(env, o.asJSON, r)
 	}
+	if f := enforceWorkerSpawnConcurrency(ctx, env, d.root, d.seed(), selection, o.kind); f != nil {
+		r.failure = f
+		return report(env, o.asJSON, r)
+	}
 	caller, agents, f := callerRoleAndAgents(ctx, env)
 	if f != nil {
 		r.failure = f
@@ -1279,6 +1283,7 @@ func runWorkerSpawn(ctx context.Context, env Env, o workerSpawnOpts) int {
 			AgentKind:    o.kind,
 			Workflow:     o.workflow,
 			MaxRework:    o.maxRework,
+			SpawnProfile: selection.profileName,
 		})
 		if werr != nil {
 			return werr
