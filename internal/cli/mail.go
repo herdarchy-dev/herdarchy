@@ -373,7 +373,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		var verified bool
 		if verifyErr := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			var verifyErr error
-			role, verified, verifyErr = verifier.verify(ctx, s, paneID, agentName, false)
+			role, verified, verifyErr = verifier.verify(ctx, s, paneID, agentName, true)
 			return verifyErr
 		}); verifyErr != nil {
 			r.failure = callerIdentityFailure(verifyErr)

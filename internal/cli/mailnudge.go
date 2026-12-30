@@ -248,7 +248,7 @@ func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []he
 	for _, a := range agents {
 		st := herdr.State(a.Status)
 		consult := a.Name == consultAgentName(a.PaneID)
-		if a.Agent != "claude" || counts[a.Name] != 1 || a.PaneID == "" || (!consult && store.ValidRole(a.Name) != nil) ||
+		if a.Agent != "claude" || counts[a.Name] != 1 || a.PaneID == "" ||
 			(st != herdr.Idle && st != herdr.Done) {
 			continue
 		}

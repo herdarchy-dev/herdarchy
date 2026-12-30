@@ -76,7 +76,7 @@ func TestConsultSymmetryNudgeAndIdentity(t *testing.T) {
 			}
 			h := newMailConsultSymmetryHarness(t, tc.marked, name, tc.kind, tc.pane)
 			if tc.trackedName {
-				h.bindRole(name, symmetryPane)
+				h.bindRole(name, "w8:p8")
 			}
 			if tc.trackedPane {
 				h.bindRole("worker-demo", symmetryPane)
@@ -116,7 +116,9 @@ func TestConsultSymmetryHookShowsUnreadMailAndQuietTurn(t *testing.T) {
 	h.send(metaPane, "--re", ask.ID, "Synthetic reply")
 	sendSymmetryNote(t, h, store.Meta, consultAgentName(symmetryPane), "Synthetic note", true)
 	seedConsultCloseAsk(t, h, store.Meta, consultAgentName(symmetryPane))
-	h.prompt(symmetryPane)
+	if r := h.prompt(symmetryPane); r.code != ExitOK || !strings.Contains(r.stdout, "Synthetic reply") || !strings.Contains(r.stdout, "Synthetic note") {
+		t.Fatalf("prompt hook did not show reply and note: %+v", r)
+	}
 	if r := h.stop(symmetryPane, ""); r.code != ExitOK || !strings.Contains(r.stdout, "Review this") {
 		t.Fatalf("stop hook did not show the ask: %+v", r)
 	}

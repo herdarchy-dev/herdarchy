@@ -47,7 +47,6 @@ func newConsultHandoffHarnessWithTrackedMarker(t *testing.T, marked, trackedMark
 		case "agent list":
 			return []byte(`{"result":{"agents":[
  {"name":"meta","agent":"codex","pane_id":"w1:p1","agent_status":"idle"},
- {"name":"` + consultAgentName(handoffPaneID) + `","agent":"codex","pane_id":"` + handoffPaneID + `","agent_status":"idle"},
  {"name":"worker-codex-active","agent":"codex","pane_id":"w1:p88","agent_status":"idle"}]}}`), nil
 		case "pane read":
 			if got := h.rows(`SELECT wakes FROM messages WHERE recipient = 'meta'`); len(got) == 1 && got[0] != "1" {

@@ -381,6 +381,9 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 				role, verified, err = verifier.verify(ctx, s, paneID, agent.Name, true)
 				return err
 			}); err != nil {
+				if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
+					return hook{}, err
+				}
 				return hook{}, callerIdentityFailure(err)
 			}
 			if verified {
