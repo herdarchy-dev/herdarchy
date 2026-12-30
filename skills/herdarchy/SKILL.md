@@ -124,6 +124,10 @@ herdarchy mail sync-remotes
 herdarchy mail sync-remotes --machine <machine-label>
 ```
 
+A verified consultation pane can use `herdarchy mail close` to withdraw only
+its own open ask sent with `herdarchy tab consult handoff`. It cannot close a
+reply, note, or ask sent by another sender.
+
 Remote hosts require zero background daemons. `herdarchy mail send --machine` delivers over hardened SSH (`BatchMode=yes`, `ControlMaster=no`, `ClearAllForwardings=yes`) and queues locally on transient failures for automatic idempotent retry on `mail sync-remotes`.
 
 ## Patrol and Background Service

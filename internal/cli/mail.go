@@ -326,6 +326,8 @@ other role in a note on it.
   An ask is closed only by its sender, which withdraws it.
   The note wakes the recipient. The recipient of an ask cannot close it:
   it answers it with 'mail send --re ID'.
+  A verified consultation pane can withdraw its own ask sent with
+  'tab consult handoff'. It cannot close another sender's message.
   A reply or a note is closed only by its recipient. The note wakes
   nobody. 'mail send --re ID' on a reply does the same.
 
@@ -339,7 +341,7 @@ func newMailCloseCmd(env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "close ID REASON...|-",
-		Short: "Withdraw an ask you sent, or close a reply or note sent to you",
+		Short: "Withdraw your own ask, including a consultation handoff, or close a reply or note sent to you",
 		Long:  mailCloseLong,
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -357,9 +359,22 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	role, agents, f := callerRoleAndAgents(ctx, env)
-	if f != nil {
-		r.failure = f
+	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
+	role, consultPaneID, consultSender := caller.Role, "", false
+	if errors.Is(err, errUnresolvedCaller) {
+		paneID := env.Getenv("HERDR_PANE_ID")
+		marked, verifyErr := isConsultPane(ctx, env, paneID)
+		if verifyErr != nil {
+			r.failure = tabConsultHerdrFailure("sender verification", verifyErr)
+			return report(env, asJSON, r)
+		}
+		if !marked {
+			r.failure = callerIdentityFailure(err)
+			return report(env, asJSON, r)
+		}
+		role, consultPaneID, consultSender = consultAgentName(paneID), paneID, true
+	} else if err != nil {
+		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
 	}
 	reason, f := readBody(env, args)
@@ -368,7 +383,32 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return report(env, asJSON, r)
 	}
 	var sent store.Message
-	err := writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
+		if consultSender {
+			if _, trackedPane, err := tx.RoleByPane(consultPaneID); err != nil {
+				return err
+			} else if trackedPane {
+				return consultCloseRefusal("consultation pane is assigned to an active tracked role")
+			}
+			if _, tracked, err := tx.Role(role); err != nil {
+				return err
+			} else if tracked {
+				return consultCloseRefusal("consult sender identity conflicts with a tracked role")
+			}
+			original, err := tx.Message(id)
+			if err != nil {
+				return err
+			}
+			if original == nil {
+				return consultCloseRefusal(fmt.Sprintf("there is no message %s", id))
+			}
+			if original.Kind != store.KindAsk {
+				return consultCloseRefusal("consult panes can only withdraw asks they sent")
+			}
+			if original.From != role {
+				return consultCloseRefusal("consult panes can only withdraw their own asks")
+			}
+		}
 		var err error
 		sent, err = tx.Close(role, id, reason, "mail close")
 		return err
@@ -384,6 +424,10 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return err
 	}
 	return report(env, asJSON, r)
+}
+
+func consultCloseRefusal(message string) error {
+	return &store.Error{Code: store.CodeMailClose, Err: errors.New(message)}
 }
 
 // parseDue parses +DURATION, relative to now, or an RFC 3339 time.
