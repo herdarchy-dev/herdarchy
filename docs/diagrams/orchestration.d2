@@ -128,8 +128,17 @@ steps: {
     worker-b.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
     worker-c.style: {fill: "#3A2C14"; stroke: "#FBBF24"}
     worker-a.label: "Worker\nWorking"
+    worker-a.icon: ./working-spinner.svg
+    worker-a.icon.near: center-right
+    worker-a.label.near: center-left
     worker-b.label: "Worker\nWorking"
+    worker-b.icon: ./working-spinner.svg
+    worker-b.icon.near: center-right
+    worker-b.label.near: center-left
     worker-c.label: "Worker\nWorking"
+    worker-c.icon: ./working-spinner.svg
+    worker-c.icon.near: center-right
+    worker-c.label.near: center-left
   }
   results: {
     phase.label: "Leads check worker results"
@@ -137,8 +146,14 @@ steps: {
     worker-b.style: {fill: "#153626"; stroke: "#4ADE80"}
     worker-c.style: {fill: "#153626"; stroke: "#4ADE80"}
     worker-a.label: "Worker\nDONE"
+    worker-a.icon: null
+    worker-a.label.near: center-center
     worker-b.label: "Worker\nDONE"
+    worker-b.icon: null
+    worker-b.label.near: center-center
     worker-c.label: "Worker\nDONE"
+    worker-c.icon: null
+    worker-c.label.near: center-center
     (lead-a <-> worker-a)[0].style.stroke: "#4ADE80"
     (lead-a <-> worker-a)[0].source-arrowhead.shape: triangle
     (lead-a <-> worker-a)[0].icon.style.animated: 1500ms
