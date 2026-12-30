@@ -21,14 +21,41 @@ func resolveCallerByPane(ctx context.Context, env Env, d deployment) (store.Role
 }
 
 func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (store.RoleRecord, []herdr.Agent, error) {
+	resolved, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	if err != nil {
+		return store.RoleRecord{}, agents, err
+	}
+	role, err := callerRecord(resolved)
+	return role, agents, err
+}
+
+func resolveCallerActorByPane(ctx context.Context, env Env, d deployment) (actor.Actor, error) {
+	resolved, _, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	return resolved, err
+}
+
+func resolveCallerActorByPaneAndAgents(ctx context.Context, env Env, d deployment) (actor.Actor, []herdr.Agent, error) {
 	paneID := env.Getenv("HERDR_PANE_ID")
 	if paneID == "" {
-		return store.RoleRecord{}, nil, errUnresolvedCaller
+		return actor.Actor{Kind: actor.KindExternalCLI}, nil, nil
 	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
-		return store.RoleRecord{}, nil, err
+		return actor.Actor{}, nil, err
 	}
+	resolved, err := resolveActorForPane(ctx, d, paneID, agents, nil)
+	if err != nil || resolved.Kind != actor.KindUntracked {
+		return resolved, agents, err
+	}
+	panes, err := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
+	if err != nil {
+		return actor.Actor{}, agents, err
+	}
+	resolved, err = resolveActorForPane(ctx, d, paneID, agents, panes)
+	return resolved, agents, err
+}
+
+func resolveActorForPane(ctx context.Context, d deployment, paneID string, agents []herdr.Agent, panes []herdr.Pane) (actor.Actor, error) {
 	var session string
 	metaBootstrap := false
 	for _, agent := range agents {
@@ -48,11 +75,11 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 	var resolveErr error
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		resolved, roles, turns, resolveErr = resolveActorInSnapshot(s, actor.ResolveInput{
-			PaneID: paneID, HookSessionID: session, LocalMachine: d.local.MachineID, Agents: agents,
+			PaneID: paneID, HookSessionID: session, LocalMachine: d.local.MachineID, Agents: agents, Panes: panes,
 		})
 		return nil
 	}); err != nil {
-		return store.RoleRecord{}, agents, err
+		return actor.Actor{}, err
 	}
 	if errors.Is(resolveErr, actor.ErrSessionCollision) {
 		role := activeRoleRecordOnPane(roles, paneID, d.local.MachineID)
@@ -61,21 +88,25 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 		}
 		if role.Role != "" {
 			if collisionErr := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); collisionErr != nil {
-				return store.RoleRecord{}, agents, collisionErr
+				return actor.Actor{}, collisionErr
 			}
 		}
-		return store.RoleRecord{}, agents, fmt.Errorf("%w: caller pane %q shares its agent_session with another active role", errCallerSessionCollision, paneID)
+		return actor.Actor{}, fmt.Errorf("%w: caller pane %q shares its agent_session with another active role", errCallerSessionCollision, paneID)
 	}
 	if resolveErr != nil {
-		return store.RoleRecord{}, agents, resolveErr
+		return actor.Actor{}, resolveErr
 	}
-	if resolved.Record == nil && resolved.Kind != actor.KindMeta {
-		return store.RoleRecord{}, agents, errUnresolvedCaller
-	}
+	return resolved, nil
+}
+
+func callerRecord(resolved actor.Actor) (store.RoleRecord, error) {
 	if resolved.Record != nil {
-		return *resolved.Record, agents, nil
+		return *resolved.Record, nil
 	}
-	return store.RoleRecord{Role: resolved.Role, Tier: store.TierMeta, State: store.RoleActive, PaneID: resolved.PaneID}, agents, nil
+	if resolved.Kind == actor.KindMeta {
+		return store.RoleRecord{Role: resolved.Role, Tier: store.TierMeta, State: store.RoleActive, PaneID: resolved.PaneID}, nil
+	}
+	return store.RoleRecord{}, errUnresolvedCaller
 }
 
 func resolveActorInSnapshot(s *store.Snapshot, in actor.ResolveInput) (actor.Actor, []store.RoleRecord, map[string]store.RoleTurn, error) {

@@ -281,3 +281,9 @@ func TestAutoCleanupCountsDirtyWorktreesAsKept(t *testing.T) {
 		t.Fatalf("open-PR auto-cleanup exit=%d stderr=%s", code, c.stderr.String())
 	}
 }
+
+func TestCleanupScopeProtectsPaneMetadataConsultCaller(t *testing.T) {
+	h := newConsultHandoffHarness(t, true)
+	code, doc := h.result("cleanup", "--apply", "--all")
+	assertError(t, code, doc, ExitRefused, store.CodePolicyRefused)
+}

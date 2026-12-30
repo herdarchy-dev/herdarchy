@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -358,34 +359,16 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
-	role, consultPaneID, consultSender := caller.Role, "", false
-	if errors.Is(err, errUnresolvedCaller) {
-		paneID := env.Getenv("HERDR_PANE_ID")
-		agentName := ""
-		for _, agent := range agents {
-			if agent.PaneID == paneID {
-				agentName = agent.Name
-				break
-			}
-		}
-		verifier := newConsultPaneVerifier(env)
-		var verified bool
-		if verifyErr := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-			var verifyErr error
-			role, verified, verifyErr = verifier.verify(ctx, s, paneID, agentName, true)
-			return verifyErr
-		}); verifyErr != nil {
-			r.failure = callerIdentityFailure(verifyErr)
-			return report(env, asJSON, r)
-		}
-		if !verified {
-			r.failure = callerIdentityFailure(err)
-			return report(env, asJSON, r)
-		}
-		consultPaneID, consultSender = paneID, true
-	} else if err != nil {
+	resolved, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	if err != nil {
 		r.failure = callerIdentityFailure(err)
+		return report(env, asJSON, r)
+	}
+	capabilities := actor.CapabilitiesOf(resolved.Kind)
+	consultSender := capabilities.MailSend == actor.MailSendHandoffOnly
+	role := resolved.Role
+	if capabilities.MailClose == actor.MailCloseNone || role == "" {
+		r.failure = callerIdentityFailure(errUnresolvedCaller)
 		return report(env, asJSON, r)
 	}
 	reason, f := readBody(env, args)
@@ -396,7 +379,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	var sent store.Message
 	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		if consultSender {
-			if _, trackedPane, err := tx.RoleByPane(consultPaneID); err != nil {
+			if _, trackedPane, err := tx.RoleByPane(resolved.PaneID); err != nil {
 				return err
 			} else if trackedPane {
 				return consultCloseRefusal("consultation pane is assigned to an active tracked role")
@@ -415,7 +398,11 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 			}
 			withdrawsOwnAsk := original.Kind == store.KindAsk && original.From == role
 			closesIncomingReply := (original.Kind == store.KindReply || original.Kind == store.KindNote) && original.To == role
-			if !withdrawsOwnAsk && !closesIncomingReply {
+			allowed := capabilities.MailClose == actor.MailCloseOwnAsk && withdrawsOwnAsk
+			if capabilities.MailClose == actor.MailCloseOwnAskAndAddressed {
+				allowed = withdrawsOwnAsk || closesIncomingReply
+			}
+			if !allowed {
 				return consultCloseRefusal("consult panes can only withdraw their own asks or close replies and notes addressed to them")
 			}
 		}
@@ -501,11 +488,17 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	from, agents, f := callerRoleAndAgents(ctx, env)
-	if f != nil {
-		r.failure = f
+	caller, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	if err != nil {
+		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
 	}
+	capabilities := actor.CapabilitiesOf(caller.Kind)
+	if caller.Role == "" || capabilities.MailSend == actor.MailSendNone || capabilities.MailSend == actor.MailSendHandoffOnly {
+		r.failure = callerIdentityFailure(errUnresolvedCaller)
+		return report(env, asJSON, r)
+	}
+	from := caller.Role
 	body, f := readBody(env, args)
 	if f != nil {
 		r.failure = f
@@ -552,7 +545,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		notifyTask(ctx, env, d.taskCommand, taskStatus, &sent)
 		return cleared
 	}
-	err := writeAndWake(ctx, env, d, now, wakeOpts{agents: agents, committed: committed, unblocked: &unblockedAsks, afterSlots: func(tx *store.Tx) error {
+	err = writeAndWake(ctx, env, d, now, wakeOpts{agents: agents, committed: committed, unblocked: &unblockedAsks, afterSlots: func(tx *store.Tx) error {
 		updated, err := tx.Message(sent.ID)
 		if err != nil {
 			return err
