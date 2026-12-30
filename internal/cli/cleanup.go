@@ -157,7 +157,7 @@ func autoCleanupSafeQuiet(ctx context.Context, env Env) {
 	for _, it := range items {
 		if it.Applied {
 			applied++
-		} else if it.Action == "keep_worktree" {
+		} else if it.Action == "keep_worktree" || it.Action == "close_pane_keep_worktree" {
 			kept++
 			if env.Stderr != nil {
 				fmt.Fprintf(env.Stderr, "herdarchy mail sweep: auto-cleanup kept %s: %s\n", it.Role, it.Reason)
@@ -223,11 +223,25 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 	consult := indexConsultPanes(agents, panes)
 	cleanupAgents := filterConsultAgents(agents, consult)
 	live := herdr.RolesOf(cleanupAgents)
+	_, activeRolesByPane := liveRoleAgents(d.local.MachineID, cleanupAgents, roles)
 	liveAgents := make(map[string]herdr.Agent, len(cleanupAgents))
 	for _, agent := range cleanupAgents {
 		if agent.Name != "" {
 			liveAgents[agent.Name] = agent
 		}
+	}
+	agentForRole := func(rl store.RoleRecord) (herdr.Agent, bool) {
+		if agent, ok := liveAgents[rl.Role]; ok {
+			return agent, true
+		}
+		if rl.Machine == d.local.MachineID && rl.PaneID != "" && activeRolesByPane[rl.PaneID].Role == "" {
+			for _, agent := range cleanupAgents {
+				if agent.PaneID == rl.PaneID && (agent.Name == "" || agent.Name == rl.Role) {
+					return agent, true
+				}
+			}
+		}
+		return herdr.Agent{}, false
 	}
 
 	items := make([]cleanupItem, 0)
@@ -248,15 +262,7 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 		safe, reason := guard.canRemove(ctx, rl)
 		openPR := reason == reasonBranchOpenPR || reason == reasonCommitOpenPR
 		roleState := reconcile.NormalizeRoleState(rl, env.Now())
-		agent, present := liveAgents[rl.Role]
-		if !present && rl.PaneID != "" {
-			for _, candidate := range cleanupAgents {
-				if candidate.PaneID == rl.PaneID {
-					agent, present = candidate, true
-					break
-				}
-			}
-		}
+		agent, present := agentForRole(rl)
 		liveState := reconcile.NormalizeLiveState(agent.Status, present, false)
 		worktreeState := reconcile.WorktreeCleanMerged
 		if dirty {
@@ -304,10 +310,6 @@ func executeCleanup(ctx context.Context, env Env, d deployment, scope cleanupSco
 					next = fmt.Sprintf("use 'herdarchy worker collect %s' to discard it intentionally", rl.Role)
 				}
 				it.Reason = fmt.Sprintf("retained implementation worktree: %s; %s (%s)", reason, next, it.Reason)
-				return
-			default:
-				it.Action, it.Risk = "keep_worktree", RiskHigh
-				it.Reason = fmt.Sprintf("retained implementation worktree: %s; reconciliation did not allow removal", reason)
 				return
 			}
 		}
