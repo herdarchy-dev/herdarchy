@@ -306,8 +306,10 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 	}{
 		{"unknown preset", planStep{ID: "ship", To: "w1", Preset: "unknown", Decision: planString("review"), Body: "brief"}},
 		{"missing decision", planStep{ID: "ship", To: "w1", Preset: "pr-rollout", Body: "brief"}},
-		{"preset field on plain step", planStep{ID: "plain", To: "w1", GateTo: planString(""), Body: "brief"}},
+		{"preset field on plain step", planStep{ID: "plain", To: "w1", RolloutTo: planString("target"), Body: "brief"}},
 		{"note preset", planStep{ID: "ship", To: "w1", Kind: "note", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
+		{"invalid kind", planStep{ID: "ship", To: "w1", Kind: "invalid", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
+		{"empty preset id", planStep{To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{tc.step}}); err == nil {
@@ -335,26 +337,28 @@ func TestPlanPresetParsingValidationAndBaseDependency(t *testing.T) {
 		t.Fatalf("base ID dependency did not resolve to terminal step: %v", steps[4].providers)
 	}
 
-	collision, err := expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{
+	_, err = expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{
 		{ID: "ship-impl", To: "consumer", Body: "explicit"},
 		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := normalizePlan(collision, "meta", clock); err == nil {
+	if err == nil {
 		t.Fatal("expanded ID collision accepted")
+	}
+	if _, err := expandPlanPresets(planManifest{PlanID: "p", Steps: []planStep{
+		{ID: "ship", To: "w1", Preset: "pr-rollout", Decision: planString("review"), Body: "brief"},
+		{ID: "ship-impl", To: "w2", Preset: "pr-rollout", Decision: planString("review"), Body: "other"},
+	}}); err == nil {
+		t.Fatal("expanded ID colliding with another preset base ID accepted")
 	}
 }
 
 func TestPlanPresetDryRunGoldenPreviews(t *testing.T) {
 	for _, rollout := range []bool{false, true} {
 		name := "without rollout"
-		rolloutTo := ""
 		var rolloutTarget *string
 		if rollout {
-			name, rolloutTo = "with rollout", "consumer"
-			rolloutTarget = planString(rolloutTo)
+			name = "with rollout"
+			rolloutTarget = planString("consumer")
 		}
 		t.Run(name, func(t *testing.T) {
 			h := newDepWakeHarness(t)

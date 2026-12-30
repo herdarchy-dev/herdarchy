@@ -313,7 +313,7 @@ Only `meta` or an active `lead` may spawn children; `worker` callers are refused
 
 Install the Herdr plugin for automatic tab labels and workspace sorting with `herdr plugin install herdarchy-dev/herdarchy/plugins/herdr`, or link a local clone with `herdr plugin link ./plugins/herdr`.
 
-## Task plans
+### Task plans
 
 `plan apply` accepts TOML or JSON manifests. A step may use `preset = "pr-rollout"` to expand into implementation, merge-approval, merge-and-collection, and optional rollout asks before validation and preview. Set `decision` to a key, optionally prefixed with `decision:`; `gate_to` defaults to `meta`, and `rollout_to` adds the final rollout ask. Later steps may depend on the preset step ID, which resolves to its terminal expanded step.
 
