@@ -57,8 +57,7 @@ func CapabilitiesOf(k Kind) Capabilities {
 	case KindWorker:
 		return Capabilities{MailSendParentPeers, MailCloseOwnAskAndAddressed, MailHookRole, true, true, CleanupDenied, GateStandard, PatrolTracked}
 	case KindConsult:
-		// Follow-up wiring can adjust KindConsult in this single entry.
-		return Capabilities{MailSendHandoffOnly, MailCloseOwnAsk, MailHookNoop, false, false, CleanupProtected, GateStandard, PatrolExcluded}
+		return Capabilities{MailSendHandoffOnly, MailCloseOwnAskAndAddressed, MailHookRole, true, true, CleanupProtected, GateStandard, PatrolExcluded}
 	case KindSubagent:
 		return Capabilities{MailSendNone, MailCloseNone, MailHookNoop, false, false, CleanupDenied, GateSubagentSafe, PatrolExcluded}
 	case KindUntracked:

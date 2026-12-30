@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
@@ -331,12 +332,12 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 		return finish()
 	}
 	if gatecore.RefusesLongForegroundSleep(cmdText, runInBackground) {
-		tier, identityErr := gateBashCallerTier(ctx, env)
+		capability, identityErr := gateBashCallerTier(ctx, env)
 		if identityErr != nil {
 			r.failure = callerIdentityFailure(identityErr)
 			return finish()
 		}
-		if tier == store.TierMeta || tier == store.TierLead {
+		if capability == actor.GateMeta || capability == actor.GateLead {
 			msg := "foreground sleep waits totaling at least 60 seconds are refused for Lead and Meta roles"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
@@ -425,12 +426,12 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 				return finish()
 			}
 			if sub, ok := gatecore.RefusesLeadGitWrite(cmdText); ok {
-				tier, identityErr := gateBashCallerTier(ctx, env)
+				capability, identityErr := gateBashCallerTier(ctx, env)
 				if identityErr != nil {
 					r.failure = callerIdentityFailure(identityErr)
 					return finish()
 				}
-				if tier == store.TierLead {
+				if capability == actor.GateLead {
 					msg := fmt.Sprintf("direct 'git %s' is refused for Lead roles when [hierarchy] mode = enforce; implementation Workers commit and push", sub)
 					record(false, msg)
 					r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
@@ -868,19 +869,16 @@ func autoMergeDecision(s *store.Snapshot, policy config.AutoMergeGate, repo, pr,
 	return fmt.Sprintf("auto_merge repo=%s pr=%s head=%s lines=%d conditions=%s", repo, pr, head, changedLines, checks), ""
 }
 
-func gateBashCallerTier(ctx context.Context, env Env) (string, error) {
+func gateBashCallerTier(ctx context.Context, env Env) (actor.GateBash, error) {
 	d, f := loadDeployment(env)
 	if f != nil {
-		return "", nil
+		return actor.GateStandard, nil
 	}
-	role, err := resolveCallerByPane(ctx, env, d)
+	resolved, err := resolveCallerActorByPane(ctx, env, d)
 	if err != nil {
-		if errors.Is(err, errUnresolvedCaller) {
-			return "", nil
-		}
-		return "", err
+		return actor.GateStandard, err
 	}
-	return role.Tier, nil
+	return actor.CapabilitiesOf(resolved.Kind).GateBash, nil
 }
 
 func loadGateConfig(env Env) (config.Config, *failure) {

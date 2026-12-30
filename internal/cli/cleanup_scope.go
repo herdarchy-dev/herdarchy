@@ -2,8 +2,8 @@ package cli
 
 import (
 	"context"
-	"errors"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -20,24 +20,36 @@ func (s cleanupScope) global() bool { return s.caller.Role == "" }
 // shell outside herdr cover everything, a lead covers its descendants unless it
 // passes --all, and a pane with no active role must pass --all.
 func resolveCleanupScope(ctx context.Context, env Env, d deployment, apply, all bool) (cleanupScope, *failure) {
-	if env.Getenv("HERDR_PANE_ID") == "" {
-		return cleanupScope{}, nil
+	resolved, err := resolveCallerActorByPane(ctx, env, d)
+	if err != nil {
+		return cleanupScope{}, callerIdentityFailure(err)
 	}
-	caller, err := resolveCallerByPane(ctx, env, d)
-	unresolved := errors.Is(err, errUnresolvedCaller)
-	if err != nil && !(unresolved && all) {
-		f := callerIdentityFailure(err)
-		if unresolved {
-			f.next = "Run it from a pane with an active role, or pass --all to cover every role and workspace."
+	capabilities := actor.CapabilitiesOf(resolved.Kind)
+	switch capabilities.CleanupApply {
+	case actor.CleanupGlobal:
+		return cleanupScope{}, nil
+	case actor.CleanupProtected:
+		return cleanupScope{}, &failure{code: store.CodePolicyRefused, scope: "cleanup", exit: ExitRefused,
+			message: "consultation panes are protected from cleanup",
+			next:    "Run cleanup from a role pane or an external shell."}
+	case actor.CleanupExplicitAll:
+		if all {
+			return cleanupScope{}, nil
 		}
+		f := callerIdentityFailure(errUnresolvedCaller)
+		f.next = "Run it from a pane with an active role, or pass --all to cover every role and workspace."
 		return cleanupScope{}, f
 	}
-	if caller.Tier == store.TierWorker && (apply || all) {
+	caller, recordErr := callerRecord(resolved)
+	if recordErr != nil {
+		return cleanupScope{}, callerIdentityFailure(recordErr)
+	}
+	if capabilities.CleanupApply == actor.CleanupDenied && (apply || all) {
 		return cleanupScope{}, &failure{code: store.CodeHierarchyRefused, scope: "hierarchy", exit: ExitRefused,
 			message: "worker role \"" + caller.Role + "\" owns no child roles and cannot run cleanup --apply or --all",
 			next:    "Ask the parent lead or meta to run the cleanup."}
 	}
-	if all || caller.Tier == store.TierMeta {
+	if all {
 		return cleanupScope{}, nil
 	}
 	return cleanupScope{caller: caller}, nil

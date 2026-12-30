@@ -16,7 +16,7 @@ func TestCapabilitiesExhaustive(t *testing.T) {
 		{MailSendAll, MailCloseOwnAskAndAddressed, MailHookMeta, true, true, CleanupGlobal, GateMeta, PatrolResident},
 		{MailSendChildParentMeta, MailCloseOwnAskAndAddressed, MailHookRole, true, true, CleanupOwnSubtree, GateLead, PatrolResident},
 		{MailSendParentPeers, MailCloseOwnAskAndAddressed, MailHookRole, true, true, CleanupDenied, GateStandard, PatrolTracked},
-		{MailSendHandoffOnly, MailCloseOwnAsk, MailHookNoop, false, false, CleanupProtected, GateStandard, PatrolExcluded},
+		{MailSendHandoffOnly, MailCloseOwnAskAndAddressed, MailHookRole, true, true, CleanupProtected, GateStandard, PatrolExcluded},
 		{MailSendNone, MailCloseNone, MailHookWarnUnregistered, false, false, CleanupExplicitAll, GateStandard, PatrolUnregistered},
 	}
 	kinds := AllKinds()

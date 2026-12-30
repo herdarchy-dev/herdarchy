@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -96,13 +97,10 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 	if paneID == "" {
 		return refuse("HERDR_PANE_ID is required for a consultation handoff")
 	}
-	marked, err := isConsultPane(ctx, env, paneID)
-	if err != nil {
-		r.failure = tabConsultHerdrFailure("sender verification", err)
+	d, f := loadDeployment(env)
+	if f != nil {
+		r.failure = f
 		return report(env, o.asJSON, r)
-	}
-	if !marked {
-		return refuse("the HERDR_PANE_ID pane is not marked as a consultation pane")
 	}
 	client := herdr.Client{Runner: env.Runner}
 	agents, err := client.AgentList(ctx)
@@ -110,10 +108,18 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		r.failure = tabConsultHerdrFailure("agent list", err)
 		return report(env, o.asJSON, r)
 	}
-	d, f := loadDeployment(env)
-	if f != nil {
-		r.failure = f
+	panes, err := client.PaneList(ctx, "")
+	if err != nil {
+		r.failure = tabConsultHerdrFailure("sender verification", err)
 		return report(env, o.asJSON, r)
+	}
+	resolved, err := resolveCallerActorByPaneAndLive(ctx, env, d, agents, panes)
+	if err != nil {
+		r.failure = callerIdentityFailure(err)
+		return report(env, o.asJSON, r)
+	}
+	if actor.CapabilitiesOf(resolved.Kind).MailSend != actor.MailSendHandoffOnly {
+		return refuse("the HERDR_PANE_ID pane is not marked as a consultation pane")
 	}
 	body := ""
 	if o.file != "" {
@@ -133,7 +139,7 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		}
 	}
 	now := env.Now()
-	m := store.Message{From: consultAgentName(paneID), To: o.to, Kind: store.KindNote, TaskID: o.taskID, Body: body, Wakes: true}
+	m := store.Message{From: resolved.Role, To: o.to, Kind: store.KindNote, TaskID: o.taskID, Body: body, Wakes: true}
 	if o.ask {
 		m.Kind = store.KindAsk
 		due, dueErr := parseDue(o.due, now)
@@ -187,22 +193,6 @@ func runTabConsultHandoff(ctx context.Context, env Env, o tabConsultHandoffOptio
 		return err
 	}
 	return report(env, o.asJSON, r)
-}
-
-func isConsultPane(ctx context.Context, env Env, paneID string) (bool, error) {
-	if strings.TrimSpace(paneID) == "" {
-		return false, nil
-	}
-	panes, err := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
-	if err != nil {
-		return false, err
-	}
-	for _, pane := range panes {
-		if pane.PaneID == paneID && pane.Tokens[consultToken] == "1" {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 type consultPaneVerifier struct {
