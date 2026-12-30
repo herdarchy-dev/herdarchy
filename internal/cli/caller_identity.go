@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -40,112 +42,133 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 			metaBootstrap = true
 		}
 	}
-	var role store.RoleRecord
-	var found bool
+	var resolved actor.Actor
 	var roles []store.RoleRecord
 	var turns map[string]store.RoleTurn
+	var resolveErr error
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		var err error
-		role, found, err = s.RoleByPane(paneID)
-		if err != nil || session == "" || (!found && !metaBootstrap) {
-			return err
-		}
-		roles, turns, err = activeRoleTurns(s)
-		return err
+		resolved, roles, turns, resolveErr = resolveActorInSnapshot(s, actor.ResolveInput{
+			PaneID: paneID, HookSessionID: session, LocalMachine: d.local.MachineID, Agents: agents,
+		})
+		return nil
 	}); err != nil {
 		return store.RoleRecord{}, agents, err
 	}
-	if !found {
-		if !metaBootstrap {
-			return store.RoleRecord{}, agents, errUnresolvedCaller
+	if errors.Is(resolveErr, actor.ErrSessionCollision) {
+		role := activeRoleRecordOnPane(roles, paneID, d.local.MachineID)
+		if role.Role == "" && metaBootstrap {
+			role = store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
 		}
-		role = store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: paneID}
+		if role.Role != "" {
+			if collisionErr := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); collisionErr != nil {
+				return store.RoleRecord{}, agents, collisionErr
+			}
+		}
+		return store.RoleRecord{}, agents, fmt.Errorf("%w: caller pane %q shares its agent_session with another active role", errCallerSessionCollision, paneID)
 	}
-	if err := rejectCallerSessionCollision(role, paneID, session, roles, turns, agents, d.local.MachineID); err != nil {
-		return store.RoleRecord{}, agents, err
+	if resolveErr != nil {
+		return store.RoleRecord{}, agents, resolveErr
 	}
-	return role, agents, nil
+	if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
+		return store.RoleRecord{}, agents, errUnresolvedCaller
+	}
+	if resolved.Role == "" {
+		return store.RoleRecord{}, agents, errUnresolvedCaller
+	}
+	if resolved.Record != nil {
+		return *resolved.Record, agents, nil
+	}
+	return store.RoleRecord{Role: resolved.Role, Tier: store.TierMeta, State: store.RoleActive, PaneID: resolved.PaneID}, agents, nil
 }
 
-func activeRoleTurns(s *store.Snapshot) ([]store.RoleRecord, map[string]store.RoleTurn, error) {
+func resolveActorInSnapshot(s *store.Snapshot, in actor.ResolveInput) (actor.Actor, []store.RoleRecord, map[string]store.RoleTurn, error) {
 	roles, err := s.Roles()
 	if err != nil {
-		return nil, nil, err
+		return actor.Actor{}, nil, nil, err
 	}
-	turns := make(map[string]store.RoleTurn)
-	for _, record := range roles {
-		if record.State != store.RoleActive {
+	if in.PaneID != strings.TrimSpace(in.PaneID) {
+		return actor.Actor{Kind: actor.KindExternalCLI, SessionID: in.HookSessionID}, roles, nil, nil
+	}
+	for i := range in.Agents {
+		live := &in.Agents[i]
+		if live.PaneID != strings.TrimSpace(in.PaneID) {
 			continue
 		}
-		if turns[record.Role], err = s.Turn(record.Role); err != nil {
-			return nil, nil, err
+		if live.AgentSession == nil || strings.TrimSpace(live.AgentSession.Value) == "" {
+			in.HookSessionID = ""
+		}
+		break
+	}
+	if activeRoleRecordOnPane(roles, in.PaneID, in.LocalMachine).Role != "" && !hasLiveAgentOnPane(in.Agents, in.PaneID) {
+		in.HookSessionID = ""
+	}
+	turns := make(map[string]store.RoleTurn)
+	if strings.TrimSpace(in.HookSessionID) != "" {
+		for _, record := range roles {
+			if record.State != store.RoleActive {
+				continue
+			}
+			if turns[record.Role], err = s.Turn(record.Role); err != nil {
+				return actor.Actor{}, nil, nil, err
+			}
 		}
 	}
-	return roles, turns, nil
+	in.Roles, in.Turns = roles, turns
+	resolved, err := actor.Resolve(in)
+	return resolved, roles, turns, err
+}
+
+func hasLiveAgentOnPane(agents []herdr.Agent, paneID string) bool {
+	for _, agent := range agents {
+		if agent.PaneID == paneID {
+			return true
+		}
+	}
+	return false
+}
+
+func actorIsSubagent(resolved actor.Actor) bool {
+	return resolved.Kind == actor.KindSubagent && actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop
+}
+
+func activeRoleRecordOnPane(roles []store.RoleRecord, paneID, localMachine string) store.RoleRecord {
+	for _, role := range roles {
+		if role.State == store.RoleActive && role.PaneID == paneID &&
+			(localMachine == "" || role.Machine == "" || role.Machine == "local" || role.Machine == localMachine) {
+			return role
+		}
+	}
+	return store.RoleRecord{}
 }
 
 func resolveStaleCallerBySession(ctx context.Context, d deployment, stalePane, session string, agents []herdr.Agent) (store.RoleRecord, error) {
 	if stalePane == "" {
 		return store.RoleRecord{}, errUnresolvedCaller
 	}
-	for _, agent := range agents {
-		if agent.PaneID == stalePane {
-			return store.RoleRecord{}, errUnresolvedCaller
-		}
-	}
-	var matches []herdr.Agent
-	if session != "" {
-		for _, agent := range agents {
-			if agent.AgentSession != nil && agent.AgentSession.Value == session {
-				matches = append(matches, agent)
-			}
-		}
-	}
-	var role store.RoleRecord
-	var stale bool
+	var resolved actor.Actor
+	var resolveErr error
 	err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
-		if _, found, err := s.RoleByPane(stalePane); err != nil || found {
-			return err
-		}
-		stale = true
-		if session == "" || len(matches) != 1 {
-			return nil
-		}
-		roles, turns, err := activeRoleTurns(s)
-		if err != nil {
-			return err
-		}
-		a := matches[0]
-		if a.PaneID == "" {
-			return nil
-		}
-		var found bool
-		if role, found, err = s.RoleByPane(a.PaneID); err != nil {
-			return err
-		} else if !found {
-			if a.Name != store.Meta {
-				return nil
-			}
-			role = store.RoleRecord{Role: store.Meta, Tier: store.TierMeta, State: store.RoleActive, PaneID: a.PaneID}
-		}
-		return rejectCallerSessionCollision(role, a.PaneID, session, roles, turns, agents, d.local.MachineID)
+		resolved, _, _, resolveErr = resolveActorInSnapshot(s, actor.ResolveInput{
+			PaneID: stalePane, HookSessionID: session, LocalMachine: d.local.MachineID, Agents: agents,
+		})
+		return nil
 	})
 	if err != nil {
 		return store.RoleRecord{}, err
 	}
-	if !stale {
-		return store.RoleRecord{}, errUnresolvedCaller
-	}
-	if session == "" || len(matches) == 0 {
-		return store.RoleRecord{}, errUnresolvedCaller
-	}
-	if len(matches) > 1 {
+	if errors.Is(resolveErr, actor.ErrSessionCollision) {
 		return store.RoleRecord{}, errCallerSessionCollision
 	}
-	if role.Role == "" {
+	if resolveErr != nil {
+		return store.RoleRecord{}, resolveErr
+	}
+	if !resolved.StalePane || resolved.Role == "" {
 		return store.RoleRecord{}, errUnresolvedCaller
 	}
-	return role, nil
+	if resolved.Record != nil {
+		return *resolved.Record, nil
+	}
+	return store.RoleRecord{Role: resolved.Role, Tier: store.TierMeta, State: store.RoleActive, PaneID: resolved.PaneID}, nil
 }
 
 func rejectCallerSessionCollision(caller store.RoleRecord, paneID, session string, roles []store.RoleRecord, turns map[string]store.RoleTurn, agents []herdr.Agent, localMachine string) error {

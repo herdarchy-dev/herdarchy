@@ -266,6 +266,68 @@ func TestHooksWithoutARoleDoNothing(t *testing.T) {
 	}
 }
 
+func TestSubagentHooksDoNotChangeParentTurnOrAsk(t *testing.T) {
+	h := newMailHarness(t)
+	ask := h.send(metaPane, "--to", "w1", "--ask", "--due", "+1h", "Build the thing.")
+	h.start(workerPane)
+	h.prompt(workerPane)
+	if r := h.stop(workerPane, ""); r.code != ExitOK || h.heldAsk("w1") != ask["id"] {
+		t.Fatalf("parent Stop = %+v, held ask = %q", r, h.heldAsk("w1"))
+	}
+	beforeTurn, beforeAsk := h.turn("w1"), h.heldAsk("w1")
+	beforeMessage := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]
+
+	mark := len(h.commands())
+	claude := h.hook(workerPane, "stop", fixture(t, "stop", map[string]any{
+		"last_assistant_message": "DONE: subagent finished.", "agent_id": "synthetic-subagent",
+	}))
+	if claude != (hookResult{}) {
+		t.Fatalf("Claude subagent hook = %+v, want a silent no-op", claude)
+	}
+	if got := h.commands()[mark:]; len(got) != 0 {
+		t.Fatalf("Claude subagent hook ran commands: %v", got)
+	}
+	if got := h.turn("w1"); got != beforeTurn {
+		t.Fatalf("Claude subagent changed parent turn to %q, want %q", got, beforeTurn)
+	}
+	if got := h.heldAsk("w1"); got != beforeAsk {
+		t.Fatalf("Claude subagent changed held ask to %q, want %q", got, beforeAsk)
+	}
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]; got != beforeMessage {
+		t.Fatalf("Claude subagent changed ask state to %q, want %q", got, beforeMessage)
+	}
+
+	h.answer(`{"result":{"agents":[{"name":"w1","pane_id":"w1:p2","agent_session":{"value":"`+session+`"}}]}}`, nil)
+	agyInput := `{"conversationId":"synthetic-subagent-session","prompt_id":"` + h.prompts[workerPane] + `","last_assistant_message":"DONE: subagent finished."}`
+	mark = len(h.commands())
+	agy := h.hook(workerPane, "stop", agyInput, "--host", hostAgy)
+	if agy != (hookResult{code: ExitOK, stdout: "{\"decision\":\"allow\"}\n"}) {
+		t.Fatalf("Antigravity subagent hook = %+v, want a valid empty Stop response", agy)
+	}
+	if got := h.commands()[mark:]; !reflect.DeepEqual(got, []string{"herdr agent list"}) {
+		t.Fatalf("Antigravity subagent hook ran commands beyond identity lookup: %v", got)
+	}
+	if got := h.turn("w1"); got != beforeTurn {
+		t.Fatalf("Antigravity subagent changed parent turn to %q, want %q", got, beforeTurn)
+	}
+	if got := h.heldAsk("w1"); got != beforeAsk {
+		t.Fatalf("Antigravity subagent changed held ask to %q, want %q", got, beforeAsk)
+	}
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]; got != beforeMessage {
+		t.Fatalf("Antigravity subagent changed ask state to %q, want %q", got, beforeMessage)
+	}
+
+	parent := h.hook(workerPane, "stop", h.turnInput(workerPane, "stop", map[string]any{
+		"last_assistant_message": "DONE: parent finished.",
+	}))
+	if parent.code != ExitOK || parent.stderr != "" {
+		t.Fatalf("matching parent hook = %+v, want normal Stop processing", parent)
+	}
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask["id"])[0]; got != "answered" {
+		t.Fatalf("matching parent did not answer ask: state %q", got)
+	}
+}
+
 // A hook fault is one line on standard error, and then the next action
 // that a command prints for the same error, if it has one.
 func TestHookFaultsExitOne(t *testing.T) {

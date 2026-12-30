@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/review"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -30,7 +31,13 @@ func workflowFor(ctx context.Context, env Env, d deployment, roleName, paneID, c
 		}
 		var err error
 		if paneID != "" {
-			role, found, err = s.RoleByPane(paneID)
+			resolved, _, _, resolveErr := resolveActorInSnapshot(s, actor.ResolveInput{PaneID: paneID, LocalMachine: d.local.MachineID})
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if resolved.Record != nil {
+				role, found = *resolved.Record, true
+			}
 		} else {
 			role, found, err = s.Role(roleName)
 		}

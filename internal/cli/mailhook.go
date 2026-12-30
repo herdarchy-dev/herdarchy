@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	gatecore "github.com/herdarchy-dev/herdarchy/internal/gate"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
@@ -225,6 +226,7 @@ func newHookWaitCmd(env Env, host *string) *cobra.Command {
 // inputs that the hooks read.
 type hookInput struct {
 	SessionID            string  `json:"session_id"`
+	AgentID              string  `json:"agent_id"`
 	Cwd                  string  `json:"cwd"`
 	PromptID             string  `json:"prompt_id"`
 	TurnID               string  `json:"turn_id"`
@@ -288,6 +290,7 @@ func readHookInput(r io.Reader) (hookInput, error) {
 type hook struct {
 	d                        deployment
 	role, paneID, host, warn string
+	noop                     bool
 	agents                   []herdr.Agent
 	consult                  bool
 }
@@ -326,11 +329,30 @@ const unfiledWhy = "the turn it was shown to ended without filing an answer"
 // resolveHook uses the active pane role, or allows an exact-pane warning
 // path for unregistered agents. Review subprocesses never run mail hooks.
 func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
+	return resolveHookInput(ctx, env, sessionID, "")
+}
+
+func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (hook, error) {
 	paneID := env.Getenv("HERDR_PANE_ID")
+	if agentID != "" {
+		resolved, _ := actor.Resolve(actor.ResolveInput{PaneID: paneID, HookAgentID: agentID, HookSessionID: sessionID})
+		if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
+			return hook{noop: true}, nil
+		}
+	}
 	if paneID == "" || env.Getenv("HERDARCHY_REVIEW") == "1" {
 		return hook{}, errNoHook
 	}
 	sessionID = hookSessionID(env, sessionID)
+	agents, agentsErr := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
+	var identity actor.Actor
+	var identityErr error
+	if agentsErr == nil {
+		identity, identityErr = actor.Resolve(actor.ResolveInput{PaneID: paneID, HookSessionID: sessionID, Agents: agents})
+		if identityErr == nil && actor.CapabilitiesOf(identity.Kind).MailHook == actor.MailHookNoop {
+			return hook{noop: true, agents: agents}, nil
+		}
+	}
 	d, f := loadDeployment(env)
 	if f != nil {
 		if f.code == "config_missing" {
@@ -338,35 +360,54 @@ func resolveHook(ctx context.Context, env Env, sessionID string) (hook, error) {
 		}
 		return hook{}, f
 	}
-	caller, agents, err := resolveCallerByPaneAndAgents(ctx, env, d)
-	for attempt := 1; attempt < hookAttempts && isStoreCode(err, store.CodeBusy); attempt++ {
-		caller, agents, err = resolveCallerByPaneAndAgents(ctx, env, d)
+	if agentsErr != nil {
+		return hook{}, callerIdentityFailure(agentsErr)
 	}
-	if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
-		return hook{}, err // wait retries a busy store and restarts for a newer schema.
+	if identityErr != nil {
+		return hook{}, callerIdentityFailure(errCallerSessionCollision)
 	}
-	if errors.Is(err, errUnresolvedCaller) {
-		resolved, fallbackErr := resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
-		for attempt := 1; attempt < hookAttempts && isStoreCode(fallbackErr, store.CodeBusy); attempt++ {
-			resolved, fallbackErr = resolveStaleCallerBySession(ctx, d, paneID, sessionID, agents)
-		}
-		if fallbackErr == nil {
-			recordStalePaneFallback(ctx, env, d, resolved.Role, sessionID)
-			return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
-		}
-		if !errors.Is(fallbackErr, errUnresolvedCaller) {
-			if isStoreCode(fallbackErr, store.CodeBusy) || isStoreCode(fallbackErr, store.CodeSchemaTooNew) {
-				return hook{}, fallbackErr
-			}
-			return hook{}, callerIdentityFailure(fallbackErr)
+	var resolved actor.Actor
+	var resolveErr error
+	var readErr error
+	for attempt := 0; attempt < hookAttempts; attempt++ {
+		readErr = store.Read(ctx, d.root, func(s *store.Snapshot) error {
+			resolved, _, _, resolveErr = resolveActorInSnapshot(s, actor.ResolveInput{
+				PaneID: paneID, HookSessionID: sessionID, LocalMachine: d.local.MachineID, Agents: agents,
+			})
+			return nil
+		})
+		if !isStoreCode(readErr, store.CodeBusy) && !isStoreCode(resolveErr, store.CodeBusy) {
+			break
 		}
 	}
-	if err != nil && !errors.Is(err, errUnresolvedCaller) {
-		return hook{}, callerIdentityFailure(err)
+	if isStoreCode(readErr, store.CodeBusy) || isStoreCode(readErr, store.CodeSchemaTooNew) {
+		return hook{}, readErr // wait retries a busy store and restarts for a newer schema.
 	}
-	// An active pane role remains authoritative when Herdr's live name is blank.
-	if caller.Role != "" {
-		return hook{d: d, role: caller.Role, paneID: paneID, agents: agents}, nil
+	if readErr != nil {
+		return hook{}, callerIdentityFailure(readErr)
+	}
+	if isStoreCode(resolveErr, store.CodeBusy) || isStoreCode(resolveErr, store.CodeSchemaTooNew) {
+		return hook{}, resolveErr
+	}
+	if errors.Is(resolveErr, actor.ErrSessionCollision) {
+		return hook{}, callerIdentityFailure(errCallerSessionCollision)
+	}
+	if resolveErr != nil {
+		return hook{}, callerIdentityFailure(resolveErr)
+	}
+	tracked := resolved.Record != nil || resolved.Kind == actor.KindMeta
+	if resolved.StalePane && tracked {
+		recordStalePaneFallback(ctx, env, d, resolved.Role, sessionID)
+		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
+	}
+	if actor.CapabilitiesOf(resolved.Kind).MailHook == actor.MailHookNoop {
+		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, noop: true, agents: agents}, nil
+	}
+	if resolved.StalePane {
+		return hook{}, errNoHook
+	}
+	if tracked {
+		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
 	}
 	for _, agent := range agents {
 		if agent.PaneID != paneID {
@@ -528,8 +569,14 @@ func runHook(ctx context.Context, env Env, step hookStep, host string) int {
 			return ExitOK
 		}
 		var h hook
-		h, err = resolveHook(ctx, env, in.SessionID)
+		h, err = resolveHookInput(ctx, env, in.SessionID, in.AgentID)
 		h.host = host
+		if err == nil && h.noop {
+			if host == hostAgy {
+				writeAgyNoop(env.Stdout, step.name)
+			}
+			return ExitOK
+		}
 		switch {
 		case err != nil:
 			// Panes without a role, such as consultations, and panes whose
