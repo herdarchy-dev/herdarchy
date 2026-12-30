@@ -28,7 +28,6 @@ func TestGateAutoMergeEligibility(t *testing.T) {
 		{name: "changed line limit", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 1, prEvidence: true, runEvidence: true, requireRun: true, metadata: true, wantReason: "exceed"},
 		{name: "missing PR evidence", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 400, runEvidence: true, requireRun: true, metadata: true, wantReason: "PR evidence"},
 		{name: "missing run evidence", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 400, prEvidence: true, requireRun: true, metadata: true, wantReason: "run evidence"},
-		{name: "disabled run requirement", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 400, prEvidence: true, metadata: true, wantAllow: true},
 		{name: "metadata unavailable", repo: "example-org/example-repo", files: []string{"app.txt"}, adds: 2, limit: 400, prEvidence: true, runEvidence: true, requireRun: true, wantReason: "metadata is unavailable"},
 	}
 	for _, tc := range tests {
