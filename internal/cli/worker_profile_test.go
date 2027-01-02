@@ -297,3 +297,149 @@ func TestWorkerSpawnProfileInfersLeadKindAndChecksAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerSpawnProfileOrderSkipsPausedAndExplicitOnlyProfiles(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	if err := updateProfileCooldown(rep.storeRoot(), "profile-a", &profileCooldown{Until: clock.Add(time.Hour)}, clock); err != nil {
+		t.Fatal(err)
+	}
+	runner := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+	}
+	configText := soloConfig + `
+[spawn]
+worker_profile_order = ["paid-profile", "profile-a", "profile-b"]
+
+[spawn.profiles.paid-profile]
+kind = "agy"
+require_explicit = true
+
+[spawn.profiles.profile-a]
+kind = "codex"
+
+[spawn.profiles.profile-b]
+kind = "claude"
+
+[naming.engines]
+"*" = "sample"
+`
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "--task", "profile-order", "--engine", "sample")
+	if code != ExitOK {
+		t.Fatalf("spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, `worker profile "paid-profile" skipped: require_explicit is true`) ||
+		!strings.Contains(errOut, `worker profile "profile-a" skipped: paused until`) {
+		t.Fatalf("skip notices = %q", errOut)
+	}
+	startedClaude := false
+	for _, call := range runner.calls {
+		if len(call) > 3 && call[0] == "herdr" && call[1] == "agent" && call[2] == "start" && slices.Contains(call, "claude") {
+			startedClaude = true
+		}
+	}
+	if !startedClaude {
+		t.Fatalf("worker order did not select profile-b's claude kind: %v", runner.calls)
+	}
+}
+
+func TestLeadSpawnUsesLeadProfileOrderAndInfersKind(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	if err := updateProfileCooldown(rep.storeRoot(), "profile-a", &profileCooldown{Until: clock.Add(time.Hour)}, clock); err != nil {
+		t.Fatal(err)
+	}
+	runner := &leadPlacementRunner{workspaces: `{"result":{"workspaces":[]}}`}
+	configText := soloConfig + `
+[spawn]
+lead_allowed_kinds = ["claude", "codex"]
+lead_profile_order = ["profile-a", "profile-b"]
+
+[spawn.profiles.profile-a]
+kind = "codex"
+
+[spawn.profiles.profile-b]
+kind = "claude"
+`
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "lead-sample", "--as", "lead", "--repo", "/synthetic/repository")
+	if code != ExitOK {
+		t.Fatalf("lead spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, `lead profile "profile-a" skipped: paused until`) {
+		t.Fatalf("lead profile cooldown notice = %q", errOut)
+	}
+	startedClaude := false
+	for _, call := range runner.calls {
+		if len(call) > 3 && call[0] == "herdr" && call[1] == "agent" && call[2] == "start" && slices.Contains(call, "claude") {
+			startedClaude = true
+		}
+	}
+	if !startedClaude {
+		t.Fatalf("lead order did not select profile-b's claude kind: %v", runner.calls)
+	}
+}
+
+func TestWorkerSpawnExplicitProfileOverridesRequireExplicitAndCooldown(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	if err := updateProfileCooldown(rep.storeRoot(), "paid-profile", &profileCooldown{Until: clock.Add(time.Hour)}, clock); err != nil {
+		t.Fatal(err)
+	}
+	runner := &workerFlowRunner{
+		wtDir:  t.TempDir(),
+		agents: `{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"}]}}`,
+	}
+	configText := soloConfig + `
+[spawn]
+worker_profile_order = ["paid-profile", "profile-a"]
+
+[spawn.profiles.paid-profile]
+kind = "agy"
+require_explicit = true
+
+[spawn.profiles.profile-a]
+kind = "claude"
+
+[naming.engines]
+"*" = "sample"
+`
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "--profile", "paid-profile", "--task", "explicit", "--engine", "sample")
+	if code != ExitOK {
+		t.Fatalf("explicit profile spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, `worker profile "paid-profile" is paused until`) || !strings.Contains(errOut, "continuing because it was explicitly selected") {
+		t.Fatalf("explicit pause notice = %q", errOut)
+	}
+	startedAgy := false
+	for _, call := range runner.calls {
+		if len(call) > 3 && call[0] == "herdr" && call[1] == "agent" && call[2] == "start" && slices.Contains(call, "agy") {
+			startedAgy = true
+		}
+	}
+	if !startedAgy {
+		t.Fatalf("explicit paid-profile did not start its configured kind: %v", runner.calls)
+	}
+}
+
+func TestWorkerSpawnProfileOrderRefusesWhenNoProfileIsEligible(t *testing.T) {
+	rep := newReplay(t, clock, clock)
+	runner := &workerFlowRunner{}
+	configText := soloConfig + `
+[spawn]
+worker_profile_order = ["paid-profile"]
+
+[spawn.profiles.paid-profile]
+kind = "agy"
+require_explicit = true
+`
+	code, _, errOut := runWorkerCLIWithConfig(context.Background(), rep, runner, "w1:p1", configText,
+		"worker", "spawn", "--task", "no-profile", "--engine", "sample")
+	if code != ExitRefused || !strings.Contains(errOut, "no eligible profile remains in spawn.worker_profile_order") ||
+		!strings.Contains(errOut, "pass --profile <name>") {
+		t.Fatalf("spawn exit=%d, stderr=%s", code, errOut)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("ineligible profile order reached command runner: %v", runner.calls)
+	}
+}

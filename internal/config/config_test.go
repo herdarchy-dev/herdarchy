@@ -360,6 +360,57 @@ func TestSpawnLeadDefaultKind(t *testing.T) {
 	}
 }
 
+func TestSpawnProfileOrderValidation(t *testing.T) {
+	base := `[spawn]
+lead_allowed_kinds = ["agy", "claude"]
+`
+	profiles := `
+[spawn.profiles.profile-a]
+kind = "claude"
+
+[spawn.profiles.profile-b]
+kind = "codex"
+`
+	cases := []struct{ name, suffix, want string }{
+		{"empty entry", "worker_profile_order = [\"\"]\n", "worker_profile_order entries must not be empty"},
+		{"unknown profile", "worker_profile_order = [\"missing\"]\n", "worker_profile_order contains unknown profile"},
+		{"duplicate profile", "worker_profile_order = [\"profile-a\", \"profile-a\"]\n", "worker_profile_order contains repeated profile"},
+		{"lead kind not allowed", "lead_profile_order = [\"profile-b\"]\n", "must be present in spawn.lead_allowed_kinds"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, PrivateFile, base+tc.suffix+profiles)
+			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	writeFile(t, dir, PrivateFile, `[spawn]
+lead_allowed_kinds = ["codex"]
+worker_profile_order = ["profile-a", "profile-b"]
+lead_profile_order = ["profile-b"]
+
+[spawn.profiles.profile-a]
+kind = "claude"
+require_explicit = true
+
+[spawn.profiles.profile-b]
+kind = "codex"
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Spawn.WorkerProfileOrder, []string{"profile-a", "profile-b"}) ||
+		!reflect.DeepEqual(cfg.Spawn.LeadProfileOrder, []string{"profile-b"}) ||
+		!cfg.Spawn.Profiles["profile-a"].RequireExplicit {
+		t.Fatalf("spawn profile settings = %+v", cfg.Spawn)
+	}
+}
+
 func TestSpawnAllowedKindsValidationAndHelper(t *testing.T) {
 	cases := []struct{ text, want string }{
 		{"[spawn]\nmeta_allowed_kinds = []\n", "spawn.meta_allowed_kinds"},
@@ -429,6 +480,7 @@ model = "legacy-model"
 
 [review.profiles.example-alt]
 backend = "codex"
+require_explicit = true
 command = "profile-codex"
 model = "profile-model"
 effort = "high"
@@ -443,7 +495,7 @@ REVIEW_MODE = "fixture"
 		t.Fatalf("Load: %v", err)
 	}
 	profile, ok := cfg.Review.Profiles["example-alt"]
-	if !ok || profile.Backend != "codex" || profile.Command != "profile-codex" || profile.Model != "profile-model" || profile.Effort != "high" {
+	if !ok || profile.Backend != "codex" || !profile.RequireExplicit || profile.Command != "profile-codex" || profile.Model != "profile-model" || profile.Effort != "high" {
 		t.Fatalf("unexpected profile: %+v", profile)
 	}
 	if profile.UseHostAuth {
