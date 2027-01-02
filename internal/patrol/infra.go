@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -29,6 +30,8 @@ var (
 	ansiCSIRe             = regexp.MustCompile(`\x1b\[[0-9;?<>]*[ -/]*[@-~]`)
 	ansiOSCRe             = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	stoppedSignInBannerRe = regexp.MustCompile(`^stopped \S+ ago: sign-in expired(?:[.: ]|$)`)
+	quotaModalHeadingRe   = regexp.MustCompile(`(?i)^antigravity cli\s+quota limit reached$`)
+	quotaResetRelativeRe  = regexp.MustCompile(`(?i)^resets in\s+((?:\d+\s*[hms]\s*)+)$`)
 )
 
 // StripANSI removes terminal escape sequences for text inspection.
@@ -131,7 +134,7 @@ func ClassifySSHError(errText string) (code, summary, nextAction string) {
 	}
 }
 
-const quotaInspectTailLines = 25
+const quotaInspectTailLines = 50
 
 var quotaStopBannerPrefixes = []string{
 	"api error:",
@@ -144,11 +147,37 @@ var quotaStopBannerPrefixes = []string{
 	"authentication expired",
 	"remote control disconnected",
 	"you've hit your",
+	"you've reached your",
+	"individual quota reached",
+	"resource_exhausted",
 	"connection failed",
 	"stream disconnected",
 	// These are existing positive cases and are rendered as standalone banners.
 	"budget guard refused",
 	"reconnecting...",
+}
+
+const quotaModalFrameChars = " \t│┃╭╮╰╯┌┐└┘─━┏┓┗┛"
+
+func quotaModalHeading(line string) bool {
+	line = strings.TrimSpace(strings.Trim(line, quotaModalFrameChars))
+	lower := strings.ToLower(line)
+	return lower == "quota limit reached" || quotaModalHeadingRe.MatchString(line)
+}
+
+func quotaInspectLines(paneText string) []string {
+	plain := StripANSI(paneText)
+	lines := strings.Split(strings.ReplaceAll(plain, "\r\n", "\n"), "\n")
+	nonblank := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			nonblank = append(nonblank, line)
+		}
+	}
+	if len(nonblank) > quotaInspectTailLines {
+		nonblank = nonblank[len(nonblank)-quotaInspectTailLines:]
+	}
+	return nonblank
 }
 
 func hasQuotaStopBannerPrefix(line string) bool {
@@ -167,20 +196,12 @@ func hasQuotaStopBannerPrefix(line string) bool {
 // DetectQuotaOrAPIStop checks the bottom visible lines of a pane for standard
 // API rate-limit, quota/spend exhaustion, or stalled reconnect banners.
 func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
-	plain := StripANSI(paneText)
-	lines := strings.Split(strings.ReplaceAll(plain, "\r\n", "\n"), "\n")
-	// Drop trailing blank lines so the tail window covers actual visible text.
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if len(lines) > quotaInspectTailLines {
-		lines = lines[len(lines)-quotaInspectTailLines:]
-	}
+	lines := quotaInspectLines(paneText)
 	// Scan bottom-up so the most recent stop banner wins.
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
+		if quotaModalHeading(line) {
+			return InfraAPIQuotaLimit, trimSnippet(line, 120), true
 		}
 		if !hasQuotaStopBannerPrefix(line) {
 			continue
@@ -196,6 +217,10 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 			strings.Contains(lower, "oauth token expired"):
 			return InfraAPIAuthExpired, trimSnippet(line, 120), true
 		case strings.Contains(lower, "spend_limit_exceeded") ||
+			strings.Contains(lower, "resource_exhausted") ||
+			strings.Contains(lower, "individual quota reached") ||
+			strings.Contains(lower, "quota limit reached") ||
+			strings.Contains(lower, "you've reached your") && strings.Contains(lower, "quota limit") ||
 			(strings.Contains(lower, "usage limit") &&
 				(strings.Contains(lower, "error") || strings.Contains(lower, "exceeded") ||
 					strings.Contains(lower, "hit your") || strings.Contains(lower, "reached your") ||
@@ -225,6 +250,65 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// DetectQuotaResetHint finds the most recent printable quota reset line in the
+// same bounded pane tail used for quota stop detection. Unrecognized reset
+// formats still return their hint, but leave until zero.
+func DetectQuotaResetHint(paneText string, now time.Time) (until time.Time, hint string, ok bool) {
+	lines := quotaInspectLines(paneText)
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		body := strings.TrimSpace(strings.Trim(line, quotaModalFrameChars))
+		if !strings.HasPrefix(strings.ToLower(body), "resets ") {
+			continue
+		}
+		hint = Printable(line)
+		return parseQuotaResetUntil(body, now), hint, true
+	}
+	return time.Time{}, "", false
+}
+
+func parseQuotaResetUntil(line string, now time.Time) time.Time {
+	if m := quotaResetRelativeRe.FindStringSubmatch(line); len(m) == 2 {
+		d, err := time.ParseDuration(strings.ToLower(strings.Join(strings.Fields(m[1]), "")))
+		if err == nil {
+			until := now.Add(d)
+			if until.After(now) {
+				return until
+			}
+		}
+		return time.Time{}
+	}
+
+	value := strings.TrimSpace(line[len("Resets"):])
+	for _, layout := range []string{"Jan 2 at 3:04 PM", "Jan 2, 3:04 PM"} {
+		parsed, err := time.ParseInLocation(layout, value, now.Location())
+		if err != nil {
+			continue
+		}
+		until := time.Date(now.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), 0, 0, now.Location())
+		if until.Month() != parsed.Month() || until.Day() != parsed.Day() {
+			return time.Time{}
+		}
+		if !until.After(now) {
+			until = until.AddDate(1, 0, 0)
+		}
+		if until.After(now) {
+			return until
+		}
+		return time.Time{}
+	}
+	if parsed, err := time.ParseInLocation("at 3:04 PM", value, now.Location()); err == nil {
+		until := time.Date(now.Year(), now.Month(), now.Day(), parsed.Hour(), parsed.Minute(), 0, 0, now.Location())
+		if !until.After(now) {
+			until = until.AddDate(0, 0, 1)
+		}
+		if until.After(now) {
+			return until
+		}
+	}
+	return time.Time{}
 }
 
 func trimSnippet(s string, maxRunes int) string {

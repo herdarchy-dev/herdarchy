@@ -15,6 +15,7 @@ import (
 
 	"github.com/herdarchy-dev/herdarchy/internal/command"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
+	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
@@ -366,6 +367,144 @@ func TestPatrolLocalSnapshotDetectsStalledCodexRollout(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Kind != "api_rate_limit" || got[0].Subject != "w-stuck" || got[0].PaneID != "w1:p1" || !strings.Contains(got[0].Detail, "(429)") {
 		t.Fatalf("api issues = %+v, want one api_rate_limit for w-stuck", got)
+	}
+}
+
+func TestPatrolQuotaHintsAndProfileCooldown(t *testing.T) {
+	h := newHarness(t)
+	h.config(soloConfig)
+	h.init("solo")
+	h.env = map[string]string{"HOME": filepath.Dir(h.configHome)}
+	if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, h.now(), func(tx *store.Tx) error {
+		_, err := tx.RegisterRole(store.RoleRecord{
+			Role: "lead-demo", ParentRole: store.Meta, Tier: store.TierLead,
+			Machine: "local", PaneID: "w1:p1", AgentKind: "agy", SpawnProfile: "profile-a",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{"╭──────────────╮", "│ Antigravity CLI  quota limit reached │"}
+	for len(lines) < 30 {
+		lines = append(lines, "│ Interactive quota modal detail │")
+	}
+	lines = append(lines, "│ Resets Jan 4 at 10:20 AM │", "╰──────────────╯")
+	paneText := strings.Join(lines, "\n")
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name != "herdr" || len(args) < 2 {
+			return nil, nil
+		}
+		switch args[0] + " " + args[1] {
+		case "agent list":
+			return []byte(`{"result":{"agents":[{"name":"lead-demo","agent":"agy","pane_id":"w1:p1","agent_status":"idle"}]}}`), nil
+		case "pane read":
+			return []byte(paneText), nil
+		default:
+			return nil, nil
+		}
+	}
+
+	readReport := func() remotePatrolReport {
+		t.Helper()
+		var report remotePatrolReport
+		if err := json.Unmarshal(h.stdout.Bytes(), &report); err != nil {
+			t.Fatalf("decode patrol report: %v (%s)", err, h.stdout.String())
+		}
+		return report
+	}
+	findQuota := func(report remotePatrolReport) *patrolIssue {
+		t.Helper()
+		for i := range report.Issues {
+			if report.Issues[i].Kind == patrol.InfraAPIQuotaLimit {
+				return &report.Issues[i]
+			}
+		}
+		t.Fatalf("missing quota issue: %+v", report.Issues)
+		return nil
+	}
+
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("dry-run exit=%d stderr=%s", code, h.stderr.String())
+	}
+	issue := findQuota(readReport())
+	if !strings.Contains(issue.Detail, "Resets Jan 4 at 10:20 AM") {
+		t.Fatalf("quota detail missing reset hint: %+v", issue)
+	}
+	cooldownPath := filepath.Join(h.storeRoot(), profileCooldownFile)
+	if _, err := os.Stat(cooldownPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry-run cooldown stat err=%v, want file absent", err)
+	}
+
+	if code := h.run("patrol", "--local-only", "--notify-meta=false", "--json"); code != ExitOK {
+		t.Fatalf("patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	entries, err := readProfileCooldowns(h.storeRoot(), h.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReset := time.Date(2030, 1, 4, 10, 20, 0, 0, time.UTC)
+	if !entries["profile-a"].Until.Equal(wantReset) {
+		t.Fatalf("parsed cooldown = %s, want %s", entries["profile-a"].Until, wantReset)
+	}
+	info, err := os.Stat(cooldownPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("cooldown mode = %v, err=%v, want 0600", info, err)
+	}
+
+	longer := wantReset.Add(5 * time.Hour)
+	if err := updateProfileCooldown(h.storeRoot(), "profile-a", &profileCooldown{Until: longer}, h.now()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cooldownPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("patrol", "--local-only", "--dry-run", "--json"); code != ExitOK {
+		t.Fatalf("second dry-run exit=%d stderr=%s", code, h.stderr.String())
+	}
+	after, err := os.ReadFile(cooldownPath)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("dry-run modified cooldown file: err=%v before=%s after=%s", err, before, after)
+	}
+
+	if code := h.run("patrol", "--local-only", "--notify-meta=false", "--json"); code != ExitOK {
+		t.Fatalf("longer-cooldown patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	entries, err = readProfileCooldowns(h.storeRoot(), h.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entries["profile-a"].Until.Equal(longer) {
+		t.Fatalf("longer cooldown overwritten: got %s, want %s", entries["profile-a"].Until, longer)
+	}
+
+	if err := updateProfileCooldown(h.storeRoot(), "profile-a", &profileCooldown{Until: wantReset, Reason: "manual pause"}, h.now()); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("patrol", "--local-only", "--notify-meta=false", "--json"); code != ExitOK {
+		t.Fatalf("equal-cooldown patrol exit=%d stderr=%s", code, h.stderr.String())
+	}
+	entries, err = readProfileCooldowns(h.storeRoot(), h.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entries["profile-a"]; !got.Until.Equal(wantReset) || got.Reason != "manual pause" {
+		t.Fatalf("equal-deadline cooldown overwritten: got %+v, want until=%s reason=manual pause", got, wantReset)
+	}
+
+	if err := updateProfileCooldown(h.storeRoot(), "profile-a", nil, h.now()); err != nil {
+		t.Fatal(err)
+	}
+	paneText = "Individual quota reached"
+	if code := h.run("patrol", "--local-only", "--notify-meta=false", "--json"); code != ExitOK {
+		t.Fatalf("quota without hint exit=%d stderr=%s", code, h.stderr.String())
+	}
+	entries, err = readProfileCooldowns(h.storeRoot(), h.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := h.now().Add(30 * time.Minute); !entries["profile-a"].Until.Equal(want) {
+		t.Fatalf("default cooldown = %s, want %s", entries["profile-a"].Until, want)
 	}
 }
 
