@@ -251,7 +251,7 @@ When a `BLOCKED` or `QUESTION` ask is answered with `DONE` or `mail send --re`, 
 
 If the ask held by a turn is no longer open when the turn ends—for example, because the agent already answered it with `mail send --re` or the asker withdrew it—the turn's last message is filed as a non-waking note on that ask.
 
-For review work, an active role with a parent pauses after three consecutive `REJECT` verdicts on one branch; a newer ask or reply from that parent permits another review. Workflow roles also remain subject to their configured limit, and the first reached limit applies.
+Three consecutive `REJECT` verdicts on one repository branch pause review for every caller. An active role with a parent sends `QUESTION:` with the recurring findings and a different approach. Only a parent ask or reply after the latest rejection counts as direction to retry, not a note. Otherwise, record explicit [user approval](commands.md#review-review) for `review-retry:BRANCH` at the current HEAD. Workflow limits still apply.
 
 ### What the Stop hook shows
 

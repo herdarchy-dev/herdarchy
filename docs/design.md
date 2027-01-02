@@ -18,7 +18,7 @@ Herdarchy organizes every session into a five-role hierarchy with distinct respo
 | Meta             | Oversees all projects and machines; handles symptoms reported by patrol; relays messages verbatim; owns the task tree   |
 | Lead (Task Lead) | Plans one project, splits it into tasks, delegates to Workers, collects and checks results, arranges independent review |
 | Worker           | Researches, implements, tests, or drafts in its own environment; writes to GitHub only after approval                   |
-| Reviewer         | Performs a one-shot, read-only check with no history of the work; returns `ACCEPT` or `REJECT`                          |
+| Reviewer         | Checks the packet read-only, with prior findings by default but no implementation conversation; returns `ACCEPT` or `REJECT` |
 
 Communication normally flows through `User → Meta → Lead → Worker`. The User may also talk to a Lead directly; a direct thread stays between the two, and Meta neither copies nor takes over that conversation.
 

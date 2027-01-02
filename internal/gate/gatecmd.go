@@ -607,6 +607,51 @@ func RefusesLeadGitWrite(text string) (string, bool) {
 	return sub, sub != ""
 }
 
+func RefusesHerdarchyXDG(text string) bool {
+	return strings.Contains(text, "XDG_") && strings.Contains(text, "herdarchy") && herdarchyXDG(text, false, 0)
+}
+
+func herdarchyXDG(text string, inherited bool, depth int) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil || depth > maxShellCommandDepth {
+		return true
+	}
+	overrides := func(name string) bool { return name == "XDG_CONFIG_HOME" || name == "XDG_STATE_HOME" }
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch call := node.(type) {
+		case *syntax.DeclClause:
+			for _, assign := range call.Args {
+				inherited = inherited || assign.Name != nil && overrides(assign.Name.Value)
+			}
+		case *syntax.CallExpr:
+			changed := inherited
+			for _, assign := range call.Assigns {
+				changed = changed || assign.Name != nil && overrides(assign.Name.Value)
+			}
+			if len(call.Args) == 0 {
+				inherited = changed
+				return true
+			}
+			args := unwrapShellWrappers(call.Args)
+			if len(args) == 0 {
+				return true
+			}
+			for _, word := range call.Args[:len(call.Args)-len(args)] {
+				changed = changed || overrides(assignmentName(leadingShellLiteral(word)))
+			}
+			name, _ := resolveShellWord(args[0])
+			if changed && filepath.Base(name) == "herdarchy" {
+				found = true
+			} else if payload := shellCommandPayload(args); payload != "" {
+				found = found || herdarchyXDG(payload, changed, depth+1)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 func leadGitWrite(text string, depth int) string {
 	if depth > maxShellCommandDepth {
 		return "commit/push" // too deeply nested to inspect: refuse

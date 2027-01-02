@@ -19,6 +19,26 @@ func TestGateBashConsolidatedRules(t *testing.T) {
 		return h
 	}
 
+	t.Run("herdarchy uses configured policy and state", func(t *testing.T) {
+		h := newGateHarness(t)
+		for cmd, want := range map[string]int{
+			`XDG_CONFIG_HOME=/tmp/test herdarchy review`:                  ExitRefused,
+			`env XDG_STATE_HOME="$temp" ./bin/herdarchy gate bash`:        ExitRefused,
+			`export XDG_CONFIG_HOME=/tmp/test; command herdarchy review`:  ExitRefused,
+			`bash -c 'XDG_STATE_HOME=/tmp/test herdarchy review'`:         ExitRefused,
+			`XDG_STATE_HOME=/tmp/test go test ./... && herdarchy version`: ExitOK,
+			`echo 'XDG_CONFIG_HOME=/tmp/test herdarchy review'`:           ExitOK,
+		} {
+			if got := h.run("gate", "bash", "--command", cmd); got != want {
+				t.Errorf("%s: exit %d, want %d", cmd, got, want)
+			}
+		}
+		h.env["HERDARCHY_INTERNAL"] = "1"
+		if h.run("gate", "bash", "--command", "XDG_STATE_HOME=/tmp/test herdarchy review") != ExitOK {
+			t.Fatal(h.stderr.String())
+		}
+	})
+
 	t.Run("manual herdr tab rename and set-title refused unless internal or inert", func(t *testing.T) {
 		t.Parallel()
 		h := newGateHarness(t)

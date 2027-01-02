@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,9 +101,10 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 		{name: "new parent ask", reviews: threeRejects, message: "ask", wantStreak: 3},
 		{name: "parent note does not count", reviews: threeRejects, message: "note", wantStreak: 3, wantBlock: true},
 		{name: "other role message does not count", reviews: threeRejects, message: "other-ask", wantStreak: 3, wantBlock: true},
-		{name: "untracked caller", reviews: threeRejects, untracked: true},
-		{name: "inactive caller", reviews: threeRejects, closeCaller: true},
-		{name: "role without parent", reviews: threeRejects, caller: store.Meta},
+		{name: "untracked caller", reviews: threeRejects, untracked: true, wantStreak: 3, wantBlock: true},
+		{name: "unknown caller", reviews: threeRejects, caller: "unknown", wantStreak: 3, wantBlock: true},
+		{name: "inactive caller", reviews: threeRejects, closeCaller: true, wantStreak: 3, wantBlock: true},
+		{name: "role without parent", reviews: threeRejects, caller: store.Meta, wantStreak: 3, wantBlock: true},
 		{name: "detached head", reviews: threeRejects, detached: true},
 		{name: "new message required after fourth reject", reviews: threeRejects, message: "reply", fourth: true, wantStreak: 4, wantBlock: true},
 	}
@@ -150,7 +152,7 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 			if tt.detached {
 				branch = ""
 			}
-			streak, refused, err := checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, branch, caller)
+			streak, refused, err := checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, branch, "head-fixture", caller)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +160,7 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 				h.at = clock.Add(2 * time.Minute)
 				addLimitReview(t, h, rejectLimitCommon, rejectLimitBranch, store.VerdictReject)
 				h.at = time.Time{}
-				streak, refused, err = checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, branch, caller)
+				streak, refused, err = checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, branch, "head-fixture", caller)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -167,6 +169,87 @@ func TestReviewRejectLimitConditions(t *testing.T) {
 				t.Fatalf("streak=%d refused=%v, want streak=%d refused=%v", streak, refused, tt.wantStreak, tt.wantBlock)
 			}
 		})
+	}
+}
+
+func TestReviewRejectLimitScopedApproval(t *testing.T) {
+	h := newReviewRejectLimitHarness(t)
+	for _, rec := range threeRejects {
+		addLimitReview(t, h, rec.common, rec.branch, rec.verdict)
+	}
+	check := func(wantBlock bool) {
+		t.Helper()
+		_, blocked, err := checkReviewRejectLimit(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, rejectLimitCommon, rejectLimitBranch, "current", "")
+		if err != nil || blocked != wantBlock {
+			t.Fatalf("blocked=%v err=%v, want blocked=%v", blocked, err, wantBlock)
+		}
+	}
+	record := func(decision store.DecisionRecord) {
+		t.Helper()
+		h.storeWrite(func(tx *store.Tx) error {
+			_, err := tx.RecordDecision(decision)
+			return err
+		})
+	}
+	approval := store.DecisionRecord{DecisionKey: "retry", Kind: store.DecisionApproval, RepoRef: rejectLimitCommon, Operation: "review-retry:" + rejectLimitBranch, HeadSHA: "current", Answer: "approved"}
+	record(approval)
+	check(true)
+	h.at = clock.Add(time.Minute)
+	for _, change := range []func(*store.DecisionRecord){
+		func(rec *store.DecisionRecord) { rec.RepoRef = "/other/.git" },
+		func(rec *store.DecisionRecord) { rec.Operation = "review-retry:other" },
+		func(rec *store.DecisionRecord) { rec.HeadSHA = "old" },
+		func(rec *store.DecisionRecord) { rec.Kind = store.DecisionQuestion },
+		func(rec *store.DecisionRecord) { rec.Answer = "maybe" },
+	} {
+		other := approval
+		change(&other)
+		record(other)
+		check(true)
+	}
+	record(approval)
+	check(false)
+	h.at = clock.Add(2 * time.Minute)
+	denial := approval
+	denial.DecisionKey, denial.Answer = "revoke", "no"
+	record(denial)
+	check(true)
+	h.at = clock.Add(3 * time.Minute)
+	record(approval)
+	check(false)
+	h.at = clock.Add(4 * time.Minute)
+	addLimitReview(t, h, rejectLimitCommon, rejectLimitBranch, store.VerdictReject)
+	check(true)
+}
+
+func TestReviewIncludePriorAndStandaloneLimit(t *testing.T) {
+	h, repo, _ := newReviewFallbackHarness(t, func(root string) string {
+		return reviewProfile(t, root, "reject", "codex", reviewFallbackReject, "", 0)
+	})
+	args := []string{"review", "--cwd", repo, "--base", "main", "--criteria-text", "Review change", "--profile", "reject"}
+	packetSize := func(extra ...string) float64 {
+		t.Helper()
+		code, doc := h.result(append(args, extra...)...)
+		if code != ExitRefused || doc["error"].(map[string]any)["code"] != store.CodeReviewRejected {
+			t.Fatalf("expected REJECT, got exit %d: %v", code, doc)
+		}
+		return doc["data"].(map[string]any)["packet_bytes"].(float64)
+	}
+	first, withPrior, withoutPrior := packetSize(), packetSize(), packetSize("--include-prior=false")
+	if withPrior <= first || withoutPrior != first {
+		t.Fatalf("packet sizes: first=%v default=%v disabled=%v", first, withPrior, withoutPrior)
+	}
+	handle := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+			return []byte(`{"result":{"panes":[{"pane_id":"w-linked:p2","tab_id":"w-linked:t2","workspace_id":"w-linked"},{"pane_id":"w-linked:p3","tab_id":"w-linked:t3","workspace_id":"w-linked","tokens":{"herdarchy-consult":"1"}}]}}`), nil
+		}
+		return handle(name, args)
+	}
+	for _, pane := range []string{"", "w-linked:p2", "w-linked:p3"} {
+		h.env = map[string]string{"HERDR_PANE_ID": pane}
+		code, doc := h.result(args...)
+		assertError(t, code, doc, ExitRefused, store.CodeReviewRejectLimit)
 	}
 }
 
@@ -209,7 +292,7 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 	code, doc := h.result("review", "--cwd", repo, "--base", "HEAD")
 	assertError(t, code, doc, ExitRefused, store.CodeReviewRejectLimit)
 	info := doc["error"].(map[string]any)
-	if info["message"] != "3 reviews in a row were REJECT on this branch" || info["next_action"] != "Stop making small fixes. End the turn with QUESTION: to your parent, giving the repeated findings and proposing another approach." {
+	if info["message"] != "3 reviews in a row were REJECT on this branch" || info["next_action"] != reviewRetryNext {
 		t.Fatalf("refusal = %v", info)
 	}
 	reviews, messages := h.rows(`SELECT verdict FROM reviews WHERE git_common_dir=? AND branch=?`, common, branch), h.rows(`SELECT kind FROM messages`)
@@ -219,8 +302,17 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 }
 
 func TestThirdRejectAsksParentForAnotherApproach(t *testing.T) {
-	f := reviewRejectionFailure(store.ReviewRecord{HeadSHA: "0123456789abcdef", Findings: []store.ReviewFinding{{}}}, 2)
-	if f.code != store.CodeReviewRejected || f.message != "review REJECTED for HEAD 0123456789ab (1 finding(s)); 3 reviews in a row were REJECT" || f.next != "Stop making small fixes. End this turn with QUESTION: to your parent, giving the repeated findings and proposing another approach." {
+	rec := store.ReviewRecord{Verdict: store.VerdictReject, HeadSHA: "0123456789abcdef", DeletionOpportunity: "Drop Greet",
+		Findings: []store.ReviewFinding{{Severity: "blocker", Location: "app.go:2", Impact: "missing doc", Evidence: "no comment"}}}
+	f := reviewRejectionFailure(rec, 2, true)
+	if f.code != store.CodeReviewRejected || f.message != "review REJECTED for HEAD 0123456789ab (1 finding(s)); 3 reviews in a row were REJECT" || !strings.Contains(f.next, "QUESTION:") || !strings.Contains(f.next, "user approval") {
 		t.Fatalf("third REJECT failure = %+v", f)
+	}
+	var out strings.Builder
+	if err := writeReviewHuman(&out, rec); err != nil || out.String() != "REJECT head=0123456789ab  deletion_opportunity: Drop Greet\n[blocker] app.go:2 — missing doc (no comment)\n" {
+		t.Fatalf("human review = %q, %v", out.String(), err)
+	}
+	if human := reviewRejectionFailure(rec, 2, false); human.message != "1 finding(s); 3 reviews in a row were REJECT" || human.next != f.next {
+		t.Fatalf("human rejection = %+v", human)
 	}
 }

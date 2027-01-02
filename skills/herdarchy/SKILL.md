@@ -97,6 +97,10 @@ herdarchy gate text --file /tmp/pr-body.md
 
 ```
 
+`gate bash` refuses overrides of `XDG_CONFIG_HOME` or `XDG_STATE_HOME` for `herdarchy`. Use the configured policy and state directories.
+
+`review` includes the latest findings on this repository branch by default (`--include-prior=false` omits them). After three consecutive `REJECT` verdicts, stop regardless of caller or HEAD changes. If you have a parent, end with `QUESTION:` summarizing recurring findings and a different approach. An active role can retry on a parent ask or reply newer than the latest rejection, not a note. Otherwise obtain explicit user approval after that rejection and record it for the Git common directory, branch and current HEAD: `herdarchy decision record --key KEY --kind approval --repo GIT_COMMON_DIR --operation review-retry:BRANCH --head SHA approved`. Workflow limits still apply.
+
 `evidence run` and `evidence deploy` default to a 30-minute command timeout. Set `--timeout` to a positive duration when a different bound is needed; expiry records failed evidence with the timeout value.
 
 ## Mail and Cross-Host SSH Relay

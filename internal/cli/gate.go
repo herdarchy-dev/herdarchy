@@ -355,6 +355,13 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
+		if gatecore.RefusesHerdarchyXDG(normCmd) {
+			msg := "overriding XDG_CONFIG_HOME or XDG_STATE_HOME for herdarchy is refused"
+			record(false, msg)
+			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,
+				next: "Run herdarchy with the configured policy and state directories."}
+			return finish()
+		}
 		if refuses(reHerdrAgentStart) {
 			msg := "direct 'herdr agent start' is refused; spawn workers through 'herdarchy worker spawn' so hierarchy, worktree, and model/effort policies are enforced"
 			record(false, msg)
