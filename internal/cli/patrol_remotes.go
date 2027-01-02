@@ -217,6 +217,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 	// maxPaneReadsPerHost, prioritizing non-working panes first) for API, quota,
 	// hook-approval, and stalled reconnect stops.
 	inspected := 0
+	paneTextByID := make(map[string]string)
 	for _, workingPass := range []bool{false, true} {
 		for _, a := range patrolAgents {
 			if inspected >= maxPaneReadsPerHost {
@@ -234,6 +235,7 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 			if rerr != nil {
 				continue
 			}
+			paneTextByID[patrol.Printable(a.PaneID)] = raw
 			if a.Agent == "codex" && patrol.DetectCodexHookApprovalFailure(raw) {
 				subject := cmp.Or(patrol.Printable(a.Name), "pane:"+patrol.Printable(a.PaneID))
 				snap.Issues = append(snap.Issues, patrolIssue{
@@ -287,6 +289,15 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 					Detail:  detail,
 				})
 			}
+		}
+	}
+	for i := range snap.Issues {
+		iss := &snap.Issues[i]
+		if iss.Kind != string(patrol.Blocked) {
+			continue
+		}
+		if excerpt := patrol.SanitizedTailExcerpt(paneTextByID[iss.PaneID], 4, 200); excerpt != "" {
+			iss.Detail += " tail=" + excerpt
 		}
 	}
 

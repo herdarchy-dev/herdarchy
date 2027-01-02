@@ -21,6 +21,7 @@ const (
 	InfraSSHError             = "ssh_error"
 	InfraAPIRateLimit         = "api_rate_limit"
 	InfraAPIQuotaLimit        = "api_quota_limit"
+	InfraAPIContentSafety     = "api_content_safety"
 	InfraAPIAuthExpired       = "api_auth_expired"
 	InfraAPIReconnecting      = "api_reconnecting"
 	InfraAPIError             = "api_error"
@@ -193,10 +194,89 @@ func hasQuotaStopBannerPrefix(line string) bool {
 	return stoppedSignInBannerRe.MatchString(lower)
 }
 
+func contentSafetyBannerLine(line string) (normalized string, ok bool) {
+	line = strings.TrimSpace(strings.Trim(line, quotaModalFrameChars))
+	line = strings.TrimLeftFunc(line, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("⚠∷●■⎿└❯›\"'`“”‘’«»„‟", r)
+	})
+	normalized = strings.ToLower(line)
+	if normalized == "" {
+		return "", false
+	}
+	for _, prefix := range []string{"http 400", "error 400", "status 400", "400 ", "failed_precondition", "api error:", "error:"} {
+		if strings.HasPrefix(normalized, prefix) {
+			return normalized, true
+		}
+	}
+	return normalized, false
+}
+
+func contentSafetyCueLine(line string) bool {
+	line = strings.ToLower(strings.TrimSpace(strings.Trim(line, quotaModalFrameChars)))
+	return strings.Contains(line, "content safety filters") || strings.Contains(line, "blocked by content safety filters")
+}
+
+func detectContentSafetyBanner(lines []string) (string, bool) {
+	for i, line := range lines {
+		banner, ok := contentSafetyBannerLine(line)
+		if !ok || (!strings.Contains(banner, "http 400") && !strings.Contains(banner, "error 400") &&
+			!strings.Contains(banner, "status 400") && !strings.Contains(banner, "400 ") &&
+			!strings.Contains(banner, "failed_precondition")) {
+			continue
+		}
+		if contentSafetyCueLine(line) {
+			return trimSnippet(strings.TrimSpace(line), 120), true
+		}
+		for _, j := range []int{i - 1, i + 1} {
+			if j < 0 || j >= len(lines) || !contentSafetyCueLine(lines[j]) {
+				continue
+			}
+			cue := strings.ToLower(strings.TrimSpace(strings.Trim(lines[j], quotaModalFrameChars)))
+			if strings.HasPrefix(cue, "blocked by content safety filters") ||
+				strings.HasPrefix(cue, "content safety filters") || strings.HasPrefix(cue, "request blocked by content safety filters") {
+				return trimSnippet(strings.TrimSpace(line)+" | "+strings.TrimSpace(lines[j]), 120), true
+			}
+		}
+	}
+	return "", false
+}
+
+func claudeRateLimitOption(line, option, phrase string) bool {
+	line = strings.TrimSpace(strings.Trim(line, quotaModalFrameChars))
+	line = strings.TrimLeft(line, "❯›> ")
+	lower := strings.ToLower(strings.TrimSpace(line))
+	return strings.HasPrefix(lower, option+".") && strings.Contains(lower, phrase)
+}
+
+// DetectClaudeRateLimitMenu recognizes the two-option interactive Claude Code
+// usage-limit menu in the bounded bottom pane tail.
+func DetectClaudeRateLimitMenu(paneText string) (excerpt string, ok bool) {
+	lines := quotaInspectLines(paneText)
+	optionOne, optionTwo := -1, -1
+	for i, line := range lines {
+		if claudeRateLimitOption(line, "1", "stop and wait for limit to reset") {
+			optionOne = i
+		}
+		if claudeRateLimitOption(line, "2", "wait here, then continue automatically shortly") {
+			optionTwo = i
+		}
+	}
+	if optionOne < 0 || optionTwo < 0 || optionOne-optionTwo > 3 || optionTwo-optionOne > 3 {
+		return "", false
+	}
+	return trimSnippet(strings.TrimSpace(lines[optionOne])+" | "+strings.TrimSpace(lines[optionTwo]), 120), true
+}
+
 // DetectQuotaOrAPIStop checks the bottom visible lines of a pane for standard
 // API rate-limit, quota/spend exhaustion, or stalled reconnect banners.
 func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 	lines := quotaInspectLines(paneText)
+	if excerpt, hit := detectContentSafetyBanner(lines); hit {
+		return InfraAPIContentSafety, excerpt, true
+	}
+	if excerpt, hit := DetectClaudeRateLimitMenu(paneText); hit {
+		return InfraAPIQuotaLimit, excerpt, true
+	}
 	// Scan bottom-up so the most recent stop banner wins.
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
@@ -250,6 +330,27 @@ func DetectQuotaOrAPIStop(paneText string) (code, excerpt string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// SanitizedTailExcerpt returns a bounded, printable excerpt of the last
+// non-blank pane lines. ANSI sequences are removed before control characters
+// are escaped for safe display.
+func SanitizedTailExcerpt(paneText string, maxLines, maxRunes int) string {
+	if maxLines <= 0 {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(StripANSI(paneText), "\r\n", "\n"), "\n")
+	clean := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			clean = append(clean, Printable(line))
+		}
+	}
+	if len(clean) > maxLines {
+		clean = clean[len(clean)-maxLines:]
+	}
+	return trimSnippet(strings.Join(clean, " | "), maxRunes)
 }
 
 // DetectQuotaResetHint finds the most recent printable quota reset line in the
