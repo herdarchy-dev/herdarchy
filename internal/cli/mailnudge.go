@@ -3,10 +3,12 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
@@ -75,53 +77,32 @@ func nudgeWaiting(
 	var ready []herdr.Agent
 	var stuck []stuckCandidate
 	oldest := make(map[string]string)
-	verifier := newConsultPaneVerifier(env)
+	panes := newActorPaneListCache(env)
 	err := store.Read(ctx, root, func(s *store.Snapshot) error {
 		for _, a := range eligible {
-			rec, ok, err := s.Role(a.Name)
+			resolved, err := panes.resolve(ctx, s, actor.ResolveInput{PaneID: a.PaneID, LocalMachine: seed.MachineID, Agents: agents}, a)
 			if err != nil {
+				if errors.Is(err, actor.ErrSessionCollision) || errors.Is(err, errActorPaneListUnavailable) {
+					continue
+				}
 				return err
 			}
-			if a.Name == consultAgentName(a.PaneID) {
-				if ok {
-					continue
-				}
-				rt, err := s.Turn(a.Name)
-				if err != nil {
-					return err
-				}
-				if rt.Turn == store.TurnBusy {
-					continue
-				}
-				id, err := s.OldestWakingID(a.Name, rt.WakeAfterEvent)
-				if err != nil {
-					return err
-				}
-				if id != "" {
-					if _, verified, err := verifier.verify(ctx, s, a.PaneID, a.Name, false); err == nil && verified {
-						ready = append(ready, a)
-						oldest[a.Name] = id
-					}
-				}
+			if !mailNudgeActorAllowed(resolved, a, now, false) {
 				continue
 			}
-			if !ok {
-				continue
-			}
-			if rec.State != store.RoleActive || rec.IsPausedAt(now) {
-				continue
-			}
-			rt, err := s.Turn(a.Name)
+			rt, err := s.Turn(resolved.Role)
 			if err != nil {
 				return err
 			}
 			if rt.Turn == store.TurnBusy {
-				if changedAt, perr := time.Parse(time.RFC3339Nano, rt.ChangedAt); perr == nil && now.Sub(changedAt) >= stuckBusyGrace {
-					stuck = append(stuck, stuckCandidate{agent: a, changedAt: rt.ChangedAt})
+				if resolved.Kind != actor.KindConsult {
+					if changedAt, perr := time.Parse(time.RFC3339Nano, rt.ChangedAt); perr == nil && now.Sub(changedAt) >= stuckBusyGrace {
+						stuck = append(stuck, stuckCandidate{agent: a, changedAt: rt.ChangedAt})
+					}
 				}
 				continue
 			}
-			id, err := s.OldestWakingID(a.Name, rt.WakeAfterEvent)
+			id, err := s.OldestWakingID(resolved.Role, rt.WakeAfterEvent)
 			if err != nil {
 				return err
 			}
@@ -171,52 +152,49 @@ func nudgeWaiting(
 		if err != nil || !herdr.EmptyInput(a.Agent, pane) {
 			continue
 		}
-		if allowed, err := claimMailNudge(ctx, env, root, seed, a, oldest[a.Name], verifier); err == nil && allowed {
+		if allowed, err := claimMailNudge(ctx, env, root, seed, a, oldest[a.Name], agents, panes); err == nil && allowed {
 			_ = client.AgentPrompt(ctx, a.PaneID, nudgeText)
 		}
 	}
 }
 
-func claimMailNudge(ctx context.Context, env Env, root string, seed store.Seed, a herdr.Agent, messageID string, verifier *consultPaneVerifier) (bool, error) {
+func claimMailNudge(ctx context.Context, env Env, root string, seed store.Seed, a herdr.Agent, messageID string, agents []herdr.Agent, panes *actorPaneListCache) (bool, error) {
 	allowed := false
 	err := store.Write(ctx, root, seed, env.Now(), func(tx *store.Tx) error {
-		if a.Name == consultAgentName(a.PaneID) {
-			if _, verified, err := verifier.verify(ctx, tx.Snapshot, a.PaneID, a.Name, false); err != nil || !verified {
-				return err
-			}
-		} else {
-			rec, ok, err := tx.Role(a.Name)
-			if err != nil || !ok || rec.State != store.RoleActive || rec.IsPausedAt(env.Now()) {
-				return err
-			}
+		resolved, err := panes.resolve(ctx, tx.Snapshot, actor.ResolveInput{PaneID: a.PaneID, LocalMachine: seed.MachineID, Agents: agents}, a)
+		if err != nil {
+			return err
 		}
-		rt, err := tx.Turn(a.Name)
+		if !mailNudgeActorAllowed(resolved, a, env.Now(), false) {
+			return nil
+		}
+		rt, err := tx.Turn(resolved.Role)
 		if err != nil || rt.Turn == store.TurnBusy {
 			return err
 		}
-		oldest, err := tx.OldestWakingID(a.Name, rt.WakeAfterEvent)
+		oldest, err := tx.OldestWakingID(resolved.Role, rt.WakeAfterEvent)
 		if err != nil || oldest == "" || oldest != messageID {
 			return err
 		}
-		count, open, err := tx.MailNudgeState(a.Name, messageID)
+		count, open, err := tx.MailNudgeState(resolved.Role, messageID)
 		if err != nil || open {
 			return err
 		}
 		if count >= 3 {
 			opened, err := tx.RecordEnforcerEventOnce(store.EnforcerEvent{
-				Enforcer: "mail_nudge_circuit_open", Role: a.Name, Decision: "refuse", Detail: messageID,
+				Enforcer: "mail_nudge_circuit_open", Role: resolved.Role, Decision: "refuse", Detail: messageID,
 			})
 			if err != nil || !opened {
 				return err
 			}
 			_, err = tx.Send(store.Message{
 				From: store.Patrol, To: store.Meta, Kind: store.KindNote, Wakes: true,
-				Body: fmt.Sprintf("enforcer_down: role %q left waking message %q unread after three nudges; a stale HERDR_PANE_ID or broken Stop hook may prevent collection.", a.Name, messageID),
+				Body: fmt.Sprintf("enforcer_down: role %q left waking message %q unread after three nudges; a stale HERDR_PANE_ID or broken Stop hook may prevent collection.", resolved.Role, messageID),
 			}, store.Patrol)
 			return err
 		}
 		if _, err := tx.RecordEnforcerEvent(store.EnforcerEvent{
-			Enforcer: "mail_nudge", Role: a.Name, Decision: "allow", Detail: messageID,
+			Enforcer: "mail_nudge", Role: resolved.Role, Decision: "allow", Detail: messageID,
 		}); err != nil {
 			return err
 		}
@@ -244,10 +222,9 @@ func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []he
 	}
 	now := env.Now()
 	client := herdr.Client{Runner: env.Runner}
-	verifier := newConsultPaneVerifier(env)
+	panes := newActorPaneListCache(env)
 	for _, a := range agents {
 		st := herdr.State(a.Status)
-		consult := a.Name == consultAgentName(a.PaneID)
 		if a.Agent != "claude" || counts[a.Name] != 1 || a.PaneID == "" ||
 			(st != herdr.Idle && st != herdr.Done) {
 			continue
@@ -255,10 +232,7 @@ func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []he
 		var due bool
 		if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 			var err error
-			_, due, err = claudeNudgeDue(s, d, a, now)
-			if consult && err == nil && due {
-				_, due, err = verifier.verify(ctx, s, a.PaneID, a.Name, false)
-			}
+			_, due, err = claudeNudgeDue(ctx, s, d, a, agents, panes, now)
 			return err
 		}); err != nil || !due {
 			continue
@@ -272,10 +246,7 @@ func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []he
 		if err := store.Write(ctx, d.root, d.seed(), now, func(tx *store.Tx) error {
 			var session string
 			var err error
-			session, due, err = claudeNudgeDue(tx.Snapshot, d, a, now)
-			if consult && err == nil && due {
-				_, due, err = verifier.verify(ctx, tx.Snapshot, a.PaneID, a.Name, false)
-			}
+			session, due, err = claudeNudgeDue(ctx, tx.Snapshot, d, a, agents, panes, now)
 			if err != nil || !due {
 				return err
 			}
@@ -295,31 +266,43 @@ func nudgeClaudeNoWaiter(ctx context.Context, env Env, d deployment, agents []he
 // recorded session is left out: none of its hooks has run, so a nudge would
 // show no mail, and its event would hide that from patrol's hook check. So is
 // a role with a pending transient retry, which prompts the pane itself.
-func claudeNudgeDue(s *store.Snapshot, d deployment, a herdr.Agent, now time.Time) (string, bool, error) {
+func claudeNudgeDue(ctx context.Context, s *store.Snapshot, d deployment, a herdr.Agent, agents []herdr.Agent, panes *actorPaneListCache, now time.Time) (string, bool, error) {
 	if a.PaneID == "" {
 		return "", false, nil
 	}
-	if a.Name != consultAgentName(a.PaneID) {
-		rec, ok, err := s.Role(a.Name)
-		if err != nil || !ok || rec.State != store.RoleActive || rec.IsPausedAt(now) || rec.AgentKind != "claude" {
-			return "", false, err
-		}
+	resolved, err := panes.resolve(ctx, s, actor.ResolveInput{PaneID: a.PaneID, LocalMachine: d.local.MachineID, Agents: agents}, a)
+	if err != nil || !mailNudgeActorAllowed(resolved, a, now, true) {
+		return "", false, err
 	}
-	rt, err := s.Turn(a.Name)
+	rt, err := s.Turn(resolved.Role)
 	if err != nil || rt.Turn == store.TurnBusy || rt.Session == "" || rt.RetryAfter != "" ||
 		(a.AgentSession != nil && a.AgentSession.Value != rt.Session) {
 		return "", false, err
 	}
 	grace := d.cfg.Patrol.NoWaiterAfter
-	since, err := s.OldestLocalWaking(a.Name, rt.WakeAfterEvent)
+	since, err := s.OldestLocalWaking(resolved.Role, rt.WakeAfterEvent)
 	if err != nil || since.IsZero() || now.Sub(since) < grace {
 		return "", false, err
 	}
-	last, err := s.LastEnforcerEvent(claudeNudgeEnforcer, a.Name)
+	last, err := s.LastEnforcerEvent(claudeNudgeEnforcer, resolved.Role)
 	if err != nil || (!last.IsZero() && now.Sub(last) < max(grace, claudeNudgeMinCooldown)) {
 		return "", false, err
 	}
 	return rt.Session, probeWaiter(d.root, rt.Session) == waiterNone, nil
+}
+
+func mailNudgeActorAllowed(resolved actor.Actor, a herdr.Agent, now time.Time, claude bool) bool {
+	if !actor.CapabilitiesOf(resolved.Kind).MailNudge {
+		return false
+	}
+	if resolved.Kind == actor.KindConsult {
+		return resolved.Role == actor.ConsultRoleName(a.PaneID) && resolved.Role == a.Name
+	}
+	if a.Name == actor.ConsultRoleName(a.PaneID) || resolved.Role != a.Name || resolved.Record == nil {
+		return false
+	}
+	rec := *resolved.Record
+	return rec.State == store.RoleActive && !rec.IsPausedAt(now) && (!claude || rec.AgentKind == "claude")
 }
 
 func notifyUnblockedTasks(ctx context.Context, env Env, taskCommand string, asks []store.Message) {

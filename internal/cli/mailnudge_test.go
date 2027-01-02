@@ -168,6 +168,48 @@ func TestNudgeWaitingActiveOnlyAndStuckBusyRecovery(t *testing.T) {
 	}
 }
 
+func TestNudgeWaitingListsPanesOnceForUntrackedCandidates(t *testing.T) {
+	t.Parallel()
+	h := newMailHarness(t)
+	paneLists := 0
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			paneLists++
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	agents := []herdr.Agent{
+		{Name: consultAgentName("w-demo:p10"), Agent: "codex", PaneID: "w-demo:p10", Status: "idle"},
+		{Name: consultAgentName("w-demo:p11"), Agent: "codex", PaneID: "w-demo:p11", Status: "idle"},
+	}
+	nudgeWaiting(context.Background(), Env{Runner: h.runner, Now: h.now}, h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, agents, nil)
+	if paneLists != 1 {
+		t.Fatalf("untracked candidates called pane list %d times, want one", paneLists)
+	}
+}
+
+func TestNudgeWaitingSkipsPaneListForNonConsultUntrackedAgents(t *testing.T) {
+	t.Parallel()
+	h := newMailHarness(t)
+	paneLists := 0
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			paneLists++
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	agents := []herdr.Agent{
+		{Name: "worker-untracked-a", Agent: "codex", PaneID: "w-demo:p10", Status: "idle"},
+		{Name: "worker-untracked-b", Agent: "codex", PaneID: "w-demo:p11", Status: "idle"},
+	}
+	nudgeWaiting(context.Background(), Env{Runner: h.runner, Now: h.now}, h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, agents, nil)
+	if paneLists != 0 {
+		t.Fatalf("non-consult untracked agents called pane list %d times", paneLists)
+	}
+}
+
 func TestNudgeRecoveryPreservesNewMailAfterStartEvent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

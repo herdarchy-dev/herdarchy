@@ -90,6 +90,9 @@ func TestMailSweepNudgesClaudeWithoutWaiter(t *testing.T) {
 			if got := c.sweepAt(10 * time.Minute); !slices.Equal(got, want) {
 				t.Fatalf("prompts=%v, want %v", got, want)
 			}
+			if strings.Contains(strings.Join(c.commands(), "\n"), "herdr pane list") {
+				t.Fatalf("tracked Claude nudge called pane list: %v", c.commands())
+			}
 			if got := c.events(); !slices.Equal(got, []string{"w-1|s-1|allow"}) {
 				t.Fatalf("events=%v, want one for w-1", got)
 			}

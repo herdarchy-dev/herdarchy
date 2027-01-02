@@ -25,6 +25,14 @@ func TestMailCloseConsultPaneWithdrawsOwnAsk(t *testing.T) {
 	h := newConsultHandoffHarness(t, true)
 	sender := consultAgentName(handoffPaneID)
 	ask := seedConsultCloseAsk(t, h, sender, "worker-codex-active")
+	paneLists := 0
+	previous := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+			paneLists++
+		}
+		return previous(name, args)
+	}
 	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
 	code, doc := h.result("mail", "close", ask.ID, "No longer needed")
 	if code != ExitOK {
@@ -45,6 +53,9 @@ func TestMailCloseConsultPaneWithdrawsOwnAsk(t *testing.T) {
 	}
 	if !woke {
 		t.Fatalf("close did not wake the ask recipient: %v", h.commands())
+	}
+	if paneLists != 1 {
+		t.Fatalf("consult close called pane list %d times, want one pre-transaction lookup", paneLists)
 	}
 }
 
@@ -141,6 +152,20 @@ func TestMailCloseTrackedPaneMarkedConsultUsesTrackedIdentity(t *testing.T) {
 	assertError(t, code, doc, ExitRefused, store.CodeMailClose)
 	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
 		t.Fatalf("tracked pane impersonated consult sender: %v", got)
+	}
+}
+
+func TestMailCloseConsultPaneRefusesTrackedDerivedRoleName(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarness(t, true)
+	name := consultAgentName(handoffPaneID)
+	h.bindRole(name, "w-demo:p10")
+	ask := seedConsultCloseAsk(t, h, name, "worker-codex-active")
+	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
+	assertError(t, code, doc, ExitRefused, "mail_no_caller")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
+		t.Fatalf("tracked derived name impersonated a consult sender: %v", got)
 	}
 }
 
