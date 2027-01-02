@@ -22,7 +22,7 @@ func resolveCallerByPane(ctx context.Context, env Env, d deployment) (store.Role
 }
 
 func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (store.RoleRecord, []herdr.Agent, error) {
-	resolved, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	resolved, agents, _, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
 	if err != nil {
 		return store.RoleRecord{}, agents, err
 	}
@@ -31,29 +31,39 @@ func resolveCallerByPaneAndAgents(ctx context.Context, env Env, d deployment) (s
 }
 
 func resolveCallerActorByPane(ctx context.Context, env Env, d deployment) (actor.Actor, error) {
-	resolved, _, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	resolved, _, _, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
 	return resolved, err
 }
 
-func resolveCallerActorByPaneAndAgents(ctx context.Context, env Env, d deployment) (actor.Actor, []herdr.Agent, error) {
+func resolveCallerActorByPaneAndAgents(ctx context.Context, env Env, d deployment) (actor.Actor, []herdr.Agent, []herdr.Pane, error) {
 	paneID := env.Getenv("HERDR_PANE_ID")
 	if paneID == "" {
-		return actor.Actor{Kind: actor.KindExternalCLI}, nil, nil
+		return actor.Actor{Kind: actor.KindExternalCLI}, nil, nil, nil
 	}
 	agents, err := (herdr.Client{Runner: env.Runner}).AgentList(ctx)
 	if err != nil {
-		return actor.Actor{}, nil, err
+		return actor.Actor{}, nil, nil, err
 	}
 	resolved, err := resolveActorForPane(ctx, d, paneID, agents, nil)
 	if err != nil || resolved.Kind != actor.KindUntracked {
-		return resolved, agents, err
+		return resolved, agents, nil, err
+	}
+	var live *herdr.Agent
+	for i := range agents {
+		if agents[i].PaneID == paneID {
+			live = &agents[i]
+			break
+		}
+	}
+	if !actorPaneListNeeded(live) {
+		return resolved, agents, nil, nil
 	}
 	panes, err := (herdr.Client{Runner: env.Runner}).PaneList(ctx, "")
 	if err != nil {
-		return actor.Actor{}, agents, err
+		return actor.Actor{}, agents, nil, err
 	}
 	resolved, err = resolveActorForPane(ctx, d, paneID, agents, panes)
-	return resolved, agents, err
+	return resolved, agents, panes, err
 }
 
 func resolveActorForPane(ctx context.Context, d deployment, paneID string, agents []herdr.Agent, panes []herdr.Pane) (actor.Actor, error) {
@@ -173,8 +183,7 @@ func newActorPaneListCache(env Env) *actorPaneListCache {
 
 func (c *actorPaneListCache) resolve(ctx context.Context, s *store.Snapshot, in actor.ResolveInput, live herdr.Agent) (actor.Actor, error) {
 	resolved, _, _, err := resolveActorInSnapshot(s, in)
-	if err != nil || resolved.Kind != actor.KindUntracked ||
-		(live.Name != actor.ConsultRoleName(live.PaneID) && live.Tokens[actor.ConsultToken] == "1") {
+	if err != nil || resolved.Kind != actor.KindUntracked || !actorPaneListNeeded(&live) {
 		return resolved, err
 	}
 	if !c.loaded {
@@ -187,6 +196,16 @@ func (c *actorPaneListCache) resolve(ctx context.Context, s *store.Snapshot, in 
 	in.Panes = c.panes
 	resolved, _, _, err = resolveActorInSnapshot(s, in)
 	return resolved, err
+}
+
+func actorPaneListNeeded(live *herdr.Agent) bool {
+	if live == nil {
+		return true
+	}
+	if live.Tokens[actor.ConsultToken] == "1" {
+		return false
+	}
+	return strings.TrimSpace(live.Name) == "" || live.Name == actor.ConsultRoleName(live.PaneID)
 }
 
 type actorPaneListError struct{ err error }

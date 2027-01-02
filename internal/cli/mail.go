@@ -359,7 +359,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	resolved, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	resolved, agents, panes, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
 	if err != nil {
 		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)
@@ -367,7 +367,6 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	capabilities := actor.CapabilitiesOf(resolved.Kind)
 	consultSender := capabilities.MailSend == actor.MailSendHandoffOnly
 	role := resolved.Role
-	panes := newActorPaneListCache(env)
 	if capabilities.MailClose == actor.MailCloseNone || role == "" {
 		r.failure = callerIdentityFailure(errUnresolvedCaller)
 		return report(env, asJSON, r)
@@ -380,17 +379,13 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	var sent store.Message
 	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		if consultSender {
-			live := herdr.Agent{Name: role, PaneID: resolved.PaneID}
-			for _, agent := range agents {
-				if agent.PaneID == resolved.PaneID {
-					live = agent
-					break
-				}
-			}
-			verified, err := panes.resolve(ctx, tx.Snapshot, actor.ResolveInput{
+			verified, _, _, err := resolveActorInSnapshot(tx.Snapshot, actor.ResolveInput{
 				PaneID: resolved.PaneID, HookSessionID: resolved.SessionID,
-				LocalMachine: d.local.MachineID, Agents: agents,
-			}, live)
+				LocalMachine: d.local.MachineID, Agents: agents, Panes: panes,
+			})
+			if errors.Is(err, actor.ErrSessionCollision) {
+				return errCallerSessionCollision
+			}
 			if err != nil {
 				return err
 			}
@@ -422,7 +417,11 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 		return err
 	})
 	if err != nil {
-		r.failure = storeFailure(err)
+		if errors.Is(err, errCallerSessionCollision) {
+			r.failure = callerIdentityFailure(err)
+		} else {
+			r.failure = storeFailure(err)
+		}
 		return report(env, asJSON, r)
 	}
 	data := toMessageJSON(sent)
@@ -499,7 +498,7 @@ func runMailSend(ctx context.Context, env Env, a mailSendArgs, args []string, as
 		r.failure = f
 		return report(env, asJSON, r)
 	}
-	caller, agents, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
+	caller, agents, _, err := resolveCallerActorByPaneAndAgents(ctx, env, d)
 	if err != nil {
 		r.failure = callerIdentityFailure(err)
 		return report(env, asJSON, r)

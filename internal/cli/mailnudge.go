@@ -95,8 +95,10 @@ func nudgeWaiting(
 				return err
 			}
 			if rt.Turn == store.TurnBusy {
-				if changedAt, perr := time.Parse(time.RFC3339Nano, rt.ChangedAt); perr == nil && now.Sub(changedAt) >= stuckBusyGrace {
-					stuck = append(stuck, stuckCandidate{agent: a, changedAt: rt.ChangedAt})
+				if resolved.Kind != actor.KindConsult {
+					if changedAt, perr := time.Parse(time.RFC3339Nano, rt.ChangedAt); perr == nil && now.Sub(changedAt) >= stuckBusyGrace {
+						stuck = append(stuck, stuckCandidate{agent: a, changedAt: rt.ChangedAt})
+					}
 				}
 				continue
 			}

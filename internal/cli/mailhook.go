@@ -395,6 +395,9 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 	if resolved.StalePane {
 		return hook{}, errNoHook
 	}
+	if resolved.Kind == actor.KindConsult {
+		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents, consult: true}, nil
+	}
 	if tracked {
 		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
 	}
@@ -414,6 +417,9 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 			}); err != nil {
 				if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
 					return hook{}, err
+				}
+				if errors.Is(err, actor.ErrSessionCollision) {
+					return hook{}, callerIdentityFailure(errCallerSessionCollision)
 				}
 				return hook{}, callerIdentityFailure(err)
 			}

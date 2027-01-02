@@ -25,6 +25,14 @@ func TestMailCloseConsultPaneWithdrawsOwnAsk(t *testing.T) {
 	h := newConsultHandoffHarness(t, true)
 	sender := consultAgentName(handoffPaneID)
 	ask := seedConsultCloseAsk(t, h, sender, "worker-codex-active")
+	paneLists := 0
+	previous := h.runner.Handle
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "list" {
+			paneLists++
+		}
+		return previous(name, args)
+	}
 	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
 	code, doc := h.result("mail", "close", ask.ID, "No longer needed")
 	if code != ExitOK {
@@ -45,6 +53,9 @@ func TestMailCloseConsultPaneWithdrawsOwnAsk(t *testing.T) {
 	}
 	if !woke {
 		t.Fatalf("close did not wake the ask recipient: %v", h.commands())
+	}
+	if paneLists != 1 {
+		t.Fatalf("consult close called pane list %d times, want one pre-transaction lookup", paneLists)
 	}
 }
 
