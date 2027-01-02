@@ -112,8 +112,24 @@ func normalizeAgentState(raw string) herdr.State {
 	}
 }
 
+func recordQuotaProfileCooldown(root, profile string, until, now time.Time) error {
+	if !until.After(now) {
+		until = now.Add(defaultProfileCooldown)
+	}
+	entries, err := readProfileCooldowns(root, now)
+	if err != nil {
+		return err
+	}
+	if current := entries[profile]; !current.Until.Before(until) {
+		return nil
+	}
+	entries[profile] = profileCooldown{Until: until, Reason: "patrol quota limit"}
+	return writeProfileCooldowns(root, entries, now)
+}
+
 func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel string, auditRoles, allowRestore bool) localPatrolSnapshot {
-	now := env.Now().UTC()
+	observedAt := env.Now()
+	now := observedAt.UTC()
 	snap := localPatrolSnapshot{
 		CheckedAt: now.Format(patrol.DueLayout),
 		Issues:    make([]patrolIssue, 0),
@@ -248,13 +264,27 @@ func collectLocalPatrolSnapshot(ctx context.Context, env Env, machineLabel strin
 				if subject == "" {
 					subject = "pane:" + patrol.Printable(a.PaneID)
 				}
+				detail := excerpt
+				if code == patrol.InfraAPIQuotaLimit {
+					until, resetHint, hasResetHint := patrol.DetectQuotaResetHint(raw, observedAt)
+					if hasResetHint {
+						detail += "\n" + resetHint
+					}
+					if allowRestore && hasDeployment {
+						if resolved, err := resolveActorForPane(ctx, d, a.PaneID, agents, panes); err == nil && resolved.Record != nil && resolved.Record.SpawnProfile != "" {
+							if err := recordQuotaProfileCooldown(d.root, resolved.Record.SpawnProfile, until, now); err != nil && env.Stderr != nil {
+								fmt.Fprintf(env.Stderr, "herdarchy patrol: could not record quota cooldown: %v\n", err)
+							}
+						}
+					}
+				}
 				snap.Issues = append(snap.Issues, patrolIssue{
 					Machine: machineLabel,
 					Kind:    code,
 					Subject: subject,
 					PaneID:  patrol.Printable(a.PaneID),
 					Title:   fmt.Sprintf("[%s] %s stopped (%s)", machineLabel, subject, code),
-					Detail:  excerpt,
+					Detail:  detail,
 				})
 			}
 		}

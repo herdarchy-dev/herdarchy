@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -34,7 +35,7 @@ func TestClassifySSHError(t *testing.T) {
 
 func TestDetectQuotaOrAPIStop(t *testing.T) {
 	usageTip := "Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets."
-	oldScrollback := "API Error: spend_limit_exceeded\n" + strings.Repeat("normal output line\n", 30)
+	oldScrollback := "API Error: spend_limit_exceeded\n" + strings.Repeat("normal output line\n", quotaInspectTailLines+10)
 	trailingBlanks := "Error: HTTP 429 Too Many Requests\n" + strings.Repeat("\n", 40)
 	multibyte := "Error: rate limit — " + strings.Repeat("日本語テスト", 30) + "\n"
 
@@ -56,11 +57,22 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 		{"rate limit banner with glyph and quote", "└ \"Error 429: Too Many Requests\"", InfraAPIRateLimit, true},
 		{"quota banner without glyph", "You've hit your usage limit.", InfraAPIQuotaLimit, true},
 		{"quota banner with glyph", "● You've hit your usage limit.", InfraAPIQuotaLimit, true},
+		{"reached quota limit banner", "You've reached your daily quota limit.", InfraAPIQuotaLimit, true},
+		{"individual quota banner", "Individual quota reached", InfraAPIQuotaLimit, true},
+		{"resource exhausted standalone", "RESOURCE_EXHAUSTED", InfraAPIQuotaLimit, true},
+		{"resource exhausted error", "Error: RESOURCE_EXHAUSTED", InfraAPIQuotaLimit, true},
+		{"resource exhausted API error", "API Error: RESOURCE_EXHAUSTED", InfraAPIQuotaLimit, true},
+		{"resource exhausted executor error", "Agent executor error: RESOURCE_EXHAUSTED", InfraAPIQuotaLimit, true},
+		{"quota modal heading", "Quota limit reached", InfraAPIQuotaLimit, true},
+		{"quota modal heading in box", "│ Quota limit reached │", InfraAPIQuotaLimit, true},
+		{"antigravity quota modal heading", "Antigravity CLI  quota limit reached", InfraAPIQuotaLimit, true},
+		{"antigravity quota modal heading in box", "┌ Antigravity CLI   quota limit reached ┐", InfraAPIQuotaLimit, true},
 		{"reconnect banner without glyph", "Stream disconnected before completion", InfraAPIReconnecting, true},
 		{"reconnect banner with glyph", "⎿ Stream disconnected before completion", InfraAPIReconnecting, true},
 		{"api error banner without glyph", "API Error: upstream unavailable", InfraAPIError, true},
 		{"api error banner with glyph", "└ API Error: upstream unavailable", InfraAPIError, true},
 		{"prose says review stopped with 429", "BLOCKED: the review stopped with HTTP 429", "", false},
+		{"prose mentions quota modal", "The quota limit reached message is shown above.", "", false},
 		{"bullet prose mentions budget refusal", "• BLOCKED: the budget guard refused the request", "", false},
 		{"dash bullet begins with 429", "- 429 Too Many Requests was returned twice", "", false},
 		{"example rate limit check", "└ example_rate_limit: ok", "", false},
@@ -82,7 +94,8 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 		{"api error connection lost", "⎿  API Error: Connection lost mid-response\n", InfraAPIError, true},
 		{"api error retrying ignored", "API Error: timeout · Retrying in 5s\n", "", false},
 		{"unrelated 429 number in code", "const port = 4290\n> ", "", false},
-		{"stale scrollback above 25-line window ignored", oldScrollback, "", false},
+		{"quota modal heading 30 lines from bottom", "Quota limit reached\n" + strings.Repeat("│ detail │\n", 29), InfraAPIQuotaLimit, true},
+		{"stale scrollback above 50-line window ignored", oldScrollback, "", false},
 		{"trailing blank lines trimmed before window", trailingBlanks, InfraAPIRateLimit, true},
 		{"multibyte utf8 snippet stays valid", multibyte, InfraAPIRateLimit, true},
 	}
@@ -97,6 +110,48 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 			}
 			if len([]rune(excerpt)) > 120 {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
+			}
+		})
+	}
+}
+
+func TestDetectQuotaResetHint(t *testing.T) {
+	loc := time.FixedZone("fixture", -7*60*60)
+	cases := []struct {
+		name string
+		text string
+		now  time.Time
+		want time.Time
+		ok   bool
+	}{
+		{name: "relative compact", text: "Resets in 98h32m2s", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 6, 11, 32, 2, 0, loc), ok: true},
+		{name: "relative spaced", text: "Resets in 2h 30m", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 2, 11, 30, 0, 0, loc), ok: true},
+		{name: "relative minutes", text: "Resets in 45m", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 2, 9, 45, 0, 0, loc), ok: true},
+		{name: "calendar date with at", text: "Resets Jan 4 at 10:20 AM", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 4, 10, 20, 0, 0, loc), ok: true},
+		{name: "calendar date with comma", text: "Resets Jan 4, 10:20 AM", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 4, 10, 20, 0, 0, loc), ok: true},
+		{name: "time only", text: "Resets at 3:00 PM", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 2, 15, 0, 0, 0, loc), ok: true},
+		{name: "past month day rolls year", text: "Resets Jan 4 at 10:20 AM", now: time.Date(2027, 12, 31, 9, 0, 0, 0, loc), want: time.Date(2028, 1, 4, 10, 20, 0, 0, loc), ok: true},
+		{name: "past time only rolls day", text: "Resets at 3:00 PM", now: time.Date(2027, 1, 2, 16, 0, 0, 0, loc), want: time.Date(2027, 1, 3, 15, 0, 0, 0, loc), ok: true},
+		{name: "unparsed hint retained", text: "Resets after account review", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), ok: true},
+		{name: "ansi and frame", text: "\x1b[31m│ Resets in 45m │\x1b[0m", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 2, 9, 45, 0, 0, loc), ok: true},
+		{name: "uppercase tabbed relative and bottom frame", text: "╰ Resets in 2H\t30M ╯", now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), want: time.Date(2027, 1, 2, 11, 30, 0, 0, loc), ok: true},
+		{name: "outside tail ignored", text: "Resets in 45m\n" + strings.Repeat("line\n", quotaInspectTailLines), now: time.Date(2027, 1, 2, 9, 0, 0, 0, loc), ok: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			until, hint, ok := DetectQuotaResetHint(tc.text, tc.now)
+			if ok != tc.ok {
+				t.Fatalf("DetectQuotaResetHint ok = %v, want %v", ok, tc.ok)
+			}
+			if tc.ok && hint == "" {
+				t.Fatal("reset hint is empty")
+			}
+			if tc.want.IsZero() {
+				if !until.IsZero() {
+					t.Fatalf("until = %s, want zero", until)
+				}
+			} else if !until.Equal(tc.want) {
+				t.Fatalf("until = %s, want %s", until, tc.want)
 			}
 		})
 	}
