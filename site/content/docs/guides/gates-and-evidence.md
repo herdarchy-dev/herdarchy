@@ -87,7 +87,7 @@ The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before ev
 | Refused                                                                                                                                    | Use instead                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
 | Foreground `sleep` calls totaling at least 60 seconds for Meta and Lead roles | Wait for a Herdarchy notification or schedule a timer |
-| Overriding `XDG_CONFIG_HOME` or `XDG_STATE_HOME` for `herdarchy`, including through shell wrappers | Use the configured policy and state directories |
+| Assigning `XDG_CONFIG_HOME` or `XDG_STATE_HOME` immediately before `herdarchy` | Use the configured policy and state directories |
 | Starting an agent with `herdr agent start`                                                                                                 | `herdarchy worker spawn`                                               |
 | Starting `claude`, `codex`, or `agy` with `herdr pane run` (including through `sh -c`, `env`, or similar wrappers); other `herdr pane run` commands remain allowed | `herdarchy worker spawn`, or `herdarchy review` for a read-only review |
 | `git worktree add`                                                                                                                         | `herdarchy worker spawn --implementation`                              |
