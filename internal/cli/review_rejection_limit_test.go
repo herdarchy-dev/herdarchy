@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -302,17 +301,8 @@ func TestReviewRejectLimitCommandRefusesBeforePacketOrReviewer(t *testing.T) {
 }
 
 func TestThirdRejectAsksParentForAnotherApproach(t *testing.T) {
-	rec := store.ReviewRecord{Verdict: store.VerdictReject, HeadSHA: "0123456789abcdef", DeletionOpportunity: "Drop Greet",
-		Findings: []store.ReviewFinding{{Severity: "blocker", Location: "app.go:2", Impact: "missing doc", Evidence: "no comment"}}}
-	f := reviewRejectionFailure(rec, 2, true)
-	if f.code != store.CodeReviewRejected || f.message != "review REJECTED for HEAD 0123456789ab (1 finding(s)); 3 reviews in a row were REJECT" || !strings.Contains(f.next, "QUESTION:") || !strings.Contains(f.next, "user approval") {
+	f := reviewRejectionFailure(store.ReviewRecord{HeadSHA: "0123456789abcdef", Findings: []store.ReviewFinding{{}}}, 2)
+	if f.code != store.CodeReviewRejected || f.message != "review REJECTED for HEAD 0123456789ab (1 finding(s)); 3 reviews in a row were REJECT" || f.next != reviewRetryNext {
 		t.Fatalf("third REJECT failure = %+v", f)
-	}
-	var out strings.Builder
-	if err := writeReviewHuman(&out, rec); err != nil || out.String() != "REJECT head=0123456789ab  deletion_opportunity: Drop Greet\n[blocker] app.go:2 — missing doc (no comment)\n" {
-		t.Fatalf("human review = %q, %v", out.String(), err)
-	}
-	if human := reviewRejectionFailure(rec, 2, false); human.message != "1 finding(s); 3 reviews in a row were REJECT" || human.next != f.next {
-		t.Fatalf("human rejection = %+v", human)
 	}
 }

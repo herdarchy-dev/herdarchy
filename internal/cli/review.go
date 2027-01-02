@@ -67,7 +67,7 @@ Unknown reviewer or implementer families and unavailable Git ranges refuse the s
 	cmd.Flags().StringVar(&backend, "backend", "", "override configured reviewer backend (agy, codex, or claude)")
 	cmd.Flags().StringVar(&profile, "profile", "", "select a named review configuration from private.toml (replaces backend settings)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "git repository or worktree directory (defaults to current working directory)")
-	cmd.Flags().BoolVar(&includePrior, "include-prior", true, "attach findings from the latest review on this branch as reference context (disable with --include-prior=false)")
+	cmd.Flags().BoolVar(&includePrior, "include-prior", true, "focus on prior findings and regressions from fixes (use --include-prior=false for a fresh review)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	writesResult(cmd)
 
@@ -429,7 +429,7 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	recordGateEventBestEffort(ctx, env, "review", stored.Verdict == store.VerdictAccept,
 		fmt.Sprintf("%s %s (%s/%s)", stored.Verdict, shortSHA(stored.HeadSHA), stored.Backend, stored.Model))
 
-	r.data = map[string]any{
+	data := map[string]any{
 		"review":        stored,
 		"changed_files": len(pkt.ChangedFiles),
 		"packet_bytes":  pkt.ByteSize,
@@ -437,27 +437,26 @@ func runReview(ctx context.Context, env Env, fl reviewFlags) int {
 	if stored.Verdict == store.VerdictReject {
 		// Print the structured review lines on stdout (human mode) and preserve data in --json mode, exiting 2.
 		if !fl.asJSON {
-			_ = writeReviewHuman(env.Stdout, stored)
+			_ = writeReviewHuman(env.Stdout, stored, len(pkt.ChangedFiles))
 		}
+		r.data = data
 		r.keepData = true
-		r.failure = reviewRejectionFailure(stored, streak, fl.asJSON)
+		r.failure = reviewRejectionFailure(stored, streak)
 		return report(env, fl.asJSON, r)
 	}
 
 	r.outcome = OutcomeOK
+	r.data = data
 	r.human = func(w io.Writer) error {
-		return writeReviewHuman(w, stored)
+		return writeReviewHuman(w, stored, len(pkt.ChangedFiles))
 	}
 	return report(env, fl.asJSON, r)
 }
 
 const reviewRetryNext = "Stop making small fixes. Report the repeated findings and propose another approach. End the turn with QUESTION: to your parent for a new ask or reply, or request explicit user approval for this branch and HEAD."
 
-func reviewRejectionFailure(stored store.ReviewRecord, streak int, asJSON bool) *failure {
-	message := fmt.Sprintf("%d finding(s)", len(stored.Findings))
-	if asJSON {
-		message = fmt.Sprintf("review REJECTED for HEAD %s (%s)", shortSHA(stored.HeadSHA), message)
-	}
+func reviewRejectionFailure(stored store.ReviewRecord, streak int) *failure {
+	message := fmt.Sprintf("review REJECTED for HEAD %s (%d finding(s))", shortSHA(stored.HeadSHA), len(stored.Findings))
 	next := "Fix every [blocker] finding, commit, and re-run 'herdarchy review'."
 	if streak+1 >= 3 {
 		message = fmt.Sprintf("%s; %d reviews in a row were REJECT", message, streak+1)
@@ -596,8 +595,16 @@ func activeReviewProfileOrder(cfg config.Review, families map[string]struct{}, c
 	return active
 }
 
-func writeReviewHuman(w io.Writer, rec store.ReviewRecord) error {
-	if _, err := fmt.Fprintf(w, "%s head=%s  deletion_opportunity: %s\n", rec.Verdict, shortSHA(rec.HeadSHA), rec.DeletionOpportunity); err != nil {
+func writeReviewHuman(w io.Writer, rec store.ReviewRecord, fileCount int) error {
+	backendLabel := rec.Backend
+	if rec.Model != "" {
+		backendLabel += "/" + rec.Model
+	}
+	if _, err := fmt.Fprintf(w, "%s  head=%s  files=%d  backend=%s\n",
+		rec.Verdict, shortSHA(rec.HeadSHA), fileCount, backendLabel); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "deletion_opportunity: %s\n", rec.DeletionOpportunity); err != nil {
 		return err
 	}
 	for _, f := range rec.Findings {

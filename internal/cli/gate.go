@@ -236,6 +236,7 @@ func reportGateBash(env Env, host string, asJSON bool, r reply) int {
 }
 
 var (
+	reHerdarchyXDG          = regexp.MustCompile(`\bXDG_(?:CONFIG|STATE)_HOME=(?:"[^"]*"|'[^']*'|[^\s;&|)]*)(?:\s+|;\s*)(?:command\s+)?["']?(?:[^\s;&|]*/)?herdarchy["']?(?:\s|$|[;&|)])`)
 	reHerdrAgentStart       = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+agent\s+start\b`)
 	reHerdrTabCreate        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*herdr\s+tab\s+create\b`)
 	reHerdrTabRename        = regexp.MustCompile(`(^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?herdr\s+tab\s+(?:rename|set-title)\b`)
@@ -355,7 +356,7 @@ func runGateBash(ctx context.Context, env Env, commandStr, cwd, approvalKey, den
 
 	// 1. Refuse direct `herdr agent start` or `git worktree add` unless invoked internally by herdarchy.
 	if env.Getenv("HERDARCHY_INTERNAL") != "1" {
-		if gatecore.RefusesHerdarchyXDG(normCmd) {
+		if refusesNorm(reHerdarchyXDG) {
 			msg := "overriding XDG_CONFIG_HOME or XDG_STATE_HOME for herdarchy is refused"
 			record(false, msg)
 			r.failure = &failure{code: store.CodePolicyRefused, scope: "gate", exit: ExitRefused, message: msg,

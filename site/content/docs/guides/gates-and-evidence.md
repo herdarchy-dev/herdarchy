@@ -52,7 +52,7 @@ herdarchy decision record --key retry-42 --kind approval \
 Keep these rules in mind when running or configuring independent reviews:
 
 - For a tracked Worker, the acceptance criteria come from its open ask, and the Worker cannot replace them. In other sessions, supply `--criteria` or `--criteria-text`.
-- Standing review criteria treat material copy-pasted logic or configuration, as well as unsubstantiated or redundant configuration bloat, as blockers. Pure style preferences and minor nits are advisory.
+- Block only on concrete defects, information leaks, unjustified test weakening or materially false claims. Cleanup suggestions and speculative hardening are advisory. With prior findings, check only their resolution and regressions introduced by the fixes.
 - An `ACCEPT` verdict carries across a rebase only when `git range-diff` confirms that the commits themselves did not change.
 - Passing `--pr-body` binds the pull request body text to the review, so a different body is refused when creating a pull request on a public repository.
 - Antigravity is the default reviewer backend. Override it per run with `--backend`, or permanently by setting `default_backend` in the `[review]` table of `private.toml`.
