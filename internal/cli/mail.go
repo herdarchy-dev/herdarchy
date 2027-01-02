@@ -367,6 +367,7 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	capabilities := actor.CapabilitiesOf(resolved.Kind)
 	consultSender := capabilities.MailSend == actor.MailSendHandoffOnly
 	role := resolved.Role
+	panes := newActorPaneListCache(env)
 	if capabilities.MailClose == actor.MailCloseNone || role == "" {
 		r.failure = callerIdentityFailure(errUnresolvedCaller)
 		return report(env, asJSON, r)
@@ -379,14 +380,24 @@ func runMailClose(ctx context.Context, env Env, id string, args []string, asJSON
 	var sent store.Message
 	err = writeAndWake(ctx, env, d, env.Now(), wakeOpts{agents: agents}, func(tx *store.Tx) error {
 		if consultSender {
-			if _, trackedPane, err := tx.RoleByPane(resolved.PaneID); err != nil {
-				return err
-			} else if trackedPane {
-				return consultCloseRefusal("consultation pane is assigned to an active tracked role")
+			live := herdr.Agent{Name: role, PaneID: resolved.PaneID}
+			for _, agent := range agents {
+				if agent.PaneID == resolved.PaneID {
+					live = agent
+					break
+				}
 			}
-			if _, tracked, err := tx.Role(role); err != nil {
+			verified, err := panes.resolve(ctx, tx.Snapshot, actor.ResolveInput{
+				PaneID: resolved.PaneID, HookSessionID: resolved.SessionID,
+				LocalMachine: d.local.MachineID, Agents: agents,
+			}, live)
+			if err != nil {
 				return err
-			} else if tracked {
+			}
+			if verified.Kind != actor.KindConsult || verified.Role != role {
+				if verified.Record != nil && verified.Record.PaneID == resolved.PaneID {
+					return consultCloseRefusal("consultation pane is assigned to an active tracked role")
+				}
 				return consultCloseRefusal("consult sender identity conflicts with a tracked role")
 			}
 			original, err := tx.Message(id)

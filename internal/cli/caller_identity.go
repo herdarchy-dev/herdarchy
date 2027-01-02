@@ -13,6 +13,7 @@ import (
 
 var errUnresolvedCaller = errors.New("caller pane has no active role")
 var errCallerSessionCollision = errors.New("caller agent session collides with another active role")
+var errActorPaneListUnavailable = errors.New("actor pane list unavailable")
 
 // resolveCallerByPane uses the active role for this pane, except for exact Meta bootstrap.
 func resolveCallerByPane(ctx context.Context, env Env, d deployment) (store.RoleRecord, error) {
@@ -155,6 +156,44 @@ func resolveActorInSnapshot(s *store.Snapshot, in actor.ResolveInput) (actor.Act
 	resolved, err := actor.Resolve(in)
 	return resolved, roles, turns, err
 }
+
+// actorPaneListCache loads panes only when a live agent might be an untracked
+// consultation pane. One cache can be shared across a sweep pass and its
+// transactional rechecks.
+type actorPaneListCache struct {
+	client herdr.Client
+	loaded bool
+	panes  []herdr.Pane
+	err    error
+}
+
+func newActorPaneListCache(env Env) *actorPaneListCache {
+	return &actorPaneListCache{client: herdr.Client{Runner: env.Runner}}
+}
+
+func (c *actorPaneListCache) resolve(ctx context.Context, s *store.Snapshot, in actor.ResolveInput, live herdr.Agent) (actor.Actor, error) {
+	resolved, _, _, err := resolveActorInSnapshot(s, in)
+	if err != nil || resolved.Kind != actor.KindUntracked ||
+		(live.Name != actor.ConsultRoleName(live.PaneID) && live.Tokens[actor.ConsultToken] == "1") {
+		return resolved, err
+	}
+	if !c.loaded {
+		c.loaded = true
+		c.panes, c.err = c.client.PaneList(ctx, "")
+	}
+	if c.err != nil {
+		return actor.Actor{}, actorPaneListError{err: c.err}
+	}
+	in.Panes = c.panes
+	resolved, _, _, err = resolveActorInSnapshot(s, in)
+	return resolved, err
+}
+
+type actorPaneListError struct{ err error }
+
+func (e actorPaneListError) Error() string        { return e.err.Error() }
+func (e actorPaneListError) Unwrap() error        { return e.err }
+func (e actorPaneListError) Is(target error) bool { return target == errActorPaneListUnavailable }
 
 func hasLiveAgentOnPane(agents []herdr.Agent, paneID string) bool {
 	for _, agent := range agents {

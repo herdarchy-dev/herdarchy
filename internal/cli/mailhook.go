@@ -398,17 +398,18 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 	if tracked {
 		return hook{d: d, role: resolved.Role, paneID: resolved.PaneID, agents: agents}, nil
 	}
+	panes := newActorPaneListCache(env)
 	for _, agent := range agents {
 		if agent.PaneID != paneID {
 			continue
 		}
 		if strings.TrimSpace(agent.Name) == "" || agent.Name == consultAgentName(paneID) {
-			var role string
-			var verified bool
-			verifier := newConsultPaneVerifier(env)
+			var consultation actor.Actor
 			if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 				var err error
-				role, verified, err = verifier.verify(ctx, s, paneID, agent.Name, true)
+				consultation, err = panes.resolve(ctx, s, actor.ResolveInput{
+					PaneID: paneID, HookSessionID: sessionID, LocalMachine: d.local.MachineID, Agents: agents,
+				}, agent)
 				return err
 			}); err != nil {
 				if isStoreCode(err, store.CodeBusy) || isStoreCode(err, store.CodeSchemaTooNew) {
@@ -416,8 +417,8 @@ func resolveHookInput(ctx context.Context, env Env, sessionID, agentID string) (
 				}
 				return hook{}, callerIdentityFailure(err)
 			}
-			if verified {
-				return hook{d: d, role: role, paneID: paneID, agents: agents, consult: true}, nil
+			if consultation.Kind == actor.KindConsult && consultation.Role == consultAgentName(paneID) {
+				return hook{d: d, role: consultation.Role, paneID: paneID, agents: agents, consult: true}, nil
 			}
 			return hook{}, errNoHook
 		}

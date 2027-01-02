@@ -144,6 +144,20 @@ func TestMailCloseTrackedPaneMarkedConsultUsesTrackedIdentity(t *testing.T) {
 	}
 }
 
+func TestMailCloseConsultPaneRefusesTrackedDerivedRoleName(t *testing.T) {
+	t.Parallel()
+	h := newConsultHandoffHarness(t, true)
+	name := consultAgentName(handoffPaneID)
+	h.bindRole(name, "w-demo:p10")
+	ask := seedConsultCloseAsk(t, h, name, "worker-codex-active")
+	h.env = map[string]string{"HERDR_PANE_ID": handoffPaneID}
+	code, doc := h.result("mail", "close", ask.ID, "Withdraw")
+	assertError(t, code, doc, ExitRefused, "mail_no_caller")
+	if got := h.rows(`SELECT state FROM messages WHERE message_id = ?`, ask.ID); len(got) != 1 || got[0] != store.StateSent {
+		t.Fatalf("tracked derived name impersonated a consult sender: %v", got)
+	}
+}
+
 func TestMailCloseWhitespacePaneCannotUseConsultIdentity(t *testing.T) {
 	t.Parallel()
 	h := newConsultHandoffHarnessWithTrackedMarker(t, true, true)

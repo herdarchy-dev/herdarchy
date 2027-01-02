@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
+	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/inboxfeed"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 	"github.com/herdarchy-dev/herdarchy/internal/store/storetest"
@@ -75,6 +77,34 @@ func newActiveReplay(t *testing.T, start, firstPass time.Time) *replay {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func TestMailSweepTracksLiveConsultButNotUnlistedSubagent(t *testing.T) {
+	t.Parallel()
+	if !actor.CapabilitiesOf(actor.KindConsult).MailSweep || actor.CapabilitiesOf(actor.KindSubagent).MailSweep {
+		t.Fatal("consult and subagent mail sweep capabilities diverged")
+	}
+	h := newMailHarness(t)
+	consult := actor.ConsultRoleName("w-demo:p9")
+	h.storeWrite(func(tx *store.Tx) error {
+		for _, recipient := range []string{consult, "subagent-demo"} {
+			if _, err := tx.Send(store.Message{From: store.Meta, To: recipient, Kind: store.KindNote, Wakes: true, Body: "Synthetic mail"}, "test"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var findings []sweepFinding
+	if err := store.Read(context.Background(), h.storeRoot(), func(s *store.Snapshot) error {
+		var err error
+		findings, err = sweepFindings(s, herdr.Roles{consult: herdr.Idle}, nil, h.now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Cause != store.CauseUnread || findings[0].MessageID == "" {
+		t.Fatalf("sweep findings = %+v, want only the live consultation's unread note", findings)
+	}
 }
 
 func TestMailSweepPrunesExpiredPolicyOverrides(t *testing.T) {

@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/herdarchy-dev/herdarchy/internal/actor"
 	"github.com/herdarchy-dev/herdarchy/internal/config"
 	"github.com/herdarchy-dev/herdarchy/internal/herdr"
 	"github.com/herdarchy-dev/herdarchy/internal/store"
@@ -498,8 +497,7 @@ func resolveConsultWorkspace(ctx context.Context, env Env, client herdr.Client, 
 }
 
 func consultAgentName(paneID string) string {
-	sum := sha256.Sum256([]byte(paneID))
-	return "consult-" + hex.EncodeToString(sum[:4])
+	return actor.ConsultRoleName(paneID)
 }
 
 func tabConsultHerdrFailure(operation string, err error) *failure {

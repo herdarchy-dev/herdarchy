@@ -168,6 +168,52 @@ func TestNudgeWaitingActiveOnlyAndStuckBusyRecovery(t *testing.T) {
 	}
 }
 
+func TestNudgeWaitingTrackedRoleDoesNotListPanes(t *testing.T) {
+	t.Parallel()
+	h := newMailHarness(t)
+	h.storeWrite(func(tx *store.Tx) error {
+		_, err := tx.Send(store.Message{From: store.Meta, To: "w1", Kind: store.KindNote, Wakes: true, Body: "Synthetic mail"}, "test")
+		return err
+	})
+	paneLists := 0
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			paneLists++
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
+		if name == "herdr" && len(args) >= 2 && args[0] == "pane" && args[1] == "read" {
+			return []byte(testCodexIdlePane), nil
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	nudgeWaiting(context.Background(), Env{Runner: h.runner, Now: h.now}, h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"},
+		[]herdr.Agent{{Name: "w1", Agent: "codex", PaneID: workerPane, Status: "idle"}}, nil)
+	if paneLists != 0 {
+		t.Fatalf("tracked-role nudge called pane list %d time(s)", paneLists)
+	}
+}
+
+func TestNudgeWaitingListsPanesOnceForUntrackedCandidates(t *testing.T) {
+	t.Parallel()
+	h := newMailHarness(t)
+	paneLists := 0
+	h.runner.Handle = func(name string, args []string) ([]byte, error) {
+		if name == "herdr" && slices.Equal(args, []string{"pane", "list"}) {
+			paneLists++
+			return []byte(`{"result":{"panes":[]}}`), nil
+		}
+		return []byte(`{"result":{"ok":true}}`), nil
+	}
+	agents := []herdr.Agent{
+		{Name: "worker-untracked-a", Agent: "codex", PaneID: "w-demo:p10", Status: "idle"},
+		{Name: "worker-untracked-b", Agent: "codex", PaneID: "w-demo:p11", Status: "idle"},
+	}
+	nudgeWaiting(context.Background(), Env{Runner: h.runner, Now: h.now}, h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, agents, nil)
+	if paneLists != 1 {
+		t.Fatalf("untracked candidates called pane list %d times, want one", paneLists)
+	}
+}
+
 func TestNudgeRecoveryPreservesNewMailAfterStartEvent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
