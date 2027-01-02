@@ -208,7 +208,7 @@ The `mail` commands return the same store and configuration errors with identica
 | `store_access_denied`       | A mode other than `0700` or `0600`, or the OS refused access                         |
 | `workflow_order_refused`    | A workflow role requested review before recording current-HEAD verification          |
 | `workflow_bound_exceeded`   | A workflow role reached its configured REJECT review limit                           |
-| `review_reject_limit`       | Three consecutive REJECTs pause review until the parent sends an ask or reply; workflow roles also retain their configured limit, and the first reached limit applies |
+| `review_reject_limit`       | Three consecutive REJECTs on a repository branch stop all callers pending a newer parent ask/reply or explicit user approval for `review-retry:BRANCH` at current HEAD; workflow limits still apply |
 | `workflow_incomplete`       | A workflow role requested merge approval or `DONE` before its required stage         |
 
 ### `invalid_invocation`

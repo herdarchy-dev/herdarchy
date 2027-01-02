@@ -32,19 +32,27 @@ herdarchy evidence waiver --reason "Comment-only change"
 
 ## Independent review
 
-Run `herdarchy review` to launch a fresh, read-only reviewer agent and inspect its stored verdict with `herdarchy review check`. The reviewer receives only the diff, the acceptance criteria, and the evidence for HEAD—never the implementation conversation—and returns `ACCEPT` or `REJECT`:
+Run `herdarchy review` to launch a fresh, read-only reviewer agent and inspect its stored verdict with `herdarchy review check`. The packet includes the diff, acceptance criteria, HEAD evidence and, by default, findings from the latest review on this branch. Use `--include-prior=false` to omit those findings. The reviewer never sees the implementation conversation and returns `ACCEPT` or `REJECT`:
 
 ```sh
 herdarchy review --pr 42 --pr-body body.md
 herdarchy review check
 ```
 
-After three consecutive `REJECT` reviews on the same branch, an active role with a parent must stop small fixes and end its turn with `QUESTION:` to the parent, giving the repeated findings and another approach; before another review, a newer parent ask or reply after the latest review is required. Workflow roles remain subject to their configured `max_rework` limit too; whichever limit is reached first stops review.
+After three consecutive `REJECT` verdicts on the same repository branch, every caller must stop, including Meta and standalone shells. If you have a parent, end your turn with `QUESTION:` describing the recurring findings and another approach. A new ask or reply from that parent after the latest rejection lets an active role retry. A note does not count. The workflow's `max_rework` limit still applies.
+
+Without that direction, obtain explicit user approval after the latest rejection. From the reviewed checkout, record it for this branch and HEAD using a fresh decision key:
+
+```sh
+herdarchy decision record --key retry-42 --kind approval \
+  --repo "$(git rev-parse --path-format=absolute --git-common-dir)" \
+  --operation "review-retry:$(git branch --show-current)" --head "$(git rev-parse HEAD)" approved
+```
 
 Keep these rules in mind when running or configuring independent reviews:
 
 - For a tracked Worker, the acceptance criteria come from its open ask, and the Worker cannot replace them. In other sessions, supply `--criteria` or `--criteria-text`.
-- Standing review criteria treat material copy-pasted logic or configuration, as well as unsubstantiated or redundant configuration bloat, as blockers. Pure style preferences and minor nits are advisory.
+- Block only on concrete defects, information leaks, unjustified test weakening or materially false claims. Cleanup suggestions and speculative hardening are advisory. With prior findings, check only their resolution and regressions introduced by the fixes.
 - An `ACCEPT` verdict carries across a rebase only when `git range-diff` confirms that the commits themselves did not change.
 - Passing `--pr-body` binds the pull request body text to the review, so a different body is refused when creating a pull request on a public repository.
 - Antigravity is the default reviewer backend. Override it per run with `--backend`, or permanently by setting `default_backend` in the `[review]` table of `private.toml`.
@@ -79,6 +87,7 @@ The agent plugins invoke [`gate bash`](/docs/reference/cli/gate/bash/) before ev
 | Refused                                                                                                                                    | Use instead                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
 | Foreground `sleep` calls totaling at least 60 seconds for Meta and Lead roles | Wait for a Herdarchy notification or schedule a timer |
+| Assigning `XDG_CONFIG_HOME` or `XDG_STATE_HOME` immediately before `herdarchy` | Use the configured policy and state directories |
 | Starting an agent with `herdr agent start`                                                                                                 | `herdarchy worker spawn`                                               |
 | Starting `claude`, `codex`, or `agy` with `herdr pane run` (including through `sh -c`, `env`, or similar wrappers); other `herdr pane run` commands remain allowed | `herdarchy worker spawn`, or `herdarchy review` for a read-only review |
 | `git worktree add`                                                                                                                         | `herdarchy worker spawn --implementation`                              |

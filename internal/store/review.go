@@ -216,6 +216,24 @@ func (s *Snapshot) ReviewRejectionStreakForBranch(gitCommonDir, branch string) (
 	return streak, newest, nil
 }
 
+func (s *Snapshot) HasReviewRetryApprovalAfter(gitCommonDir, branch, head string, after time.Time) (bool, error) {
+	if gitCommonDir == "" || branch == "" || head == "" || after.IsZero() {
+		return false, nil
+	}
+	row := s.tx.QueryRowContext(s.ctx, `
+		SELECT decision_key, kind, repo_ref, operation, head_sha, prompt, answer, status, supersede_reason, message_id, created_at, updated_at, deps_fingerprint
+		FROM decisions WHERE kind = ? AND repo_ref = ? AND operation = ? AND head_sha = ?
+		ORDER BY rtrim(updated_at, 'Z') DESC, rowid DESC LIMIT 1`, DecisionApproval, gitCommonDir, "review-retry:"+branch, head)
+	rec, err := scanDecisionRow(row)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil || rec.Status != DecisionAnswered || !rec.UpdatedAt.After(after) || !workflowApprovalAnswer(rec.Answer) {
+		return false, err
+	}
+	return workflowDepsValid(s.VerifyDepsSnapshot(rec.DepsFingerprint, decisionRefs(rec.DecisionKey)...))
+}
+
 // HasParentAskOrReplyAfter reports whether parent sent role an ask or reply strictly after after.
 func (s *Snapshot) HasParentAskOrReplyAfter(role, parent string, after time.Time) (bool, error) {
 	role = strings.TrimSpace(role)
