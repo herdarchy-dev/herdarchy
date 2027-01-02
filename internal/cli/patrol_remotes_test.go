@@ -333,6 +333,53 @@ func TestPatrolLocalSnapshotDetectsReconnectingWorkingPane(t *testing.T) {
 	}
 }
 
+func TestPatrolLocalSnapshotDetectsWorkerMenusAndAddsBlockedExcerpt(t *testing.T) {
+	t.Parallel()
+	home := realTempDir(t)
+	runner := &patrolRemotesRunner{
+		localAgents: `{"result":{"agents":[
+			{"name":"worker-menu","agent":"claude","pane_id":"w1:p1","agent_status":"idle"},
+			{"name":"worker-safety","agent":"codex","pane_id":"w1:p2","agent_status":"idle"},
+			{"name":"worker-blocked","agent":"claude","pane_id":"w1:p3","agent_status":"blocked"}
+		]}}`,
+		panes: map[string]string{
+			"w1:p1": "╭ Usage limit reached ─────────╮\n│ ❯ 1. Stop and wait for limit to reset │\n│   2. Wait here, then continue automatically shortly │\n╰───────────────────────────────╯",
+			"w1:p2": "API Error: HTTP 400 FAILED_PRECONDITION: Request blocked by content safety filters",
+			"w1:p3": "\x1b[32mApprove command?\x1b[0m\nWaiting for input\x01",
+		},
+	}
+	env := Env{
+		Getenv: func(k string) string {
+			if k == "HOME" {
+				return home
+			}
+			return ""
+		},
+		Runner: runner,
+		Now:    func() time.Time { return clock },
+	}
+	snap := collectLocalPatrolSnapshot(context.Background(), env, "local", false, false)
+	byKind := map[string]patrolIssue{}
+	for _, issue := range snap.Issues {
+		if issue.Subject == "worker-menu" || issue.Subject == "worker-safety" || issue.Subject == "worker-blocked" {
+			byKind[issue.Subject+":"+issue.Kind] = issue
+		}
+	}
+	if _, ok := byKind["worker-menu:api_quota_limit"]; !ok {
+		t.Fatalf("worker Claude menu did not produce api_quota_limit: %+v", snap.Issues)
+	}
+	if _, ok := byKind["worker-safety:api_content_safety"]; !ok {
+		t.Fatalf("worker content safety error did not produce api_content_safety: %+v", snap.Issues)
+	}
+	blocked, ok := byKind["worker-blocked:blocked"]
+	if !ok || !strings.HasPrefix(blocked.Detail, "status=blocked pane=w1:p3") || !strings.Contains(blocked.Detail, "Approve command?") || !strings.Contains(blocked.Detail, `\x01`) {
+		t.Fatalf("blocked issue lacks sanitized pane excerpt: %+v", blocked)
+	}
+	if strings.ContainsAny(blocked.Detail, "\x1b\x01") {
+		t.Fatalf("blocked detail contains raw ANSI/control characters: %q", blocked.Detail)
+	}
+}
+
 func TestPatrolLocalSnapshotDetectsStalledCodexRollout(t *testing.T) {
 	t.Parallel()
 	home, codexHome := realTempDir(t), realTempDir(t)

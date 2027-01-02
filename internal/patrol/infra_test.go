@@ -71,6 +71,23 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 		{"reconnect banner with glyph", "⎿ Stream disconnected before completion", InfraAPIReconnecting, true},
 		{"api error banner without glyph", "API Error: upstream unavailable", InfraAPIError, true},
 		{"api error banner with glyph", "└ API Error: upstream unavailable", InfraAPIError, true},
+		{"content safety error with HTTP 400", "API Error: HTTP 400 FAILED_PRECONDITION: Request blocked by content safety filters", InfraAPIContentSafety, true},
+		{"content safety precedes rate-limit fallback", "API Error: HTTP 429 FAILED_PRECONDITION: content safety filters blocked the request", InfraAPIContentSafety, true},
+		{"content safety precedes quota fallback", "API Error: RESOURCE_EXHAUSTED FAILED_PRECONDITION: content safety filters blocked the request", InfraAPIContentSafety, true},
+		{"content safety precedes generic API error fallback", "API Error: FAILED_PRECONDITION: content safety filters blocked the request", InfraAPIContentSafety, true},
+		{"content safety error on adjacent banner lines", "HTTP 400\nFAILED_PRECONDITION\nRequest blocked by content safety filters", InfraAPIContentSafety, true},
+		{"content safety continuation banner", "API Error: HTTP 400 FAILED_PRECONDITION\n⎿ Request blocked by content safety filters", InfraAPIContentSafety, true},
+		{"standalone failed precondition safety banner", "FAILED_PRECONDITION: blocked by content safety filters", InfraAPIContentSafety, true},
+		{"prompt line with safety terms is ignored", "❯ FAILED_PRECONDITION: content safety filters are mentioned here", "", false},
+		{"content safety phrase in prose", "The request failed because content safety filters rejected it; this is explanatory prose.", "", false},
+		{"failed precondition and safety phrase in prose", "This example says FAILED_PRECONDITION means content safety filters rejected the prompt.", "", false},
+		{"newer auth banner wins over older content safety error", "API Error: HTTP 400 FAILED_PRECONDITION: Request blocked by content safety filters\nLogin reached its time limit; sign in to continue.", InfraAPIAuthExpired, true},
+		{"claude rate-limit menu cursor on first option", "╭ Usage limit reached ─────────╮\n│ ❯ 1. Stop and wait for limit to reset │\n│   2. Wait here, then continue automatically shortly │\n╰───────────────────────────────╯", InfraAPIQuotaLimit, true},
+		{"claude rate-limit menu cursor on second option with ansi", "\x1b[34m╭ Usage limit reached ─────────╮\x1b[0m\n│   1. Stop and wait for limit to reset │\n│ ❯ 2. Wait here, then continue automatically shortly │\n╰───────────────────────────────╯", InfraAPIQuotaLimit, true},
+		{"newer auth banner wins over older Claude menu", "╭ Usage limit reached ─────────╮\n│ ❯ 1. Stop and wait for limit to reset │\n│   2. Wait here, then continue automatically shortly │\n╰───────────────────────────────╯\nLogin reached its time limit; sign in to continue.", InfraAPIAuthExpired, true},
+		{"claude rate-limit menu with one option", "❯ 1. Stop and wait for limit to reset\nThis menu waits here, then continue automatically shortly.", "", false},
+		{"Claude menu options in reverse order", "2. Wait here, then continue automatically shortly\n1. Stop and wait for limit to reset", "", false},
+		{"claude menu phrases in prose", "The first choice is stop and wait for limit to reset.\nThe second choice is wait here, then continue automatically shortly.", "", false},
 		{"prose says review stopped with 429", "BLOCKED: the review stopped with HTTP 429", "", false},
 		{"prose mentions quota modal", "The quota limit reached message is shown above.", "", false},
 		{"bullet prose mentions budget refusal", "• BLOCKED: the budget guard refused the request", "", false},
@@ -112,6 +129,24 @@ func TestDetectQuotaOrAPIStop(t *testing.T) {
 				t.Fatalf("excerpt too long: %d runes", len([]rune(excerpt)))
 			}
 		})
+	}
+}
+
+func TestSanitizedTailExcerpt(t *testing.T) {
+	input := "old line\n\n\x1b[31msecond line\x1b[0m\nlast\x01 line\n"
+	got := SanitizedTailExcerpt(input, 2, 200)
+	if got != `second line | "last\x01 line"` {
+		t.Fatalf("SanitizedTailExcerpt = %q, want sanitized last two lines", got)
+	}
+	if strings.ContainsAny(got, "\x1b\x01") {
+		t.Fatalf("excerpt contains raw control characters: %q", got)
+	}
+	short := SanitizedTailExcerpt("日本語の長い行です", 1, 6)
+	if !utf8.ValidString(short) || len([]rune(short)) != 6 {
+		t.Fatalf("truncated excerpt = %q, want valid UTF-8 with 6 runes", short)
+	}
+	if SanitizedTailExcerpt("line", 0, 10) != "" {
+		t.Fatal("zero-line excerpt should be empty")
 	}
 }
 
