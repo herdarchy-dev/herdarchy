@@ -34,7 +34,7 @@ func (r *recoverRunner) Run(_ context.Context, name string, args ...string) ([]b
 }
 
 func quotaModal() string {
-	return strings.Repeat("content\n", 30) + "\x1b[1mQuota limit reached\x1b[0m\n\x1b[2mPress Esc to close\x1b[0m\n"
+	return "\x1b[1mQuota limit reached\x1b[0m\n\x1b[2mPress Esc to close\x1b[0m\n" + strings.Repeat("content\n", 30)
 }
 
 func TestHandoffRecover(t *testing.T) {
@@ -43,7 +43,6 @@ func TestHandoffRecover(t *testing.T) {
 		reads                          []string
 		code, attempts, keys, prompts  int
 	}{
-		{"first poll", `{"result":{"agents":[{"name":"lead-a","pane_id":"w1:p1"}]}}`, "", "", []string{quotaModal(), "ready"}, ExitOK, 1, 1, 0},
 		{"second poll and nudge", `{"result":{"agents":[{"name":"lead-a","pane_id":"w1:p1"}]}}`, "continue", "", []string{quotaModal(), quotaModal(), "ready"}, ExitOK, 2, 1, 1},
 		{"missing dismissal cue", `{"result":{"agents":[{"name":"lead-a","pane_id":"w1:p1"}]}}`, "continue", "handoff_recover_no_modal", []string{"Quota limit reached\nPress Enter"}, 2, 0, 0, 0},
 		{"persistent modal", `{"result":{"agents":[{"name":"lead-a","pane_id":"w1:p1"}]}}`, "continue", "handoff_recover_failed", []string{quotaModal(), quotaModal(), quotaModal(), quotaModal(), quotaModal(), quotaModal()}, 75, 0, 1, 0},

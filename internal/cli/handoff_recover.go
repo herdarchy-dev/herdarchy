@@ -13,11 +13,8 @@ import (
 	"github.com/herdarchy-dev/herdarchy/internal/patrol"
 )
 
-const (
-	handoffRecoverPollAttempts = 5
-	handoffRecoverPollDelay    = 150 * time.Millisecond
-	handoffRecoverTailLines    = 50
-)
+const handoffRecoverPollAttempts, handoffRecoverTailLines = 5, 50
+const handoffRecoverPollDelay = 150 * time.Millisecond
 
 type handoffRecoverResult struct {
 	Role      string `json:"role"`
@@ -78,7 +75,6 @@ func runHandoffRecover(ctx context.Context, env Env, role, nudge string, asJSON 
 		return fail(&failure{code: "role_not_found", scope: "herdr", exit: ExitRefused, message: fmt.Sprintf("no unique live pane found for role %q", role), next: "Check 'herdr agent list' and pass a live role name."})
 	}
 	result := handoffRecoverResult{Role: role, PaneID: target.PaneID}
-
 	initial, err := client.PaneRead(ctx, target.PaneID)
 	if err != nil {
 		return fail(&failure{code: "herdr_unavailable", scope: "herdr", exit: ExitTempFail, message: err.Error(), next: "Retry when herdr can read the role pane."})

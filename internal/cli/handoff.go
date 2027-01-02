@@ -168,11 +168,10 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 		}
 	}
 	if !freshSession && current.TargetKind == "agy" && outgoing != nil && outgoing.Agent == "agy" && !hasResumeArg(effectiveArgs) {
-		session := roleTurn.Session
+		session := strings.TrimSpace(roleTurn.Session)
 		if session == "" && outgoing.AgentSession != nil && outgoing.AgentSession.Agent == "agy" {
-			session = outgoing.AgentSession.Value
+			session = strings.TrimSpace(outgoing.AgentSession.Value)
 		}
-		session = strings.TrimSpace(session)
 		if safeSessionID(session) {
 			effectiveArgs = append(effectiveArgs, "--resume", session)
 		}
@@ -285,7 +284,6 @@ func hasResumeArg(args []string) bool {
 }
 
 func safeSessionID(session string) bool {
-	session = strings.TrimSpace(session)
 	return session != "" && !strings.HasPrefix(session, "-") && !strings.ContainsFunc(session, unicode.IsControl)
 }
 
