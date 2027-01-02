@@ -36,6 +36,7 @@ herdarchy
 │   ├── arrange-meta          Place Meta first when no other active role holds the tab and apply its tab label
 │   ├── commit                Atomically rebind role to replacement pane (state=committed)
 │   ├── prepare               Snapshot role state and open asks (state=preparing)
+│   ├── recover               Dismiss a visible interactive quota modal in a live role pane
 │   ├── spawn                 Start a replacement agent and stage a preparing handoff
 │   ├── stage                 Verify replacement pane is live with target kind (state=staged)
 │   └── status                Show open (or --all) handoff records
@@ -171,8 +172,10 @@ prepare (preparing) ──► stage (staged) ──► commit (committed)
   - **Store rebind and Meta layout**: Atomically rebinds the role to the staged pane and drops the role's turn tracking for every session except the staged pane's. When `[handoff]` sets `meta_first_tab = true` or `meta_tab_label`, arranges active local Meta and Lead tabs in Meta and Lead order and records the live tab.
   - **Outgoing pane verification**: A failed close or post-close check exits `75` and names any outgoing pane and tab that remain. The role binding is already committed when this cleanup error is reported.
 - `herdarchy handoff prepare --role ROLE --target-kind KIND [--notes-file PATH]` — Snapshots role state and open asks to a handoff bundle file.
-- `herdarchy handoff spawn --id ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies launch settings and policy, clears its temporary name, and stages the handoff.
+- `herdarchy handoff recover --role ROLE [--nudge TEXT] [--json]` — Sends Escape only when the bottom 50 nonblank visible pane lines contain both quota modal cues, confirms dismissal, and then sends an optional nudge.
+- `herdarchy handoff spawn --id ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--fresh-session] [-- AGENT_ARGS...]` — Starts a replacement agent in a fresh tab, applies launch settings and policy, clears its temporary name, and stages the handoff.
   - `--profile NAME` replaces `[spawn.<target-kind>]` with a private `[spawn.profiles.NAME]` block, using the same kind and `[worker]` policy rules as `worker spawn --profile`. Profile launches do not inject `[worker]` defaults; caller `AGENT_ARGS` are checked against them and need `--allow-policy-override` to differ. A profile may set `launcher` to one absolute executable path; Herdarchy quotes the path and arguments for the shell, waits for the requested agent kind to become ready in the pane, then assigns the temporary name before clearing it and staging the handoff. Without a profile, `handoff spawn` applies the target kind's `pre_command`, `env`, and `extra_args`. A failed `pre_command` creates no tab, exits `75`, and leaves the handoff `preparing`.
+  - Same-engine `agy` handoffs resume the outgoing conversation when a session ID is available and no resume or continue argument is supplied. `--fresh-session` starts without that automatic resume.
 - `herdarchy handoff stage --id ID --pane PANE_ID` — Verifies the replacement pane is live in `herdr`, matches `--target-kind`, and does not belong to another role.
 - `herdarchy handoff status [--role ROLE] [--all]` — Lists open (or all) handoff records.
 

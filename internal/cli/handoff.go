@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -28,6 +29,7 @@ func newHandoffCmd(env Env) *cobra.Command {
 		"Manage transactional role handoffs for Meta rotation and Lead engine switching",
 		newHandoffPrepareCmd(env),
 		newHandoffSpawnCmd(env),
+		newHandoffRecoverCmd(env),
 		newHandoffStageCmd(env),
 		newHandoffCommitCmd(env),
 		newHandoffAbortCmd(env),
@@ -58,13 +60,13 @@ func newHandoffPrepareCmd(env Env) *cobra.Command {
 func newHandoffSpawnCmd(env Env) *cobra.Command {
 	var id, workspace, cwd, profile string
 	var timeout time.Duration
-	var allowPolicyOverride, asJSON bool
+	var allowPolicyOverride, freshSession, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "spawn --id HANDOFF_ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--json] [-- AGENT_ARGS...]",
+		Use:   "spawn --id HANDOFF_ID [--profile NAME] [--workspace WORKSPACE_ID] [--cwd PATH] [--timeout DURATION] [--allow-policy-override] [--fresh-session] [--json] [-- AGENT_ARGS...]",
 		Short: "Start a replacement agent and stage a preparing handoff",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return done(runHandoffSpawn(cmd.Context(), env, id, profile, cmd.Flags().Changed("profile"), workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, args, asJSON))
+			return done(runHandoffSpawn(cmd.Context(), env, id, profile, cmd.Flags().Changed("profile"), workspace, cwd, cmd.Flags().Changed("cwd"), timeout, allowPolicyOverride, freshSession, args, asJSON))
 		},
 	}
 	cmd.Flags().StringVar(&id, "id", "", "preparing handoff ID returned by handoff prepare")
@@ -73,12 +75,13 @@ func newHandoffSpawnCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the replacement tab (defaults to the outgoing agent's CWD)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "startup timeout for the pane shell and agent")
 	cmd.Flags().BoolVar(&allowPolicyOverride, "allow-policy-override", false, "allow explicit agent args that differ from configured [worker] defaults")
+	cmd.Flags().BoolVar(&freshSession, "fresh-session", false, "start a fresh agent session instead of resuming the outgoing agy conversation")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the result as JSON")
 	_ = cmd.MarkFlagRequired("id")
 	return writesResult(cmd)
 }
 
-func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSet bool, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride bool, extraArgs []string, asJSON bool) int {
+func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSet bool, workspace, cwd string, cwdSet bool, timeout time.Duration, allowPolicyOverride, freshSession bool, extraArgs []string, asJSON bool) int {
 	r := reply{command: "handoff spawn", outcome: OutcomeError}
 	fail := func(f *failure) int { r.failure = f; return report(env, asJSON, r) }
 	if strings.TrimSpace(id) == "" {
@@ -102,6 +105,7 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 	}
 	var current store.HandoffRecord
 	var roleRecord store.RoleRecord
+	var roleTurn store.RoleTurn
 	if err := store.Read(ctx, d.root, func(s *store.Snapshot) error {
 		if _, err := s.Enrollment(d.seed()); err != nil {
 			return err
@@ -118,6 +122,10 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 			return &store.Error{Code: store.CodeHandoffInvalid, Err: fmt.Errorf("handoff %s is %s; only preparing handoffs can be spawned", id, rec.State)}
 		}
 		roleRecord, _, err = s.Role(rec.Role)
+		if err != nil {
+			return err
+		}
+		roleTurn, err = s.Turn(rec.Role)
 		return err
 	}); err != nil {
 		return fail(storeFailure(err))
@@ -157,6 +165,15 @@ func runHandoffSpawn(ctx context.Context, env Env, id, profile string, profileSe
 		if a := &agents[i]; a.Name == current.Role {
 			outgoing = a
 			break
+		}
+	}
+	if !freshSession && current.TargetKind == "agy" && outgoing != nil && outgoing.Agent == "agy" && !hasResumeArg(effectiveArgs) {
+		session := strings.TrimSpace(roleTurn.Session)
+		if session == "" && outgoing.AgentSession != nil && outgoing.AgentSession.Agent == "agy" {
+			session = strings.TrimSpace(outgoing.AgentSession.Value)
+		}
+		if safeSessionID(session) {
+			effectiveArgs = append(effectiveArgs, "--resume", session)
 		}
 	}
 	workspaceID := strings.TrimSpace(workspace)
@@ -253,6 +270,21 @@ func uniqueHandoffAgentName(id string, agents []herdr.Agent) string {
 			return name
 		}
 	}
+}
+
+func hasResumeArg(args []string) bool {
+	for _, arg := range args {
+		for _, flag := range []string{"--resume", "--conversation", "-r", "--continue", "-c"} {
+			if arg == flag || strings.HasPrefix(arg, flag+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func safeSessionID(session string) bool {
+	return session != "" && !strings.HasPrefix(session, "-") && !strings.ContainsFunc(session, unicode.IsControl)
 }
 
 func newHandoffStageCmd(env Env) *cobra.Command {

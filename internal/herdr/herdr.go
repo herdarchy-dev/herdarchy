@@ -780,6 +780,34 @@ func (c Client) PaneRun(ctx context.Context, paneID, shellCommand string) error 
 	return nil
 }
 
+// PaneSendKeys sends named key presses to paneID via herdr. Callers must
+// verify the visible pane state before sending keys that change its state.
+func (c Client) PaneSendKeys(ctx context.Context, paneID string, keys ...string) error {
+	if err := safeArg("pane", paneID); err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return fmt.Errorf("keys must not be empty")
+	}
+	args := []string{"pane", "send-keys", paneID}
+	for _, key := range keys {
+		if err := safeArg("key", key); err != nil {
+			return err
+		}
+		args = append(args, key)
+	}
+	if _, err := c.Runner.Run(ctx, "herdr", args...); err != nil {
+		if isNotFoundCode(errorCode(err)) {
+			return fmt.Errorf("%w: %w: pane send-keys %s: %v", ErrUnavailable, ErrNotFound, paneID, err)
+		}
+		if errorCode(err) == "agent_pane_busy" {
+			return fmt.Errorf("%w: %w: pane send-keys %s: %v", ErrUnavailable, ErrPaneBusy, paneID, err)
+		}
+		return fmt.Errorf("%w: pane send-keys %s: %v", ErrUnavailable, paneID, err)
+	}
+	return nil
+}
+
 // TabRename sets the label of tabID via `herdr tab rename`.
 func (c Client) TabRename(ctx context.Context, tabID, label string) error {
 	if err := safeArg("tab", tabID); err != nil {

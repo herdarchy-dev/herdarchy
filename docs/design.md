@@ -149,6 +149,7 @@ Inspection and teardown follow the same atomic design. `worker list --tree` disp
 ### D-4: Handoff
 
 A single `prepare → stage → commit | abort` state machine in the `handoffs` table handles both Lead engine switches and Meta's periodic rotation.
+Handoff spawn can reuse an available same-engine session ID; quota recovery inspects visible state before sending Escape and verifies dismissal before prompting.
 
 Because `herdr` addresses a role by its agent name while Herdarchy resolves callers by the store's pane binding, `handoff commit` transfers that name from the outgoing pane to the staged pane before rebinding the store record. Commit refuses to run while `herdr` reports the outgoing agent as `working`, preventing an in-progress turn from splitting across two agents, while permitting `unknown` so failover is not blocked when `herdr` cannot classify the outgoing agent. The outgoing agent cannot commit its own handoff; the incoming agent, the parent role, or an operator shell must run `commit`.
 
