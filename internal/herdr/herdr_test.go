@@ -219,6 +219,32 @@ func TestPaneReadAndAgentPrompt(t *testing.T) {
 	}
 }
 
+func TestPaneSendKeys(t *testing.T) {
+	fake := runnerReturning([]byte(`{"result":{"ok":true}}`), nil)
+	if err := (Client{Runner: fake}).PaneSendKeys(context.Background(), "w1:p2", "ctrl+c", "enter"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Calls(); len(got) != 1 || !slices.Equal(got[0].Args, []string{"pane", "send-keys", "w1:p2", "ctrl+c", "enter"}) {
+		t.Fatalf("calls=%+v", got)
+	}
+	for _, tc := range []struct {
+		pane string
+		keys []string
+	}{{"w1:p2", nil}, {"-flag", []string{"esc"}}, {"w1:p2", []string{"-flag"}}, {"w1:p2", []string{"ctrl\n+c"}}} {
+		bad := runnerReturning(nil, nil)
+		if err := (Client{Runner: bad}).PaneSendKeys(context.Background(), tc.pane, tc.keys...); err == nil || len(bad.Calls()) != 0 {
+			t.Fatalf("unsafe call pane=%q keys=%q: err=%v calls=%v", tc.pane, tc.keys, err, bad.Calls())
+		}
+	}
+	for code, want := range map[string]error{"pane_not_found": ErrNotFound, "agent_pane_busy": ErrPaneBusy} {
+		backend := &command.ExitError{Name: "herdr", Code: 1, Stderr: fmt.Sprintf(`{"error":{"code":%q}}`, code)}
+		err := (Client{Runner: runnerReturning(nil, backend)}).PaneSendKeys(context.Background(), "w1:p2", "esc")
+		if !errors.Is(err, ErrUnavailable) || !errors.Is(err, want) {
+			t.Fatalf("error=%v, want ErrUnavailable and %v", err, want)
+		}
+	}
+}
+
 func TestEmptyInput(t *testing.T) {
 	rule := "\x1b[0m\x1b[38;5;8m────────────────────────────────────────\x1b[0m"
 	codexPad := "\x1b[0m\x1b[48;2;30;30;30m                                        \x1b[0m"

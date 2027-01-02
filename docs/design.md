@@ -253,6 +253,7 @@ Five enforcement points apply the policy:
 
 - `worker spawn` generates the role name and validates tier, engine, and placement rules before creating anything in `herdr`, refusing violations with exit `2` (`name_policy`, `hierarchy_refused`, `placement_refused`, `policy_refused`). `role rename` validates name grammar the same way.
 - Handoff prepare and spawn check the replacement engine against the target role's tier allowlist and refuse violations with exit `2` (`policy_refused`).
+- `handoff recover --role ROLE` sends Escape only when the bottom 50 nonblank visible pane lines contain both quota modal cues, confirms dismissal before an optional `--nudge`, and `handoff spawn` resumes same-engine `agy` sessions unless `--fresh-session` or an explicit resume/continue argument is supplied.
 - Mail hooks detect named agents that lack a store role record and refuse them in `enforce` mode with `unregistered_role`.
 - `gate bash` blocks direct `herdr agent start` calls and points callers to the corresponding Herdarchy command. In `enforce` mode, `gate bash` also blocks `herdr agent rename`, `tab create`, `workspace create`, `workspace rename`, and `pane move` across workspaces, and refuses commit-creating git commands and `git push` from Leads.
 - Patrol reports `misnamed`, `misplaced`, `unregistered`, and `disallowed_engine` roles. `status --enforcers` exposes the same engine policy drift.

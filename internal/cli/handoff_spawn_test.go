@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/herdarchy-dev/herdarchy/internal/store"
 )
 
-func spawnFixture(t *testing.T, r *workerFlowRunner, liveWS, storedWS, pane string) (*harness, string) {
+func spawnFixture(t *testing.T, r *workerFlowRunner, liveWS, storedWS, pane string, targetKinds ...string) (*harness, string) {
 	t.Helper()
 	r.agents = fmt.Sprintf(`{"result":{"agents":[{"name":"meta","agent":"claude","pane_id":%q,"tab_id":"w1:t1","workspace_id":%q,"cwd":"/work","agent_status":"working"}]}}`, pane, liveWS)
+	targetKind := "codex"
+	if len(targetKinds) > 0 {
+		targetKind = targetKinds[0]
+	}
 	h := newHarness(t)
 	h.config(soloConfig + "\n[worker]\ndefault_model = \"example-model\"\n[spawn]\nmeta_allowed_kinds = [\"agy\", \"claude\", \"codex\"]\n")
 	h.runner.Handle = func(n string, a []string) ([]byte, error) { return r.Run(context.Background(), n, a...) }
@@ -23,7 +28,7 @@ func spawnFixture(t *testing.T, r *workerFlowRunner, liveWS, storedWS, pane stri
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("handoff", "prepare", "--role", "meta", "--target-kind", "codex", "--json"); code != ExitOK {
+	if code := h.run("handoff", "prepare", "--role", "meta", "--target-kind", targetKind, "--json"); code != ExitOK {
 		t.Fatalf("prepare: %s", h.stderr.String())
 	}
 	var v struct {
@@ -193,5 +198,66 @@ func TestHandoffSpawnPolicyAndTemporaryName(t *testing.T) {
 	assertNoSpawnTab(t, r)
 	if code := h.run("handoff", "spawn", "--id", id, "--allow-policy-override", "--", "--model", "other"); code != ExitOK {
 		t.Fatalf("override=%d", code)
+	}
+}
+
+func agyHandoffSpawnFixture(t *testing.T, r *workerFlowRunner, storedSession, agentSession, outgoingKind string) (*harness, string) {
+	t.Helper()
+	h, id := spawnFixture(t, r, "w1", "w1", "w1:p1", "agy")
+	agentSessionJSON := ""
+	if agentSession != "" {
+		agentSessionJSON = fmt.Sprintf(`,"agent_session":{"agent":"agy","value":%q}`, agentSession)
+	}
+	r.agents = fmt.Sprintf(`{"result":{"agents":[{"name":"meta","agent":%q,"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1","cwd":"/work","agent_status":"working"%s}]}}`, outgoingKind, agentSessionJSON)
+	if storedSession != "" {
+		if err := store.Write(context.Background(), h.storeRoot(), store.Seed{Target: "solo", MachineID: "local"}, clock, func(tx *store.Tx) error {
+			return tx.SetTurn("meta", store.RoleTurn{Session: storedSession, Turn: store.TurnIdle})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, id
+}
+
+func TestHandoffSpawnPreservesSameEngineAgySession(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, agent, outgoing, wantSession string
+		args                                       []string
+		fresh                                      bool
+		resumeCount                                int
+	}{
+		{name: "store turn", stored: "stored-session", agent: "agent-session", outgoing: "agy", wantSession: "stored-session", resumeCount: 1},
+		{name: "agent session fallback", agent: "agent-session", outgoing: "agy", wantSession: "agent-session", resumeCount: 1},
+		{name: "fresh session", stored: "stored-session", outgoing: "agy", fresh: true},
+		{name: "explicit resume", stored: "stored-session", outgoing: "agy", args: []string{"--resume", "explicit"}, wantSession: "explicit", resumeCount: 1},
+		{name: "explicit conversation", stored: "stored-session", outgoing: "agy", args: []string{"--conversation=explicit"}, wantSession: "--conversation=explicit"},
+		{name: "explicit continue", stored: "stored-session", outgoing: "agy", args: []string{"-c"}, wantSession: "-c"},
+		{name: "cross engine", stored: "stored-session", agent: "agent-session", outgoing: "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &workerFlowRunner{}
+			h, id := agyHandoffSpawnFixture(t, r, tc.stored, tc.agent, tc.outgoing)
+			args := []string{"handoff", "spawn", "--id", id, "--json"}
+			if tc.fresh {
+				args = append(args, "--fresh-session")
+			}
+			if len(tc.args) > 0 {
+				args = append(args, "--")
+				args = append(args, tc.args...)
+			}
+			if code := h.run(args...); code != ExitOK {
+				t.Fatalf("spawn=%d stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+			}
+			startArgs := strings.Fields(lastAgentStartCall(r.calls))
+			resumeCount := 0
+			for _, arg := range startArgs {
+				if arg == "--resume" || strings.HasPrefix(arg, "--resume=") {
+					resumeCount++
+				}
+			}
+			if resumeCount != tc.resumeCount || (tc.wantSession != "" && !slices.Contains(startArgs, tc.wantSession)) {
+				t.Fatalf("start args = %v (resume count %d, want %d)", startArgs, resumeCount, tc.resumeCount)
+			}
+		})
 	}
 }
